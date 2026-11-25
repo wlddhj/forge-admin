@@ -15,6 +15,8 @@ import com.forge.modules.system.service.spi.AttachmentAccessChecker;
 import com.forge.modules.system.service.spi.AttachmentRefChecker;
 import com.forge.modules.system.service.storage.LocalStorageClient;
 import org.junit.jupiter.api.AfterEach;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -26,6 +28,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -298,5 +301,53 @@ class SysAttachmentServiceImplTest {
         assertThatThrownBy(() -> service.bindPendingAttachments("notice", 9L, List.of(14L), 1L))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("不可关联");
+    }
+
+    @Test
+    void rollbackRemovesPhysicalFileAndCommitRetainsIt() {
+        doReturn(localConfig()).when(fileConfigService).getDefaultConfig();
+        doReturn(1).when(attachmentMapper).insert(any(SysAttachment.class));
+
+        Path rolledBack = uploadWithTransactionResult(TransactionSynchronization.STATUS_ROLLED_BACK);
+        Path committed = uploadWithTransactionResult(TransactionSynchronization.STATUS_COMMITTED);
+
+        assertThat(rolledBack).doesNotExist();
+        assertThat(committed).exists();
+    }
+
+    @Test
+    void standaloneInsertFailureRemovesPhysicalFile() {
+        doReturn(localConfig()).when(fileConfigService).getDefaultConfig();
+        when(attachmentMapper.insert(any(SysAttachment.class))).thenThrow(new IllegalStateException("insert failed"));
+
+        assertThatThrownBy(() -> service.upload(new ByteArrayInputStream(new byte[]{1}), 1L,
+                "application/pdf", "archive.pdf", "contract", 3L)).hasMessage("insert failed");
+
+        ArgumentCaptor<SysAttachment> row = ArgumentCaptor.forClass(SysAttachment.class);
+        verify(attachmentMapper).insert(row.capture());
+        assertThat(Path.of(row.getValue().getFilePath())).doesNotExist();
+    }
+
+    private Path uploadWithTransactionResult(int completionStatus) {
+        var storagePath = new AtomicReference<Path>();
+        when(attachmentMapper.insert(any(SysAttachment.class))).thenAnswer(invocation -> {
+            SysAttachment row = invocation.getArgument(0);
+            Path path = Path.of(row.getFilePath());
+            assertThat(path).exists();
+            storagePath.set(path);
+            return 1;
+        });
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.upload(new ByteArrayInputStream(new byte[]{1}), 1L,
+                    "application/pdf", "archive.pdf", "contract", 3L);
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(synchronization -> synchronization.afterCompletion(completionStatus));
+            return storagePath.get();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
     }
 }

@@ -45,9 +45,8 @@ public interface ContractService {
     void submitContract(Long id);
 
     /**
-     * 终态通过定稿（事件回调调用，事务内）：
-     * rendered_html 快照 + 水印 PDF 归档 sys_attachment + 发编号 → CAS 落状态 2。
-     * CAS 未命中（已定稿/状态漂移）幂等跳过。
+     * 终态通过定稿（事件回调调用）：预渲染后按审批状态与实例抢占归档资格，
+     * 在同一事务中写入定稿状态、快照和附件关联。未抢占时跳过归档。
      */
     void finalizeApproved(CtContract contract);
 }

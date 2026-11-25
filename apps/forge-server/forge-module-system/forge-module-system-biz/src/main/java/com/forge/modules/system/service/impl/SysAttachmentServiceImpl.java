@@ -27,6 +27,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -205,9 +207,36 @@ public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, S
         attachment.setUploaderId(uploaderId);
         attachment.setUploaderName(StringUtils.hasText(uploaderName) ? uploaderName : "system");
 
-        sysAttachmentMapper.insert(attachment);
+        try {
+            if (sysAttachmentMapper.insert(attachment) != 1) {
+                throw new BusinessException(500, "保存附件记录失败");
+            }
+        } catch (RuntimeException e) {
+            deleteUploadedFile(client, config, result.filePath());
+            throw e;
+        }
+
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == STATUS_ROLLED_BACK) {
+                        deleteUploadedFile(client, config, result.filePath());
+                    }
+                }
+            });
+        }
 
         return convertToResponse(attachment);
+    }
+
+    private void deleteUploadedFile(FileStorageClient client, SysFileConfig config, String filePath) {
+        try {
+            client.delete(config, filePath);
+        } catch (Exception e) {
+            log.error("补偿删除新上传文件失败: fileConfigId={}, filePath={}", config.getId(), filePath, e);
+        }
     }
 
     @Override

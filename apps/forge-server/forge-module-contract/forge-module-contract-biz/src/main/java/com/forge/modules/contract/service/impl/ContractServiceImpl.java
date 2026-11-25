@@ -39,6 +39,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -78,6 +81,7 @@ public class ContractServiceImpl implements ContractService {
     private final ContractModelProvisioner modelProvisioner;
     private final ContractProperties properties;
     private final ObjectMapper objectMapper;
+    private final PlatformTransactionManager transactionManager;
 
     @Override
     public Page<ContractDtos.ContractResponse> pageContracts(int pageNum, int pageSize, String title,
@@ -286,47 +290,61 @@ public class ContractServiceImpl implements ContractService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public void finalizeApproved(CtContract contract) {
+        if (!Integer.valueOf(CtContract.STATUS_APPROVING).equals(contract.getStatus())
+                || contract.getProcessInstanceId() == null) {
+            return;
+        }
         CtTemplate template = requireTemplate(contract.getTemplateId());
         CtTemplateVersion version = requireVersion(contract.getTemplateVersionId());
+        CtCategory category = template.getCategoryId() == null ? null
+                : categoryMapper.selectById(template.getCategoryId());
+        if (category == null) {
+            throw new BusinessException(400, "模板挂载的合同分类已不存在，无法生成编号");
+        }
 
-        // 定稿快照：模板内容 + 锁定字段值（此后模板/字段改动不影响本合同）
+        // PDF 渲染在归档事务之外，避免持有合同行锁时等待 PDF 渲染。
         String renderedHtml = ContractHtmlProcessor.fillChips(version.getContentHtml(), contract.getFieldValues());
         byte[] pdf = pdfRenderClient.render(renderedHtml, PaperSize.of(template.getPaperSize()),
                 template.getCustomWidthMm(), template.getCustomHeightMm(),
                 PaperOrientation.of(template.getPaperOrientation()),
                 PaperMarginPreset.of(template.getMarginPreset()));
         byte[] watermarked = watermarkStamper.stamp(pdf, watermarkText("定稿"));
-
-        String fileName = "contract-" + contract.getId() + ".pdf";
-        AttachmentResponse attachment = attachmentService.upload(
-                new ByteArrayInputStream(watermarked), watermarked.length, APPLICATION_PDF,
-                fileName, AttachmentBizTypes.CONTRACT, contract.getId());
-        CtCategory category = template.getCategoryId() == null ? null
-                : categoryMapper.selectById(template.getCategoryId());
-        if (category == null) {
-            throw new BusinessException(400, "模板挂载的合同分类已不存在，无法生成编号");
-        }
-        // 手填编号沿用；留空才自动生成
         String contractNo = contract.getContractNo() != null && !contract.getContractNo().isBlank()
                 ? contract.getContractNo()
                 : contractNoGenerator.next(category.getCategoryCode());
 
-        // CAS：仅审批中可落终态 2；未命中=已定稿或状态漂移，幂等跳过
-        int rows = contractMapper.update(null, new LambdaUpdateWrapper<CtContract>()
-                .eq(CtContract::getId, contract.getId())
-                .eq(CtContract::getStatus, CtContract.STATUS_APPROVING)
-                .set(CtContract::getStatus, CtContract.STATUS_APPROVED)
-                .set(CtContract::getRenderedHtml, renderedHtml)
-                .set(CtContract::getPdfAttachmentId, attachment.getId())
-                .set(CtContract::getContractNo, contractNo));
-        if (rows == 0) {
-            log.info("合同定稿 CAS 未命中，跳过（幂等）: contractId={}", contract.getId());
-            return;
+        TransactionTemplate archiveTransaction = new TransactionTemplate(transactionManager);
+        archiveTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        Long archivedAttachmentId = archiveTransaction.execute(transaction -> {
+            int claimed = contractMapper.update(null, new LambdaUpdateWrapper<CtContract>()
+                    .eq(CtContract::getId, contract.getId())
+                    .eq(CtContract::getStatus, CtContract.STATUS_APPROVING)
+                    .eq(CtContract::getProcessInstanceId, contract.getProcessInstanceId())
+                    .set(CtContract::getStatus, CtContract.STATUS_APPROVED)
+                    .set(CtContract::getRenderedHtml, renderedHtml)
+                    .set(CtContract::getContractNo, contractNo));
+            if (claimed == 0) {
+                log.info("合同定稿跳过，状态或流程实例已变更: contractId={}", contract.getId());
+                return null;
+            }
+
+            String fileName = "contract-" + contract.getId() + ".pdf";
+            AttachmentResponse attachment = attachmentService.upload(
+                    new ByteArrayInputStream(watermarked), watermarked.length, APPLICATION_PDF,
+                    fileName, AttachmentBizTypes.CONTRACT, contract.getId());
+            int updated = contractMapper.update(null, new LambdaUpdateWrapper<CtContract>()
+                    .eq(CtContract::getId, contract.getId())
+                    .set(CtContract::getPdfAttachmentId, attachment.getId()));
+            if (updated != 1) {
+                throw new BusinessException(500, "合同归档关联失败");
+            }
+            return attachment.getId();
+        });
+        if (archivedAttachmentId != null) {
+            log.info("合同定稿归档: contractId={}, contractNo={}, attachmentId={}",
+                    contract.getId(), contractNo, archivedAttachmentId);
         }
-        log.info("合同定稿归档: contractId={}, contractNo={}, attachmentId={}",
-                contract.getId(), contractNo, attachment.getId());
     }
 
     // ---------- 私有工具 ----------
