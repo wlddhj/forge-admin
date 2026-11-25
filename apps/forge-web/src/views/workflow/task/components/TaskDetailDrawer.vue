@@ -83,7 +83,7 @@
       />
 
       <!-- 已办任务：申请表单 -->
-      <el-card v-if="isDoneTask && formReady && formRule.length > 0" shadow="never" class="form-card">
+      <el-card v-if="isDoneTask && showApplicationForm" shadow="never" class="form-card">
         <template #header>申请表单</template>
         <form-create
           ref="formCreateRef"
@@ -96,7 +96,7 @@
       <!-- 待办任务：审批表单 + 操作 -->
       <el-card v-if="!isDoneTask" shadow="never" class="form-card">
         <template #header>审批表单</template>
-        <template v-if="formReady && formRule.length > 0">
+        <template v-if="showApplicationForm">
           <form-create
             ref="formCreateRef"
             v-model="formData"
@@ -499,6 +499,9 @@ const signDeleteDialogVisible = ref(false)
 // 业务单据视图（formType=20）与实例变量快照（兜底展示）
 const bizViewData = ref<BizViewData | null>(null)
 const snapshotVariables = ref<Record<string, unknown> | null>(null)
+const showApplicationForm = computed(() =>
+  formReady.value && formRule.value.length > 0 && !(bizViewData.value?.available && instanceInfo.value?.id)
+)
 
 // 加签/减签成功：刷新抽屉详情的同时通知列表刷新，保持两侧受理人一致
 const handleSignChanged = () => {

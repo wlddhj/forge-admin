@@ -102,14 +102,8 @@
           :data="bizViewData"
         />
 
-        <!-- 申请数据兜底：无流程表单且无业务单据视图时平铺实例变量（剔除系统变量） -->
-        <SnapshotCard
-          v-else-if="!formReady || formRule.length === 0"
-          :variables="snapshotVariables"
-        />
-
         <!-- 流程表单 -->
-        <el-card v-if="formReady && formRule.length > 0" shadow="never" class="form-card">
+        <el-card v-else-if="formReady && formRule.length > 0" shadow="never" class="form-card">
           <template #header>申请表单</template>
           <form-create
             ref="formCreateRef"
@@ -118,6 +112,9 @@
             :option="formOption"
           />
         </el-card>
+
+        <!-- 申请数据兜底：无流程表单且无业务单据视图时平铺实例变量（剔除系统变量） -->
+        <SnapshotCard v-else :variables="snapshotVariables" />
 
         <!-- 审批进度时间线（默认收起，点击头部展开） -->
         <el-card v-if="approvalNodes.length" shadow="never" class="timeline-card">
@@ -313,8 +310,8 @@
         </table>
       </template>
 
-      <template v-if="printFormVisible">
-        <h2 class="print-section">{{ printFormSectionNo }}、{{ printUseSnapshot ? '申请数据' : '申请表单' }}</h2>
+      <template v-else-if="printFormVisible">
+        <h2 class="print-section">二、{{ printUseSnapshot ? '申请数据' : '申请表单' }}</h2>
         <table v-if="printUseSnapshot" class="print-table">
         <tbody>
           <tr v-for="(row, rowIndex) in printSnapshotRows" :key="rowIndex">
@@ -444,7 +441,7 @@ const printFormRows = computed(() => {
 })
 
 // 业务单据打印（formType=20）：结构化字段两两成行 + 附件清单文字（PDF 全文走业务模块自有打印）
-const printBizAvailable = computed(() => !!bizViewData.value?.available)
+const printBizAvailable = computed(() => !!(bizViewData.value?.available && instance.value?.id))
 const printBizRows = computed(() => {
   const items = (bizViewData.value?.fields || []).filter(f => f.label)
   const rows: typeof items[] = []
@@ -484,13 +481,7 @@ const printUseSnapshot = computed(() =>
 const printFormVisible = computed(() => printUseSnapshot.value || printFormItems.value.length > 0)
 
 // 打印节序号：业务单据/表单节按实际存在动态编排
-const printFormSectionNo = computed(() => printBizAvailable.value ? '三' : '二')
-const printRecordSectionNo = computed(() => {
-  let no = 2
-  if (printBizAvailable.value) no += 1
-  if (printFormVisible.value) no += 1
-  return ['一', '二', '三', '四', '五'][no - 1] ?? String(no)
-})
+const printRecordSectionNo = computed(() => printBizAvailable.value || printFormVisible.value ? '三' : '二')
 
 const printFormField = (field: string): string => {
   const value = formData.value?.[field]
@@ -626,6 +617,8 @@ const snapshotVariables = ref<Record<string, unknown> | null>(null)
 const getInstanceDetail = async () => {
   if (!instanceId.value) return
   loading.value = true
+  formReady.value = false
+  formRule.value = []
   bizViewData.value = null
   snapshotVariables.value = null
   try {
