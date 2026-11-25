@@ -2,6 +2,7 @@ package com.forge.modules.system.controller.admin;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.utils.SecurityUtils;
+import com.forge.common.exception.BusinessException;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.common.response.PageResult;
@@ -72,7 +73,11 @@ public class SysAttachmentController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "bizType", required = false) String bizType,
             @RequestParam(value = "bizId", required = false) Long bizId) {
-        return Result.success(sysAttachmentService.upload(file, bizType, bizId));
+        if (AttachmentBizTypes.CONTRACT.equals(bizType) || AttachmentBizTypes.AI_DOCUMENT.equals(bizType)) {
+            throw new BusinessException(400, "请通过业务模块上传附件");
+        }
+        boolean bindOnSubmit = AttachmentBizTypes.NOTICE.equals(bizType) || AttachmentBizTypes.WF_COMMENT.equals(bizType);
+        return Result.success(sysAttachmentService.upload(file, bizType, bindOnSubmit ? null : bizId));
     }
 
     @Operation(summary = "删除附件")
@@ -85,9 +90,7 @@ public class SysAttachmentController {
         return Result.success();
     }
 
-    // 权限语义：登录即可下载（无 @PreAuthorize）——与 avatar 上传同口径；需要严控的 bizType
-    // 通过 AttachmentAccessChecker（service/spi）逐类型接入，未注册校验器的类型默认放行
-    @Operation(summary = "下载附件内容（流式代理，登录即可）")
+    @Operation(summary = "下载附件内容（按业务校验访问权限）")
     @GetMapping("/{id}/download")
     public ResponseEntity<InputStreamResource> download(@PathVariable Long id) {
         AttachmentContent content = sysAttachmentService.openStream(id, SecurityUtils.getCurrentUserId());

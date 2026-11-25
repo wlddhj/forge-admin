@@ -41,6 +41,14 @@ public class TenantSecurityWebFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         Long tenantId = TenantContextHolder.getTenantId();
         UserContext user = UserContext.get();
+        if (request.getAttribute("forge.verifiedAppTenantId") instanceof Long appTenantId) {
+            if (tenantId != null && !Objects.equals(tenantId, appTenantId)) {
+                writeError(response, ResultCode.FORBIDDEN.getCode(), "您无权访问该租户的数据");
+                return;
+            }
+            tenantId = appTenantId;
+            TenantContextHolder.setTenantId(tenantId);
+        }
 
         // (a) 登录用户：校验越权（平台管理员不校验）
         boolean isPlatformAdmin = user != null && user.isPlatformAdmin();

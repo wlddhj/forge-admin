@@ -3,6 +3,7 @@ package com.forge.modules.system.controller.uploads;
 import cn.hutool.core.util.StrUtil;
 import com.forge.modules.system.entity.SysFileConfig;
 import com.forge.modules.system.service.SysFileConfigService;
+import com.forge.modules.system.service.SysAttachmentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -31,6 +33,7 @@ import java.nio.file.Paths;
 public class UploadsController {
 
     private final SysFileConfigService sysFileConfigService;
+    private final SysAttachmentService sysAttachmentService;
 
     @Operation(summary = "访问上传文件")
     @GetMapping({"/uploads/**", "/app-api/uploads/**"})
@@ -47,7 +50,15 @@ public class UploadsController {
 
         Path base = Paths.get(resolveBasePath()).toAbsolutePath().normalize();
         Path target = base.resolve(relativePath).normalize();
-        if (!target.startsWith(base) || !Files.isReadable(target)) {
+        if (!target.startsWith(base) || !Files.isRegularFile(target)
+                || !sysAttachmentService.isPublicLocalAttachment(target.toString())) {
+            return ResponseEntity.notFound().build();
+        }
+        try {
+            if (!target.toRealPath().startsWith(base.toRealPath()) || !Files.isReadable(target)) {
+                return ResponseEntity.notFound().build();
+            }
+        } catch (IOException e) {
             return ResponseEntity.notFound().build();
         }
 

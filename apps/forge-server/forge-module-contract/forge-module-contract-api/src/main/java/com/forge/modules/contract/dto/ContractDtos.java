@@ -101,8 +101,6 @@ public class ContractDtos {
         private Map<String, Object> fieldValues;
         private Integer status;
         private Long pdfAttachmentId;
-        /** 定稿 PDF 直链（详情用，列表为空） */
-        private String pdfFileUrl;
         private Long processInstanceId;
         private String processNo;
         /** 备注（管理性信息，任意状态可改） */

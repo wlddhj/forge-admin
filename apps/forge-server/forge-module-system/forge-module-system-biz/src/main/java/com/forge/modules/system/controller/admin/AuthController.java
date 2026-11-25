@@ -45,6 +45,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 认证控制器
@@ -195,7 +196,7 @@ public class AuthController {
 
             // 生成 Refresh Token
             String refreshToken = refreshTokenService.generateRefreshToken(
-                    username,
+                    username, user.getId(), user.getTenantId(),
                     jwtProperties.getRefreshExpiration()
             );
 
@@ -452,50 +453,71 @@ public class AuthController {
                                                HttpServletRequest httpRequest) {
         String refreshToken = request.getRefreshToken();
 
-        // 验证 Refresh Token 并获取用户名
-        String username = refreshTokenService.validateAndGetUsername(refreshToken);
-        if (username == null) {
-            // 仅对无效刷新令牌按 IP 计数限流（防枚举），正常刷新不受限制
+        RefreshTokenService.RefreshIdentity identity = refreshTokenService.verify(refreshToken);
+        if (identity == null) {
             checkRefreshFailureLimit(httpRequest);
             return Result.failed("刷新令牌无效或已过期");
         }
 
-        // 删除旧的 Refresh Token
-        refreshTokenService.deleteRefreshToken(refreshToken);
+        Long tenantId = identity.tenantId();
+        if (Boolean.TRUE.equals(tenantProperties.getEnable())) {
+            SysTenant tenant = sysTenantService.getById(tenantId);
+            if (tenant == null || !Integer.valueOf(1).equals(tenant.getStatus())
+                    || (tenant.getExpireTime() != null && tenant.getExpireTime().isBefore(java.time.LocalDateTime.now()))) {
+                return Result.failed("租户不可用");
+            }
+        }
 
-        // 生成新的 tokenId
+        SysUser user;
+        Long previousTenant = TenantContextHolder.getTenantId();
+        boolean previousIgnore = TenantContextHolder.isIgnore();
+        try {
+            TenantContextHolder.setTenantId(tenantId);
+            TenantContextHolder.setIgnore(false);
+            user = sysUserService.getByUsername(tenantId, identity.username());
+        } finally {
+            TenantContextHolder.setTenantId(previousTenant);
+            TenantContextHolder.setIgnore(previousIgnore);
+        }
+        if (user == null || !Objects.equals(user.getId(), identity.userId())
+                || !Integer.valueOf(1).equals(user.getStatus())
+                || Integer.valueOf(1).equals(user.getFirstLogin())) {
+            return Result.failed("用户不可用，请重新登录");
+        }
+
         String tokenId = java.util.UUID.randomUUID().toString().replace("-", "");
+        String newAccessToken = jwtTokenProvider.generateTokenWithId(user.getUsername(), tokenId, tenantId);
+        String loginIp = IpUtils.getClientIp(httpRequest);
+        String userAgent = httpRequest.getHeader("User-Agent");
+        long currentTime = System.currentTimeMillis();
+        LoginUserSession session = LoginUserSession.builder()
+                .tokenId(tokenId)
+                .userId(user.getId())
+                .username(user.getUsername())
+                .nickname(user.getNickname())
+                .loginIp(loginIp)
+                .loginLocation(IpUtils.getLocationByIp(loginIp))
+                .browser(IpUtils.getBrowser(userAgent))
+                .os(IpUtils.getOs(userAgent))
+                .loginTime(currentTime)
+                .lastActiveTime(currentTime)
+                .build();
 
-        // 保存新会话到 Redis
-        SysUser user = sysUserService.getByUsername(UserContext.get().getTenantId(), username);
-
-        // 生成新的 Access Token（使用 tokenId 关联会话，写入 tenantId claim）
-        Long tenantId = user != null ? user.getTenantId() : null;
-        String newAccessToken = jwtTokenProvider.generateTokenWithId(username, tokenId, tenantId);
-
-        // 生成新的 Refresh Token
         String newRefreshToken = refreshTokenService.generateRefreshToken(
-                username,
-                jwtProperties.getRefreshExpiration()
-        );
-
-        if (user != null) {
-            String loginIp = IpUtils.getClientIp(httpRequest);
-            String userAgent = httpRequest.getHeader("User-Agent");
-            long currentTime = System.currentTimeMillis();
-            LoginUserSession session = LoginUserSession.builder()
-                    .tokenId(tokenId)
-                    .userId(user.getId())
-                    .username(user.getUsername())
-                    .nickname(user.getNickname())
-                    .loginIp(loginIp)
-                    .loginLocation(IpUtils.getLocationByIp(loginIp))
-                    .browser(IpUtils.getBrowser(userAgent))
-                    .os(IpUtils.getOs(userAgent))
-                    .loginTime(currentTime)
-                    .lastActiveTime(currentTime)
-                    .build();
+                user.getUsername(), user.getId(), tenantId, jwtProperties.getRefreshExpiration());
+        session.setRefreshToken(newRefreshToken);
+        boolean consumed = false;
+        try {
             loginUserSessionService.saveSession(session, jwtProperties.getRefreshExpiration());
+            consumed = refreshTokenService.consume(refreshToken, identity);
+            if (!consumed) {
+                return Result.failed("刷新令牌无效或已过期");
+            }
+        } finally {
+            if (!consumed) {
+                refreshTokenService.deleteRefreshToken(newRefreshToken);
+                loginUserSessionService.deleteSession(tokenId);
+            }
         }
 
         LoginResponse response = LoginResponse.builder()

@@ -177,13 +177,22 @@ service.interceptors.request.use(
 
 // 响应拦截器
 service.interceptors.response.use(
-  (response: AxiosResponse<Result>) => {
-    // blob 响应直接返回数据，不做统一处理
+  async (response: AxiosResponse<Result | Blob>) => {
     if (response.config.responseType === 'blob') {
-      return response.data as any
+      const blob = response.data as Blob
+      if (blob.type.includes('application/json') && !response.headers['content-disposition']) {
+        const result: Result = JSON.parse(await blob.text())
+        if (typeof result.code === 'number' && result.code !== 200) {
+          if (!(response.config as AxiosRequestConfig & { silent?: boolean }).silent) {
+            ElMessage.error(result.message || '下载失败')
+          }
+          throw new Error(result.message || '下载失败')
+        }
+      }
+      return blob as any
     }
 
-    const res = response.data
+    const res = response.data as Result
     const isSilent = (response.config as any).silent
 
     // code 不是 200 则为错误

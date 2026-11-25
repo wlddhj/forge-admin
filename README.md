@@ -511,6 +511,8 @@ pnpm dev:mp-weixin  # 微信小程序开发模式
 pnpm build:mp-weixin # 微信小程序生产构建
 ```
 
+通过 `VITE_TENANT_CODE` 配置小程序所属租户，默认使用 `default`。
+
 ### 后端（在 `apps/forge-server` 目录下）
 
 ```bash
@@ -791,6 +793,8 @@ mysql -h 127.0.0.1 -P ${MYSQL_EXPOSE_PORT:-3306} -u root -p forge_admin \
 
 - 升级只会重建前后端容器；`docker compose down` 不带 `-v` 不会删除数据卷，**切勿在升级场景使用 `down -v`**（会清空数据库）
 - `.env` 中已配置的密钥与端口在升级后保持生效，新增配置项以 `.env.example` 为准按需补充
+- 后台旧版刷新令牌缺少用户和租户绑定。升级后若续期提示失效，重新登录一次即可。
+- 私有附件通过登录后的下载接口访问。使用对象存储时，私有附件所在存储桶或对象须禁止匿名读取，历史公网直链的访问权限由对象存储策略管理。
 - 升级后可用 `docker compose ps` 确认四服务健康，`docker logs -f forge-admin-backend` 观察启动日志
 
 ## 配置说明

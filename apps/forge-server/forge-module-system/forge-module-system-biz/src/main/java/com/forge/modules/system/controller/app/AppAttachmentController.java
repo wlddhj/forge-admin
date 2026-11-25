@@ -39,8 +39,7 @@ public class AppAttachmentController {
     @AssertAppUserActive
     @RepeatSubmit
     public Result<AppUploadResponse> uploadAvatar(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam(value = "bizType", defaultValue = AttachmentBizTypes.AVATAR) String bizType) {
+            @RequestParam("file") MultipartFile file) {
 
         // 全量校验（大小/扩展名/Magic Number，forge.security.upload 全局策略）
         String validationError = fileUploadValidator.validate(file);
@@ -58,7 +57,7 @@ public class AppAttachmentController {
         }
 
         // 复用 SysAttachmentService
-        AttachmentResponse response = sysAttachmentService.upload(file, bizType, null);
+        AttachmentResponse response = sysAttachmentService.upload(file, AttachmentBizTypes.AVATAR, null);
 
         return Result.success(AppUploadResponse.builder()
                 .url(AttachmentUrls.appPublicUrl(response.getFileUrl()))

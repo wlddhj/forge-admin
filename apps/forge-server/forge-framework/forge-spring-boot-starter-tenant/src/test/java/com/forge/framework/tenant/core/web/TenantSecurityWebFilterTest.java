@@ -78,4 +78,30 @@ class TenantSecurityWebFilterTest {
         verify(frameworkService).validTenant(1L);
         verify(chain).doFilter(req, res);
     }
+    @Test
+    void appIdentitySuppliesTenantWithoutHeader() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/app-api/user/profile");
+        req.setServletPath("/app-api/user/profile");
+        req.setAttribute("forge.verifiedAppTenantId", 2L);
+        MockHttpServletResponse res = new MockHttpServletResponse();
+
+        filter.doFilter(req, res, (request, response) -> assertEquals(2L, TenantContextHolder.getTenantId()));
+
+        verify(frameworkService).validTenant(2L);
+        assertNull(TenantContextHolder.getTenantId());
+    }
+
+    @Test
+    void appIdentityRejectsAConflictingTenantHeader() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/app-api/user/profile");
+        req.setServletPath("/app-api/user/profile");
+        req.setAttribute("forge.verifiedAppTenantId", 2L);
+        TenantContextHolder.setTenantId(3L);
+        MockHttpServletResponse res = new MockHttpServletResponse();
+
+        filter.doFilter(req, res, chain);
+
+        verifyNoInteractions(chain, frameworkService);
+        assertTrue(res.getContentAsString().contains("无权访问该租户"));
+    }
 }

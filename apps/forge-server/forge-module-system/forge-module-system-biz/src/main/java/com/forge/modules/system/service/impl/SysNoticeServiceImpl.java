@@ -5,9 +5,12 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.forge.common.utils.SecurityUtils;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.ResultCode;
 import com.forge.framework.web.websocket.NotificationService;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.dto.attachment.AttachmentResponse;
 import com.forge.modules.system.dto.notice.NoticeQueryRequest;
@@ -23,6 +26,8 @@ import com.forge.modules.system.service.SysUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -41,6 +46,7 @@ public class SysNoticeServiceImpl extends ServiceImpl<SysNoticeMapper, SysNotice
     private final SysNoticeMapper sysNoticeMapper;
     private final SysUserService sysUserService;
     private final NotificationService notificationService;
+    private final TenantProperties tenantProperties;
     private final SysAttachmentService sysAttachmentService;
 
     private static final String ATTACHMENT_BIZ_TYPE = AttachmentBizTypes.NOTICE;
@@ -87,13 +93,17 @@ public class SysNoticeServiceImpl extends ServiceImpl<SysNoticeMapper, SysNotice
         save(notice);
         bindAttachments(notice.getId(), request.getAttachmentIds());
 
-        // 新增公告时通过 WebSocket 广播通知
-        if (notice.getStatus() != null && notice.getStatus() == 1) {
-            notificationService.broadcastNotice(notice.getNoticeTitle(),
-                    notice.getNoticeContent() != null && notice.getNoticeContent().length() > 100
-                            ? notice.getNoticeContent().substring(0, 100) + "..."
-                            : notice.getNoticeContent(),
-                    notice.getId());
+        if (Integer.valueOf(1).equals(notice.getStatus())) {
+            Long tenantId = Boolean.TRUE.equals(tenantProperties.getEnable())
+                    ? TenantContextHolder.getRequiredTenantId() : 1L;
+            String content = notice.getNoticeContent();
+            String summary = content != null && content.length() > 100 ? content.substring(0, 100) + "..." : content;
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    notificationService.broadcastNotice(tenantId, notice.getNoticeTitle(), summary, notice.getId());
+                }
+            });
         }
     }
 
@@ -146,15 +156,8 @@ public class SysNoticeServiceImpl extends ServiceImpl<SysNoticeMapper, SysNotice
      * 将附件绑定到公告（仅接管未被其他业务占用的附件，防止抢占）
      */
     private void bindAttachments(Long noticeId, List<Long> attachmentIds) {
-        if (attachmentIds == null || attachmentIds.isEmpty()) {
-            return;
-        }
-        sysAttachmentService.lambdaUpdate()
-                .set(SysAttachment::getBizType, ATTACHMENT_BIZ_TYPE)
-                .set(SysAttachment::getBizId, noticeId)
-                .in(SysAttachment::getId, attachmentIds)
-                .and(w -> w.isNull(SysAttachment::getBizId).or().eq(SysAttachment::getBizId, noticeId))
-                .update();
+        sysAttachmentService.bindPendingAttachments(ATTACHMENT_BIZ_TYPE, noticeId, attachmentIds,
+                SecurityUtils.getCurrentUserId());
     }
 
     @Override

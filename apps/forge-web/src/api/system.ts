@@ -422,8 +422,8 @@ export function deleteAttachment(ids: number[]) {
   return request.delete(`/system/attachment/${ids.join(',')}`)
 }
 
-/** 下载附件内容（流式代理端点，登录即可；blob 由调用方触发保存/预览） */
-export function downloadAttachmentById(id: number) {
+/** 下载经业务授权的附件内容 */
+export function downloadAttachmentById(id: number | string) {
   return request.getBlob(`/system/attachment/${id}/download`)
 }
 
@@ -672,4 +672,14 @@ export function updateKeySequence(data: KeySequenceRequest) {
 
 export function deleteKeySequence(ids: number[]) {
   return request.delete(`/system/key-sequence/${ids.join(',')}`)
+}
+
+export async function saveAttachmentById(id: number | string, name: string) {
+  const blob = await downloadAttachmentById(id)
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }

@@ -19,7 +19,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.math.BigDecimal;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -72,15 +71,14 @@ class ProjectApprovalServiceImplTest {
     }
 
     @Test
-    @DisplayName("提交：落库+按key解析定义+发起流程+businessKey查回实例回写")
+    @DisplayName("提交：落库+按key解析定义+发起流程+回写新实例")
     void submit_startsProcessAndWritesBackInstanceId() {
         doAnswer(inv -> {
             ((BizProject) inv.getArgument(0)).setId(10L);
             return 1;
         }).when(projectMapper).insert(any(BizProject.class));
         when(definitionService.getLatestDefinitionIdByKey("project_approval")).thenReturn("123");
-        when(instanceService.getInstancesByBusinessKey("project:10"))
-                .thenReturn(List.of(instance("456", false), instance("789", true)));
+        when(instanceService.startProcess(any(ProcessStartRequest.class))).thenReturn(instance("789", true));
 
         Long id = service.submitProject(request());
 
@@ -102,14 +100,15 @@ class ProjectApprovalServiceImplTest {
     }
 
     @Test
-    @DisplayName("提交：发起后查无在途实例 → 500（事务回滚业务记录）")
+    @DisplayName("提交：发起失败 → 500（事务回滚业务记录）")
     void submit_failsWhenNoActiveInstance() {
         doAnswer(inv -> {
             ((BizProject) inv.getArgument(0)).setId(11L);
             return 1;
         }).when(projectMapper).insert(any(BizProject.class));
         when(definitionService.getLatestDefinitionIdByKey(anyString())).thenReturn("123");
-        when(instanceService.getInstancesByBusinessKey("project:11")).thenReturn(List.of());
+        when(instanceService.startProcess(any(ProcessStartRequest.class)))
+                .thenThrow(new BusinessException(500, "流程发起失败"));
 
         BusinessException e = assertThrows(BusinessException.class, () -> service.submitProject(request()));
         assertEquals(500, e.getCode());

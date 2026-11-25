@@ -112,7 +112,6 @@ export interface ContractItem {
   categoryName?: string
   pdfAttachmentId?: string | null
   /** 定稿 PDF 直链（详情用） */
-  pdfFileUrl?: string | null
   processInstanceId?: string | null
   processNo?: string | null
   /** 备注（管理性信息，任意状态可改） */

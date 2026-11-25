@@ -6,6 +6,8 @@ import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.entity.SysAttachment;
 import com.forge.modules.system.service.spi.AttachmentRefChecker;
+import com.forge.modules.system.service.spi.AttachmentAccessChecker;
+import com.forge.framework.security.utils.SecurityHelper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -14,7 +16,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @RequiredArgsConstructor
-public class AiDocumentAttachmentRefChecker implements AttachmentRefChecker {
+public class AiDocumentAttachmentRefChecker implements AttachmentRefChecker, AttachmentAccessChecker {
 
     private final AiDocumentMapper aiDocumentMapper;
 
@@ -28,5 +30,13 @@ public class AiDocumentAttachmentRefChecker implements AttachmentRefChecker {
         Long count = aiDocumentMapper.selectCount(new LambdaQueryWrapper<AiDocument>()
                 .eq(AiDocument::getAttachmentId, attachment.getId()));
         return count != null && count > 0 ? "AI 文档" : null;
+    }
+
+    @Override
+    public String checkReadDenied(SysAttachment attachment, Long userId) {
+        LambdaQueryWrapper<AiDocument> query = new LambdaQueryWrapper<AiDocument>()
+                .eq(AiDocument::getAttachmentId, attachment.getId())
+                .eq(!SecurityHelper.isAdmin(), AiDocument::getUserId, userId);
+        return aiDocumentMapper.exists(query) ? null : "无权查看文档附件";
     }
 }

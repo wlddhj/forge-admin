@@ -84,13 +84,7 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
             variables.put("remark", request.getRemark());
         }
         startRequest.setVariables(variables);
-        processInstanceService.startProcess(startRequest);
-
-        // ④ startProcess 返回 void：按 businessKey 查回在途实例，回写 process_instance_id 与流程编号
-        ProcessInstanceResponse activeInstance = processInstanceService.getInstancesByBusinessKey(businessKey).stream()
-                .filter(i -> i.getEndTime() == null)
-                .findFirst()
-                .orElseThrow(() -> new BusinessException(500, "流程已发起但未查到在途实例，请检查实例状态"));
+        ProcessInstanceResponse activeInstance = processInstanceService.startProcess(startRequest);
         BizProject update = new BizProject();
         update.setId(project.getId());
         update.setProcessInstanceId(Long.parseLong(activeInstance.getId()));

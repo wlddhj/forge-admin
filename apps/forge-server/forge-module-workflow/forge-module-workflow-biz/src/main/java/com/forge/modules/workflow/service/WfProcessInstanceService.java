@@ -48,7 +48,7 @@ public interface WfProcessInstanceService {
      *
      * @param request 发起请求
      */
-    void startProcess(ProcessStartRequest request);
+    ProcessInstanceResponse startProcess(ProcessStartRequest request);
 
     /**
      * 取消流程实例

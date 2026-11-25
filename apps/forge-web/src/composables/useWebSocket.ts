@@ -34,7 +34,7 @@ export function useWebSocket() {
   const userStore = useUserStore()
 
   const connect = () => {
-    if (stompClient.value?.connected) return
+    if (stompClient.value?.active || !userStore.token) return
 
     const client = new Client({
       // 原生 WebSocket 直连(SockJS 已弃用);WebSocket 构造器要求绝对 URL
@@ -45,23 +45,26 @@ export function useWebSocket() {
       debug: () => {},
     })
 
+    client.beforeConnect = () => {
+      client.connectHeaders = {
+        Authorization: `Bearer ${userStore.token}`,
+        ...(userStore.tenantId == null ? {} : { 'X-Tenant-Id': String(userStore.tenantId) }),
+      }
+    }
+
     client.onConnect = () => {
       connected.value = true
-      // 订阅全局通知
-      client.subscribe('/topic/notifications', (message: IMessage) => {
-        const notification: WsNotification = JSON.parse(message.body)
-        handleNotification(notification)
-      })
-      // 订阅个人通知
-      if (userStore.userInfo?.userId) {
-        client.subscribe(
-          `/user/${userStore.userInfo.userId}/queue/notifications`,
-          (message: IMessage) => {
-            const notification: WsNotification = JSON.parse(message.body)
-            handleNotification(notification)
-          }
-        )
+      const subscribe = (destination: string) => {
+        client.subscribe(destination, (message: IMessage) => {
+          handleNotification(JSON.parse(message.body) as WsNotification)
+        })
       }
+      subscribe(`/topic/notifications/${userStore.tenantId ?? 1}`)
+      subscribe('/user/queue/notifications')
+    }
+
+    client.onWebSocketClose = () => {
+      connected.value = false
     }
 
     client.onDisconnect = () => {

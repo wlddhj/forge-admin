@@ -50,9 +50,18 @@ public interface SysAttachmentService extends IService<SysAttachment> {
     /**
      * 流式打开附件内容（下载代理通道）：打开即验证（存储不可达此时抛业务异常），
      * 流由调用方消费并关闭；userId 显式传入供 per-bizType 读权限校验器（AttachmentAccessChecker）判定，
-     * 未注册校验器的 bizType 默认放行
+     * 私有业务附件须通过对应业务校验器。
      */
     AttachmentContent openStream(Long attachmentId, Long userId);
+
+    /** 仅供已完成业务授权的服务调用，校验附件仍归属指定业务。 */
+    AttachmentContent openBusinessStream(Long attachmentId, String bizType, Long bizId);
+
+    /** 匿名本地直链仅允许已登记的公开资源。 */
+    boolean isPublicLocalAttachment(String filePath);
+
+    /** 将本人上传的同类型临时附件提交到业务记录，保留已绑定到该记录的附件。 */
+    void bindPendingAttachments(String bizType, Long bizId, List<Long> attachmentIds, Long userId);
 
     /**
      * 删除附件（被存活业务引用的附件将被拒绝并提示引用方）

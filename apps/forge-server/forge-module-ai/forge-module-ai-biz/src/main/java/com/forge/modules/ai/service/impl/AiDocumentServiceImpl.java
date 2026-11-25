@@ -283,7 +283,6 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         if (attachment != null) {
             response.setFileType(attachment.getFileExtension());
             response.setFileSize(attachment.getFileSize());
-            response.setFileUrl(attachment.getFileUrl());
         }
         response.setContent(document.getContent());
         response.setSummary(document.getSummary());

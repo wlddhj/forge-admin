@@ -27,7 +27,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.SecurityUtils;
 import com.forge.modules.system.constant.AttachmentBizTypes;
-import com.forge.modules.system.entity.SysAttachment;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.dto.task.*;
 import com.forge.modules.workflow.entity.WfApprovalComment;
@@ -723,12 +722,7 @@ public class WfTaskServiceImpl implements WfTaskService {
         approvalCommentMapper.insert(comment);
 
         if (attachmentIds != null && !attachmentIds.isEmpty()) {
-            sysAttachmentService.lambdaUpdate()
-                    .set(SysAttachment::getBizType, COMMENT_ATTACHMENT_BIZ_TYPE)
-                    .set(SysAttachment::getBizId, comment.getId())
-                    .in(SysAttachment::getId, attachmentIds)
-                    .and(w -> w.isNull(SysAttachment::getBizId).or().eq(SysAttachment::getBizId, comment.getId()))
-                    .update();
+            sysAttachmentService.bindPendingAttachments(COMMENT_ATTACHMENT_BIZ_TYPE, comment.getId(), attachmentIds, userId);
         }
     }
 }

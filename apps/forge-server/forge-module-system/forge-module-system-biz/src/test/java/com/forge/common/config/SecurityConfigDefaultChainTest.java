@@ -163,7 +163,7 @@ class SecurityConfigDefaultChainTest {
         org.junit.jupiter.api.Assertions.assertNull(config.corsConfigurationSource().getCorsConfiguration(request),
                 "未配置且非 dev：不注册任何跨域源");
 
-        // dev profile：回退本机前端（源白名单只含 localhost:3000，Origin 匹配在执行阶段判定）
+        // dev profile：回退本机前端（验证实际 Origin 匹配行为）
         org.springframework.core.env.Environment devEnv =
                 org.mockito.Mockito.mock(org.springframework.core.env.Environment.class);
         org.mockito.Mockito.when(devEnv.acceptsProfiles(org.springframework.core.env.Profiles.of("dev")))
@@ -175,8 +175,8 @@ class SecurityConfigDefaultChainTest {
         org.springframework.web.cors.CorsConfiguration devCors =
                 devConfig.corsConfigurationSource().getCorsConfiguration(request);
         org.junit.jupiter.api.Assertions.assertNotNull(devCors, "dev 应回退注册本机前端源");
-        org.junit.jupiter.api.Assertions.assertTrue(devCors.getAllowedOriginPatterns().contains("http://localhost:3000"));
-        org.junit.jupiter.api.Assertions.assertFalse(devCors.getAllowedOriginPatterns().contains("https://evil.example.com"));
+        org.junit.jupiter.api.Assertions.assertEquals("http://localhost:3000", devCors.checkOrigin("http://localhost:3000"));
+        org.junit.jupiter.api.Assertions.assertNull(devCors.checkOrigin("https://evil.example.com"));
     }
 
     @Test

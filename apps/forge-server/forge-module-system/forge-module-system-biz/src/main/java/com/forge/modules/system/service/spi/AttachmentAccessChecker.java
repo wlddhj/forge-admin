@@ -5,7 +5,7 @@ import com.forge.modules.system.entity.SysAttachment;
 /**
  * 附件读权限校验 SPI：业务模块按 bizType 注册，下载附件前判定当前用户是否可读。
  * 实现类声明为 Spring Bean 即自动被 SysAttachmentServiceImpl 收集生效；
- * 未注册 checker 的 bizType 默认放行（登录即可），需要严控的类型逐个接入
+ * 私有业务类型必须注册 checker，由业务模块核对关联对象及用户权限
  */
 public interface AttachmentAccessChecker {
 

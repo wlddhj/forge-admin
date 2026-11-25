@@ -3,6 +3,7 @@ package com.forge.modules.workflow.framework.instance;
 import com.aizuda.bpm.engine.QueryService;
 import com.aizuda.bpm.engine.entity.FlwHisTask;
 import com.forge.modules.system.entity.SysAttachment;
+import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.dto.comment.ApprovalCommentResponse;
 import com.forge.modules.workflow.entity.WfApprovalComment;
@@ -51,11 +52,12 @@ class WfApprovalCommentServiceTest {
         return comment;
     }
 
-    private SysAttachment attachment(Long id) {
+    private SysAttachment attachment(Long id, long commentId) {
         SysAttachment attachment = new SysAttachment();
         attachment.setId(id);
         attachment.setOriginalName("附件" + id + ".pdf");
-        attachment.setFileUrl("/files/" + id);
+        attachment.setBizType(AttachmentBizTypes.WF_COMMENT);
+        attachment.setBizId(commentId);
         return attachment;
     }
 
@@ -86,10 +88,10 @@ class WfApprovalCommentServiceTest {
     @DisplayName("意见列表：各评论只绑定自己声明的附件（防夺他人附件），按 createTime 升序查询")
     void getApprovalCommentsBindsOwnAttachmentsOnly() {
         WfApprovalComment c1 = comment(1L, 100L, 11L, "101,102");
-        WfApprovalComment c2 = comment(2L, 100L, 12L, "201");
+        WfApprovalComment c2 = comment(2L, 100L, 12L, "101,201");
         when(approvalCommentMapper.selectList(any())).thenReturn(List.of(c1, c2));
         when(sysAttachmentService.listByIds(any())).thenReturn(
-                List.of(attachment(101L), attachment(102L), attachment(201L)));
+                List.of(attachment(101L, 1L), attachment(102L, 1L), attachment(201L, 2L)));
 
         List<ApprovalCommentResponse> responses = commentService.getApprovalComments(100L);
 

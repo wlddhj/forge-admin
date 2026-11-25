@@ -16,11 +16,11 @@ public class NotificationService {
     private final SimpMessagingTemplate messagingTemplate;
 
     /**
-     * 向所有在线用户广播通知
+     * 向当前租户在线用户广播通知
      */
-    public void broadcast(NotificationMessage message) {
+    public void broadcast(Long tenantId, NotificationMessage message) {
         log.info("[WebSocket] 广播通知: type={}, title={}", message.getType(), message.getTitle());
-        messagingTemplate.convertAndSend("/topic/notifications", message);
+        messagingTemplate.convertAndSend("/topic/notifications/" + tenantId, message);
     }
 
     /**
@@ -34,7 +34,7 @@ public class NotificationService {
     /**
      * 广播新公告
      */
-    public void broadcastNotice(String title, String content, Long noticeId) {
-        broadcast(NotificationMessage.notice(title, content, noticeId));
+    public void broadcastNotice(Long tenantId, String title, String content, Long noticeId) {
+        broadcast(tenantId, NotificationMessage.notice(title, content, noticeId));
     }
 }

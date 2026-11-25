@@ -220,8 +220,7 @@
                   <el-link
                     v-for="att in row.attachments"
                     :key="att.id"
-                    :href="att.fileUrl"
-                    target="_blank"
+                    @click="saveAttachmentById(att.id, att.originalName)"
                     type="primary"
                     :underline="false"
                     class="attachment-link"
@@ -371,6 +370,7 @@
 </template>
 
 <script setup lang="ts">
+import { saveAttachmentById } from '@/api/system'
 import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'

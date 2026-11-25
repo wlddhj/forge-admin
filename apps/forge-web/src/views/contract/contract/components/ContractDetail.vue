@@ -37,7 +37,7 @@
         <el-button v-permission="'contract:contract:preview'" type="primary" plain :loading="previewing" @click="doPreview">
           {{ detail?.status === 2 ? '预览定稿 PDF' : '实时预览 PDF' }}
         </el-button>
-        <el-button v-if="detail?.pdfFileUrl" tag="a" :href="detail.pdfFileUrl" target="_blank" type="success">
+        <el-button v-if="detail?.pdfAttachmentId" @click="downloadFinalPdf" type="success">
           下载定稿 PDF
         </el-button>
         <el-button v-if="detail?.processInstanceId" @click="viewProcess">查看流程</el-button>
@@ -59,9 +59,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { contractApi } from '@/api/contract/contract'
+import { downloadAttachmentById, saveAttachmentById } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { DICT_TYPE } from '@/constants/dict'
 import type { ContractItem } from '@/types/contract'
@@ -91,7 +92,6 @@ const loadDetail = async () => {
   loading.value = true
   try {
     detail.value = await contractApi.detail(props.contractId)
-    pdfUrl.value = detail.value?.pdfFileUrl ?? ''
     processInstanceId.value = detail.value?.processInstanceId ?? ''
   } finally {
     loading.value = false
@@ -99,16 +99,22 @@ const loadDetail = async () => {
 }
 
 let previewUrl = ''
-const doPreview = async () => {
-  // 定稿：直接展示归档件直链；草稿/驳回/撤销：实时渲染
-  if (detail.value?.status === 2 && detail.value.pdfFileUrl) {
-    pdfUrl.value = detail.value.pdfFileUrl
-    pdfDialogVisible.value = true
-    return
+onUnmounted(() => {
+  if (previewUrl) URL.revokeObjectURL(previewUrl)
+})
+
+const downloadFinalPdf = () => {
+  if (detail.value?.pdfAttachmentId) {
+    return saveAttachmentById(detail.value.pdfAttachmentId, `合同-${detail.value.contractNo || props.contractId}.pdf`)
   }
+}
+
+const doPreview = async () => {
   previewing.value = true
   try {
-    const blob = await contractApi.previewPdf(props.contractId)
+    const blob = detail.value?.pdfAttachmentId
+      ? await downloadAttachmentById(detail.value.pdfAttachmentId)
+      : await contractApi.previewPdf(props.contractId)
     if (previewUrl) URL.revokeObjectURL(previewUrl)
     previewUrl = URL.createObjectURL(blob)
     pdfUrl.value = previewUrl

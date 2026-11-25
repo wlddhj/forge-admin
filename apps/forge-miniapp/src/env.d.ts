@@ -8,6 +8,7 @@ declare module '*.vue' {
 interface ImportMetaEnv {
   /** 后端 App 端 API 基址 */
   readonly VITE_API_BASE_URL?: string
+  readonly VITE_TENANT_CODE?: string
 }
 
 interface ImportMeta {

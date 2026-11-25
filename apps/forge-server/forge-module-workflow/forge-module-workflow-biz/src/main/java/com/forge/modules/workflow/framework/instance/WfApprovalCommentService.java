@@ -5,6 +5,7 @@ import com.aizuda.bpm.engine.QueryService;
 import com.aizuda.bpm.engine.entity.FlwHisTask;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.modules.system.entity.SysAttachment;
+import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.dto.comment.ApprovalCommentResponse;
 import com.forge.modules.workflow.dto.comment.AttachmentBrief;
@@ -115,7 +116,8 @@ public class WfApprovalCommentService {
         Map<Long, SysAttachment> attachmentMap = sysAttachmentService.listByIds(allAttachmentIds).stream()
                 .collect(Collectors.toMap(SysAttachment::getId, a -> a));
         for (int i = 0; i < comments.size(); i++) {
-            String idsStr = comments.get(i).getAttachmentIds();
+            WfApprovalComment comment = comments.get(i);
+            String idsStr = comment.getAttachmentIds();
             if (StrUtil.isBlank(idsStr)) {
                 continue;
             }
@@ -124,11 +126,12 @@ public class WfApprovalCommentService {
                     .map(Long::parseLong)
                     .map(attachmentMap::get)
                     .filter(Objects::nonNull)
+                    .filter(attachment -> AttachmentBizTypes.WF_COMMENT.equals(attachment.getBizType())
+                            && Objects.equals(comment.getId(), attachment.getBizId()))
                     .map(attachment -> {
                         AttachmentBrief brief = new AttachmentBrief();
                         brief.setId(attachment.getId());
                         brief.setOriginalName(attachment.getOriginalName());
-                        brief.setFileUrl(attachment.getFileUrl());
                         return brief;
                     })
                     .collect(Collectors.toList());

@@ -31,6 +31,10 @@ public final class AttachmentBizTypes {
     /** 公告附件（bizId=公告ID，公告创建后回绑） */
     public static final String NOTICE = "notice";
 
+    public static boolean isPublicAsset(String bizType) {
+        return AVATAR.equals(bizType) || BRAND_LOGO.equals(bizType) || CONTRACT_TEMPLATE.equals(bizType);
+    }
+
     private AttachmentBizTypes() {
     }
 }

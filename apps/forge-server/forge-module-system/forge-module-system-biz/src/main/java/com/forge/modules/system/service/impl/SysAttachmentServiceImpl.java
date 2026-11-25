@@ -1,6 +1,7 @@
 package com.forge.modules.system.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.forge.common.exception.BusinessException;
@@ -10,22 +11,22 @@ import com.forge.modules.system.dto.attachment.AttachmentQueryRequest;
 import com.forge.modules.system.dto.attachment.AttachmentResponse;
 import com.forge.modules.system.entity.SysAttachment;
 import com.forge.modules.system.entity.SysFileConfig;
-import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysAttachmentMapper;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysFileConfigService;
-import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.spi.AttachmentAccessChecker;
 import com.forge.modules.system.service.spi.AttachmentRefChecker;
 import com.forge.modules.system.service.storage.FileStorageClient;
 import com.forge.modules.system.service.storage.StorageResult;
 import com.forge.modules.system.auth.util.FileUploadValidator;
 import com.forge.framework.tenant.core.aop.TenantIgnore;
+import com.forge.framework.security.utils.SecurityHelper;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -35,6 +36,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -46,7 +48,6 @@ import java.util.UUID;
 public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, SysAttachment> implements SysAttachmentService {
 
     private final SysAttachmentMapper sysAttachmentMapper;
-    private final SysUserService sysUserService;
     private final SysFileConfigService sysFileConfigService;
     private final FileUploadValidator fileUploadValidator;
     private final List<FileStorageClient> storageClients;
@@ -185,18 +186,8 @@ public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, S
             throw new BusinessException(500, "文件上传失败: " + e.getMessage());
         }
 
-        // 获取当前用户
-        Long uploaderId = null;
-        String uploaderName = "system";
-        try {
-            SysUser currentUser = sysUserService.getCurrentUser();
-            if (currentUser != null) {
-                uploaderId = currentUser.getId();
-                uploaderName = currentUser.getNickname();
-            }
-        } catch (Exception e) {
-            // 忽略获取用户失败的错误
-        }
+        Long uploaderId = SecurityHelper.getCurrentUserId();
+        String uploaderName = SecurityHelper.getCurrentNickname();
 
         // 保存附件记录
         SysAttachment attachment = new SysAttachment();
@@ -212,7 +203,7 @@ public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, S
         attachment.setBizType(bizType);
         attachment.setBizId(bizId);
         attachment.setUploaderId(uploaderId);
-        attachment.setUploaderName(uploaderName);
+        attachment.setUploaderName(StringUtils.hasText(uploaderName) ? uploaderName : "system");
 
         sysAttachmentMapper.insert(attachment);
 
@@ -239,16 +230,75 @@ public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, S
         if (attachment == null) {
             throw new BusinessException(404, "附件不存在");
         }
-        AttachmentAccessChecker checker = accessCheckerMap.get(attachment.getBizType());
-        if (checker != null) {
-            String denied = checker.checkReadDenied(attachment, userId);
-            if (denied != null) {
-                throw new BusinessException(403, denied);
-            }
+        String bizType = attachment.getBizType();
+        AttachmentAccessChecker checker = accessCheckerMap.get(bizType);
+        boolean allowed = userId != null && (AttachmentBizTypes.isPublicAsset(bizType)
+                || (checker != null && checker.checkReadDenied(attachment, userId) == null)
+                || (!StringUtils.hasText(bizType) && canReadUnclassifiedAttachment(attachment, userId)));
+        if (!allowed) {
+            throw new BusinessException(404, "附件不存在");
         }
-        // 打开即验证：交给响应链前确认流可读，避免 header 已写后无法回错误状态码
-        InputStream in = openAttachmentStream(attachment);
-        return new AttachmentContent(in, attachment.getOriginalName(), attachment.getFileType(), attachment.getFileSize());
+        return attachmentContent(attachment);
+    }
+
+    private boolean canReadUnclassifiedAttachment(SysAttachment attachment, Long userId) {
+        if (Objects.equals(attachment.getUploaderId(), userId)) {
+            return true;
+        }
+        var authentication = SecurityHelper.getAuthentication();
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "system:attachment:query".equals(authority.getAuthority()));
+    }
+
+    @Override
+    public AttachmentContent openBusinessStream(Long attachmentId, String bizType, Long bizId) {
+        SysAttachment attachment = sysAttachmentMapper.selectById(attachmentId);
+        if (attachment == null || bizId == null || !Objects.equals(bizId, attachment.getBizId())
+                || !Objects.equals(bizType, attachment.getBizType())) {
+            throw new BusinessException(404, "附件不存在");
+        }
+        return attachmentContent(attachment);
+    }
+
+    @Override
+    @TenantIgnore
+    public boolean isPublicLocalAttachment(String filePath) {
+        return sysAttachmentMapper.exists(new LambdaQueryWrapper<SysAttachment>()
+                .eq(SysAttachment::getFilePath, filePath)
+                .eq(SysAttachment::getStorageType, "local")
+                .in(SysAttachment::getBizType, AttachmentBizTypes.AVATAR, AttachmentBizTypes.BRAND_LOGO,
+                        AttachmentBizTypes.CONTRACT_TEMPLATE));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void bindPendingAttachments(String bizType, Long bizId, List<Long> attachmentIds, Long userId) {
+        if (attachmentIds == null || attachmentIds.isEmpty()) {
+            return;
+        }
+        if (userId == null || bizId == null) {
+            throw new BusinessException(404, "附件不存在");
+        }
+        List<Long> ids = attachmentIds.stream().distinct().toList();
+        sysAttachmentMapper.update(null, new LambdaUpdateWrapper<SysAttachment>()
+                .in(SysAttachment::getId, ids)
+                .eq(SysAttachment::getBizType, bizType)
+                .isNull(SysAttachment::getBizId)
+                .eq(SysAttachment::getUploaderId, userId)
+                .set(SysAttachment::getBizId, bizId));
+
+        Long bound = sysAttachmentMapper.selectCount(new LambdaQueryWrapper<SysAttachment>()
+                .in(SysAttachment::getId, ids)
+                .eq(SysAttachment::getBizType, bizType)
+                .eq(SysAttachment::getBizId, bizId));
+        if (bound != ids.size()) {
+            throw new BusinessException(404, "附件不存在或不可关联");
+        }
+    }
+
+    private AttachmentContent attachmentContent(SysAttachment attachment) {
+        return new AttachmentContent(openAttachmentStream(attachment), attachment.getOriginalName(),
+                attachment.getFileType(), attachment.getFileSize());
     }
 
     /**
@@ -384,6 +434,10 @@ public class SysAttachmentServiceImpl extends ServiceImpl<SysAttachmentMapper, S
     private AttachmentResponse convertToResponse(SysAttachment attachment) {
         AttachmentResponse response = new AttachmentResponse();
         BeanUtils.copyProperties(attachment, response);
+        if (!AttachmentBizTypes.isPublicAsset(attachment.getBizType())) {
+            response.setFileUrl(null);
+            response.setFilePath(null);
+        }
         return response;
     }
 }

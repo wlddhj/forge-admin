@@ -196,7 +196,7 @@
           <el-input v-model="formData.noticeContent" type="textarea" :rows="8" placeholder="请输入公告内容" />
         </el-form-item>
         <el-form-item label="附件">
-          <FileUpload v-model="formData.attachmentIds" biz-type="notice" :biz-id="formData.id" :limit="5" />
+          <FileUpload v-model="formData.attachmentIds" biz-type="notice" :limit="5" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="formData.remark" type="textarea" :rows="2" placeholder="请输入备注" />

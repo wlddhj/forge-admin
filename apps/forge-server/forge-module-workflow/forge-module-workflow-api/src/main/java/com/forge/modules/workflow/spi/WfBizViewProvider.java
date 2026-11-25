@@ -26,15 +26,16 @@ public interface WfBizViewProvider {
     /**
      * 渲染单据只读视图数据
      *
+     * @param instanceId 当前通过参与人校验的流程实例ID，须与单据绑定的实例一致
      * @param bizId businessKey 冒号后的业务ID（原始字符串，由实现方解析）
      * @return 视图数据；单据不存在或不可展示返回 null
      */
-    WfBizViewData getBizView(String bizId);
+    WfBizViewData getBizView(String bizId, Long instanceId);
 
     /**
      * 单据预览字节流（如合同 PDF 实时渲染）；无预览能力返回 null
      */
-    default byte[] getBizPreview(String bizId) {
+    default byte[] getBizPreview(String bizId, Long instanceId) {
         return null;
     }
 

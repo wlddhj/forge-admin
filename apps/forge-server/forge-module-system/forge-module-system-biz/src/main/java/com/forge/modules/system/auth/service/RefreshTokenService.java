@@ -4,12 +4,14 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +39,13 @@ public class RefreshTokenService {
     private static final Base64.Decoder BASE64_DECODER = Base64.getUrlDecoder();
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
+    private static final DefaultRedisScript<Long> CONSUME_TOKEN = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+                return redis.call('DEL', KEYS[1])
+            end
+            return 0
+            """, Long.class);
+
     /**
      * 生成 Refresh Token
      * 格式：base64(username:tokenId:salt:version):tokenValue
@@ -45,7 +54,7 @@ public class RefreshTokenService {
      * @param expiration 过期时间（毫秒）
      * @return Refresh Token
      */
-    public String generateRefreshToken(String username, long expiration) {
+    public String generateRefreshToken(String username, Long userId, Long tenantId, long expiration) {
         String tokenId = UUID.randomUUID().toString().replace("-", "");
         String tokenValue = generateSecureToken();
 
@@ -59,7 +68,8 @@ public class RefreshTokenService {
 
         // 存储到 Redis，key 使用 hash(username + salt + version)
         String redisKey = buildRedisKey(username, salt, version, tokenId);
-        stringRedisTemplate.opsForValue().set(redisKey, tokenValue, expiration, TimeUnit.MILLISECONDS);
+        stringRedisTemplate.opsForValue().set(redisKey, tokenValue + ":" + userId + ":" + tenantId,
+                expiration, TimeUnit.MILLISECONDS);
 
         // 生成客户端 token：base64(username:tokenId:salt:version):tokenValue
         String payload = username + ":" + tokenId + ":" + saltStr + ":" + version;
@@ -69,51 +79,40 @@ public class RefreshTokenService {
         return encodedPayload + ":" + tokenValue;
     }
 
-    /**
-     * 验证 Refresh Token 并返回用户名
-     *
-     * @param token Refresh Token
-     * @return 用户名，如果验证失败返回 null
-     */
-    public String validateAndGetUsername(String token) {
-        TokenInfo tokenInfo = parseToken(token);
-        if (tokenInfo == null) {
+    public RefreshIdentity verify(String token) {
+        TokenInfo info = parseToken(token);
+        if (info == null || !validateTokenFormat(info) || info.version() != getTokenVersion(info.username())) {
             return null;
         }
-
-        // 校验 Token 格式
-        if (!validateTokenFormat(tokenInfo)) {
-            log.warn("Token 格式校验失败");
+        String key = buildRedisKey(info.username(), info.salt(), info.version(), info.tokenId());
+        String stored = stringRedisTemplate.opsForValue().get(key);
+        if (stored == null) {
             return null;
         }
-
-        // 检查版本号是否匹配
-        long currentVersion = getTokenVersion(tokenInfo.username());
-        if (tokenInfo.version() != currentVersion) {
-            log.debug("Token 版本号不匹配: tokenVersion={}, currentVersion={}", tokenInfo.version(), currentVersion);
+        String[] fields = stored.split(":", -1);
+        if (fields.length != 3 || !MessageDigest.isEqual(info.tokenValue().getBytes(StandardCharsets.UTF_8),
+                fields[0].getBytes(StandardCharsets.UTF_8))) {
             return null;
         }
-
-        // 验证 Redis 中的 token
-        String redisKey = buildRedisKey(tokenInfo.username(), tokenInfo.salt(), tokenInfo.version(), tokenInfo.tokenId());
-        String storedToken = stringRedisTemplate.opsForValue().get(redisKey);
-
-        if (tokenInfo.tokenValue().equals(storedToken)) {
-            return tokenInfo.username();
+        try {
+            return new RefreshIdentity(info.username(), Long.valueOf(fields[1]), Long.valueOf(fields[2]));
+        } catch (NumberFormatException e) {
+            return null;
         }
-
-        return null;
     }
 
-    /**
-     * 验证 Refresh Token
-     *
-     * @param token Refresh Token
-     * @return 是否有效
-     */
-    public boolean validateRefreshToken(String token) {
-        return validateAndGetUsername(token) != null;
+    /** 消费已验证令牌，仅允许一次请求成功。 */
+    public boolean consume(String token, RefreshIdentity identity) {
+        TokenInfo info = parseToken(token);
+        if (info == null || info.version() != getTokenVersion(info.username())) {
+            return false;
+        }
+        String key = buildRedisKey(info.username(), info.salt(), info.version(), info.tokenId());
+        String expected = info.tokenValue() + ":" + identity.userId() + ":" + identity.tenantId();
+        return Long.valueOf(1).equals(stringRedisTemplate.execute(CONSUME_TOKEN, List.of(key), expected));
     }
+
+    public record RefreshIdentity(String username, Long userId, Long tenantId) {}
 
     /**
      * 删除 Refresh Token（登出时调用）
@@ -159,10 +158,9 @@ public class RefreshTokenService {
      */
     private long getTokenVersion(String username) {
         String versionKey = TOKEN_VERSION_PREFIX + username;
+        stringRedisTemplate.opsForValue().setIfAbsent(versionKey, "1");
         String versionStr = stringRedisTemplate.opsForValue().get(versionKey);
         if (versionStr == null) {
-            // 初始化版本号为 1
-            stringRedisTemplate.opsForValue().set(versionKey, "1");
             return 1;
         }
         return Long.parseLong(versionStr);

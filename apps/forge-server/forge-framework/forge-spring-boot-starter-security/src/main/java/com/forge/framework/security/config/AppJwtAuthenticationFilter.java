@@ -12,6 +12,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -28,6 +29,8 @@ public class AppJwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtProperties jwtProperties;
     private final StringRedisTemplate stringRedisTemplate;
 
+    public static final String VERIFIED_TENANT_ATTRIBUTE = "forge.verifiedAppTenantId";
+
     private static final String SESSION_PREFIX = "app_session:";
 
     public AppJwtAuthenticationFilter(JwtProperties jwtProperties,
@@ -41,38 +44,37 @@ public class AppJwtAuthenticationFilter extends OncePerRequestFilter {
                                      @NonNull HttpServletResponse response,
                                      @NonNull FilterChain filterChain) throws ServletException, IOException {
         try {
-            String token = resolveToken(request);
-            if (StringUtils.hasText(token) && validateAppToken(token)) {
-                SecretKey key = Keys.hmacShaKeyFor(jwtProperties.getSecret().getBytes(StandardCharsets.UTF_8));
-                Claims claims = Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
-
-                String type = claims.get("type", String.class);
-                if (!"app".equals(type)) {
-                    filterChain.doFilter(request, response);
-                    return;
-                }
-
-                String tokenId = claims.get("tokenId", String.class);
-                String userIdStr = claims.getSubject();
-
-                String session = stringRedisTemplate.opsForValue().get(SESSION_PREFIX + tokenId);
-                if (session == null) {
-                    filterChain.doFilter(request, response);
-                    return;
-                }
-
-                UsernamePasswordAuthenticationToken authentication =
-                        new UsernamePasswordAuthenticationToken(userIdStr, null, Collections.emptyList());
-                authentication.setDetails(new org.springframework.security.web.authentication.WebAuthenticationDetailsSource().buildDetails(request));
-                SecurityContextHolder.getContext().setAuthentication(authentication);
-
-                request.setAttribute("appUserId", Long.parseLong(userIdStr));
-            }
+            authenticate(request);
         } catch (Exception e) {
             log.error("App JWT认证失败", e);
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void authenticate(HttpServletRequest request) {
+        String token = resolveToken(request);
+        if (!StringUtils.hasText(token)) {
+            return;
+        }
+        SecretKey key = Keys.hmacShaKeyFor(jwtProperties.getSecret().getBytes(StandardCharsets.UTF_8));
+        Claims claims = Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
+        if (!"app".equals(claims.get("type", String.class))) {
+            return;
+        }
+        Long tenantId = claims.get("tenantId", Long.class);
+        String tokenId = claims.get("tokenId", String.class);
+        if (tenantId == null || tenantId <= 0 || !StringUtils.hasText(tokenId)
+                || stringRedisTemplate.opsForValue().get(SESSION_PREFIX + tokenId) == null) {
+            return;
+        }
+        Long userId = Long.valueOf(claims.getSubject());
+        var authentication = UsernamePasswordAuthenticationToken.authenticated(
+                userId.toString(), null, Collections.emptyList());
+        authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+        request.setAttribute("appUserId", userId);
+        request.setAttribute(VERIFIED_TENANT_ATTRIBUTE, tenantId);
     }
 
     private String resolveToken(HttpServletRequest request) {
@@ -83,13 +85,4 @@ public class AppJwtAuthenticationFilter extends OncePerRequestFilter {
         return null;
     }
 
-    private boolean validateAppToken(String token) {
-        try {
-            SecretKey key = Keys.hmacShaKeyFor(jwtProperties.getSecret().getBytes(StandardCharsets.UTF_8));
-            Jwts.parser().verifyWith(key).build().parseSignedClaims(token);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
 }

@@ -334,9 +334,9 @@ public class SocialAuthServiceImpl implements SocialAuthService {
      */
     private LoginResponse issueToken(SysUser user, HttpServletRequest httpRequest) {
         String tokenId = UUID.randomUUID().toString().replace("-", "");
-        String accessToken = jwtTokenProvider.generateTokenWithId(user.getUsername(), tokenId);
+        String accessToken = jwtTokenProvider.generateTokenWithId(user.getUsername(), tokenId, user.getTenantId());
         String refreshToken = refreshTokenService.generateRefreshToken(
-                user.getUsername(), jwtProperties.getRefreshExpiration()
+                user.getUsername(), user.getId(), user.getTenantId(), jwtProperties.getRefreshExpiration()
         );
 
         // 保存登录会话

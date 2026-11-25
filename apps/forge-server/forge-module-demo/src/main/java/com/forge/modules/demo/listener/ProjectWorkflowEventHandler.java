@@ -10,7 +10,8 @@ import com.forge.modules.workflow.framework.event.ReliableEventConsumer;
 import com.forge.modules.workflow.listener.event.WorkflowInstanceEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.event.EventListener;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 
@@ -37,8 +38,8 @@ public class ProjectWorkflowEventHandler {
     private final BizProjectMapper projectMapper;
     private final ReliableEventConsumer consumer;
 
-    @Async
-    @EventListener
+    @Async("workflowExecutor")
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onInstanceEvent(WorkflowInstanceEvent event) {
         String businessKey = event.getBusinessKey();
         if (businessKey == null || !businessKey.startsWith(ProjectApprovalServiceImpl.BUSINESS_KEY_PREFIX)) {

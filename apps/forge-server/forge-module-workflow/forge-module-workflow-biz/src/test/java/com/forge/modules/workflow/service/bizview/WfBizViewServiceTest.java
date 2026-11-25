@@ -25,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -45,6 +44,7 @@ class WfBizViewServiceTest {
         WfBizViewData data = new WfBizViewData();
         byte[] preview = new byte[]{1, 2, 3};
         boolean throwOnView = false;
+        Long boundInstance = 100L;
 
         @Override
         public String bizType() {
@@ -52,16 +52,16 @@ class WfBizViewServiceTest {
         }
 
         @Override
-        public WfBizViewData getBizView(String bizId) {
+        public WfBizViewData getBizView(String bizId, Long instanceId) {
             if (throwOnView) {
                 throw new IllegalStateException("boom");
             }
-            return data;
+            return boundInstance.equals(instanceId) ? data : null;
         }
 
         @Override
-        public byte[] getBizPreview(String bizId) {
-            return preview;
+        public byte[] getBizPreview(String bizId, Long instanceId) {
+            return boundInstance.equals(instanceId) ? preview : null;
         }
     }
 
@@ -186,12 +186,23 @@ class WfBizViewServiceTest {
         att.setOriginalName("扫描件.pdf");
         att.setFileType("application/pdf");
         when(sysAttachmentService.listByBiz("contract", 5L)).thenReturn(List.of(att));
-        when(sysAttachmentService.openStream(eq(9L), eq(1L))).thenReturn(new AttachmentContent(
+        when(sysAttachmentService.openBusinessStream(9L, "contract", 5L)).thenReturn(new AttachmentContent(
                 new ByteArrayInputStream(new byte[]{9}), "扫描件.pdf", "application/pdf", 1L));
 
         WfBizViewService.AttachmentPayload payload = service.downloadAttachment("100", 9L, 1L);
         assertEquals("扫描件.pdf", payload.fileName());
         assertEquals(9, payload.content().readAllBytes()[0]);
+    }
+
+    @Test
+    void referenceMustBeBoundToTheAuthorizedInstance() {
+        provider.boundInstance = 101L;
+        assertFalse(service.getBizView("100", 1L).isAvailable());
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> service.getBizPreview("100", 1L)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> service.downloadAttachment("100", 9L, 1L)).getCode());
+        assertThrows(BusinessException.class, () -> service.validateExternalBusinessKey("demo:5"));
     }
 
     @Test

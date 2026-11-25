@@ -16,7 +16,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void configureMessageBroker(MessageBrokerRegistry config) {
         // 消息代理前缀，客户端订阅时使用
-        config.enableSimpleBroker("/topic", "/user");
+        config.enableSimpleBroker("/topic", "/queue");
         // 客户端发送消息的前缀
         config.setApplicationDestinationPrefixes("/app");
         // 用户点对点消息前缀
@@ -26,7 +26,6 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
         // 原生 WebSocket(不启用 SockJS:其模块加载即注册 unload 监听,触发浏览器 Permissions-Policy 违规)
-        registry.addEndpoint("/ws")
-                .setAllowedOriginPatterns("*");
+        registry.addEndpoint("/ws");
     }
 }

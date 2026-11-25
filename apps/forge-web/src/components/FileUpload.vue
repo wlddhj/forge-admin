@@ -14,7 +14,7 @@
     <el-progress v-if="uploading" :percentage="progress" :stroke-width="4" class="file-upload__progress" />
     <ul v-if="files.length" class="file-upload__list">
       <li v-for="file in files" :key="file.id" class="file-upload__item">
-        <el-link :href="file.url" target="_blank" type="primary" :underline="false">
+        <el-link @click="saveAttachmentById(file.id, file.name)" type="primary" :underline="false">
           {{ file.name }}
         </el-link>
         <span class="file-upload__size">{{ formatFileSize(file.size) }}</span>
@@ -28,7 +28,7 @@
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
-import { getAttachment, uploadAttachment } from '@/api/system'
+import { getAttachment, saveAttachmentById, uploadAttachment } from '@/api/system'
 import type { Attachment } from '@/types/system'
 import { FILE_MAX_SIZE_MB } from '@/constants/upload'
 
@@ -60,7 +60,6 @@ const emit = defineEmits<{ 'update:modelValue': [ids: number[]] }>()
 interface FileItem {
   id: number
   name: string
-  url: string
   size: number
 }
 
@@ -88,7 +87,6 @@ async function syncFromIds(ids: number[]) {
         known.set(detail.id, {
           id: detail.id,
           name: detail.originalName || detail.fileName,
-          url: detail.fileUrl,
           size: detail.fileSize
         })
       }
@@ -119,7 +117,6 @@ async function handleUpload(options: UploadRequestOptions) {
     files.value.push({
       id: data.id,
       name: data.originalName || data.fileName,
-      url: data.fileUrl,
       size: data.fileSize
     })
     emit('update:modelValue', files.value.map((f) => f.id))

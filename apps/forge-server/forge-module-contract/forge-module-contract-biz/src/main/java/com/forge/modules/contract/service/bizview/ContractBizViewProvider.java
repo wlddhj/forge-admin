@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 合同业务单据视图提供方（businessKey 前缀 contract:）。
@@ -41,13 +42,13 @@ public class ContractBizViewProvider implements WfBizViewProvider {
     }
 
     @Override
-    public WfBizViewData getBizView(String bizId) {
+    public WfBizViewData getBizView(String bizId, Long instanceId) {
         Long id = parseBizId(bizId);
         if (id == null) {
             return null;
         }
         ContractDtos.ContractResponse contract = contractService.getContract(id);
-        if (contract == null) {
+        if (contract == null || !Objects.equals(instanceId, contract.getProcessInstanceId())) {
             return null;
         }
 
@@ -67,12 +68,14 @@ public class ContractBizViewProvider implements WfBizViewProvider {
     }
 
     @Override
-    public byte[] getBizPreview(String bizId) {
+    public byte[] getBizPreview(String bizId, Long instanceId) {
         Long id = parseBizId(bizId);
         if (id == null) {
             return null;
         }
-        return contractService.previewPdf(id);
+        ContractDtos.ContractResponse contract = contractService.getContract(id);
+        return contract != null && Objects.equals(instanceId, contract.getProcessInstanceId())
+                ? contractService.previewPdf(id) : null;
     }
 
     private Long parseBizId(String bizId) {

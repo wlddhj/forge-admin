@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 项目立项业务单据视图提供方（businessKey 前缀 project:）。
@@ -33,7 +34,7 @@ public class ProjectBizViewProvider implements WfBizViewProvider {
     }
 
     @Override
-    public WfBizViewData getBizView(String bizId) {
+    public WfBizViewData getBizView(String bizId, Long instanceId) {
         Long id;
         try {
             id = Long.parseLong(bizId);
@@ -41,7 +42,7 @@ public class ProjectBizViewProvider implements WfBizViewProvider {
             return null;
         }
         BizProject project = projectMapper.selectById(id);
-        if (project == null) {
+        if (project == null || !Objects.equals(instanceId, project.getProcessInstanceId())) {
             return null;
         }
 

@@ -122,7 +122,7 @@ public class WfProcessInstanceServiceImpl implements WfProcessInstanceService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void startProcess(ProcessStartRequest request) {
+    public ProcessInstanceResponse startProcess(ProcessStartRequest request) {
         Long currentUserId = SecurityUtils.getCurrentUserId();
         if (currentUserId == null) {
             throw new BusinessException(401, "未获取到当前用户信息");
@@ -196,7 +196,7 @@ public class WfProcessInstanceServiceImpl implements WfProcessInstanceService {
 
             // 自定义模型校验：跳过已通过 FlowDataTransfer 传递审批人的发起人自选节点
             // 使用 supplier 创建带有 businessKey 和 priority 的 FlwInstance
-            flowLongEngine.startInstanceById(processId, flowCreator, variables, false, nodeModel -> {
+            FlwInstance started = flowLongEngine.startInstanceById(processId, flowCreator, variables, false, nodeModel -> {
                 // 递归检查所有节点（模型校验器）
                 processModelValidator.checkNodeModelWithDynamicAssignee(nodeModel, dynamicAssigneeNodeKeys);
             }, () -> {
@@ -206,30 +206,33 @@ public class WfProcessInstanceServiceImpl implements WfProcessInstanceService {
                 // 设置流程编号
                 instance.setInstanceNo(processNoGenerator.generateNo());
                 return instance;
-            }).ifPresent(instance -> {
-                // 获取发起后的第一个任务
-                List<FlwTask> tasks = queryService.getTasksByInstanceId(instance.getId());
-                FlwTask firstTask = tasks.isEmpty() ? null : tasks.get(0);
+            }).orElseThrow(() -> new BusinessException(500, "流程发起失败"));
+            // 获取发起后的第一个任务
+            List<FlwTask> tasks = queryService.getTasksByInstanceId(started.getId());
+            FlwTask firstTask = tasks.isEmpty() ? null : tasks.get(0);
 
-                // 保存初始提交意见
-                String userName = identityService.getUserName(currentUserId);
-                String taskDefKey = firstTask != null ? firstTask.getTaskKey() : "start";
-                String taskName = firstTask != null ? firstTask.getTaskName() : "发起流程";
+            // 保存初始提交意见
+            String userName = identityService.getUserName(currentUserId);
+            String taskDefKey = firstTask != null ? firstTask.getTaskKey() : "start";
+            String taskName = firstTask != null ? firstTask.getTaskName() : "发起流程";
 
-                approvalCommentService.saveApprovalComment(
-                        instance.getId(),
-                        firstTask != null ? firstTask.getId() : null,
-                        taskDefKey,
-                        taskName,
-                        currentUserId,
-                        userName,
-                        ApprovalActionTypeEnum.SUBMIT.getCode(),
-                        request.getComment()
-                );
+            approvalCommentService.saveApprovalComment(
+                    started.getId(),
+                    firstTask != null ? firstTask.getId() : null,
+                    taskDefKey,
+                    taskName,
+                    currentUserId,
+                    userName,
+                    ApprovalActionTypeEnum.SUBMIT.getCode(),
+                    request.getComment()
+            );
 
-                log.info("流程发起成功：processId={}, instanceId={}, startUser={}",
-                        processId, instance.getId(), currentUserId);
-            });
+            log.info("流程发起成功：processId={}, instanceId={}, startUser={}",
+                    processId, started.getId(), currentUserId);
+            ProcessInstanceResponse response = new ProcessInstanceResponse();
+            response.setId(String.valueOf(started.getId()));
+            response.setProcessNo(started.getInstanceNo());
+            return response;
         } finally {
             // 清理 FlowDataTransfer 数据，避免线程复用时数据残留
             FlowDataTransfer.remove();

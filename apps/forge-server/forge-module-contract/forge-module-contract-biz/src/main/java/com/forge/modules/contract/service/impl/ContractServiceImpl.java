@@ -31,7 +31,6 @@ import com.forge.modules.contract.service.ContractNoGenerator;
 import com.forge.modules.contract.service.ContractService;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.dto.attachment.AttachmentResponse;
-import com.forge.modules.system.entity.SysAttachment;
 import com.forge.modules.system.entity.SysTenant;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysTenantService;
@@ -268,13 +267,7 @@ public class ContractServiceImpl implements ContractService {
         variables.put("contractId", contract.getId());
         variables.put("contractTitle", contract.getTitle());
         startRequest.setVariables(variables);
-        processInstanceService.startProcess(startRequest);
-
-        ProcessInstanceResponse activeInstance = processInstanceService
-                .getInstancesByBusinessKey(businessKey).stream()
-                .filter(i -> i.getEndTime() == null)
-                .findFirst()
-                .orElseThrow(() -> new BusinessException(500, "流程已发起但未查到在途实例"));
+        ProcessInstanceResponse activeInstance = processInstanceService.startProcess(startRequest);
 
         // CAS：仅 0/3/4 可置为审批中，防双击重复提交
         int rows = contractMapper.update(null, new LambdaUpdateWrapper<CtContract>()
@@ -338,7 +331,7 @@ public class ContractServiceImpl implements ContractService {
 
     // ---------- 私有工具 ----------
 
-    /** 批量装配模板名/分类/版本号与定稿直链（避免列表页 N+1 单查） */
+    /** 批量装配模板名、分类与版本号（避免列表页 N+1 单查） */
     private void batchFillTemplateInfo(List<ContractDtos.ContractResponse> records) {
         if (records.isEmpty()) {
             return;
@@ -370,12 +363,6 @@ public class ContractServiceImpl implements ContractService {
             CtTemplateVersion v = versionMap.get(resp.getTemplateVersionId());
             if (v != null) {
                 resp.setTemplateVersionNo(v.getVersionNo());
-            }
-            if (resp.getPdfAttachmentId() != null) {
-                SysAttachment attachment = attachmentService.getById(resp.getPdfAttachmentId());
-                if (attachment != null) {
-                    resp.setPdfFileUrl(attachment.getFileUrl());
-                }
             }
         }
     }

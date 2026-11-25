@@ -46,8 +46,12 @@ export default defineConfig({
       },
       '/ws': {
         target: 'http://localhost:8180',
-        changeOrigin: true,
+        changeOrigin: false,
         ws: true
+      },
+      '/uploads': {
+        target: 'http://localhost:8180',
+        changeOrigin: true
       },
       // goView 大屏独立前端（开发 iframe 跨域代理）
       '/screen-app': {

@@ -52,6 +52,16 @@ public class WfBizViewService {
         }
     }
 
+    public void validateExternalBusinessKey(String businessKey) {
+        if (businessKey == null) {
+            return;
+        }
+        int separator = businessKey.indexOf(':');
+        if (separator > 0 && providerMap.containsKey(businessKey.substring(0, separator))) {
+            throw new BusinessException(400, "请通过业务模块提交审批");
+        }
+    }
+
     /**
      * 获取实例业务单据只读视图
      */
@@ -67,7 +77,7 @@ public class WfBizViewService {
         }
         WfBizViewData data;
         try {
-            data = provider.getBizView(bizKey.bizId());
+            data = provider.getBizView(bizKey.bizId(), instanceId);
         } catch (Exception e) {
             log.warn("业务单据视图 SPI 异常，降级为快照兜底: bizType={}, bizId={}", bizKey.bizType(), bizKey.bizId(), e);
             return unavailable();
@@ -100,7 +110,7 @@ public class WfBizViewService {
         if (provider == null) {
             throw new BusinessException(404, "该流程无业务单据视图");
         }
-        byte[] content = provider.getBizPreview(bizKey.bizId());
+        byte[] content = provider.getBizPreview(bizKey.bizId(), instanceId);
         if (content == null || content.length == 0) {
             throw new BusinessException(404, "该单据不支持预览");
         }
@@ -121,7 +131,7 @@ public class WfBizViewService {
         }
         WfBizViewData data;
         try {
-            data = provider.getBizView(bizKey.bizId());
+            data = provider.getBizView(bizKey.bizId(), instanceId);
         } catch (Exception e) {
             log.warn("业务单据视图 SPI 异常: bizType={}, bizId={}", bizKey.bizType(), bizKey.bizId(), e);
             throw new BusinessException(404, "该流程无业务单据视图");
@@ -134,7 +144,8 @@ public class WfBizViewService {
                 .filter(a -> attachmentId.equals(a.getId()))
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(404, "附件不存在或不属于该单据"));
-        return new AttachmentPayload(sysAttachmentService.openStream(attachmentId, userId).stream(),
+        return new AttachmentPayload(sysAttachmentService.openBusinessStream(attachmentId,
+                data.getAttachmentRef().getBizType(), data.getAttachmentRef().getBizId()).stream(),
                 target.getOriginalName(), target.getFileType());
     }
 

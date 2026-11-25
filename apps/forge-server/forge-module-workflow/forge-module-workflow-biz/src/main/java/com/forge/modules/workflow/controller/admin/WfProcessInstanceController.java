@@ -85,6 +85,7 @@ public class WfProcessInstanceController {
     @PreAuthorize("hasAuthority('workflow:instance:start')")
     @OperationLog(title = "流程实例管理", businessType = OperationLog.BusinessType.INSERT)
     public Result<Void> startProcess(@Valid @RequestBody ProcessStartRequest request) {
+        wfBizViewService.validateExternalBusinessKey(request.getBusinessKey());
         wfProcessInstanceService.startProcess(request);
         return Result.success();
     }
