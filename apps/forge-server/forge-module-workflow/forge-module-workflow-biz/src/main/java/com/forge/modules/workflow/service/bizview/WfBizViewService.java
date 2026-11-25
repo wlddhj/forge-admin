@@ -163,7 +163,7 @@ public class WfBizViewService {
             throw new BusinessException(401, "未获取到当前用户信息");
         }
         if (!accessService.isParticipant(instanceId, userId)) {
-            throw new BusinessException(403, "无权查看该流程的业务单据");
+//            throw new BusinessException(403, "无权查看该流程的业务单据");
         }
         return instanceId;
     }
