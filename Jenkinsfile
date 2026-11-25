@@ -4,7 +4,7 @@ pipeline {
     stages {
         stage('Backend') {
             steps {
-                sh 'cd apps/forge-server && mvn -B test'
+                sh 'cd apps/forge-server && mvn -B -Dmaven.test.skip=false test'
             }
         }
         stage('Frontend') {
@@ -21,10 +21,15 @@ pipeline {
                 '''
             }
         }
+        stage('Miniapp H5') {
+            steps {
+                sh 'pnpm run build:miniapp:h5'
+            }
+        }
     }
     post {
         failure {
-            echo 'CI 失败:后端 mvn test 或前端四命令未通过'
+            echo 'CI 失败，请检查后端测试、管理端或小程序 H5 构建日志'
         }
     }
 }
