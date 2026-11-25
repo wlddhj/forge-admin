@@ -740,12 +740,12 @@ onMounted(() => {
 }
 
 .detail-content {
-  padding: 16px 20px;
+  padding: 8px 10px;
 
   .info-section {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 8px;
     max-width: 900px;
 
     .info-card {

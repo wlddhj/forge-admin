@@ -118,10 +118,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.bizview-card {
-  margin-top: 12px;
-}
-
 .card-header {
   display: flex;
   align-items: center;
