@@ -1,0 +1,13 @@
+*
+!apps
+!apps/forge-web
+!apps/forge-web/**
+!apps/forge-screen
+!apps/forge-screen/**
+**/node_modules
+**/dist
+**/.git
+**/.DS_Store
+**/.env*
+!apps/forge-screen/.env.production
+!apps/forge-web/.env.production

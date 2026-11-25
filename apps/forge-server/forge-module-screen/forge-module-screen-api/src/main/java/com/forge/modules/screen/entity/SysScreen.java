@@ -17,6 +17,8 @@ public class SysScreen {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    private Long tenantId;
+
     /**
      * 大屏编码
      */
@@ -54,7 +56,7 @@ public class SysScreen {
 
     /**
      * 是否公开访问（0=否 1=是）。
-     * 公开大屏无需登录即可通过 /screen/render/{code} 访问；
+     * 公开大屏无需登录即可通过 /screen/render/{code}?tenantId=... 访问；
      * 非公开大屏需登录用户访问，访问范围由 accessType 决定。
      */
     private Integer isPublic;

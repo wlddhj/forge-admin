@@ -10,16 +10,15 @@ function pathResolve(dir: string) {
   return resolve(process.cwd(), '.', dir)
 }
 
-export default defineConfig({
-  base: '/',
+export default defineConfig(({ command }) => ({
+  base: command === 'build' ? '/screen-app/' : '/',
   server: {
     port: 8001,
     open: false,
     proxy: {
       '/admin-api': {
         target: 'http://localhost:8180',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/admin-api/, '/api')
+        changeOrigin: true
       }
     }
   },
@@ -51,7 +50,8 @@ export default defineConfig({
       }
     }),
     monacoEditorPlugin({
-      languageWorkers: ['editorWorkerService', 'typescript', 'json', 'html']
+      languageWorkers: ['editorWorkerService', 'typescript', 'json', 'html'],
+      customDistPath: (root, outDir) => resolve(root, outDir, 'monacoeditorwork')
     }),
     viteMockServe({
       mockPath: '/src/api/mock',
@@ -75,4 +75,4 @@ export default defineConfig({
     reportCompressedSize: brotliSize,
     chunkSizeWarningLimit: chunkSizeWarningLimit
   }
-})
+}))

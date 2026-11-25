@@ -8,6 +8,7 @@ import com.forge.modules.screen.dto.ScreenCopyRequest;
 import com.forge.modules.screen.dto.ScreenPageRequest;
 import com.forge.modules.screen.dto.ScreenRequest;
 import com.forge.modules.screen.dto.ScreenResponse;
+import com.forge.modules.screen.dto.ScreenRuntimeResponse;
 import com.forge.modules.screen.service.SysScreenService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -52,8 +53,15 @@ public class SysScreenController {
     @Operation(summary = "按 code 查询大屏（运行时使用）")
     @GetMapping("/code/{code}")
     @PreAuthorize("permitAll()")
-    public Result<ScreenResponse> getByCode(@PathVariable String code) {
+    public Result<ScreenRuntimeResponse> getByCode(@PathVariable String code) {
         return Result.success(sysScreenService.getByCode(code));
+    }
+
+    @Operation(summary = "按租户与编码读取已发布的公开大屏")
+    @GetMapping("/public/{tenantId}/{code}")
+    @PreAuthorize("permitAll()")
+    public Result<ScreenRuntimeResponse> getPublicByCode(@PathVariable Long tenantId, @PathVariable String code) {
+        return Result.success(sysScreenService.getPublicByCode(tenantId, code));
     }
 
     @Operation(summary = "新增大屏")

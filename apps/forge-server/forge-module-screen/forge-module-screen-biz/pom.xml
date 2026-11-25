@@ -40,6 +40,10 @@
             <artifactId>forge-spring-boot-starter-web</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.forge</groupId>
+            <artifactId>forge-spring-boot-starter-tenant</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.github.jsqlparser</groupId>
             <artifactId>jsqlparser</artifactId>
         </dependency>

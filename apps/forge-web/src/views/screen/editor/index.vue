@@ -19,12 +19,13 @@ const userStore = useUserStore()
 
 const goViewUrl = computed(() => {
   const id = route.params.code
-  const token = userStore.token
+  const query = new URLSearchParams({ token: userStore.token })
+  if (userStore.tenantId != null) query.set('tenantId', String(userStore.tenantId))
   // 开发: localhost:8001；生产: /screen-app（nginx 代理）
   const base = import.meta.env.DEV
     ? 'http://localhost:8001'
     : '/screen-app'
-  return `${base}/#/chart/home/${id}?token=${token}`
+  return `${base}/#/chart/home/${encodeURIComponent(String(id))}?${query}`
 })
 
 const handleError = () => {

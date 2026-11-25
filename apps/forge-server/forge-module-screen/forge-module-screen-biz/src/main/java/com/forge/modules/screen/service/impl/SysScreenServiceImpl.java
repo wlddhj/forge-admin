@@ -3,6 +3,10 @@ package com.forge.modules.screen.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.core.aop.TenantIgnore;
+import com.forge.modules.system.api.tenant.TenantApi;
+import com.forge.modules.screen.dto.ScreenRuntimeResponse;
 import com.forge.modules.screen.dto.ScreenCopyRequest;
 import com.forge.modules.screen.dto.ScreenPageRequest;
 import com.forge.modules.screen.dto.ScreenRequest;
@@ -19,8 +23,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 大屏管理服务实现
@@ -33,6 +35,7 @@ public class SysScreenServiceImpl implements SysScreenService {
 
     private final SysScreenMapper mapper;
     private final ScreenAccessService accessService;
+    private final TenantApi tenants;
 
     @Override
     public Page<ScreenResponse> page(ScreenPageRequest request) {
@@ -63,71 +66,52 @@ public class SysScreenServiceImpl implements SysScreenService {
     }
 
     @Override
-    public ScreenResponse getByCode(String code) {
-        SysScreen entity = mapper.selectOne(
-            new LambdaQueryWrapper<SysScreen>().eq(SysScreen::getCode, code));
-        if (entity == null) {
-            throw new BusinessException("大屏不存在: " + code);
+    public ScreenRuntimeResponse getByCode(String code) {
+        SysScreen entity = mapper.selectOne(new LambdaQueryWrapper<SysScreen>().eq(SysScreen::getCode, code));
+        if (entity == null || !Integer.valueOf(ScreenStatus.PUBLISHED.getCode()).equals(entity.getStatus())) {
+            throw new BusinessException(404, "大屏不存在或未发布");
         }
-        // 仅已发布状态可通过运行时 API 访问
-        if (entity.getStatus() == null || entity.getStatus() != ScreenStatus.PUBLISHED.getCode()) {
-            throw new BusinessException("大屏未发布，无法访问");
-        }
-        // 非公开大屏需要登录用户访问
-        if (entity.getIsPublic() == null || entity.getIsPublic() == 0) {
-            org.springframework.security.core.Authentication auth =
-                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-            if (auth == null || !auth.isAuthenticated() || "anonymousUser".equals(auth.getPrincipal())) {
-                throw new BusinessException("大屏未公开，请登录后访问");
+        if (!Integer.valueOf(1).equals(entity.getIsPublic())) {
+            UserContext user = UserContext.get();
+            if (user == null) {
+                throw new BusinessException(403, "大屏未公开，请登录后访问");
             }
-            // accessType=1：检查当前用户的角色是否在授权列表中
-            if (entity.getAccessType() != null && entity.getAccessType() == 1) {
-                Set<Long> userRoleIds = currentUserRoleIds(auth);
+            if (Integer.valueOf(1).equals(entity.getAccessType())) {
                 List<Long> allowed = accessService.listRoleIdsByScreenId(entity.getId());
-                if (allowed.isEmpty() || userRoleIds.stream().noneMatch(allowed::contains)) {
-                    throw new BusinessException("您没有访问该大屏的权限");
+                if (user.getRoles() == null || user.getRoles().stream()
+                        .noneMatch(role -> allowed.contains(role.getRoleId()))) {
+                    throw new BusinessException(403, "您没有访问该大屏的权限");
                 }
             }
         }
-        return toResponse(entity);
+        return toRuntimeResponse(entity);
     }
 
-    /**
-     * 从 Spring Security 认证中提取当前用户角色 ID 列表。
-     * 优先尝试反射调用 principal.getRoleIds()，回退到 GrantedAuthority 中 role: 前缀。
-     */
-    private Set<Long> currentUserRoleIds(org.springframework.security.core.Authentication auth) {
-        if (auth == null) return Set.of();
-        Object principal = auth.getPrincipal();
-        // 反射调用 getRoleIds()（如果 principal 是 LoginUser）
-        if (principal != null && !"anonymousUser".equals(principal)) {
-            try {
-                java.lang.reflect.Method m = principal.getClass().getMethod("getRoleIds");
-                Object roleIds = m.invoke(principal);
-                if (roleIds instanceof java.util.Collection<?> col) {
-                    Set<Long> out = new java.util.HashSet<>();
-                    for (Object o : col) {
-                        if (o instanceof Number n) out.add(n.longValue());
-                        else if (o != null) out.add(Long.parseLong(o.toString()));
-                    }
-                    return out;
-                }
-            } catch (Exception ignored) {
-                // 反射失败时回退到 authorities 解析
-            }
+    @Override
+    @TenantIgnore
+    public ScreenRuntimeResponse getPublicByCode(Long tenantId, String code) {
+        tenants.validTenant(tenantId);
+        SysScreen entity = mapper.selectOne(new LambdaQueryWrapper<SysScreen>()
+                .eq(SysScreen::getTenantId, tenantId)
+                .eq(SysScreen::getCode, code)
+                .eq(SysScreen::getStatus, ScreenStatus.PUBLISHED.getCode())
+                .eq(SysScreen::getIsPublic, 1));
+        if (entity == null) {
+            throw new BusinessException(404, "公开大屏不存在");
         }
-        return auth.getAuthorities().stream()
-            .map(org.springframework.security.core.GrantedAuthority::getAuthority)
-            .filter(a -> a.startsWith("role:"))
-            .map(a -> Long.parseLong(a.substring(5)))
-            .collect(Collectors.toSet());
+        return toRuntimeResponse(entity);
+    }
+
+    private ScreenRuntimeResponse toRuntimeResponse(SysScreen entity) {
+        return new ScreenRuntimeResponse(entity.getCode(), entity.getName(), entity.getConfig(), entity.getTheme());
     }
 
     @Override
     @Transactional
     public Long create(ScreenRequest request) {
         SysScreen entity = new SysScreen();
-        BeanUtils.copyProperties(request, entity);
+        BeanUtils.copyProperties(request, entity, "config");
+        entity.setConfigDraft(request.getConfig());
         entity.setStatus(ScreenStatus.DRAFT.getCode());
         entity.setVersion(1);
         entity.setTheme(request.getTheme() != null ? request.getTheme() : "dark-tech");
@@ -146,18 +130,23 @@ public class SysScreenServiceImpl implements SysScreenService {
         if (request.getId() == null) {
             throw new BusinessException("ID 不能为空");
         }
-        SysScreen entity = new SysScreen();
-        BeanUtils.copyProperties(request, entity);
-        if (request.getConfig() != null) {
-            entity.setConfigDraft(request.getConfig());
+        SysScreen current = mapper.selectById(request.getId());
+        if (current == null) {
+            throw new BusinessException(404, "大屏不存在");
         }
-        mapper.updateById(entity);
-        // accessType=1 时同步授权角色（前端传入完整 roleIds 列表）
-        if (entity.getAccessType() != null && entity.getAccessType() == 1) {
-            accessService.setScreenRoles(entity.getId(), request.getRoleIds() == null ? List.of() : request.getRoleIds());
-        } else {
-            // 切回"登录可访问"模式时清空授权
-            accessService.setScreenRoles(entity.getId(), List.of());
+        SysScreen patch = new SysScreen();
+        BeanUtils.copyProperties(request, patch, "config");
+        patch.setConfigDraft(request.getConfig());
+        patch.setVersion(current.getVersion());
+        if (mapper.updateById(patch) == 0) {
+            throw new BusinessException(409, "大屏已被更新，请刷新后重试");
+        }
+
+        Integer accessType = request.getAccessType() != null ? request.getAccessType() : current.getAccessType();
+        if (request.getAccessType() != null && !Integer.valueOf(1).equals(accessType)) {
+            accessService.setScreenRoles(patch.getId(), List.of());
+        } else if (Integer.valueOf(1).equals(accessType) && request.getRoleIds() != null) {
+            accessService.setScreenRoles(patch.getId(), request.getRoleIds());
         }
     }
 
@@ -179,12 +168,17 @@ public class SysScreenServiceImpl implements SysScreenService {
         if (entity == null) {
             throw new BusinessException("大屏不存在: " + code);
         }
-        if (entity.getVersion() == null) {
-            entity.setVersion(0);
+        if (entity.getConfigDraft() == null || entity.getConfigDraft().isBlank()) {
+            throw new BusinessException(400, "请先保存大屏草稿");
         }
-        entity.setConfig(entity.getConfigDraft());
-        entity.setStatus(ScreenStatus.PUBLISHED.getCode());
-        mapper.updateById(entity);
+        SysScreen patch = new SysScreen();
+        patch.setId(entity.getId());
+        patch.setVersion(entity.getVersion());
+        patch.setConfig(entity.getConfigDraft());
+        patch.setStatus(ScreenStatus.PUBLISHED.getCode());
+        if (mapper.updateById(patch) == 0) {
+            throw new BusinessException(409, "草稿已被更新，请刷新后重新发布");
+        }
     }
 
     @Override

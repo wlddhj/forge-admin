@@ -25,6 +25,8 @@ services:
       - ./sql/init-app.sql:/docker-entrypoint-initdb.d/03-init-app.sql:ro
       - ./sql/init-screen.sql:/docker-entrypoint-initdb.d/04-init-screen.sql:ro
       - ./sql/init-workflow.sql:/docker-entrypoint-initdb.d/05-init-workflow.sql:ro
+      - ./sql/init-demo.sql:/docker-entrypoint-initdb.d/06-init-demo.sql:ro
+      - ./sql/init-contract.sql:/docker-entrypoint-initdb.d/07-init-contract.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
@@ -35,7 +37,7 @@ services:
       - app-network
     # 仅绑宿主回环，本地经 SSH 隧道连接导入数据；切勿改成 0.0.0.0 暴露公网
     # 宿主侧端口可改（本机 3306 被占用时）；容器内端口固定 3306
-    ports: ["${MYSQL_EXPOSE_PORT:-3306}:3306"]
+    ports: ["127.0.0.1:${MYSQL_EXPOSE_PORT:-3306}:3306"]
 
   redis:
     image: redis:7-alpine
@@ -112,8 +114,8 @@ services:
 
   frontend:
     build:
-      context: ./apps/forge-web
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/forge-web/Dockerfile
     image: forge-admin/frontend:latest
     container_name: forge-admin-frontend
     restart: unless-stopped

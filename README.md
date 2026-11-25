@@ -766,7 +766,7 @@ cp .env.example .env       # 填写必填密钥（MySQL/Redis/JWT/AES，参考�
 docker compose up -d
 ```
 
-MySQL（utf8mb4）、Redis、backend、frontend 四服务编排，健康检查依赖链自动拉起。**MySQL 首次启动时自动按序执行 `sql/` 下的初始化脚本**（建表 + 菜单/种子数据），无需手工导入；增量迁移脚本位于 `apps/forge-server/**/db/migration/`（项目未引入 Flyway，需按版本号手工执行）。
+MySQL（utf8mb4）、Redis、backend、frontend 四服务编排，健康检查依赖链自动拉起。**MySQL 首次启动时自动按序执行 `sql/` 下的七份初始化脚本**（含项目立项和合同）。MySQL 的宿主端口绑定到 `127.0.0.1`。前端镜像包含管理端和 `/screen-app/` 下的大屏应用。增量迁移脚本位于 `apps/forge-server/**/db/migration/`（项目未引入 Flyway，需按版本号手工执行）。
 
 访问：http://localhost（前端）、http://localhost/swagger-ui/index.html（API 文档，生产可按等保要求在 nginx.conf 移除该代理）
 
@@ -793,6 +793,7 @@ mysql -h 127.0.0.1 -P ${MYSQL_EXPOSE_PORT:-3306} -u root -p forge_admin \
 
 - 升级只会重建前后端容器；`docker compose down` 不带 `-v` 不会删除数据卷，**切勿在升级场景使用 `down -v`**（会清空数据库）
 - `.env` 中已配置的密钥与端口在升级后保持生效，新增配置项以 `.env.example` 为准按需补充
+- 此前已创建的 MySQL 数据卷不会自动执行新增的初始化脚本。若缺少合同或立项表，备份后按当前库的版本执行对应迁移。
 - 后台旧版刷新令牌缺少用户和租户绑定。升级后若续期提示失效，重新登录一次即可。
 - 私有附件通过登录后的下载接口访问。使用对象存储时，私有附件所在存储桶或对象须禁止匿名读取，历史公网直链的访问权限由对象存储策略管理。
 - 升级后可用 `docker compose ps` 确认四服务健康，`docker logs -f forge-admin-backend` 观察启动日志
@@ -814,7 +815,9 @@ mysql -h 127.0.0.1 -P ${MYSQL_EXPOSE_PORT:-3306} -u root -p forge_admin \
 |------|----------|----------|
 | 后台 API 地址 | http://localhost:8180/admin-api | /admin-api |
 | 移动端 API 地址 | http://localhost:8180/app-api | /app-api |
-| 大屏编辑器地址 | http://localhost:8001 | /screen-app |
+| 大屏编辑器地址 | http://localhost:8001 | /screen-app/ |
+
+发布公开大屏后，从大屏列表复制「使用链接」。该链接携带租户标识，供匿名访问已发布的配置。
 
 ### 等保安全配置（application.yml）
 

@@ -19,11 +19,14 @@ const userStore = useUserStore()
 
 const goViewUrl = computed(() => {
   const code = route.params.code
-  const token = userStore.token
+  const query = new URLSearchParams({ token: userStore.token })
+  if (userStore.tenantId != null) query.set('tenantId', String(userStore.tenantId))
   const base = import.meta.env.DEV
     ? 'http://localhost:8001'
     : '/screen-app'
-  return `${base}/#/chart/preview/forge?code=${code}&token=${token}`
+  query.set('code', String(code))
+  if (typeof route.query.id === 'string') query.set('previewId', route.query.id)
+  return `${base}/#/chart/preview/forge?${query}`
 })
 
 const handleError = () => {

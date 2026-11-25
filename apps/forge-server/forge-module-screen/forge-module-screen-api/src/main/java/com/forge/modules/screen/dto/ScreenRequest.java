@@ -2,6 +2,8 @@ package com.forge.modules.screen.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -34,7 +36,7 @@ public class ScreenRequest {
     private String description;
 
     @Schema(description = "主题")
-    private String theme = "dark-tech";
+    private String theme;
 
     @Schema(description = "备注")
     private String remark;
@@ -43,9 +45,13 @@ public class ScreenRequest {
     private String config;
 
     @Schema(description = "是否公开访问（0=否 1=是）")
+    @Min(0)
+    @Max(1)
     private Integer isPublic;
 
     @Schema(description = "访问授权类型（0=登录可访问 1=指定角色可访问）")
+    @Min(0)
+    @Max(1)
     private Integer accessType;
 
     @Schema(description = "已授权角色 ID 列表（accessType=1 时使用）")

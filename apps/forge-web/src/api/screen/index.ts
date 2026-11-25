@@ -1,4 +1,5 @@
-import request from '@/utils/request'
+import axios from 'axios'
+import request, { type Result } from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 
 // ===== 类型（与后端 DTO 字段一致） =====
@@ -12,6 +13,7 @@ export interface ScreenListQuery {
 
 export interface ScreenDetailResponse {
   id: number
+  tenantId?: string | number
   code: string
   name: string
   description?: string
@@ -32,6 +34,8 @@ export interface ScreenDetailResponse {
   roleIds?: number[]
   remark?: string
 }
+
+export type ScreenRuntimeResponse = Pick<ScreenDetailResponse, 'code' | 'name' | 'config' | 'theme'>
 
 export interface ScreenCreateRequest {
   id?: number
@@ -87,7 +91,7 @@ export const screenApi = {
   get: (id: number) =>
     request.get<ScreenDetailResponse>(`/screen/${id}`),
   getByCode: (code: string) =>
-    request.get<ScreenDetailResponse>(`/screen/code/${code}`),
+    request.get<ScreenRuntimeResponse>(`/screen/code/${encodeURIComponent(code)}`),
   create: (data: ScreenCreateRequest) =>
     request.post<number>('/screen', data),
   update: (data: ScreenCreateRequest) =>
@@ -103,6 +107,14 @@ export const screenApi = {
 export const getScreenList = (params: ScreenListQuery) => screenApi.page(params).then(r => r.data)
 export const getScreenDetail = (id: number) => screenApi.get(id).then(r => r.data)
 export const getScreenByCode = (code: string) => screenApi.getByCode(code).then(r => r.data)
+export async function getPublicScreenByCode(tenantId: string, code: string) {
+  const { data } = await axios.get<Result<ScreenRuntimeResponse>>(
+    `/admin-api/screen/public/${encodeURIComponent(tenantId)}/${encodeURIComponent(code)}`,
+    { timeout: 15000 },
+  )
+  if (data.code !== 200) throw new Error(data.message)
+  return data.data
+}
 export const createScreen = (data: ScreenCreateRequest) => screenApi.create(data).then(r => r.data)
 export const updateScreen = (data: ScreenCreateRequest) => screenApi.update(data).then(r => r.data)
 export const deleteScreen = (ids: number[]) => screenApi.remove(ids).then(r => r.data)

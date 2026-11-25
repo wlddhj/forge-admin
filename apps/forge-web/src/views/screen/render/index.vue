@@ -1,12 +1,12 @@
 <template>
   <iframe
-    v-if="goViewUrl"
+    v-if="ready"
     :src="goViewUrl"
     class="screen-iframe"
     allow="fullscreen"
   />
   <div v-else class="screen-render">
-    <span class="loading">加载中...</span>
+    <span class="loading">{{ error || '加载中...' }}</span>
   </div>
 </template>
 
@@ -14,34 +14,47 @@
 import { ref, onMounted, watch, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { getScreenByCode } from '@/api/screen'
+import { getPublicScreenByCode, getScreenByCode } from '@/api/screen'
 import { applyScreenTheme } from '@/themes/screen'
 import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
 const userStore = useUserStore()
 const ready = ref(false)
+const error = ref('')
+const publicTenant = computed(() => {
+  const tenant = route.query.tenantId
+  return typeof tenant === 'string' && /^\d+$/.test(tenant) ? tenant : ''
+})
 
 const goViewUrl = computed(() => {
   const code = route.params.code
-  const token = userStore.token
-  // goView preview 路由用 code 而非 id 定位
-  const base = import.meta.env.DEV
-    ? 'http://localhost:8001'
-    : '/screen-app'
-  // 公开大屏无需 token；登录用户带上 token 供 goView axios 拦截器使用
-  const query = token ? `code=${code}&token=${token}&runtime=1` : `code=${code}&runtime=1`
+  const base = import.meta.env.DEV ? 'http://localhost:8001' : '/screen-app'
+  const query = new URLSearchParams({ code: String(code), runtime: '1' })
+  if (publicTenant.value) {
+    query.set('publicTenant', publicTenant.value)
+  } else {
+    if (userStore.token) query.set('token', userStore.token)
+    if (userStore.tenantId != null) query.set('tenantId', String(userStore.tenantId))
+  }
   return `${base}/#/chart/preview/forge?${query}`
 })
 
 const load = async () => {
   ready.value = false
+  error.value = ''
+  const fullPath = route.fullPath
   try {
     const code = String(route.params.code)
-    const detail = await getScreenByCode(code)
+    const detail = publicTenant.value
+      ? await getPublicScreenByCode(publicTenant.value, code)
+      : await getScreenByCode(code)
+    if (fullPath !== route.fullPath) return
     if (detail.theme) applyScreenTheme(detail.theme as any)
     ready.value = true
   } catch (e: any) {
+    if (fullPath !== route.fullPath) return
+    error.value = '大屏加载失败'
     if (e?.response?.status === 401 || e?.response?.status === 403) {
       ElMessage.error('无权访问该大屏')
     } else if (e?.response?.status === 404) {
@@ -53,7 +66,7 @@ const load = async () => {
 }
 
 onMounted(load)
-watch(() => route.params.code, load)
+watch(() => route.fullPath, load)
 </script>
 
 <style scoped>

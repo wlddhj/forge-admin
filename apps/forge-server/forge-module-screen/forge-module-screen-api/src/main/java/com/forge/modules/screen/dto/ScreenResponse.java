@@ -17,6 +17,8 @@ public class ScreenResponse {
 
     private Long id;
 
+    private Long tenantId;
+
     private String code;
 
     private String name;

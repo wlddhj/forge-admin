@@ -5,6 +5,7 @@ import com.forge.modules.screen.dto.ScreenCopyRequest;
 import com.forge.modules.screen.dto.ScreenPageRequest;
 import com.forge.modules.screen.dto.ScreenRequest;
 import com.forge.modules.screen.dto.ScreenResponse;
+import com.forge.modules.screen.dto.ScreenRuntimeResponse;
 
 import java.util.List;
 
@@ -28,7 +29,9 @@ public interface SysScreenService {
     /**
      * 根据编码查询大屏
      */
-    ScreenResponse getByCode(String code);
+    ScreenRuntimeResponse getByCode(String code);
+
+    ScreenRuntimeResponse getPublicByCode(Long tenantId, String code);
 
     /**
      * 新增大屏

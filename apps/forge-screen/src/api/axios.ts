@@ -14,8 +14,10 @@ axiosInstance.interceptors.request.use(
       const queryStr = hash.split('?')[1] || ''
       const params = new URLSearchParams(queryStr)
       const token = params.get('token')
+      const tenantId = params.get('tenantId')
       if (token && config.headers) {
         config.headers.Authorization = `Bearer ${token}`
+        if (tenantId) config.headers['X-Tenant-Id'] = tenantId
       }
     } catch { /* URL 解析失败，跳过头 */ }
     return config

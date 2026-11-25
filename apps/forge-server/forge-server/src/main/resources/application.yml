@@ -109,6 +109,7 @@ forge:
       - /admin-api/system/tenant/public/**
       - /admin-api/system/brand/public
       - /admin-api/system/public/**
+      - /admin-api/screen/public/**
       - /app-api/auth/wx-login
       - /doc.html
       - /swagger-ui/**

@@ -25,11 +25,16 @@ export interface ScreenUpdateRequest {
   description?: string
 }
 
-export const getScreenDetail = (id: number): Promise<ScreenDetail> =>
+export const getScreenDetail = (id: number | string): Promise<ScreenDetail> =>
   request.get(`/screen/${id}`)
 
-export const getScreenByCode = (code: string): Promise<ScreenDetail> =>
-  request.get(`/screen/code/${code}`)
+type ScreenRuntime = Pick<ScreenDetail, 'code' | 'name' | 'config' | 'theme'>
+
+export const getScreenByCode = (code: string): Promise<ScreenRuntime> =>
+  request.get(`/screen/code/${encodeURIComponent(code)}`)
+
+export const getPublicScreenByCode = (tenantId: string, code: string): Promise<ScreenRuntime> =>
+  request.get(`/screen/public/${encodeURIComponent(tenantId)}/${encodeURIComponent(code)}`)
 
 export const updateScreen = (data: ScreenUpdateRequest): Promise<void> =>
   request.put('/screen', data)

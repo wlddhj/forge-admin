@@ -238,14 +238,19 @@ const confirmCreate = async () => {
 }
 
 const handleEdit = (row: ScreenDetailResponse) => window.open(`/screen/editor/${row.id}`, '_blank')
-const handlePreview = (row: ScreenDetailResponse) => window.open(`/screen/preview/${row.code}`, '_blank')
-const handleRender = (row: ScreenDetailResponse) => window.open(`/screen/render/${row.code}`, '_blank')
+const handlePreview = (row: ScreenDetailResponse) =>
+  window.open(`/screen/preview/${encodeURIComponent(row.code)}?id=${row.id}`, '_blank')
+const renderPath = (row: ScreenDetailResponse) => {
+  const tenant = row.isPublic === 1 && row.tenantId != null ? `?tenantId=${row.tenantId}` : ''
+  return `/screen/render/${encodeURIComponent(row.code)}${tenant}`
+}
+const handleRender = (row: ScreenDetailResponse) => window.open(renderPath(row), '_blank')
 
 const linkDialogVisible = ref(false)
 const linkInfo = reactive({ url: '', iframe: '' })
 const handleCopyLink = (row: ScreenDetailResponse) => {
   const base = window.location.origin
-  const url = `${base}/screen/render/${row.code}`
+  const url = `${base}${renderPath(row)}`
   linkInfo.url = url
   linkInfo.iframe = `<iframe\n  src="${url}"\n  width="100%"\n  height="100%"\n  frameborder="0"\n  allowfullscreen\n  style="border:none;display:block"\n></iframe>`
   linkDialogVisible.value = true
