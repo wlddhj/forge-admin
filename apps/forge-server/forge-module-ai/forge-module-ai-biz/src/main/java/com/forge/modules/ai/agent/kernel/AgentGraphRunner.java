@@ -150,10 +150,13 @@ public class AgentGraphRunner {
     /**
      * 人工确认后恢复执行
      */
-    public AiAgentRun resume(AiAgentTodo todo, boolean approved, Consumer<AgentEvents.AgentEvent> sseEmitter) {
-        AiAgentRun run = runMapper.selectById(todo.getRunId());
+    public AiAgentRun resume(Long runId, boolean approved, Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        AiAgentRun run = runMapper.selectById(runId);
         if (run == null) {
             throw new BusinessException("运行记录不存在");
+        }
+        if (!AiAgentRun.STATUS_RUNNING.equals(run.getStatus())) {
+            throw new BusinessException("运行不在恢复状态");
         }
         AiAgentConfig agentConfig;
         AiAgentTeam team = null;
@@ -174,8 +177,6 @@ public class AgentGraphRunner {
                 throw new BusinessException("Agent 配置不存在");
             }
         }
-        run.setStatus(AiAgentRun.STATUS_RUNNING);
-        runMapper.updateById(run);
         try {
             Map<String, Object> resumeUpdate = new HashMap<>();
             if (team != null) {

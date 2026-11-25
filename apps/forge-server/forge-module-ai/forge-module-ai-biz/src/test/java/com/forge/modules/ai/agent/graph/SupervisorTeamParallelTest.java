@@ -228,9 +228,10 @@ class SupervisorTeamParallelTest {
         int bDecidesBefore = expertDecides.get("B").get();
         int aDecidesBefore = expertDecides.get("A").get();
 
-        // 恢复：批准
+        // 审批事务提交后运行已切回 RUNNING，恢复只消耗检查点。
+        run.setStatus(AiAgentRun.STATUS_RUNNING);
         when(runMapper.selectById(1L)).thenReturn(run);
-        AiAgentRun resumed = runner.resume(todos.get(0), true, event -> {
+        AiAgentRun resumed = runner.resume(run.getId(), true, event -> {
         });
 
         assertEquals(AiAgentRun.STATUS_SUCCEEDED, resumed.getStatus());

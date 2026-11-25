@@ -5,8 +5,6 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
-import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
-import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
 import com.forge.modules.ai.dto.request.DocumentSummaryRequest;
 import com.forge.modules.ai.dto.response.DocumentResponse;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -20,7 +18,6 @@ import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import com.forge.modules.ai.service.impl.AiDocumentServiceImpl;
 import com.forge.modules.system.service.SysAttachmentService;
-import com.forge.framework.web.websocket.NotificationService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -75,13 +72,7 @@ class AiResourceOwnershipTest {
     @Mock
     private AiAgentTeamMapper teamMapper;
     @Mock
-    private AgentGraphRunner graphRunner;
-    @Mock
-    private NotificationService notificationService;
-    @Mock
     private AiChatService aiChatService;
-    @Mock
-    private AgentRunEventBridge agentRunEventBridge;
 
     private AiDocumentServiceImpl documentService;
     private AiAgentRunServiceImpl runService;
@@ -99,7 +90,7 @@ class AiResourceOwnershipTest {
         documentService = new AiDocumentServiceImpl(documentParser, documentSummarizer, modelResolver,
                 documentMapper, attachmentService, modelService);
         runService = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                graphRunner, notificationService, aiChatService, agentRunEventBridge);
+                aiChatService, event -> {});
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
         securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);

@@ -4,10 +4,9 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
+import org.springframework.context.ApplicationEventPublisher;
 import com.forge.framework.security.utils.SecurityHelper;
-import com.forge.framework.web.websocket.NotificationService;
-import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
-import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
@@ -26,16 +25,13 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -60,11 +56,9 @@ class AiAgentTodoHandleCasTest {
     @Mock
     private AiAgentTeamMapper teamMapper;
     @Mock
-    private AgentGraphRunner graphRunner;
-    @Mock
-    private NotificationService notificationService;
-    @Mock
     private AiChatService aiChatService;
+    @Mock
+    private ApplicationEventPublisher events;
 
     private AiAgentRunServiceImpl service;
     private MockedStatic<SecurityHelper> securityHelper;
@@ -74,14 +68,13 @@ class AiAgentTodoHandleCasTest {
         // MP 3.5.18：纯单测下 LambdaUpdateWrapper 渲染（getSqlSegment）需要实体 TableInfo 缓存
         MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
         TableInfoHelper.initTableInfo(assistant, AiAgentTodo.class);
+        TableInfoHelper.initTableInfo(assistant, AiAgentRun.class);
     }
 
     @BeforeEach
     void setUp() {
-        // 真实事件桥（推送走 mock NotificationService），恢复执行线程内 WebSocket 推送为空操作
-        AgentRunEventBridge eventBridge = new AgentRunEventBridge(notificationService, new ObjectMapper());
         service = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                graphRunner, notificationService, aiChatService, eventBridge);
+                aiChatService, events);
         securityHelper = mockStatic(SecurityHelper.class);
     }
 
@@ -112,10 +105,7 @@ class AiAgentTodoHandleCasTest {
         when(todoMapper.selectById(TODO_ID)).thenReturn(pendingTodo());
         when(runMapper.selectById(RUN_ID)).thenReturn(waitingRun());
         when(todoMapper.update(any(), any())).thenReturn(1);
-        AiAgentRun finished = new AiAgentRun();
-        finished.setId(RUN_ID);
-        finished.setStatus(AiAgentRun.STATUS_SUCCEEDED);
-        when(graphRunner.resume(any(), anyBoolean(), any())).thenReturn(finished);
+        when(runMapper.update(any(), any())).thenReturn(1);
 
         AiAgentRun result = service.handleTodo(TODO_ID, true, "同意");
 
@@ -131,8 +121,8 @@ class AiAgentTodoHandleCasTest {
         assertTrue(wrapperCaptor.getValue().getParamNameValuePairs().containsValue(AiAgentTodo.STATUS_APPROVED),
                 "写入值须为 APPROVED 结论");
         // 恢复执行仅由胜者触发一次
-        verify(graphRunner, timeout(3000).times(1)).resume(any(), anyBoolean(), any());
-        verify(runMapper).updateById(any(AiAgentRun.class));
+        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, true));
+        verify(runMapper).update(any(), any());
     }
 
     @Test
@@ -145,9 +135,7 @@ class AiAgentTodoHandleCasTest {
         when(runMapper.selectById(RUN_ID)).thenAnswer(inv -> waitingRun());
         // 第一次条件更新命中 1 行（胜者），第二次 0 行（输家——行已被改为 APPROVED）
         when(todoMapper.update(any(), any())).thenReturn(1, 0);
-        AiAgentRun finished = new AiAgentRun();
-        finished.setId(RUN_ID);
-        when(graphRunner.resume(any(), anyBoolean(), any())).thenReturn(finished);
+        when(runMapper.update(any(), any())).thenReturn(1);
 
         AiAgentRun winnerResult = service.handleTodo(TODO_ID, true, "同意");
         assertEquals(AiAgentRun.STATUS_RUNNING, winnerResult.getStatus());
@@ -156,8 +144,8 @@ class AiAgentTodoHandleCasTest {
                 () -> service.handleTodo(TODO_ID, true, "再次同意"));
         assertTrue(loserEx.getMessage().contains("待办已被处理"),
                 "输家被拒且不再恢复，实际异常: " + loserEx.getMessage());
-        verify(graphRunner, timeout(3000).times(1)).resume(any(), anyBoolean(), any());
-        verify(runMapper, times(1)).updateById(any(AiAgentRun.class));
+        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, true));
+        verify(runMapper, times(1)).update(any(), any());
     }
 
     @Test
@@ -167,8 +155,7 @@ class AiAgentTodoHandleCasTest {
         when(todoMapper.selectById(TODO_ID)).thenReturn(pendingTodo());
         when(runMapper.selectById(RUN_ID)).thenReturn(waitingRun());
         when(todoMapper.update(any(), any())).thenReturn(1);
-        AiAgentRun finished = new AiAgentRun();
-        when(graphRunner.resume(any(), anyBoolean(), any())).thenReturn(finished);
+        when(runMapper.update(any(), any())).thenReturn(1);
 
         service.handleTodo(TODO_ID, false, "驳回");
 
@@ -177,7 +164,7 @@ class AiAgentTodoHandleCasTest {
         verify(todoMapper).update(any(), wrapperCaptor.capture());
         assertTrue(wrapperCaptor.getValue().getParamNameValuePairs().containsValue(AiAgentTodo.STATUS_REJECTED),
                 "写入值须为 REJECTED 结论");
-        verify(graphRunner, timeout(3000).times(1)).resume(any(), anyBoolean(), any());
+        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, false));
     }
 
     @Test
@@ -191,7 +178,7 @@ class AiAgentTodoHandleCasTest {
                 () -> service.handleTodo(TODO_ID, false, null));
         assertTrue(ex.getMessage().contains("待办已处理"));
         verify(todoMapper, never()).update(any(), any());
-        verify(graphRunner, never()).resume(any(), anyBoolean(), any());
+        verify(events, never()).publishEvent(any(ApprovalCommitted.class));
     }
 
     @Test
