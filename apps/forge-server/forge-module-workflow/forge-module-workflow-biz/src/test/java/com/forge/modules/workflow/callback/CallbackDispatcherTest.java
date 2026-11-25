@@ -1,5 +1,6 @@
 package com.forge.modules.workflow.callback;
 
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.workflow.entity.WfBusinessCallback;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
@@ -23,9 +24,12 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -76,6 +80,7 @@ class CallbackDispatcherTest {
 
     @AfterEach
     void stopServer() {
+        TenantContextHolder.clear();
         if (okServer != null) {
             okServer.stop(0);
         }
@@ -108,26 +113,40 @@ class CallbackDispatcherTest {
     @Test
     @DisplayName("失败重试走 scheduler.schedule：0 失败→2s，再失败→10s，耗尽落 FAILED(retryCount=2)")
     void deliver_failuresScheduledNotSlept() {
-        // 端口 1 上无服务：连接立即被拒，快速失败
+        okServer.createContext("/unavailable", exchange -> {
+            exchange.sendResponseHeaders(503, -1);
+            exchange.close();
+        });
         CallbackDispatcher dispatcher = dispatcher(directExecutor);
+        TenantContextHolder.setTenantId(21L);
+        doAnswer(invocation -> {
+            assertEquals(21L, TenantContextHolder.getTenantId());
+            assertFalse(TenantContextHolder.isIgnore());
+            return 1;
+        }).when(recordMapper).insert(any(WfCallbackRecord.class));
 
-        dispatcher.deliver(callback("http://127.0.0.1:1/hook", 500),
+        dispatcher.deliver(callback("http://127.0.0.1:" + okPort + "/unavailable", 500),
                 "instanceFinished", "pk", "bk", 1L, null, null, "{}");
 
         // 首试失败：不 sleep，调度 2s 后再提交
         ArgumentCaptor<Runnable> firstRetry = ArgumentCaptor.forClass(Runnable.class);
         verify(scheduler).schedule(firstRetry.capture(), eq(2000L), eq(TimeUnit.MILLISECONDS));
         // 手动触发第一次重试 → 再失败 → 调度 10s
+        TenantContextHolder.setTenantId(98L);
+        TenantContextHolder.setIgnore(true);
         firstRetry.getValue().run();
         ArgumentCaptor<Runnable> secondRetry = ArgumentCaptor.forClass(Runnable.class);
         verify(scheduler).schedule(secondRetry.capture(), eq(10000L), eq(TimeUnit.MILLISECONDS));
         // 手动触发第二次重试 → 再失败 → 重试耗尽，落 FAILED
         secondRetry.getValue().run();
+        assertEquals(98L, TenantContextHolder.getTenantId());
+        assertTrue(TenantContextHolder.isIgnore());
 
         ArgumentCaptor<WfCallbackRecord> recordCaptor = ArgumentCaptor.forClass(WfCallbackRecord.class);
         verify(recordMapper, times(1)).insert(recordCaptor.capture());
         WfCallbackRecord record = recordCaptor.getValue();
         assertEquals("FAILED", record.getStatus());
+        assertEquals(21L, record.getTenantId());
         assertEquals(2, record.getRetryCount(), "首次+2次重试，retryCount 记到 2");
     }
 

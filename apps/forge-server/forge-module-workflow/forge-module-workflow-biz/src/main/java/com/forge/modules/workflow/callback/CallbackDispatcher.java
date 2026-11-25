@@ -1,5 +1,6 @@
 package com.forge.modules.workflow.callback;
 
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.workflow.entity.WfBusinessCallback;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
@@ -64,7 +65,9 @@ public class CallbackDispatcher {
     public void deliver(WfBusinessCallback callback, String eventType, String processKey,
                         String businessKey, Long instanceId, Long taskId, String nodeKey,
                         String payload) {
+        Long tenantId = TenantContextHolder.getTenantId();
         WfCallbackRecord record = new WfCallbackRecord();
+        record.setTenantId(tenantId);
         record.setCallbackId(callback.getId());
         record.setCallbackName(callback.getName());
         record.setEventType(eventType);
@@ -80,7 +83,7 @@ public class CallbackDispatcher {
         // timeoutMs 一次性服务端钳制：空/非正取默认 5000，超过 30s 压到 30s，
         // 防止配置异常大值让投递线程被单条回调长期占用
         int timeoutMs = resolveTimeoutMs(callback.getTimeoutMs());
-        submitAttempt(callback, payload, record, 0, timeoutMs);
+        submitAttempt(callback, record, tenantId, 0, timeoutMs);
     }
 
     /**
@@ -97,28 +100,27 @@ public class CallbackDispatcher {
      * 提交第 attempt 次尝试到 callbackExecutor；池满被 AbortPolicy 拒绝时
      * 视作一次失败，进入既有重试链（还有额度则调度重试，耗尽则落 FAILED 记录）
      */
-    private void submitAttempt(WfBusinessCallback callback, String payload,
-                               WfCallbackRecord record, int attempt, int timeoutMs) {
+    private void submitAttempt(WfBusinessCallback callback, WfCallbackRecord record,
+                               Long tenantId, int attempt, int timeoutMs) {
         if (attempt > 0) {
             record.setRetryCount(attempt);
         }
         try {
-            callbackExecutor.execute(() -> advance(callback, payload, record, attempt, timeoutMs,
-                    attemptOnce(callback, payload, timeoutMs)));
+            callbackExecutor.execute(() -> runWithTenant(tenantId, () -> advance(callback, record, tenantId,
+                    attempt, timeoutMs, attemptOnce(callback, record.getPayload(), timeoutMs))));
         } catch (RejectedExecutionException e) {
             log.warn("回调投递池已满，按一次失败计入重试: callback={}, event={}, attempt={}",
                     record.getCallbackName(), record.getEventType(), attempt);
-            advance(callback, payload, record, attempt, timeoutMs,
-                    new AttemptResult(false, null, null,
-                            "RejectedExecutionException: " + e.getMessage()));
+            runWithTenant(tenantId, () -> advance(callback, record, tenantId, attempt, timeoutMs,
+                    new AttemptResult(false, null, null, "RejectedExecutionException: " + e.getMessage())));
         }
     }
 
     /**
      * 处理一次尝试结果：成功落 SUCCESS；失败且还有额度则经调度器延迟重试（不占线程）；耗尽落 FAILED
      */
-    private void advance(WfBusinessCallback callback, String payload,
-                         WfCallbackRecord record, int attempt, int timeoutMs, AttemptResult result) {
+    private void advance(WfBusinessCallback callback, WfCallbackRecord record, Long tenantId,
+                         int attempt, int timeoutMs, AttemptResult result) {
         record.setHttpStatus(result.httpStatus());
         record.setResponseBody(truncate(result.body()));
         if (result.success()) {
@@ -129,10 +131,14 @@ public class CallbackDispatcher {
             return;
         }
         if (attempt + 1 < retryDelaysMillis.length) {
-            callbackRetryScheduler.schedule(
-                    () -> submitAttempt(callback, payload, record, attempt + 1, timeoutMs),
-                    retryDelaysMillis[attempt + 1], TimeUnit.MILLISECONDS);
-            return;
+            try {
+                callbackRetryScheduler.schedule(
+                        () -> submitAttempt(callback, record, tenantId, attempt + 1, timeoutMs),
+                        retryDelaysMillis[attempt + 1], TimeUnit.MILLISECONDS);
+                return;
+            } catch (RejectedExecutionException e) {
+                log.warn("回调重试调度已关闭，记录本次失败: callbackId={}", record.getCallbackId());
+            }
         }
         record.setStatus("FAILED");
         record.setErrorMsg(truncate(result.error()));
@@ -140,6 +146,19 @@ public class CallbackDispatcher {
         log.warn("业务回调投递失败(已重试{}次): callback={}, event={}, instanceId={}, error={}",
                 retryDelaysMillis.length, record.getCallbackName(), record.getEventType(),
                 record.getInstanceId(), result.error());
+    }
+
+    private void runWithTenant(Long tenantId, Runnable action) {
+        Long previousTenant = TenantContextHolder.getTenantId();
+        boolean previousIgnore = TenantContextHolder.isIgnore();
+        try {
+            TenantContextHolder.setTenantId(tenantId);
+            TenantContextHolder.setIgnore(false);
+            action.run();
+        } finally {
+            TenantContextHolder.setTenantId(previousTenant);
+            TenantContextHolder.setIgnore(previousIgnore);
+        }
     }
 
     private AttemptResult attemptOnce(WfBusinessCallback callback, String payload, int timeoutMs) {
