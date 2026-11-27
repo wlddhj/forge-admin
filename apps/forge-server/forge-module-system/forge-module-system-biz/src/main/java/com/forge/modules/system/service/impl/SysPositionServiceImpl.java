@@ -11,6 +11,7 @@ import com.forge.modules.system.dto.position.PositionQueryRequest;
 import com.forge.modules.system.dto.position.PositionRequest;
 import com.forge.modules.system.dto.position.PositionResponse;
 import com.forge.modules.system.entity.SysPosition;
+import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysPositionMapper;
 import com.forge.modules.system.service.SysPositionService;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ import java.util.stream.Collectors;
 public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPosition> implements SysPositionService {
 
     private final SysPositionMapper sysPositionMapper;
+    private final SysDeptMapper sysDeptMapper;
 
     @Override
     public Page<PositionResponse> pagePositions(PositionQueryRequest request) {
@@ -83,6 +85,7 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
         if (lambdaQuery().eq(SysPosition::getPositionCode, request.getPositionCode()).exists()) {
             throw new BusinessException(ResultCode.DATA_EXISTS.getCode(), "岗位编码已存在");
         }
+        checkDeptExists(request.getDeptId());
 
         SysPosition position = new SysPosition();
         BeanUtil.copyProperties(request, position);
@@ -103,6 +106,7 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
                 throw new BusinessException(ResultCode.DATA_EXISTS.getCode(), "岗位编码已存在");
             }
         }
+        checkDeptExists(request.getDeptId());
 
         BeanUtil.copyProperties(request, position);
         updateById(position);
@@ -122,6 +126,15 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
         }
         position.setStatus(status);
         updateById(position);
+    }
+
+    /**
+     * 所属部门选填。查询经 MP 租户拦截器按当前租户过滤，他租户的部门 ID 同样查不到
+     */
+    private void checkDeptExists(Long deptId) {
+        if (deptId != null && sysDeptMapper.selectById(deptId) == null) {
+            throw new BusinessException("所属部门不存在或不属于当前租户");
+        }
     }
 
     private PositionResponse convertToResponse(SysPosition position) {

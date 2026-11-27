@@ -139,6 +139,10 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
         if (sysDeptMapper.hasUsers(id) > 0) {
             throw new BusinessException(ResultCode.DEPT_HAS_USERS);
         }
+        // 检查部门下是否存在岗位
+        if (sysDeptMapper.hasPositions(id) > 0) {
+            throw new BusinessException(ResultCode.DEPT_HAS_POSITIONS);
+        }
         removeById(id);
         refreshDeptTreeCache();
     }

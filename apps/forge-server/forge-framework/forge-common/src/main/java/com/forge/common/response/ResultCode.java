@@ -36,6 +36,7 @@ public enum ResultCode {
     MENU_HAS_CHILDREN(5301, "存在子菜单，不允许删除"),
     DEPT_HAS_CHILDREN(5401, "存在子部门，不允许删除"),
     DEPT_HAS_USERS(5402, "部门下存在用户，不允许删除"),
+    DEPT_HAS_POSITIONS(5403, "部门下存在岗位，不允许删除"),
 
     // 社交登录错误 55xx
     SOCIAL_USER_NOT_BOUND(5501, "该第三方账号未绑定系统账号"),

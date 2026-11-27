@@ -28,8 +28,10 @@ public class SysPosition {
     private String positionCode;
 
     /**
-     * 部门ID
+     * 部门ID（选填）。ALWAYS 让清空部门时能写入 NULL（updateById 默认跳过 null 字段），
+     * 因此调用方必须先查全量实体再 updateById，不可用只带个别字段的实体更新
      */
+    @TableField(value = "dept_id", updateStrategy = FieldStrategy.ALWAYS)
     private Long deptId;
 
     /**

@@ -17,6 +17,18 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item label="所属部门">
+          <el-tree-select
+            v-model="queryParams.deptId"
+            :data="deptTree"
+            :props="({ label: 'deptName', value: 'id' } as any)"
+            placeholder="请选择部门"
+            check-strictly
+            clearable
+            filterable
+            style="width: 180px"
+          />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="handleQuery">搜索</el-button>
           <el-button @click="handleReset">重置</el-button>
@@ -50,6 +62,18 @@
               :value="Number(item.dictValue)"
             />
           </el-select>
+        </el-form-item>
+        <el-form-item label="所属部门">
+          <el-tree-select
+            v-model="queryParams.deptId"
+            :data="deptTree"
+            :props="({ label: 'deptName', value: 'id' } as any)"
+            placeholder="请选择部门"
+            check-strictly
+            clearable
+            filterable
+            style="width: 100%"
+          />
         </el-form-item>
       </template>
     </MobileSearchDrawer>
@@ -94,6 +118,9 @@
 
         <!-- 岗位编码 -->
         <vxe-column field="positionCode" title="岗位编码" width="150" />
+
+        <!-- 所属部门 -->
+        <vxe-column field="deptName" title="所属部门" min-width="140" />
 
         <!-- 排序（桌面端） -->
         <vxe-column v-if="!isMobile" field="sortOrder" title="排序" width="80" />
@@ -140,40 +167,17 @@
       </template>
     </MobileBottomActions>
 
-    <!-- 对话框 -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="500px" class="dialog-form-responsive">
-      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">
-        <el-form-item label="岗位名称" prop="positionName">
-          <el-input v-model="formData.positionName" placeholder="请输入岗位名称" />
-        </el-form-item>
-        <el-form-item label="岗位编码" prop="positionCode">
-          <el-input v-model="formData.positionCode" placeholder="请输入岗位编码" />
-        </el-form-item>
-        <el-form-item label="排序">
-          <el-input-number v-model="formData.sortOrder" :min="0" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-radio-group v-model="formData.status">
-            <el-radio :value="1">启用</el-radio>
-            <el-radio :value="0">禁用</el-radio>
-          </el-radio-group>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitLoading" @click="handleSubmit">确定</el-button>
-      </template>
-    </el-dialog>
+    <!-- 新增/编辑弹窗 -->
+    <PositionFormDialog v-model="dialogVisible" :row="currentRow" @success="getList" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { getPositionList, addPosition, updatePosition, deletePosition } from '@/api/system'
-import type { Position, PositionRequest } from '@/types/system'
+import { getPositionList, deletePosition, getDeptTree } from '@/api/system'
+import type { DeptTree, Position } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -184,6 +188,7 @@ import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import DictValue from '@/components/DictValue.vue'
+import PositionFormDialog from './components/PositionFormDialog.vue'
 
 const { isMobile } = useResponsive()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
@@ -199,11 +204,20 @@ const loading = ref(false)
 const tableData = ref<Position[]>([])
 const total = ref(0)
 
+// 筛选用部门树
+const deptTree = ref<DeptTree[]>([])
+
 // 移动端状态
 const searchDrawerVisible = ref(false)
 const selectedRow = ref<Position | null>(null)
 
-const queryParams = reactive({ positionName: '', status: undefined as number | undefined, pageNum: 1, pageSize: 20 })
+const queryParams = reactive({
+  positionName: '',
+  status: undefined as number | undefined,
+  deptId: undefined as number | undefined,
+  pageNum: 1,
+  pageSize: 20
+})
 
 // 序号计算
 const pageNumRef = computed(() => queryParams.pageNum)
@@ -215,19 +229,13 @@ const activeConditionsCount = computed(() => {
   let count = 0
   if (queryParams.positionName) count++
   if (queryParams.status !== undefined) count++
+  if (queryParams.deptId) count++
   return count
 })
 
+// 新增/编辑弹窗
 const dialogVisible = ref(false)
-const dialogTitle = ref('')
-const isEdit = ref(false)
-const submitLoading = ref(false)
-const formRef = ref<FormInstance>()
-const formData = reactive<PositionRequest>({ positionName: '', positionCode: '', sortOrder: 0, status: 1 })
-const formRules: FormRules = {
-  positionName: [{ required: true, message: '请输入岗位名称', trigger: 'blur' }],
-  positionCode: [{ required: true, message: '请输入岗位编码', trigger: 'blur' }]
-}
+const currentRow = ref<Position | null>(null)
 
 // 关联工具栏与表格
 onMounted(() => {
@@ -247,8 +255,17 @@ const getList = async () => {
   }
 }
 
+const loadDeptTree = async () => {
+  try {
+    deptTree.value = await getDeptTree()
+  } catch {
+    // 请求层已统一提示；部门树为空时仅无法按部门筛选，不影响列表
+    deptTree.value = []
+  }
+}
+
 const handleQuery = () => { queryParams.pageNum = 1; getList() }
-const handleReset = () => { queryParams.positionName = ''; queryParams.status = undefined; handleQuery() }
+const handleReset = () => { queryParams.positionName = ''; queryParams.status = undefined; queryParams.deptId = undefined; handleQuery() }
 
 // 移动端抽屉搜索
 const handleSearchFromDrawer = () => {
@@ -261,28 +278,11 @@ const handleResetFromDrawer = () => {
   handleReset()
 }
 
-const handleAdd = () => { isEdit.value = false; dialogTitle.value = '新增岗位'; Object.assign(formData, { positionName: '', positionCode: '', sortOrder: 0, status: 1 }); dialogVisible.value = true }
+const handleAdd = () => { currentRow.value = null; dialogVisible.value = true }
 const handleEdit = (row: Position) => {
   cancelSelection()
-  isEdit.value = true; dialogTitle.value = '编辑岗位'; Object.assign(formData, row); dialogVisible.value = true
-}
-const handleSubmit = async () => {
-  if (!formRef.value) return
-  await formRef.value.validate()
-  submitLoading.value = true
-  try {
-    if (isEdit.value) {
-      await updatePosition(formData)
-      ElMessage.success('更新成功')
-    } else {
-      await addPosition(formData)
-      ElMessage.success('新增成功')
-    }
-    dialogVisible.value = false
-    getList()
-  } finally {
-    submitLoading.value = false
-  }
+  currentRow.value = row
+  dialogVisible.value = true
 }
 const handleDelete = async (row: Position) => {
   try {
@@ -309,5 +309,8 @@ const cancelSelection = () => {
   }
 }
 
-onMounted(() => getList())
+onMounted(() => {
+  getList()
+  loadDeptTree()
+})
 </script>

@@ -156,7 +156,7 @@ forge-admin 是一款现代化的企业级后台管理解决方案，采用前�
 | 角色管理 | 角色增删改查、菜单权限分配、数据权限设置 |
 | 菜单管理 | 菜单增删改查、路由配置、权限标识、图标设置 |
 | 部门管理 | 部门树形结构、增删改查、负责人设置 |
-| 岗位管理 | 岗位增删改查、状态控制 |
+| 岗位管理 | 岗位增删改查、所属部门维护与筛选、状态控制 |
 | 字典管理 | 字典类型和数据管理、缓存刷新 |
 | 参数配置 | 系统参数增删改查、缓存刷新、分组筛选 |
 | 品牌设置 | 项目 Logo（上传）、项目名称、登录页主/副标题运行时配置，登录页/侧边栏/顶栏/移动端菜单/标签页标题/favicon 全局生效，未配置时回退默认值 |
@@ -480,6 +480,7 @@ TENANT_ENABLE=false
 | `sql/upgrade-20261116-contract-margin.sql` | 合同模板页边距档位：`ct_template` 补 `margin_preset`（窄/正常/宽，Word 同口径） |
 | `sql/upgrade-20261117-contract-remark.sql` | 合同备注：`ct_contract` 补 `remark`（任意状态可改的管理性信息，不参与渲染与定稿快照） |
 | `sql/upgrade-20261117-attachment-refactor.sql` | 附件体系重构：`sys_attachment` 补 `file_config_id` 列+回填（幂等）、`biz_type` 归一（APP_AVATAR→avatar、brand-logo→brand_logo）、附件孤儿回收任务种子（默认暂停） |
+| `sql/upgrade-20261127-position-dept.sql` | 岗位所属部门：`sys_position` 补 `dept_id` 列（老库兜底）+ `idx_dept_id` 索引（幂等） |
 
 ## 开发命令
 

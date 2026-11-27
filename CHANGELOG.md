@@ -4,6 +4,12 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **岗位所属部门维护**：岗位新增/编辑弹窗支持选择、清空所属部门（选填），列表新增「所属部门」列并支持按部门精确筛选；后端 `PositionResponse` 接入 easy-trans 自动回填 `deptName`，保存时校验部门存在，`dept_id` 支持清空写入；部门下存在岗位时禁止删除该部门（新增错误码 `DEPT_HAS_POSITIONS` 5403）。存量库需执行 `sql/upgrade-20261127-position-dept.sql`
+
 ## [2.4.0] - 2026-11-22
 
 ### 新增

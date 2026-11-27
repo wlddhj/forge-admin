@@ -10,4 +10,8 @@
         SELECT COUNT(*) FROM sys_user WHERE dept_id = #{deptId} AND deleted = 0
     </select>
 
+    <select id="hasPositions" resultType="int">
+        SELECT COUNT(*) FROM sys_position WHERE dept_id = #{deptId} AND deleted = 0
+    </select>
+
 </mapper>

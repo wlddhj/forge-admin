@@ -22,4 +22,9 @@ public interface SysDeptMapper extends BaseMapper<SysDept> {
      * 检查部门下是否存在用户
      */
     int hasUsers(@Param("deptId") Long deptId);
+
+    /**
+     * 检查部门下是否存在岗位
+     */
+    int hasPositions(@Param("deptId") Long deptId);
 }

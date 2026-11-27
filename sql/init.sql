@@ -306,7 +306,8 @@ CREATE TABLE `sys_position` (
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` tinyint DEFAULT '0' COMMENT '删除标记',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_position_code` (`position_code`)
+  UNIQUE KEY `uk_position_code` (`position_code`),
+  KEY `idx_dept_id` (`dept_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='岗位表';
 
 -- ========================================

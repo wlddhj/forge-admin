@@ -259,8 +259,9 @@ export interface Position {
   id: number
   positionName: string
   positionCode: string
-  deptId: number
-  deptName: string
+  /** 所属部门（选填；未绑定部门时后端不返回该键） */
+  deptId?: number | null
+  deptName?: string | null
   sortOrder: number
   status: number
   createTime: string
@@ -272,6 +273,8 @@ export interface PositionQuery {
   pageSize: number
   positionName?: string
   status?: number
+  /** 所属部门（精确匹配，不含子部门） */
+  deptId?: number
 }
 
 // 岗位请求
