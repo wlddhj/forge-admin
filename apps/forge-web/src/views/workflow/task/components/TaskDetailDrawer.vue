@@ -212,10 +212,10 @@
                 <el-link
                   v-for="att in row.attachments"
                   :key="att.id"
-                  @click="saveAttachmentById(att.id, att.originalName)"
                   type="primary"
                   :underline="false"
                   class="attachment-link"
+                  @click="saveAttachmentById(att.id, att.originalName)"
                 >
                   <el-icon><Paperclip /></el-icon>{{ att.originalName }}
                 </el-link>

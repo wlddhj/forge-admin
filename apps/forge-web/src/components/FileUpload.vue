@@ -14,7 +14,7 @@
     <el-progress v-if="uploading" :percentage="progress" :stroke-width="4" class="file-upload__progress" />
     <ul v-if="files.length" class="file-upload__list">
       <li v-for="file in files" :key="file.id" class="file-upload__item">
-        <el-link @click="saveAttachmentById(file.id, file.name)" type="primary" :underline="false">
+        <el-link type="primary" :underline="false" @click="saveAttachmentById(file.id, file.name)">
           {{ file.name }}
         </el-link>
         <span class="file-upload__size">{{ formatFileSize(file.size) }}</span>

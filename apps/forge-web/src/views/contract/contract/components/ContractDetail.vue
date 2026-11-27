@@ -37,7 +37,7 @@
         <el-button v-permission="'contract:contract:preview'" type="primary" plain :loading="previewing" @click="doPreview">
           {{ detail?.status === 2 ? '预览定稿 PDF' : '实时预览 PDF' }}
         </el-button>
-        <el-button v-if="detail?.pdfAttachmentId" @click="downloadFinalPdf" type="success">
+        <el-button v-if="detail?.pdfAttachmentId" type="success" @click="downloadFinalPdf">
           下载定稿 PDF
         </el-button>
         <el-button v-if="detail?.processInstanceId" @click="viewProcess">查看流程</el-button>
