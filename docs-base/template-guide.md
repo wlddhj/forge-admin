@@ -38,6 +38,10 @@ pnpm run init shop-admin "电商管理后台" com.shop.admin
 初始化脚本执行完成后，需要进行以下步骤：
 
 ```bash
+# 在新项目根目录初始化 Git 并安装依赖。安装会注册推送钩子。
+git init
+pnpm install --frozen-lockfile
+
 # 1. 创建数据库（init.sql 不含建库语句，先建库再按库名导入）
 mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS forge_admin DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
 mysql -u root -p forge_admin < sql/init.sql
@@ -51,10 +55,10 @@ cd apps/my-admin-server
 mvn spring-boot:run
 
 # 4. 启动前端（新终端）
-cd apps/my-admin-web
-pnpm install
-pnpm dev
+pnpm run dev:frontend
 ```
+
+新项目根目录的 `AGENTS.md` 和 `CLAUDE.md` 指向前端、后端及数据库开发规范。推送前运行管理端测试、类型检查、ESLint 和规范扫描。Jenkins 使用根目录的 `pnpm run check:frontend` 和 `pnpm run check:backend`，这两个命令也可以在本地运行。
 
 ## 创建新业务模块
 
@@ -101,8 +105,12 @@ apps/forge-server/forge-module-wms/
         ├── controller/                              # Controller 目录
         ├── mapper/                                  # Mapper 接口目录
         └── service/impl/                            # Service 接口和实现目录
-    └── src/main/resources/mapper/wms/               # MyBatis XML 目录
+    └── src/main/resources/
+        ├── mapper/wms/                              # MyBatis XML 目录
+        └── db/migration/                            # 数据库迁移脚本目录
 ```
+
+以上目录示例使用模板的默认基础包名 `com.forge`。派生项目采用初始化时指定的基础包名。带连字符的模块名使用下划线作为 Java 包段，例如 `order-management` 对应 `order_management`。
 
 ### 自动修改的文件
 
@@ -110,7 +118,8 @@ apps/forge-server/forge-module-wms/
 
 1. **根 POM**（`apps/forge-server/pom.xml`）— 添加 `<module>forge-module-{name}</module>` 声明
 2. **启动模块 POM**（`apps/forge-server/forge-server/pom.xml`）— 添加 `forge-module-{name}-biz` 依赖
-3. **初始化脚本**（`scripts/init-project.js`）— 添加新模块的替换规则和目录重命名规则，确保 `pnpm run init` 时能正确处理新模块
+3. **依赖管理 POM**（`apps/forge-server/forge-dependencies/pom.xml`）— 管理 api/biz 模块版本
+4. **初始化脚本**（仅模板仓库）— 记录新模块的替换和目录重命名规则，供后续 `pnpm run init` 使用
 
 ### 模块依赖关系
 
@@ -119,7 +128,7 @@ apps/forge-server/forge-module-wms/
 - `forge-module-system-api`（系统模块 API）
 - `forge-spring-boot-starter-mybatis`（MyBatis 配置）
 - `forge-spring-boot-starter-web`（Web 配置）
-- `knife4j`（API 文档）、`lombok`、`mysql-connector-j`
+- `springdoc`（API 文档）、`lombok`、`mysql-connector-j`
 
 ### 创建后步骤
 
@@ -131,7 +140,8 @@ apps/forge-server/forge-module-wms/
 4. 在 `service/impl/` 中创建 Service 接口和实现类
 5. 在 `controller/` 中创建 Controller
 6. 在 `resources/mapper/{模块名}/` 中创建 MyBatis XML 映射文件
-7. 编译验证：`cd apps/forge-server && mvn clean compile -pl forge-module-{name}`
+7. 在 `resources/db/migration/` 中添加数据库迁移脚本
+8. 编译验证：`mvn -f apps/forge-server/pom.xml -pl forge-module-{name} -am compile`
 
 ## 删除业务模块
 

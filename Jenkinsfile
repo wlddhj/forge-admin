@@ -4,20 +4,16 @@ pipeline {
     stages {
         stage('Backend') {
             steps {
-                sh 'cd apps/forge-server && mvn -B -Dmaven.test.skip=false test'
+                sh 'command -v pnpm >/dev/null 2>&1 || corepack enable'
+                sh 'pnpm run check:backend'
             }
         }
         stage('Frontend') {
             steps {
                 sh '''
-                    cd apps/forge-web
-                    corepack enable || true
-                    pnpm install --prefer-offline
-                    CI=true npx vitest run --reporter=basic
-                    npx vue-tsc --noEmit
-                    pnpm lint
-                    node ../../scripts/frontend-spec-guard.mjs
-                    pnpm build
+                    pnpm install --frozen-lockfile --prefer-offline
+                    CI=true pnpm run check:frontend
+                    pnpm run build:frontend
                 '''
             }
         }

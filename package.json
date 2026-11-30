@@ -2,6 +2,7 @@
   "name": "forge-admin",
   "version": "1.0.0",
   "private": true,
+  "packageManager": "pnpm@11.10.0",
   "description": "企业级后台管理系统模板",
   "scripts": {
     "init": "node scripts/init-project.js",
@@ -11,6 +12,8 @@
     "build:frontend": "pnpm --filter forge-admin-frontend build",
     "build:backend": "cd apps/forge-server && mvn clean package -DskipTests",
     "lint:frontend": "pnpm --filter forge-admin-frontend lint",
+    "check:frontend": "node scripts/frontend-spec-guard.mjs && pnpm --filter forge-admin-frontend run check",
+    "check:backend": "mvn -f apps/forge-server/pom.xml -B -Dmaven.test.skip=false test",
     "dev:miniapp": "pnpm --filter forge-miniapp dev:mp-weixin",
     "build:miniapp": "pnpm --filter forge-miniapp build:mp-weixin",
     "dev:miniapp:h5": "pnpm --filter forge-miniapp dev:h5",

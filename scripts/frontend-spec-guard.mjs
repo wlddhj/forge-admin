@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 前端页面规范扫描(frontend-development-specification.md 可机检条款)
- * 检查 views 下各 index.vue 列表页:
+ * 检查 views 下的 Vue 文件:
  *   R1 禁止 el-table(列表一律 vxe-table)
  *   R2 vxe-table 必须有 id="xxxTable"
  *   R3 vxe-table 页面须有序号列(type="seq")
@@ -9,14 +9,17 @@
  *   R5 scoped 样式禁止重复定义布局类(.app-container/.search-card/.table-card)
  * 存量豁免: scripts/frontend-spec-guard-baseline.txt(存量违规冻结,增量严查——ArchUnit 存量例外同策略)
  * 用法: node scripts/frontend-spec-guard.mjs [--base <ref>]
- *   默认全量扫描 views/;--base 时仅检查相对 ref 变更的文件(增量模式,供 pre-push)
+ *   默认全量扫描 views/，--base 时仅检查相对 ref 变更的文件
  */
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 
-const webRoot = join(import.meta.dirname, '..', 'apps', 'forge-web')
-const viewsDir = join(webRoot, 'src', 'views')
+const root = join(import.meta.dirname, '..')
+const webPath = 'apps/forge-web'
+const viewsPath = `${webPath}/src/views`
+const webRoot = join(root, webPath)
+const viewsDir = join(root, viewsPath)
 
 function collectVueFiles(dir, acc = []) {
   for (const name of readdirSync(dir)) {
@@ -31,10 +34,12 @@ function collectVueFiles(dir, acc = []) {
 }
 
 function changedFiles(base) {
-  const root = join(webRoot, '..', '..')
-  const out = execSync(`git diff --name-only ${base}...HEAD`, { cwd: root, encoding: 'utf-8' })
-  return out.split('\n')
-    .filter(f => f.startsWith('apps/forge-web/src/views/') && f.endsWith('.vue'))
+  const out = execFileSync('git', ['diff', '--name-only', '-z', `${base}...HEAD`, '--', viewsPath], {
+    cwd: root,
+    encoding: 'utf-8'
+  })
+  return out.split('\0')
+    .filter(f => f.endsWith('.vue'))
     .map(f => join(root, f))
 }
 
@@ -99,4 +104,4 @@ if (fresh.length) {
   fresh.forEach(v => console.error('  ' + v))
   process.exit(1)
 }
-console.log(`前端规范扫描通过(${files.length} 个列表页,存量豁免 ${violations.length} 处)`)
+console.log(`前端规范扫描通过(${files.length} 个 Vue 文件,存量豁免 ${violations.length} 处)`)

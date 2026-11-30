@@ -1,17 +1,6 @@
 #!/usr/bin/env sh
-# 前端质量门禁快检(推送前):vitest / vue-tsc / eslint
+# 推送前执行与 CI 一致的管理端检查
 # 跳过方式: git push --no-verify(紧急修复时使用,事后须补跑)
-command -v pnpm >/dev/null 2>&1 || { echo "[pre-push] pnpm 不可用,跳过前端检查"; exit 0; }
-[ -d apps/forge-web ] || exit 0
-
-cd apps/forge-web || exit 1
-
-echo "[pre-push] vitest..."
-CI=true npx vitest run --reporter=basic >/dev/null 2>&1 || { echo "[pre-push] vitest 失败,推送被阻断(跳过: git push --no-verify)"; exit 1; }
-echo "[pre-push] vue-tsc..."
-npx vue-tsc --noEmit >/dev/null 2>&1 || { echo "[pre-push] 类型检查失败,推送被阻断"; exit 1; }
-echo "[pre-push] eslint..."
-pnpm lint >/dev/null 2>&1 || { echo "[pre-push] lint 失败,推送被阻断"; exit 1; }
-echo "[pre-push] spec-guard..."
-node ../../scripts/frontend-spec-guard.mjs || { echo "[pre-push] 前端规范扫描失败,推送被阻断"; exit 1; }
+command -v pnpm >/dev/null 2>&1 || { echo "[pre-push] 请先安装 pnpm"; exit 1; }
+CI=true pnpm run check:frontend || { echo "[pre-push] 前端检查失败，推送被阻断"; exit 1; }
 echo "[pre-push] 前端检查全部通过"

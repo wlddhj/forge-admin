@@ -35,7 +35,7 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 # 示例：node scripts/create-module.js order "订单管理模块"
 ```
 
-自动创建模块目录结构（api/biz）、pom.xml 配置、基础类模板（Entity、DTO、Controller、Service、Mapper）、数据库迁移脚本模板。
+脚本创建 api/biz 目录、POM、Java 分层目录和迁移脚本目录，并在根 POM、BOM 和启动模块中注册。Java 目录使用项目初始化时的基础包名，模块名里的连字符转换为下划线，例如 `order-management` 对应包段 `order_management`。按下文完成业务类、SQL 和前端页面。
 
 ### 2.2 手工方式
 

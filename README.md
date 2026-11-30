@@ -738,6 +738,8 @@ pnpm run init <项目名称> "<项目描述>" <包名>
 
 自动扫描所有模块的 Java 源码目录，重命名包名、更新配置文件、前端标题和数据库名。生成的新项目默认端口与模板错开（后台 8081、前端 3001），可与本模板同时本地运行。详见 [docs-base/template-guide.md](docs-base/template-guide.md)。
 
+新项目通过 [AGENTS.md](AGENTS.md) 和 [CLAUDE.md](CLAUDE.md) 提供前后端规范入口。在新项目根目录执行 `git init && pnpm install --frozen-lockfile` 安装依赖并注册推送检查。
+
 ## 模块管理
 
 ### 创建新模块
@@ -747,7 +749,7 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 # 示例：node scripts/create-module.js order "订单管理模块"
 ```
 
-自动创建模块目录结构、pom.xml、基础类模板。
+按项目的基础包名创建 api/biz 分层目录，并注册 Maven 模块和依赖。业务类和迁移 SQL 的编写步骤见 [新模块开发向导](docs-base/development/module-development.md)。
 
 ### 删除模块
 

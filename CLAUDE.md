@@ -65,7 +65,7 @@ mvn test -Dtest=ClassName -pl <module>         # 运行单个测试类
 | `module-development.md` | 新模块端到端流程 |
 | `field-translation-guide.md` | 响应 DTO 需要 ID→名称翻译(@Trans/easy-trans)或后端组装字典 label(DictLabelUtils)时 |
 
-机器强制:`scripts/frontend-spec-guard.mjs` 扫描列表页规范条款(存量豁免清单 `frontend-spec-guard-baseline.txt`,增量严查),已挂 pre-push 与 Jenkinsfile;后端由 ArchUnit 18 条规则守护(含 Mapper SQL 落位 3 条)。
+在根目录运行 `pnpm run check:frontend` 校验管理端，运行 `pnpm run check:backend` 执行后端测试和 ArchUnit 检查。推送钩子调用前端检查，Jenkins 调用前后端检查。业务规则按各规范的自查清单检查。
 
 ## 后端架构
 
@@ -380,6 +380,8 @@ apps/forge-screen/
 
 ## 项目初始化
 
+以下命令在模板仓库执行。
+
 ```bash
 pnpm run init <项目名称> "<项目描述>" <Java包名>
 # 示例：pnpm run init my-admin "我的管理系统" com.mycompany
@@ -394,11 +396,7 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 # 示例：node scripts/create-module.js order "订单管理模块"
 ```
 
-自动创建：
-- 模块目录结构（api/biz）
-- pom.xml 配置
-- 基础类模板（Entity、DTO、Controller、Service、Mapper）
-- 数据库迁移脚本模板
+脚本创建 api/biz 分层目录和 Maven 配置，并使用项目的基础包名。业务类和迁移 SQL 按[新模块开发向导](docs-base/development/module-development.md)编写。
 
 ### 删除模块
 

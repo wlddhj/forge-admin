@@ -90,27 +90,24 @@ function getAllFiles(dirPath, arrayOfFiles = []) {
   return arrayOfFiles
 }
 
-// 替换文件内容
-function replaceInFile(filePath, replacements) {
-  try {
-    let content = fs.readFileSync(filePath, 'utf8')
-    let modified = false
+// 每个原始标识只替换一次，避免再次改写含 forge 的项目名或 Java 包名。
+function makeTextReplacer(replacements) {
+  const values = new Map(replacements.map(({ from, to }) => [from, to]))
+  const alternatives = [...values.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map(from => from === 'forge'
+      ? '\\bforge\\b'
+      : from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  const pattern = new RegExp(alternatives.join('|'), 'g')
+  return text => text.replace(pattern, match => values.get(match))
+}
 
-    replacements.forEach(({ from, to }) => {
-      if (content.includes(from)) {
-        content = content.split(from).join(to)
-        modified = true
-      }
-    })
-
-    if (modified) {
-      fs.writeFileSync(filePath, content)
-      return true
-    }
-    return false
-  } catch (error) {
-    return false
-  }
+function replaceInFile(filePath, replaceText) {
+  const content = fs.readFileSync(filePath, 'utf8')
+  const updated = replaceText(content)
+  if (updated === content) return false
+  fs.writeFileSync(filePath, updated)
+  return true
 }
 
 // 重命名 Java 包目录
@@ -121,42 +118,29 @@ function renamePackageDir(oldPackage, newPackage, srcDir) {
   if (!fs.existsSync(oldPath)) {
     return false
   }
+  if (oldPath === newPath) return true
 
-  // 确保目标父目录存在
-  const newParentDir = path.dirname(newPath)
-  if (!fs.existsSync(newParentDir)) {
-    fs.mkdirSync(newParentDir, { recursive: true })
-  }
-
-  // 移动目录
-  try {
+  if (newPath.startsWith(oldPath + path.sep)) {
+    // 目标是原包的子目录时，先移出原包，避免复制到自身。
+    const tempDir = fs.mkdtempSync(path.join(srcDir, '.init-package-'))
+    const movedPath = path.join(tempDir, 'package')
+    fs.renameSync(oldPath, movedPath)
+    fs.mkdirSync(path.dirname(newPath), { recursive: true })
+    fs.renameSync(movedPath, newPath)
+    fs.rmdirSync(tempDir)
+  } else {
+    fs.mkdirSync(path.dirname(newPath), { recursive: true })
     fs.cpSync(oldPath, newPath, { recursive: true })
     fs.rmSync(oldPath, { recursive: true })
-    log(`  ✓ 重命名包目录: ${oldPackage} -> ${newPackage} (${path.relative(process.cwd(), srcDir)})`, 'green')
-    return true
-  } catch (error) {
-    log(`  ✗ 重命名包目录失败: ${error.message}`, 'red')
-    return false
   }
-}
-
-// 清理空目录
-function cleanEmptyDirs(dirPath) {
-  if (!fs.existsSync(dirPath)) return
-
-  const files = fs.readdirSync(dirPath)
-
-  if (files.length === 0) {
-    fs.rmdirSync(dirPath)
-    cleanEmptyDirs(path.dirname(dirPath))
-  } else {
-    files.forEach(file => {
-      const fullPath = path.join(dirPath, file)
-      if (fs.statSync(fullPath).isDirectory()) {
-        cleanEmptyDirs(fullPath)
-      }
-    })
+  // 只清理旧包的空父目录，保留同一模块的其他空目录。
+  let oldParent = path.dirname(oldPath)
+  while (oldParent !== srcDir && fs.readdirSync(oldParent).length === 0) {
+    fs.rmdirSync(oldParent)
+    oldParent = path.dirname(oldParent)
   }
+  log(`  ✓ 重命名包目录: ${oldPackage} -> ${newPackage} (${path.relative(process.cwd(), srcDir)})`, 'green')
+  return true
 }
 
 // 查找所有 src/main/java 与 src/test/java 目录
@@ -222,15 +206,14 @@ function main() {
     .map(part => part.charAt(0).toUpperCase() + part.slice(1))
     .join('')
 
-  // 定义替换规则（顺序重要：先匹配长的字符串，避免部分匹配）
+  // 定义待替换的模板标识
   const replacements = [
     // 端口替换（新项目端口与模板错开，避免本机同时启动时冲突）
     // 后台 8180 -> 8081；只能按上下文形态枚举替换：
     // 裸替换 8180/3000 会误伤大屏 geojson 坐标数字与超时毫秒数/版本号等
-    // （forge-server:8180 必须先于下文 forge-server 改名规则执行）
     { from: 'localhost:8180', to: 'localhost:8081' },
     { from: 'backend:8180', to: 'backend:8081' },
-    { from: 'forge-server:8180', to: 'forge-server:8081' },
+    { from: 'forge-server:8180', to: `${config.nameKebab}-server:8081` },
     { from: 'SERVER_PORT:8180', to: 'SERVER_PORT:8081' },
     { from: 'port: 8180', to: 'port: 8081' },
     { from: '8180:8180', to: '8081:8081' },
@@ -298,22 +281,24 @@ function main() {
     '.py', '.toml',
     '.imports'
   ]
-  // 无扩展名但需要处理的文件名（nginx.conf 含 backend 端口代理，必须处理）
-  const targetFilenames = ['Dockerfile', 'server.sh', 'remove-module.sh', 'nginx.conf']
+  // 需要替换模板路径的额外文件
+  const targetFilenames = ['Dockerfile', 'server.sh', 'remove-module.sh', 'nginx.conf', 'frontend-spec-guard.mjs']
 
-  // 复制时排除的目录与文件（构建产物、AI/流程产物、脚手架自身、开发过程产物、失效的 lock 文件）
+  // 复制时排除本地构建和流程产物以及初始化脚本自身
   const EXCLUDE_DIRS = ['node_modules', 'target', 'dist', '.git', '.idea', 'logs', 'uploads', '.claude', '.flow-neo', '.playwright-mcp', '.worktrees', '.template']
-  const EXCLUDE_FILES = ['CLAUDE.md', 'pnpm-lock.yaml', 'init-project.js', '.DS_Store']
+  const EXCLUDE_FILES = ['init-project.js', '.DS_Store']
+  const generatedHooksDir = path.join(rootDir, '.husky', '_')
 
   log(`1. 复制模板到新目录: ${targetDir}`, 'yellow')
   fs.cpSync(rootDir, targetDir, {
     recursive: true,
     filter: (src) => {
       const name = path.basename(src)
-      return src === rootDir || (!EXCLUDE_DIRS.includes(name) && !EXCLUDE_FILES.includes(name))
+      return src === rootDir ||
+        (src !== generatedHooksDir && !EXCLUDE_DIRS.includes(name) && !EXCLUDE_FILES.includes(name))
     }
   })
-  log('  ✓ 复制完成（已排除构建产物、AI/流程产物、脚手架自身、pnpm-lock.yaml）', 'green')
+  log('  ✓ 复制完成（已排除本地构建和流程产物、初始化脚本）', 'green')
 
   // 清理新项目 package.json 中的 init 命令（脚手架一次性脚本，不带入新项目）
   const pkgFile = path.join(targetDir, 'package.json')
@@ -333,15 +318,15 @@ function main() {
   // 不随项目名替换，否则新项目读写存量大屏配置时键名对不上导致页面错误；
   // 该目录仅应用精确规则（forge-admin 等注释文案），剔除兜底的短词 forge 替换。
   const screenDirPrefix = path.join(targetDir, 'apps', 'forge-screen') + path.sep
+  const replaceText = makeTextReplacer(replacements)
+  const replaceScreenText = makeTextReplacer(replacements.filter(rule => rule.from !== 'forge'))
 
   files.forEach(file => {
     const ext = path.extname(file)
     const basename = path.basename(file)
+    if (basename === 'pnpm-lock.yaml') return
     if (targetExtensions.includes(ext) || targetFilenames.includes(basename) || file.includes('.env')) {
-      const fileReplacements = file.startsWith(screenDirPrefix)
-        ? replacements.filter(r => r.from !== 'forge')
-        : replacements
-      if (replaceInFile(file, fileReplacements)) {
+      if (replaceInFile(file, file.startsWith(screenDirPrefix) ? replaceScreenText : replaceText)) {
         replacedCount++
         log(`  ✓ ${path.relative(targetDir, file)}`, 'green')
       }
@@ -357,22 +342,10 @@ function main() {
 
   log(`  发现 ${javaSourceRoots.length} 个 Java 源码根目录`, 'cyan')
 
-  // 先尝试 com.forge.admin（兼容旧模板），再尝试 com.forge（当前包名）
+  // 先尝试 com.forge（当前包名），找不到时兼容旧模板。
   javaSourceRoots.forEach(javaDir => {
     if (!renamePackageDir('com.forge', config.basePackage, javaDir)) {
       renamePackageDir('com.forge.admin', config.basePackage, javaDir)
-    }
-  })
-
-  // 清理空目录
-  javaSourceRoots.forEach(javaDir => {
-    const oldPackagePath = path.join(javaDir, 'com/forge/admin')
-    if (fs.existsSync(path.dirname(oldPackagePath))) {
-      cleanEmptyDirs(path.dirname(oldPackagePath))
-    }
-    const oldPackagePath2 = path.join(javaDir, 'com/forge')
-    if (fs.existsSync(path.dirname(oldPackagePath2))) {
-      cleanEmptyDirs(path.dirname(oldPackagePath2))
     }
   })
 
@@ -458,14 +431,12 @@ function main() {
     })
   }
 
-  // 更新数据库初始化脚本
-  log('\n6. 更新数据库脚本...', 'yellow')
-  const sqlFile = path.join(targetDir, 'sql/init.sql')
-  if (fs.existsSync(sqlFile)) {
-    replaceInFile(sqlFile, [
-      { from: 'forge_admin', to: config.nameSnake }
-    ])
-    log('  ✓ 更新 sql/init.sql', 'green')
+  // 仅重命名锁文件中的 workspace importer 键，保留已锁定的依赖版本。
+  const lockFile = path.join(targetDir, 'pnpm-lock.yaml')
+  if (fs.existsSync(lockFile) && replaceInFile(lockFile, text =>
+    text.replace(/^  apps\/forge-(web|miniapp):$/gm, (_, app) => `  apps/${config.nameKebab}-${app}:`)
+  )) {
+    log('  ✓ 更新 pnpm-lock.yaml 的工作区路径', 'green')
   }
 
   log('\n========================================', 'cyan')
@@ -478,12 +449,12 @@ function main() {
 
   log('后续步骤:', 'yellow')
   log(`  1. 进入新项目: cd ${targetDir}`)
-  log('  2. 初始化仓库: git init')
+  log('  2. 初始化仓库并安装依赖: git init && pnpm install --frozen-lockfile')
   log(`  3. 创建数据库: mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS ${config.nameSnake} DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"`)
   log(`     并导入: mysql -u root -p ${config.nameSnake} < sql/init.sql`)
   log('  4. 更新 .env 文件中的配置')
   log(`  5. 启动后端: cd apps/${config.nameKebab}-server && mvn spring-boot:run`)
-  log(`  6. 启动前端: cd apps/${config.nameKebab}-web && pnpm install && pnpm dev`)
+  log('  6. 启动前端: pnpm run dev:frontend')
   log(`  7. 启动大屏编辑器: cd apps/${config.nameKebab}-screen && pnpm install && pnpm dev`)
   log('')
 }

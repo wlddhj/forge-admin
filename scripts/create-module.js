@@ -32,6 +32,7 @@ if (args.length < 2) {
 
 const moduleName = args[0]
 const description = args[1]
+const xmlDescription = description.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 // 校验模块名格式 (kebab-case)
 if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(moduleName)) {
@@ -40,19 +41,56 @@ if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(moduleName)) {
 }
 
 const rootDir = path.resolve(__dirname, '..')
+const basePackage = 'com.forge'
 const serverDir = path.join(rootDir, 'apps', 'forge-server')
-const moduleDir = path.join(serverDir, `forge-module-${moduleName}`)
+const moduleArtifactId = `forge-module-${moduleName}`
+const apiArtifactId = `${moduleArtifactId}-api`
+const bizArtifactId = `${moduleArtifactId}-biz`
+const javaDir = `src/main/java/${basePackage.replace(/\./g, '/')}/modules/${moduleName.replace(/-/g, '_')}`
+const moduleDir = path.join(serverDir, moduleArtifactId)
 
 // 检查模块是否已存在
 if (fs.existsSync(moduleDir)) {
-  log(`错误: 模块 forge-module-${moduleName} 已存在`, 'red')
+  log(`错误: 模块 ${moduleArtifactId} 已存在`, 'red')
   process.exit(1)
 }
+
+function insertBefore(file, anchor, content) {
+  const original = fs.readFileSync(file, 'utf8')
+  const index = original.indexOf(`\n${anchor}`) + 1
+  if (index === 0) {
+    throw new Error(`${path.relative(rootDir, file)} 缺少模块注册位置 ${anchor.trim()}`)
+  }
+  return original.slice(0, index) + content + original.slice(index)
+}
+
+const rootPomPath = path.join(serverDir, 'pom.xml')
+const serverPomPath = path.join(serverDir, 'forge-server/pom.xml')
+const bomPomPath = path.join(serverDir, 'forge-dependencies/pom.xml')
+const moduleEntry = `        <module>${moduleArtifactId}</module>\n`
+const serverDependency = `        <dependency>
+            <groupId>${basePackage}</groupId>
+            <artifactId>${bizArtifactId}</artifactId>
+        </dependency>
+`
+const managedDependencies = [apiArtifactId, bizArtifactId].map(artifactId => `            <dependency>
+                <groupId>${basePackage}</groupId>
+                <artifactId>${artifactId}</artifactId>
+                <version>\${project.version}</version>
+            </dependency>
+`).join('')
+
+// 先检查注册位置，避免因 POM 结构不匹配而留下半成品模块。
+const updatedPoms = [
+  [rootPomPath, insertBefore(rootPomPath, '    </modules>', moduleEntry)],
+  [serverPomPath, insertBefore(serverPomPath, '    </dependencies>', serverDependency)],
+  [bomPomPath, insertBefore(bomPomPath, '        </dependencies>', managedDependencies)]
+]
 
 log('\n========================================', 'cyan')
 log('  创建新业务模块', 'cyan')
 log('========================================\n', 'cyan')
-log(`  模块名: forge-module-${moduleName}`)
+log(`  模块名: ${moduleArtifactId}`)
 log(`  描述: ${description}\n`)
 
 // ========================================
@@ -62,14 +100,15 @@ log('1. 创建目录结构...', 'yellow')
 
 const dirs = [
   // api 模块
-  `forge-module-${moduleName}-api/src/main/java/com/forge/modules/${moduleName}/entity`,
-  `forge-module-${moduleName}-api/src/main/java/com/forge/modules/${moduleName}/dto`,
+  `${apiArtifactId}/${javaDir}/entity`,
+  `${apiArtifactId}/${javaDir}/dto`,
   // biz 模块
-  `forge-module-${moduleName}-biz/src/main/java/com/forge/modules/${moduleName}/controller/admin`,
-  `forge-module-${moduleName}-biz/src/main/java/com/forge/modules/${moduleName}/controller/app`,
-  `forge-module-${moduleName}-biz/src/main/java/com/forge/modules/${moduleName}/mapper`,
-  `forge-module-${moduleName}-biz/src/main/java/com/forge/modules/${moduleName}/service/impl`,
-  `forge-module-${moduleName}-biz/src/main/resources/mapper/${moduleName}`,
+  `${bizArtifactId}/${javaDir}/controller/admin`,
+  `${bizArtifactId}/${javaDir}/controller/app`,
+  `${bizArtifactId}/${javaDir}/mapper`,
+  `${bizArtifactId}/${javaDir}/service/impl`,
+  `${bizArtifactId}/src/main/resources/mapper/${moduleName}`,
+  `${bizArtifactId}/src/main/resources/db/migration`,
 ]
 
 dirs.forEach(dir => {
@@ -83,10 +122,6 @@ dirs.forEach(dir => {
 // ========================================
 log('\n2. 生成 POM 文件...', 'yellow')
 
-const moduleArtifactId = `forge-module-${moduleName}`
-const apiArtifactId = `forge-module-${moduleName}-api`
-const bizArtifactId = `forge-module-${moduleName}-biz`
-
 // 聚合 POM
 const aggregatorPom = `<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
@@ -95,7 +130,7 @@ const aggregatorPom = `<?xml version="1.0" encoding="UTF-8"?>
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>com.forge</groupId>
+        <groupId>${basePackage}</groupId>
         <artifactId>forge</artifactId>
         <version>1.0.0</version>
     </parent>
@@ -103,7 +138,7 @@ const aggregatorPom = `<?xml version="1.0" encoding="UTF-8"?>
     <artifactId>${moduleArtifactId}</artifactId>
     <packaging>pom</packaging>
     <name>${moduleArtifactId}</name>
-    <description>${description}</description>
+    <description>${xmlDescription}</description>
 
     <modules>
         <module>${apiArtifactId}</module>
@@ -122,23 +157,23 @@ const apiPom = `<?xml version="1.0" encoding="UTF-8"?>
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>com.forge</groupId>
+        <groupId>${basePackage}</groupId>
         <artifactId>${moduleArtifactId}</artifactId>
         <version>1.0.0</version>
     </parent>
 
     <artifactId>${apiArtifactId}</artifactId>
     <name>${apiArtifactId}</name>
-    <description>${description} - 接口、实体、DTO</description>
+    <description>${xmlDescription} - 接口、实体、DTO</description>
 
     <dependencies>
         <dependency>
-            <groupId>com.forge</groupId>
+            <groupId>${basePackage}</groupId>
             <artifactId>forge-common</artifactId>
         </dependency>
         <dependency>
             <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-spring-boot3-starter</artifactId>
+            <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -147,8 +182,8 @@ const apiPom = `<?xml version="1.0" encoding="UTF-8"?>
             <scope>provided</scope>
         </dependency>
         <dependency>
-            <groupId>com.github.xiaoymin</groupId>
-            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+            <groupId>io.swagger.core.v3</groupId>
+            <artifactId>swagger-annotations-jakarta</artifactId>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -169,35 +204,35 @@ const bizPom = `<?xml version="1.0" encoding="UTF-8"?>
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>com.forge</groupId>
+        <groupId>${basePackage}</groupId>
         <artifactId>${moduleArtifactId}</artifactId>
         <version>1.0.0</version>
     </parent>
 
     <artifactId>${bizArtifactId}</artifactId>
     <name>${bizArtifactId}</name>
-    <description>${description} - 业务实现</description>
+    <description>${xmlDescription} - 业务实现</description>
 
     <dependencies>
         <dependency>
-            <groupId>com.forge</groupId>
+            <groupId>${basePackage}</groupId>
             <artifactId>${apiArtifactId}</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.forge</groupId>
+            <groupId>${basePackage}</groupId>
             <artifactId>forge-module-system-api</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.forge</groupId>
+            <groupId>${basePackage}</groupId>
             <artifactId>forge-spring-boot-starter-mybatis</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.forge</groupId>
+            <groupId>${basePackage}</groupId>
             <artifactId>forge-spring-boot-starter-web</artifactId>
         </dependency>
         <dependency>
-            <groupId>com.github.xiaoymin</groupId>
-            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
         </dependency>
         <dependency>
             <groupId>com.mysql</groupId>
@@ -220,47 +255,24 @@ fs.writeFileSync(path.join(moduleDir, `${bizArtifactId}/pom.xml`), bizPom)
 log(`  ✓ BIZ POM`, 'green')
 
 // ========================================
-// 3. 修改根 POM（添加 module 声明）
+// 3. 在根 POM、启动模块和 BOM 中注册新模块
 // ========================================
-log('\n3. 修改根 POM...', 'yellow')
-
-const rootPomPath = path.join(serverDir, 'pom.xml')
-let rootPom = fs.readFileSync(rootPomPath, 'utf8')
-
-const newModuleEntry = `        <module>${moduleArtifactId}</module>`
-const lastModuleEntry = '        <module>forge-server</module>'
-rootPom = rootPom.replace(lastModuleEntry, `${newModuleEntry}\n${lastModuleEntry}`)
-fs.writeFileSync(rootPomPath, rootPom)
-log(`  ✓ 添加 <module>${moduleArtifactId}</module>`, 'green')
+log('\n3. 注册 Maven 模块和依赖...', 'yellow')
+updatedPoms.forEach(([file, content]) => {
+  fs.writeFileSync(file, content)
+  log(`  ✓ ${path.relative(rootDir, file)}`, 'green')
+})
 
 // ========================================
-// 4. 修改启动模块 POM（添加依赖）
-// ========================================
-log('\n4. 修改启动模块 POM...', 'yellow')
-
-const serverPomPath = path.join(serverDir, 'forge-server/pom.xml')
-let serverPom = fs.readFileSync(serverPomPath, 'utf8')
-
-const newDep = `        <dependency>
-            <groupId>com.forge</groupId>
-            <artifactId>${bizArtifactId}</artifactId>
-        </dependency>
-`
-const lastBizDep = '        <dependency>\n            <groupId>com.forge</groupId>\n            <artifactId>forge-module-workflow-biz</artifactId>\n        </dependency>'
-serverPom = serverPom.replace(lastBizDep, `${lastBizDep}\n${newDep}`)
-fs.writeFileSync(serverPomPath, serverPom)
-log(`  ✓ 添加 ${bizArtifactId} 依赖`, 'green')
-
-// ========================================
-// 5. 更新 init-project.js 替换规则
+// 4. 更新 init-project.js 替换规则
 // ========================================
 const initScriptPath = path.join(rootDir, 'scripts/init-project.js')
 
 // init 生成的新项目不包含脚手架自身（init-project.js 已被排除），无需更新替换规则
 if (!fs.existsSync(initScriptPath)) {
-  log('\n5. 跳过更新 init-project.js 替换规则（本项目非模板项目）', 'cyan')
+  log('\n4. 跳过更新 init-project.js 替换规则（本项目非模板项目）', 'cyan')
 } else {
-log('\n5. 更新 init-project.js 替换规则...', 'yellow')
+log('\n4. 更新 init-project.js 替换规则...', 'yellow')
 
 let initScript = fs.readFileSync(initScriptPath, 'utf8')
 
@@ -281,7 +293,7 @@ if (initScript.includes(moduleReplaceComment)) {
 const submoduleRenamesMarker = "      // forge-framework 子目录（深层优先）"
 const newBizDirRename = `      { from: '${moduleArtifactId}/${apiArtifactId}', to: \`${moduleArtifactId}/\${config.nameKebab}-module-${moduleName}-api\` },\n      { from: '${moduleArtifactId}/${bizArtifactId}', to: \`${moduleArtifactId}/\${config.nameKebab}-module-${moduleName}-biz\` },`
 const newModuleDirRename = `      { from: '${moduleArtifactId}', to: \`\${config.nameKebab}-module-${moduleName}\` },`
-const newDirRenames = `      // ${description}\n${newBizDirRename}\n      // 中层目录\n${submoduleRenamesMarker}`
+const newDirRenames = `${newBizDirRename}\n${submoduleRenamesMarker}`
 
 if (initScript.includes(submoduleRenamesMarker)) {
   initScript = initScript.replace(submoduleRenamesMarker, newDirRenames)
@@ -303,12 +315,12 @@ log(`  apps/forge-server/${moduleArtifactId}/`)
 log(`  ├── pom.xml`)
 log(`  ├── ${apiArtifactId}/`)
 log(`  │   ├── pom.xml`)
-log(`  │   └── src/main/java/com/forge/modules/${moduleName}/`)
+log(`  │   └── ${javaDir}/`)
 log(`  │       ├── entity/`)
 log(`  │       └── dto/`)
 log(`  └── ${bizArtifactId}/`)
 log(`      ├── pom.xml`)
-log(`      └── src/main/java/com/forge/modules/${moduleName}/`)
+log(`      └── ${javaDir}/`)
 log(`          ├── controller/admin/  (后台管理端点)`)
   log(`          ├── controller/app/   (移动端端点)`)
 log(`          ├── mapper/`)
@@ -320,5 +332,5 @@ log(`  2. 在 dto/ 中创建 Request/Response/QueryRequest`)
 log(`  3. 在 mapper/ 中创建 Mapper 接口`)
 log(`  4. 在 service/impl/ 中创建 Service 接口和实现`)
 log(`  5. 在 controller/ 中创建 Controller`)
-log(`  6. 运行: cd apps/forge-server && mvn clean compile 验证编译`)
+log(`  6. 运行: mvn -f apps/forge-server/pom.xml -pl ${moduleArtifactId} -am compile 验证编译`)
 log('')
