@@ -11,6 +11,15 @@
   2. 单行一次性工具调用且无碍可读性（少用）。
 - import 分组习惯：第三方/框架 → `java.*`/`javax.*`，组内按包名字典序；禁止 `import xxx.*` 通配（Entity 的 MyBatis-Plus 注解等既有惯例除外）。
 
+### 0.1 代码注释
+
+以下要求适用于新增代码和本次修改的类型、接口或逻辑。行为变更时，必须同步更新受影响的注释。注释默认用中文，保留协议、类名等原始标识。
+
+- **类型和入口。** 手写的顶层类、接口、record 和枚举必须用 Javadoc 说明职责。Controller 端点、Service 接口、自定义 Mapper 方法及对外的框架 API 必须用 Javadoc 说明用途和调用约定。根据实际行为说明输入约束、空值、返回结果、异常和副作用。实现方法可沿用接口注释，有额外限制时说明差异。
+- **业务字段。** Entity、DTO 和枚举的字段或枚举项，涉及状态码、单位、取值范围、空值或特殊值语义时，必须在声明处说明。对外字段的源码注释和 `@Schema` 说明须一致。
+- **关键实现。** 权限与租户边界、状态流转、事务、并发与幂等、重试补偿、兼容分支和复杂 SQL 必须在相关逻辑前说明设计原因、执行顺序或成立条件。SQL 还应说明容易误用的过滤范围、聚合口径或去重依据。
+- **注释粒度。** 简单访问器、直接委托和含义明确的赋值可省略逐行注释。业务约束、边界和副作用优先写在声明或对应分支旁，便于随代码一起维护。
+
 ---
 
 ## 1. 模块结构
@@ -271,6 +280,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.forge.modules.{module}.entity.Sys{Entity};
 import org.apache.ibatis.annotations.Mapper;
 
+/** {实体}的数据访问接口，通用操作由 BaseMapper 提供。 */
 @Mapper
 public interface Sys{Entity}Mapper extends BaseMapper<Sys{Entity}> {
 
@@ -341,7 +351,7 @@ public class XxxRequest {
     @Size(max = 50, message = "名称长度不能超过50")
     private String name;
 
-    /** 状态 */
+    /** 业务状态，0 表示禁用，1 表示启用。 */
     @NotNull(message = "状态不能为空")
     private Integer status;
 
@@ -375,7 +385,7 @@ public class XxxQueryRequest {
     /** 名称（模糊查询） */
     private String name;
 
-    /** 状态 */
+    /** 业务状态，0 表示禁用，1 表示启用，为空时不按状态筛选。 */
     private Integer status;
 }
 ```
@@ -397,7 +407,10 @@ public class XxxResponse {
 
     private Long id;
     private String name;
+
+    /** 业务状态，0 表示禁用，1 表示启用。 */
     private Integer status;
+
     private String remark;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;
@@ -424,16 +437,22 @@ import com.forge.modules.{module}.entity.SysXxx;
 
 import java.util.List;
 
+/** 提供 {实体} 的查询和维护操作。 */
 public interface SysXxxService extends IService<SysXxx> {
 
+    /** 按名称和状态分页查询，未指定状态时返回所有状态。 */
     Page<XxxResponse> pageXxx(XxxQueryRequest request);
 
+    /** 查询指定记录，记录不存在时抛出 BusinessException。 */
     XxxResponse getXxx(Long id);
 
+    /** 创建记录，由数据库生成主键。 */
     void addXxx(XxxRequest request);
 
+    /** 更新请求 ID 对应的记录，记录不存在时抛出 BusinessException。 */
     void updateXxx(XxxRequest request);
 
+    /** 按业务主键批量逻辑删除记录。 */
     void deleteXxx(List<Long> ids);
 }
 ```
@@ -457,6 +476,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/** 执行 {实体} 的查询和写操作，写操作在事务内完成。 */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -466,16 +486,12 @@ public class SysXxxServiceImpl extends ServiceImpl<SysXxxMapper, SysXxx> impleme
     public Page<XxxResponse> pageXxx(XxxQueryRequest request) {
         LambdaQueryWrapper<SysXxx> wrapper = new LambdaQueryWrapper<>();
 
-        // 模糊查询
         wrapper.like(request.getName() != null, SysXxx::getName, request.getName());
-        // 精确匹配
         wrapper.eq(request.getStatus() != null, SysXxx::getStatus, request.getStatus());
-        // 排序
         wrapper.orderByDesc(SysXxx::getCreateTime);
 
         Page<SysXxx> page = page(new Page<>(request.getPageNum(), request.getPageSize()), wrapper);
 
-        // 转换为响应 DTO
         return page.convert(this::toResponse);
     }
 
@@ -569,6 +585,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+/** 管理端 {实体} 查询和维护接口。 */
 @Tag(name = "{模块}管理")
 @RestController
 @RequestMapping("/{module}/{entity}")
@@ -577,6 +594,7 @@ public class SysXxxController {
 
     private final SysXxxService sysXxxService;
 
+    /** 分页返回符合筛选条件的记录，默认按创建时间倒序。 */
     @Operation(summary = "分页查询")
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('{module}:{entity}:list')")
@@ -585,6 +603,7 @@ public class SysXxxController {
         return Result.success(PageResult.of(page));
     }
 
+    /** 按业务主键查询详情，记录不存在时由业务层返回错误。 */
     @Operation(summary = "获取详情")
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('{module}:{entity}:query')")
@@ -593,6 +612,7 @@ public class SysXxxController {
         return Result.success(response);
     }
 
+    /** 保存通过校验的请求，成功响应不返回记录详情。 */
     @Operation(summary = "新增")
     @PostMapping
     @PreAuthorize("hasAuthority('{module}:{entity}:add')")
@@ -602,6 +622,7 @@ public class SysXxxController {
         return Result.success();
     }
 
+    /** 按请求体中的 ID 修改已有记录，ID 在修改时必填。 */
     @Operation(summary = "修改")
     @PutMapping
     @PreAuthorize("hasAuthority('{module}:{entity}:edit')")
@@ -611,6 +632,7 @@ public class SysXxxController {
         return Result.success();
     }
 
+    /** 请求体为业务主键数组，按主键批量逻辑删除。 */
     @Operation(summary = "删除")
     @DeleteMapping
     @PreAuthorize("hasAuthority('{module}:{entity}:delete')")
@@ -848,6 +870,7 @@ INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 
 后端功能提交前自查：
 
+- [ ] 新增或修改的类型、公共入口、业务字段和关键逻辑已按 0.1 节补齐或更新注释
 - [ ] 实体类位于 api 模块，公共字段与自动填充注解齐全（3.1）
 - [ ] Mapper 接口加 `@Mapper`，手写 SQL 显式过滤 `deleted = 0`（3.2）
 - [ ] Request/QueryRequest/Response 齐全，验证注解与消息格式正确（3.3）
@@ -868,7 +891,7 @@ INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 
 ---
 
-*文档版本：v1.1*
-*最后更新：2026-11-13*
+*文档版本：v1.2*
+*最后更新：2026-11-30*
 
 **v1.1 变更记录（2026-11-13）**：新增第 9 章「并发、事务与逻辑删除卫生」（逻辑删除墓碑惯用法/状态 CAS/事务内禁外呼与事件化/异步执行约束/安全闸 fail-closed）；4.5 新增「资源归属与防泄露」；3.4 新增「外部调用约束」；检查清单增补 8 项。来源：2026-11-12 后端全量代码评审（175 条，docs/code-review/2026-11-12-backend-review.md）五批修复沉淀，条款均含真实事故出处。

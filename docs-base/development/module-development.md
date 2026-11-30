@@ -114,12 +114,14 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 - [ ] 创建 Mapper 接口（biz 模块）
 - [ ] 创建 Service 接口和实现（biz 模块）
 - [ ] 创建 Controller（biz 模块，放在 `controller.admin` 或 `controller.app` 包下）
+- [ ] 类型、公共入口、业务字段和关键逻辑的注释齐全。[后端注释要求](./backend-development-specification.md#01-代码注释)
 - [ ] 响应 DTO 外键翻译：需要「ID → 名称」时按 [字段翻译指南](./field-translation-guide.md) 加 `@Trans(SIMPLE)`（字典码值不在此列，前端 `useDict` 渲染）
 - [ ] 运行 `mvn clean compile` 验证编译
 
 ### 数据库
 
 - [ ] 编写数据库迁移脚本
+- [ ] 表、字段和迁移脚本的注释齐全。[表和字段](./database-design-specification.md#1-基本原则) · [迁移脚本](./database-design-specification.md#94-脚本要求)
 - [ ] 插入菜单和权限数据
 - [ ] 插入字典数据（如有枚举字段）
 
@@ -128,6 +130,7 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 - [ ] 创建前端 API 定义
 - [ ] 创建前端页面组件
 - [ ] 创建弹窗/抽屉独立组件
+- [ ] API、共享组件和关键逻辑的注释齐全。[前端注释要求](./frontend-development-specification.md#11-代码注释)
 - [ ] 配置前端路由（通常由菜单自动生成）
 
 ---
@@ -138,5 +141,5 @@ node scripts/create-module.js <模块名称> "<模块描述>"
 
 ---
 
-*文档版本：v4.0*
-*最后更新：2026-10-12*
+*文档版本：v4.1*
+*最后更新：2026-11-30*

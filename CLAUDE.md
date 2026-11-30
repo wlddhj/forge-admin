@@ -65,6 +65,8 @@ mvn test -Dtest=ClassName -pl <module>         # 运行单个测试类
 | `module-development.md` | 新模块端到端流程 |
 | `field-translation-guide.md` | 响应 DTO 需要 ID→名称翻译(@Trans/easy-trans)或后端组装字典 label(DictLabelUtils)时 |
 
+新增代码或修改现有行为时，必须按改动范围补齐源码注释。脚本入口须说明用途、参数以及会修改的文件、数据或环境。[前端注释要求](docs-base/development/frontend-development-specification.md#11-代码注释) · [后端注释要求](docs-base/development/backend-development-specification.md#01-代码注释)
+
 在根目录运行 `pnpm run check:frontend` 校验管理端，运行 `pnpm run check:backend` 执行后端测试和 ArchUnit 检查。推送钩子调用前端检查，Jenkins 调用前后端检查。业务规则按各规范的自查清单检查。
 
 ## 后端架构
@@ -502,6 +504,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+/** 管理端 {实体} 查询和维护接口。 */
 @Tag(name = "{模块}管理")
 @RestController
 @RequestMapping("/system/{entity}")
@@ -510,6 +513,7 @@ public class SysXxxController {
 
     private final SysXxxService sysXxxService;
 
+    /** 分页返回符合筛选条件的记录。 */
     @Operation(summary = "分页查询")
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('system:{entity}:list')")
@@ -518,6 +522,7 @@ public class SysXxxController {
         return Result.success(PageResult.of(page.getRecords(), page.getTotal(), page.getCurrent(), page.getSize()));
     }
 
+    /** 保存通过校验的请求，成功响应不返回记录详情。 */
     @Operation(summary = "新增")
     @PostMapping
     @PreAuthorize("hasAuthority('system:{entity}:add')")
@@ -543,6 +548,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/** 执行 {实体} 的查询和写操作。 */
 @Service
 @RequiredArgsConstructor
 public class SysXxxServiceImpl extends ServiceImpl<SysXxxMapper, SysXxx> implements SysXxxService {
@@ -557,10 +563,15 @@ import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 
 export const xxxApi = {
+  /** 按条件分页查询，页码从 1 开始。 */
   page: (params: XxxQuery) => request.get<PageResult<XxxEntity>>('/system/xxx/list', { params }),
+  /** 按业务主键获取编辑回显所需的详情。 */
   get: (id: number) => request.get<XxxEntity>(`/system/xxx/${id}`),
+  /** 提交新增表单，主键由服务端分配。 */
   add: (data: Partial<XxxEntity>) => request.post('/system/xxx', data),
+  /** 提交编辑表单，data 必须携带原记录的 ID。 */
   update: (data: Partial<XxxEntity>) => request.put('/system/xxx', data),
+  /** 批量删除选中记录，业务主键数组放在请求体中。 */
   delete: (ids: number[]) => request.delete('/system/xxx', { data: ids })
 }
 ```

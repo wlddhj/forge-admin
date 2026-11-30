@@ -21,6 +21,15 @@
 - **分页组件统一**：使用 `<TablePagination>`（不是 el-pagination），默认 `pageSize: 20`
 - **枚举走数据字典**：下拉选项、状态标签全部通过 `useDict` + `DICT_TYPE` + `<dict-value>` 渲染，禁止硬编码
 
+### 1.1 代码注释
+
+以下要求适用于新增代码和本次修改的公共接口或业务逻辑。行为变更时，必须同步更新受影响的注释。注释默认用中文，保留 API、字段名等原始标识。
+
+- **TypeScript 公共接口。** 对外的请求方法（含导出 API 对象中的方法）、共享 composable、工具函数和公共业务类型必须写 JSDoc。按需说明参数的取值、单位、空值语义，以及返回值、错误处理和副作用。时间戳一律标明秒或毫秒。
+- **Vue 组件。** 跨页面复用的组件必须说明用途和使用条件。在 prop、emit、slot 或 `defineExpose` 声明附近，说明调用方需要了解的默认值、事件触发时机、数据约束或使用顺序。
+- **关键实现。** 在复杂的异步或状态逻辑、权限展示、跨端兼容和第三方组件变通处，说明设计原因或执行顺序。用 `//` 注释脚本逻辑，用 `<!-- ... -->` 注释模板中的业务分支。
+- **注释粒度。** 简单赋值、显而易见的事件转发和常规渲染可省略逐行注释。优先记录调用方必须遵守的约定和容易误改的条件。
+
 ---
 
 ## 2. 文件结构
@@ -107,30 +116,36 @@ src/views/{module}/{entity}/
 import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 
-// 查询参数接口
+/** 分页筛选条件，未指定状态时查询所有状态。 */
 export interface XxxQuery {
   pageNum: number
   pageSize: number
   name?: string
+  /** 0 表示禁用，1 表示启用，省略时按所有状态查询。 */
   status?: number
 }
 
-// 实体接口
+/** 列表和编辑表单共用的业务记录。 */
 export interface XxxEntity {
   id: number
   name: string
+  /** 0 表示禁用，1 表示启用。 */
   status: number
   remark: string
   createTime: string
   updateTime: string
 }
 
-// API 函数
 export const xxxApi = {
+  /** 按条件分页查询，页码从 1 开始。 */
   page: (params: XxxQuery) => request.get<PageResult<XxxEntity>>('/{module}/{entity}/list', { params }),
+  /** 按业务主键获取编辑回显所需的详情。 */
   get: (id: number) => request.get<XxxEntity>(`/{module}/{entity}/${id}`),
+  /** 提交新增表单，主键由服务端分配。 */
   add: (data: Partial<XxxEntity>) => request.post('/{module}/{entity}', data),
+  /** 提交编辑表单，data 必须携带原记录的 ID。 */
   update: (data: Partial<XxxEntity>) => request.put('/{module}/{entity}', data),
+  /** 批量删除选中记录，业务主键数组放在请求体中。 */
   delete: (ids: number[]) => request.delete('/{module}/{entity}', { data: ids })
 }
 ```
@@ -1129,10 +1144,11 @@ watch(dateRange, (val) => {
 
 ## 11. 检查清单
 
-新页面提交前自查：
+新增或修改前端代码时，按改动范围选用以下检查项。
 
 ### 11.1 基础项
 
+- [ ] 新增或修改的公共 API、共享组件及关键逻辑已按 1.1 节补齐或更新注释
 - [ ] API 文件位于 `src/api/{module}/`，查询/实体类型与请求函数齐全（第 3 章）
 - [ ] 页面位于 `src/views/{module}/{entity}/`，结构符合 2.2 节
 - [ ] `index.vue` 行数控制在 ~400 行以内
@@ -1217,5 +1233,5 @@ watch(dateRange, (val) => {
 
 ---
 
-*文档版本：v2.2*
-*最后更新：2026-10-12*
+*文档版本：v2.3*
+*最后更新：2026-11-30*
