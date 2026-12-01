@@ -1,5 +1,5 @@
 <template>
-  <el-card shadow="never" class="aside-tree-card" :style="{ height: height ? height + 'px' : undefined }">
+  <el-card shadow="never" class="aside-tree-card">
     <div class="tree-header">
       <span>合同分类</span>
     </div>
@@ -52,17 +52,10 @@ const handleNodeClick = (data: { id: string; $root?: boolean }) => {
 }
 
 
-/** 左侧树高度：铺满视口剩余区（口径与 model 页一致） */
-const height = ref<number | undefined>(undefined)
-const calcHeight = () => {
-  const headerH = document.querySelector('.layout-header')?.getBoundingClientRect().height || 60
-  const tabsH = document.querySelector('.tabs-view')?.getBoundingClientRect().height || 0
-  height.value = Math.max(window.innerHeight - headerH - tabsH - 23, 200)
-}
+// 卡片高度不在此计算：使用方页面以绝对定位（top/bottom:0）将其拉伸至右列主列高度，
+// 避免左树按视口算死钉住 useTableHeight 的容器实测校正，导致表格高度失准
 onMounted(() => {
   loadTree()
-  calcHeight()
-  window.addEventListener('resize', calcHeight)
 })
 </script>
 

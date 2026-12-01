@@ -303,7 +303,9 @@
 }
 
 // 列表页左树右表布局（桌面端）：左侧分类树卡片 + 右侧内容
-// 使用方：workflow/model、workflow/process 等；配合页面内 calcAsideTreeHeight 设定卡片高度
+// 树卡片默认按内容自然高度顶对齐；需要铺满主列高度的页面不要按视口算死卡片高度
+// （树高于主列会钉住 useTableHeight 的实测校正，表格高度失准），应在页面 scoped 样式中
+// 覆盖为绝对定位拉伸，树不参与容器高度计算（先例：system/user、workflow/model、workflow/process）
 .aside-tree-layout {
   display: flex;
   align-items: flex-start;

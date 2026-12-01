@@ -247,3 +247,24 @@ const remove = async (row: TemplateItem) => {
   getList()
 }
 </script>
+
+<style scoped lang="scss">
+// 左树右表布局（本页覆盖全局 .aside-tree-* 样式）：树卡片绝对定位拉伸至布局高度，
+// 布局高度完全由右侧主列（表格）决定，树不参与容器高度计算——
+// 否则左树高于主列时 useTableHeight 的实测校正被树钉住（delta 恒定），表格高度失准。
+// 树底部随主列（表格卡）底部对齐，节点超出时树体内滚动（全局样式已配 height:100% + overflow:auto）
+.aside-tree-layout {
+  position: relative;
+
+  .aside-tree-card {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+  }
+
+  .aside-main {
+    margin-left: 232px; // 树宽 220 + 间距 12
+  }
+}
+</style>
