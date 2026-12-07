@@ -1,6 +1,7 @@
 package com.forge.framework.redis.config;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CachingConfigurer;
 import org.springframework.cache.annotation.EnableCaching;
@@ -23,8 +24,6 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
 import tools.jackson.databind.jsontype.PolymorphicTypeValidator;
 
-import org.springframework.beans.factory.annotation.Value;
-
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -38,7 +37,6 @@ import java.util.Set;
  * @author standadmin
  */
 @Configuration
-// 临时禁用缓存来排查问题
 @EnableCaching
 public class CacheConfig implements CachingConfigurer {
 
@@ -62,12 +60,16 @@ public class CacheConfig implements CachingConfigurer {
             Set.of("dictData", "dictType", "sysConfig", "menu", "dept", "userAuth", "fileConfig");
 
     /**
-     * Redis 缓存管理器
-     * 使用专门的 ObjectMapper 配置类型信息，解决缓存反序列化问题
+     * 创建 Redis 缓存管理器。字典键使用应用名作为命名空间，隔离共用 Redis 的项目。
+     *
+     * @param factory Redis 连接工厂
+     * @param configuredIgnoreCaches 额外跨租户共享的逻辑缓存名
+     * @param applicationName 同一应用实例之间一致的 Spring 应用名
      */
     @Bean
     public CacheManager cacheManager(RedisConnectionFactory factory,
-                                     @Value("${forge.tenant.ignore-caches:}") List<String> configuredIgnoreCaches) {
+                                     @Value("${forge.tenant.ignore-caches:}") List<String> configuredIgnoreCaches,
+                                     @Value("${spring.application.name:forge-admin}") String applicationName) {
         // 创建专门用于 Redis 缓存的 Jackson 3 Mapper（java.time 内建，无需 JavaTimeModule）
         PolymorphicTypeValidator ptv = BasicPolymorphicTypeValidator.builder()
                 .allowIfBaseType(Object.class)
@@ -94,9 +96,10 @@ public class CacheConfig implements CachingConfigurer {
         // 配置不同缓存名称的过期时间
         Map<String, RedisCacheConfiguration> cacheConfigurations = new HashMap<>();
 
-        // 字典数据缓存
-        cacheConfigurations.put("dictData", defaultConfig.entryTtl(Duration.ofSeconds(DICT_DATA_CACHE_TTL)));
-        cacheConfigurations.put("dictType", defaultConfig.entryTtl(Duration.ofSeconds(DICT_TYPE_CACHE_TTL)));
+        // 字典 JSON 含应用的 Java 类名。不同应用使用独立物理键，逻辑名及失效操作保持一致。
+        RedisCacheConfiguration dictionaryConfig = defaultConfig.prefixCacheNameWith(applicationName + ":");
+        cacheConfigurations.put("dictData", dictionaryConfig.entryTtl(Duration.ofSeconds(DICT_DATA_CACHE_TTL)));
+        cacheConfigurations.put("dictType", dictionaryConfig.entryTtl(Duration.ofSeconds(DICT_TYPE_CACHE_TTL)));
 
         // 系统配置缓存
         cacheConfigurations.put("sysConfig", defaultConfig.entryTtl(Duration.ofSeconds(CONFIG_CACHE_TTL)));
