@@ -12,13 +12,25 @@ export interface InstanceDiagnosisDelivery {
   createTime?: string
 }
 
-/** 系统诊断、原始记录摘要与可选的模型建议。 */
+/** 本次实际发生的一次核验或工具调用。source 表示由模型还是规则发起。 */
+export interface InstanceDiagnosisStep {
+  title: string
+  summary: string
+  source: 'AGENT' | 'RULE'
+}
+
+/** 系统诊断、执行方式及原始记录摘要。步骤和引用字段在旧版接口中可能省略。 */
 export interface InstanceDiagnosis {
   title: string
   findings: string[]
   nextSteps: string[]
   deliveries: InstanceDiagnosisDelivery[]
   aiSuggestion?: string
+  diagnosisMode?: 'AGENT' | 'RULE'
+  steps?: InstanceDiagnosisStep[]
+  citedRecordIds?: string[]
+  /** 统一运行编号。保留字符串格式，便于关联 Agent 步骤。 */
+  runId?: string
 }
 
 export const processInstanceApi = {

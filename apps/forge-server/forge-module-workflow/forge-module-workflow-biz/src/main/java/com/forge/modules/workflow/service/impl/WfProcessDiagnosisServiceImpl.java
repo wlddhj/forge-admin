@@ -8,14 +8,22 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.workflow.callback.CallbackEventType;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DeliveryEvidence;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DiagnosisMode;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DiagnosisStep;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.entity.WfBusinessCallback;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
-import com.forge.modules.workflow.service.InstanceDiagnosisAdvice;
-import com.forge.modules.workflow.service.InstanceDiagnosisAdvice.DeliverySignal;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Conclusion;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.DeliverySignal;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Evidence;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Investigation;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Scope;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Tool;
 import com.forge.modules.workflow.service.WfProcessDiagnosisService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +32,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +50,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
     private final WfCallbackRecordMapper recordMapper;
     private final WfBusinessCallbackMapper callbackMapper;
     private final TenantProperties tenantProperties;
-    private final ObjectProvider<InstanceDiagnosisAdvice> adviceProvider;
+    private final ObjectProvider<InstanceDiagnosisAgent> agentProvider;
 
     @Override
     public InstanceDiagnosisResponse diagnose(String instanceId) {
@@ -63,12 +72,34 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
                     ? List.of("当前实例尚未结束。")
                     : List.of("当前实例尚未结束，所在节点为「" + node + "」。");
             return new InstanceDiagnosisResponse("流程尚未结束", findings,
-                    List.of("查看审批进度，确认当前待处理节点。"), List.of(), null);
+                    List.of("查看审批进度，确认当前待处理节点。"), List.of(), null, DiagnosisMode.RULE,
+                    List.of(new DiagnosisStep("核验流程实例", findings.getFirst(), DiagnosisMode.RULE)), List.of(), null);
         }
         return diagnoseFinished(Long.parseLong(instance.getId()), instance.getProcessDefinitionKey(), endTime);
     }
 
     private InstanceDiagnosisResponse diagnoseFinished(Long instanceId, String processKey, LocalDateTime endTime) {
+        DiagnosisRun run = new DiagnosisRun(instanceId, processKey, endTime);
+        InstanceDiagnosisAgent agent = agentProvider.getIfAvailable();
+        Scope scope = new Scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), instanceId.toString());
+        Investigation investigation = agent == null ? null : agent.investigate(scope, run::queryEvidence);
+        if (investigation != null) {
+            run.runId = investigation.runId();
+            investigation.observations().forEach(observation ->
+                    run.accept(observation.tool(), observation.evidence(), DiagnosisMode.AGENT));
+        }
+        Conclusion conclusion = investigation == null ? null : investigation.conclusion();
+        List<String> citedIds = run.validateReferences(conclusion);
+        if (citedIds == null) {
+            // 模型中断或结论缺证据时，只补查尚未取得的证据，并如实记录其来源。
+            run.readIfMissing(Tool.TERMINAL_DELIVERIES);
+            run.readIfMissing(Tool.CALLBACK_SUBSCRIPTIONS);
+            return renderDiagnosis(run, null, List.of());
+        }
+        return renderDiagnosis(run, conclusion.focus(), citedIds);
+    }
+
+    private DeliverySnapshot queryDeliveries(Long instanceId, LocalDateTime endTime) {
         List<WfCallbackRecord> recent = recordMapper.selectList(terminalRecords(instanceId)
                 .select(WfCallbackRecord::getId, WfCallbackRecord::getCallbackId, WfCallbackRecord::getCallbackName,
                         WfCallbackRecord::getStatus, WfCallbackRecord::getHttpStatus, WfCallbackRecord::getRetryCount,
@@ -81,56 +112,77 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
         recent.stream().limit(MAX_RECORDS)
                 .forEach(record -> latestByCallback.putIfAbsent(record.getCallbackId(), record));
 
-        List<String> findings = new ArrayList<>();
-        List<String> nextSteps = new ArrayList<>();
-        List<WfCallbackRecord> evidence = List.copyOf(latestByCallback.values());
-        boolean earlierDelivery = !evidence.isEmpty() && recordMapper.exists(terminalRecords(instanceId)
+        boolean earlierDelivery = !latestByCallback.isEmpty() && recordMapper.exists(terminalRecords(instanceId)
                 .lt(WfCallbackRecord::getCreateTime, endTime));
-        appendSubscriptionFinding(processKey, latestByCallback, truncated, findings, nextSteps);
-
-        String title = "暂未查到终态回调投递记录";
-        String category = "暂缺终态投递证据";
-        if (evidence.isEmpty()) {
-            findings.add("最新结束时间之后暂无终态回调审计，异步投递仍可能在执行或重试。");
-            nextSteps.add("稍后重新排查。若持续无记录，核对终态事件是否进入回调投递流程。");
-        } else if (earlierDelivery) {
-            title = "查到终态投递记录，事件归属待确认";
-            category = "存在较早终态投递";
-            findings.add("此实例存在早于本次结束的终态投递。下列记录可能包含旧事件的重发。");
-            nextSteps.add("查看投递记录 ID，结合接收方记录核对事件归属。");
-        } else {
-            title = "已查到终态回调投递记录";
-            category = "已有终态投递记录";
-            appendDeliveryFindings(evidence, findings, nextSteps);
-        }
-        if (truncated) {
-            findings.add("仅展示最近 " + MAX_RECORDS + " 条投递记录中每个回调的最新一条。");
-        }
-
-        InstanceDiagnosisAdvice advice = adviceProvider.getIfAvailable();
-        String suggestion = advice == null ? null : advice.suggest(category, evidence.stream()
-                .map(record -> new DeliverySignal(isSuccessful(record), record.getHttpStatus(), record.getRetryCount()))
-                .toList());
-        return new InstanceDiagnosisResponse(title, List.copyOf(findings), List.copyOf(nextSteps),
-                evidence.stream().map(WfProcessDiagnosisServiceImpl::toEvidence).toList(), suggestion);
+        return new DeliverySnapshot(latestByCallback, earlierDelivery, truncated);
     }
 
-    private void appendSubscriptionFinding(String processKey, Map<Long, WfCallbackRecord> latestByCallback,
-                                           boolean truncated, List<String> findings, List<String> nextSteps) {
-        List<WfBusinessCallback> matching = callbackMapper.selectList(new LambdaQueryWrapper<WfBusinessCallback>()
+    private List<WfBusinessCallback> querySubscriptions(String processKey) {
+        return callbackMapper.selectList(new LambdaQueryWrapper<WfBusinessCallback>()
                         .select(WfBusinessCallback::getId, WfBusinessCallback::getEvents, WfBusinessCallback::getProcessKey)
                         .eq(WfBusinessCallback::getEnabled, 1))
                 .stream()
                 .filter(callback -> CallbackEventType.instanceFinished.matchesSubscription(callback, processKey))
                 .toList();
+    }
+
+    private InstanceDiagnosisResponse renderDiagnosis(DiagnosisRun run, Focus focus, List<String> citedIds) {
+        List<String> findings = new ArrayList<>();
+        List<String> nextSteps = new ArrayList<>();
+        DeliverySnapshot deliveries = run.deliveries;
+        List<WfCallbackRecord> evidence = List.copyOf(deliveries.latestByCallback().values());
+        if (run.subscriptions != null) {
+            appendSubscriptionFinding(run.processKey, run.subscriptions, deliveries, findings, nextSteps);
+        }
+
+        String title = "暂未查到终态回调投递记录";
+        if (evidence.isEmpty()) {
+            findings.add("最新结束时间之后暂无终态回调审计，异步投递仍可能在执行或重试。");
+            nextSteps.add("稍后重新排查。若持续无记录，核对终态事件是否进入回调投递流程。");
+        } else if (deliveries.earlierDelivery()) {
+            title = "查到终态投递记录，事件归属待确认";
+            findings.add("此实例存在早于本次结束的终态投递。下列记录可能包含旧事件的重发。");
+            nextSteps.add("查看投递记录 ID，结合接收方记录核对事件归属。");
+        } else {
+            title = "已查到终态回调投递记录";
+            appendDeliveryFindings(evidence, findings, nextSteps);
+        }
+        if (deliveries.truncated()) {
+            findings.add("仅展示最近 " + MAX_RECORDS + " 条投递记录中每个回调的最新一条。");
+        }
+        DiagnosisMode mode = DiagnosisMode.RULE;
+        if (focus != null) {
+            title = focusTitle(focus, run.processKey);
+            mode = DiagnosisMode.AGENT;
+        }
+        return new InstanceDiagnosisResponse(title, List.copyOf(findings), List.copyOf(nextSteps),
+                evidence.stream().map(WfProcessDiagnosisServiceImpl::toEvidence).toList(), null, mode,
+                List.copyOf(run.steps), citedIds, run.runId == null ? null : run.runId.toString());
+    }
+
+    private static String focusTitle(Focus focus, String processKey) {
+        return switch (focus) {
+            case DELIVERY_FAILED -> "查到终态回调投递失败";
+            case DELIVERY_SUCCEEDED -> "查到终态回调投递成功";
+            case DELIVERY_NEEDS_VERIFICATION -> "查到终态投递记录，事件归属待确认";
+            case NO_DELIVERY_RECORD -> "当前有终态回调订阅，暂未查到投递记录";
+            case NO_MATCHING_SUBSCRIPTION -> processKey == null ? "暂未查到覆盖所有流程的终态回调订阅"
+                    : "当前没有匹配该流程的终态回调订阅";
+        };
+    }
+
+    private static void appendSubscriptionFinding(String processKey, List<WfBusinessCallback> matching,
+                                                  DeliverySnapshot deliveries, List<String> findings,
+                                                  List<String> nextSteps) {
         if (matching.isEmpty()) {
             findings.add(processKey == null ? "流程标识暂不可用，未查到覆盖所有流程的已启用终态订阅。"
                     : "当前配置中没有匹配该流程的已启用终态回调订阅。");
             nextSteps.add("核对业务回调的启用状态、订阅事件和流程过滤条件。");
         } else {
             findings.add("当前配置有 " + matching.size() + " 个适用的已启用终态回调订阅。");
-            long missing = matching.stream().filter(callback -> !latestByCallback.containsKey(callback.getId())).count();
-            if (missing > 0 && !truncated && !latestByCallback.isEmpty()) {
+            long missing = matching.stream()
+                    .filter(callback -> !deliveries.latestByCallback().containsKey(callback.getId())).count();
+            if (missing > 0 && !deliveries.truncated() && !deliveries.latestByCallback().isEmpty()) {
                 findings.add("其中 " + missing + " 个订阅在本次结束后的时间窗口中暂未查到记录。");
                 nextSteps.add("稍后核对仍缺投递记录的回调订阅。");
             }
@@ -166,5 +218,123 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
         return new DeliveryEvidence(String.valueOf(record.getId()), record.getCallbackName(),
                 isSuccessful(record) ? "投递成功" : "投递失败",
                 record.getHttpStatus(), record.getRetryCount(), record.getCreateTime());
+    }
+
+    /** 同一时间窗口中每个回调的最近记录，保持证据显示顺序。 */
+    private record DeliverySnapshot(Map<Long, WfCallbackRecord> latestByCallback, boolean earlierDelivery,
+                                    boolean truncated) {
+    }
+
+    private record SubscriptionSnapshot(List<WfBusinessCallback> subscriptions) {
+    }
+
+    /**
+     * 工具线程按固定范围读取证据，返回的快照由原请求线程归集和校验。
+     */
+    private final class DiagnosisRun {
+
+        private final Long instanceId;
+        private final String processKey;
+        private final LocalDateTime endTime;
+        private final List<DiagnosisStep> steps = new ArrayList<>();
+        private final Map<String, WfCallbackRecord> recordsByReference = new LinkedHashMap<>();
+        private DeliverySnapshot deliveries;
+        private List<WfBusinessCallback> subscriptions;
+        private Long runId;
+
+        private DiagnosisRun(Long instanceId, String processKey, LocalDateTime endTime) {
+            this.instanceId = instanceId;
+            this.processKey = processKey;
+            this.endTime = endTime;
+            steps.add(new DiagnosisStep("核验流程实例", "已确认当前实例结束。", DiagnosisMode.RULE));
+        }
+
+        private Evidence queryEvidence(Tool tool) {
+            return switch (tool) {
+                case TERMINAL_DELIVERIES -> deliveryEvidence();
+                case CALLBACK_SUBSCRIPTIONS -> subscriptionEvidence();
+            };
+        }
+
+        private Evidence deliveryEvidence() {
+            DeliverySnapshot snapshot = queryDeliveries(instanceId, endTime);
+            List<DeliverySignal> signals = new ArrayList<>();
+            for (WfCallbackRecord record : snapshot.latestByCallback().values()) {
+                signals.add(new DeliverySignal("D" + (signals.size() + 1), isSuccessful(record),
+                        record.getHttpStatus(), record.getRetryCount()));
+            }
+            String summary = signals.isEmpty() ? "本次结束后暂未查到终态投递记录。"
+                    : "查到 " + signals.size() + " 个回调的最近记录。";
+            if (snapshot.earlierDelivery()) {
+                summary += "存在较早投递，当前事件归属待核实。";
+            }
+            return new Evidence(Map.of("records", List.copyOf(signals), "earlierDelivery", snapshot.earlierDelivery(),
+                    "truncated", snapshot.truncated()), snapshot, summary);
+        }
+
+        private Evidence subscriptionEvidence() {
+            List<WfBusinessCallback> matches = querySubscriptions(processKey);
+            String summary = "查到 " + matches.size() + " 个已启用的终态回调订阅。";
+            if (processKey == null) {
+                summary += "流程标识暂不可用，本次仅核对全流程订阅。";
+            }
+            return new Evidence(Map.of("matchingCount", matches.size(), "processKeyKnown", processKey != null),
+                    new SubscriptionSnapshot(matches), summary);
+        }
+
+        private void readIfMissing(Tool tool) {
+            boolean missing = switch (tool) {
+                case TERMINAL_DELIVERIES -> deliveries == null;
+                case CALLBACK_SUBSCRIPTIONS -> subscriptions == null;
+            };
+            if (missing) {
+                accept(tool, queryEvidence(tool), DiagnosisMode.RULE);
+            }
+        }
+
+        private void accept(Tool tool, Evidence evidence, DiagnosisMode source) {
+            switch (tool) {
+                case TERMINAL_DELIVERIES -> {
+                    if (deliveries == null && evidence.value() instanceof DeliverySnapshot snapshot) {
+                        deliveries = snapshot;
+                        for (WfCallbackRecord record : deliveries.latestByCallback().values()) {
+                            recordsByReference.put("D" + (recordsByReference.size() + 1), record);
+                        }
+                        steps.add(new DiagnosisStep("查询终态投递", evidence.summary(), source));
+                    }
+                }
+                case CALLBACK_SUBSCRIPTIONS -> {
+                    if (subscriptions == null && evidence.value() instanceof SubscriptionSnapshot snapshot) {
+                        subscriptions = snapshot.subscriptions();
+                        steps.add(new DiagnosisStep("核对回调订阅", evidence.summary(), source));
+                    }
+                }
+            }
+        }
+
+        /** 校验模型的重点及引用与实际查证一致，再转为原始审计 ID供页面标记。 */
+        private List<String> validateReferences(Conclusion conclusion) {
+            if (conclusion == null || deliveries == null || conclusion.focus() == null
+                    || conclusion.references() == null) {
+                return null;
+            }
+            List<String> references = conclusion.references();
+            if (new HashSet<>(references).size() != references.size()
+                    || !recordsByReference.keySet().containsAll(references)) {
+                return null;
+            }
+            List<WfCallbackRecord> cited = references.stream().map(recordsByReference::get).toList();
+            boolean missingDelivery = recordsByReference.isEmpty() && subscriptions != null;
+            boolean valid = switch (conclusion.focus()) {
+                case DELIVERY_FAILED -> !deliveries.earlierDelivery() && !cited.isEmpty()
+                        && cited.stream().noneMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
+                case DELIVERY_SUCCEEDED -> !deliveries.earlierDelivery() && !cited.isEmpty()
+                        && cited.stream().allMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
+                case DELIVERY_NEEDS_VERIFICATION -> deliveries.earlierDelivery() && !cited.isEmpty();
+                case NO_DELIVERY_RECORD -> missingDelivery && !subscriptions.isEmpty();
+                case NO_MATCHING_SUBSCRIPTION -> missingDelivery && subscriptions.isEmpty();
+            };
+            return valid ? cited.stream().map(record -> String.valueOf(record.getId())).toList() : null;
+        }
     }
 }

@@ -267,19 +267,26 @@ public class SpringAiLlmClient implements LlmClient {
         Consumer<String> gatedReasoning = onReasoning == null ? null
                 : delta -> { if (!settled.get()) { onReasoning.accept(delta); } };
         ChatResponse primary = skipPrimary ? null
-                : doDecisionChat(request, modelConfig, gatedDelta, gatedReasoning, () -> false);
+                : doDecisionChat(request, modelConfig, gatedDelta, gatedReasoning, () -> false, null);
         if (primary != null && Boolean.TRUE.equals(primary.getSuccess())) {
             settled.set(true);
             return primary;
         }
         return raceFailover(modelConfig, primary,
-                candidate -> doDecisionChat(request, candidate, gatedDelta, gatedReasoning, settled::get),
+                candidate -> doDecisionChat(request, candidate, gatedDelta, gatedReasoning, settled::get, null),
                 settled);
+    }
+
+    @Override
+    public ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
+                                        Consumer<String> onReasoning, Duration remaining) {
+        // 同步业务入口共享总时限。单轮在剩余时限内执行，失败交给业务规则回退。
+        return doDecisionChat(request, modelConfig, onDelta, onReasoning, () -> false, remaining);
     }
 
     private ChatResponse doDecisionChat(ChatRequest request, AiModelConfig modelConfig,
                                         Consumer<String> onDelta, Consumer<String> onReasoning,
-                                        BooleanSupplier abandoned) {
+                                        BooleanSupplier abandoned, Duration remaining) {
         ChatResponse response = new ChatResponse();
         long start = System.currentTimeMillis();
         response.setModelName(modelConfig.getModelName());
@@ -287,6 +294,9 @@ public class SpringAiLlmClient implements LlmClient {
             Prompt prompt = buildPrompt(request, modelConfig);
             long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
                     ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
+            if (remaining != null) {
+                timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
+            }
 
             String body = toOpenAiStreamBody(prompt);
             if (body != null) {
@@ -315,7 +325,7 @@ public class SpringAiLlmClient implements LlmClient {
         // 不代表模型不可用，写入会误伤刚被胜者验证过的候选
         if (abandoned.getAsBoolean() && !Boolean.TRUE.equals(response.getSuccess())) {
             log.info("LLM 决策竞速输家失败不记健康负缓存 [{}]", modelConfig.getModelName());
-        } else {
+        } else if (remaining == null || Boolean.TRUE.equals(response.getSuccess())) {
             recordHealth(modelConfig, response);
         }
         aiMetrics.llmCall("decision", modelConfig.getModelName(),

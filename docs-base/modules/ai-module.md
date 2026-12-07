@@ -30,7 +30,7 @@
 | 文档摘要 | 调用 LLM 生成 brief / detailed / bullet 三种风格摘要 |
 | 模型配置管理 | `ai_model_config` 表为唯一配置源（端点/密钥/温度/maxTokens），页面可增删改、启停、切换默认模型、探测可用性 |
 | 用量统计 | `ai_api_usage` 表按用户/模型/日维度记录请求量、token 消耗与费用 |
-| Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，对话与定时任务双入口触发 |
+| Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -49,7 +49,9 @@
 ### 2.1 模块结构
 
 ```
-forge-module-ai-api/                    # 实体 + DTO + 枚举
+forge-module-ai-api/                    # Agent 公共契约、实体、DTO 和枚举
+├── api/agent/                          # AgentRuntime / AgentRunRequest / AgentRunResult
+├── agent/tools/                        # AgentTool / ToolExecutionContext
 ├── entity/                             # AiModelConfig / AiConversation / AiMessage / AiDocument / AiApiUsage
 ├── dto/request/                        # ChatRequest / CreateConversationRequest / DocumentQueryRequest 等
 ├── dto/response/                       # ChatResponse / MessageResponse / ModelListResponse 等
@@ -158,9 +160,38 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 - 专家为"逻辑子图"：复用单 Agent 的审批中断（专用 `expertApproval` 状态键，驳回不污染后续专家）、检查点恢复、SSE 事件（payload 附 `agentCode/agentName`）
 - 护栏三层：团队 `max_rounds`（主管轮次）→ 成员 `max_steps`（专家内循环）→ recursionLimit 按成员步数动态估算
 
-**工具（agent/tools/）：** `sql_query`（高危，走 SQL 安全层+租户改写）、`http_fetch`（白名单抓取）；团队成员可配 `allowed_tools` 白名单（空=全部）
+对话和团队沿用 `sql_query`（高危，走 SQL 安全层及租户改写）、`http_fetch`（白名单抓取）和 `document_search`。团队成员可将 `allowed_tools` 收窄到这些工具。
 
 **触发入口：** 对话 `POST /ai/agent/chat/stream`（`agentCode` 与 `teamCode` 二选一）；定时任务 `ai_agent_job`（`agent_code` 与 `team_code` 二选一）
+
+### 2.7 接入业务 Agent
+
+业务 Agent 的执行配置存放在全局 `ai_agent_config`。`forge-module-ai-api` 提供 `AgentRuntime`、`AgentTool` 和运行结果。运行时根据配置校验入口、筛选工具、执行编排并记录审计。流程异常排查的装配示例是 `WorkflowDiagnosisAgentAdapter`。
+
+1. 用迁移脚本在 `ai_agent_config` 登记编码、提示词和模型，设置 `execution_mode = 'BUSINESS'`，并填入调用来源、工具范围和预算。
+2. 业务服务先鉴权并取得目标资源，用服务端用户 ID、当前租户、固定来源和已授权资源 ID 创建 `ToolExecutionContext`。
+3. 将领域查询包装为 `AgentTool`，用已绑定的资源范围校验模型参数。工具返回 `AgentToolOutput`，其中 `modelData` 供模型阅读，`value` 供业务服务校验证据，`summary` 供运行历史审计。
+4. 调用 `AgentRuntime.run`。业务服务根据实际工具证据验收结论，可用返回的运行 ID 到「AI 管理 → 运行历史」关联步骤。
+
+```sql
+INSERT INTO ai_agent_config
+    (agent_code, agent_name, graph_key, system_prompt, model_bindings, execution_mode,
+     allowed_sources, allowed_tools, max_steps, tools_per_step, timeout_seconds)
+VALUES (
+    'sample-review', '记录核对', 'conversational-assistant', '根据工具证据核对当前记录。',
+    JSON_OBJECT('decision', JSON_OBJECT('modelType', 'text')), 'BUSINESS',
+    JSON_ARRAY('review.view'), JSON_ARRAY('read_state'), 2, 1, 15);
+```
+
+```java
+// 以下身份、租户及记录 ID 均由业务服务鉴权后取得。
+var scope = new ToolExecutionContext(userId, tenantId, "review.view", "review", authorizedRecordId);
+var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前记录", scope, List.of(readState)));
+```
+
+同步业务入口支持单 Agent 图和只读工具。实际可用工具取数据库配置与本次业务请求提供的工具的交集。配置 API 的 `allowedSources` 和 `allowedTools` 接收 JSON 数组字符串，工具范围为空时关闭全部工具。预算包括工具轮数 `maxSteps`、每轮工具数量 `toolsPerStep`、总时限 `timeoutSeconds`。多租户部署时由具备配置权限的平台管理员修改。运行、业务资源与工具执行按租户隔离。
+
+现有库按顺序应用 `V2026120701__agent_platform.sql` 和 `V2026120702__agent_config_runtime.sql`。后者保留已存在的流程排查配置 ID、提示词、模型和启停状态，补齐业务运行字段。全新数据库使用更新后的 `sql/init-ai.sql`。试行过按租户配置的数据库如果存在同编码多行，第一条迁移会保留原表并报唯一键冲突，需先确认保留的配置。
 
 ---
 
@@ -286,7 +317,7 @@ ai:
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
 | `ai_document` | 文档 | `attachment_id`（关联附件）、`file_name`、`content`（解析文本）、`summary`、`model_name`、`status`、`error_message` |
 | `ai_api_usage` | 用量统计 | `user_id`、`model_id`、`usage_date`、`request_count`、`success_count`/`failure_count`、`total_input_tokens`/`total_output_tokens`、`total_cost`、`avg_response_time` |
-| `ai_agent_config` | Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`max_steps`、`status` |
+| `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（白名单，空=全部）、`max_steps`、`sort_order` |
 | `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/FAILED）、`final_answer` |

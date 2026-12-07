@@ -28,7 +28,8 @@
             <el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag>
           </template>
         </vxe-column>
-        <vxe-column title="操作" width="140" fixed="right">
+        <!-- 多租户部署下，共享配置由平台管理员维护。 -->
+        <vxe-column v-if="canEditGlobalConfig" title="操作" width="140" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button v-permission="'ai:agent:config'" :type="row.status === 1 ? 'danger' : 'success'" link size="small" @click="handleToggle(row)">
@@ -44,15 +45,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentConfigs, agentApi } from '@/api/ai/agent'
 import type { AgentConfig } from '@/api/ai/agent'
 import { useTableHeight } from '@/composables/useTableHeight'
+import { useTenantConfig } from '@/composables/useTenantConfig'
+import { useUserStore } from '@/stores/user'
 import AgentConfigForm from './components/AgentConfigForm.vue'
 
 defineOptions({ name: 'AiAgentConfig' })
+
+const userStore = useUserStore()
+const { enabled: tenantEnabled, loadIfNeeded: loadTenantConfig } = useTenantConfig()
+const tenantConfigReady = ref(false)
+const canEditGlobalConfig = computed(() => tenantConfigReady.value &&
+  (!tenantEnabled.value || userStore.userInfo?.accountType === 2))
 
 const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
@@ -64,6 +73,7 @@ const tableData = ref<AgentConfig[]>([])
 onMounted(() => {
   tableRef.value?.connect(toolbarRef.value!)
   getList()
+  void loadTenantConfig().then(() => { tenantConfigReady.value = true })
 })
 
 const getList = async () => {

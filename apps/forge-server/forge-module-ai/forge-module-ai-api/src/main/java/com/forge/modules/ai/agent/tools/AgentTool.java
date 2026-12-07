@@ -3,12 +3,14 @@ package com.forge.modules.ai.agent.tools;
 import java.util.Map;
 
 /**
- * Agent 工具 SPI：实现类注册为 Spring Bean 自动纳入 ToolRegistry
+ * Agent 工具 SPI。通用工具由容器注册，业务工具由已授权的单次运行提供。
  */
 public interface AgentTool {
 
+    /** 全局稳定的工具编码，用于匹配模型调用与 Agent 定义。 */
     String name();
 
+    /** 提供给模型的能力描述。 */
     String description();
 
     /**

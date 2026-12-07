@@ -121,7 +121,8 @@ class SupervisorTeamParallelTest {
                         new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
                 AiAgentCheckpoint.class);
         checkpointMapper = inMemoryCheckpointMapper();
-        toolRegistry = new ToolRegistry(List.of(new EchoTool(), new RiskTool()));
+        toolRegistry = org.mockito.Mockito.spy(new ToolRegistry(List.of(new EchoTool(), new RiskTool())));
+        lenient().doReturn(toolRegistry).when(toolRegistry).legacyRun();
         expertDecides.put("A", new AtomicInteger());
         expertDecides.put("B", new AtomicInteger());
 
@@ -140,7 +141,7 @@ class SupervisorTeamParallelTest {
         runner = new AgentGraphRunner(registry, toolRegistry, agentProperties, null,
                 agentConfigMapper, runMapper, mock(AiAgentRunStepMapper.class),
                 todoMapper, checkpointMapper, modelConfigMapper,
-                teamMapper, teamMemberMapper, objectMapper);
+                teamMapper, teamMemberMapper, objectMapper, null);
 
         // 无记忆、无表白名单
         lenient().when(runMapper.selectList(any())).thenReturn(List.of());

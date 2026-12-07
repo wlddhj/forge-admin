@@ -72,7 +72,8 @@ public class AiAgentController {
                 : agentConfigService.listAll());
     }
 
-    @Operation(summary = "更新 Agent 配置")
+    /** 更新共享的 Agent 配置，多租户部署下由服务校验平台管理员身份。 */
+    @Operation(summary = "更新全局 Agent 配置")
     @PutMapping("/config/{id}")
     @PreAuthorize("hasAuthority('ai:agent:config')")
     @OperationLog(title = "AI Agent配置", businessType = OperationLog.BusinessType.UPDATE)

@@ -83,6 +83,13 @@ public class NativeToolCalling {
     public ChatResponse call(ChatRequest request, AiModelConfig model,
                              ToolRegistry toolRegistry, Collection<String> allowedTools,
                              Consumer<String> onDelta) {
+        return call(request, model, toolRegistry, allowedTools, onDelta, null);
+    }
+
+    /** 使用当前运行的有效工具及剩余时限完成一次原生工具决策。 */
+    public ChatResponse call(ChatRequest request, AiModelConfig model,
+                             ToolRegistry toolRegistry, Collection<String> allowedTools,
+                             Consumer<String> onDelta, Duration remaining) {
         long start = System.currentTimeMillis();
         ChatResponse response = new ChatResponse();
         response.setModelName(model.getModelName());
@@ -107,6 +114,9 @@ public class NativeToolCalling {
 
             long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
                     ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
+            if (remaining != null) {
+                timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
+            }
             // 原生决策调用追踪（debug 级：运行时模型配置与工具注入数量）
             log.debug("[native-diag] model={}, thinkingDisabled={}, decisionTimeout={}ms, tools={}",
                     model.getModelName(), model.getThinkingDisabled(), timeout, callbacks.size());

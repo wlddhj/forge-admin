@@ -18,6 +18,16 @@ export interface AgentConfig {
   systemPrompt: string | null
   userPromptTemplate: string | null
   modelBindings: string | null
+  /** 执行入口类型。BUSINESS 由已授权的业务服务发起。 */
+  executionMode?: 'LEGACY' | 'BUSINESS'
+  /** 业务入口来源编码的非空 JSON 数组。 */
+  allowedSources?: string | null
+  /** 业务工具范围的 JSON 数组，空值或空数组关闭全部工具。 */
+  allowedTools?: string | null
+  /** 业务 Agent 单轮工具数上限。 */
+  toolsPerStep?: number | null
+  /** 业务 Agent 总执行预算，单位秒。 */
+  timeoutSeconds?: number | null
   maxSteps: number
   status: number
   remark: string | null
@@ -33,7 +43,7 @@ export interface AgentRun {
   teamName?: string | null
   conversationId: number | null
   userId: number
-  triggerType: 'CONVERSATION' | 'MANUAL' | 'SCHEDULED'
+  triggerType: 'CONVERSATION' | 'MANUAL' | 'SCHEDULED' | 'BUSINESS'
   status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
   lastNode: string | null
   errorMsg: string | null

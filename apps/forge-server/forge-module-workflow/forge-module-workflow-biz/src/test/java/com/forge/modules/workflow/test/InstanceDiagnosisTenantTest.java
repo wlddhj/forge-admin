@@ -4,21 +4,35 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DeliveryEvidence;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DiagnosisMode;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse.DiagnosisStep;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Conclusion;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Evidence;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Investigation;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Observation;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Scope;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Tool;
 import com.forge.modules.workflow.service.WfProcessDiagnosisService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 /** 验证诊断复用真实实例查询，并按当前租户、终态事件和结束时间读取审计。 */
 class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
@@ -29,6 +43,8 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
     private WfProcessInstanceService instanceService;
     @Autowired
     private WfCallbackRecordMapper recordMapper;
+    @MockitoBean
+    private InstanceDiagnosisAgent agent;
 
     @AfterEach
     void clearUser() {
@@ -92,6 +108,75 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
 
         TenantContextHolder.setTenantId(2L);
         assertEquals(404, assertThrows(BusinessException.class, () -> diagnosisService.diagnose(instanceId)).getCode());
+    }
+
+    @Test
+    void agentCanFinishAfterOneToolAndCiteTheOriginalRecord() {
+        setAccountType(1);
+        Long instanceId = startInstance("diagnosis_agent_delivery");
+        LocalDateTime endTime = finishInstance(instanceId);
+        String record = saveRecord(instanceId, 1L, 11L, "instanceFinished", endTime.plusSeconds(1), "FAILED", 503);
+        when(agent.investigate(any(), any())).thenAnswer(invocation -> {
+            Scope scope = invocation.getArgument(0);
+            assertEquals(instanceId.toString(), scope.instanceId());
+            assertEquals(1L, scope.tenantId());
+            Function<Tool, Evidence> read = invocation.getArgument(1);
+            return new Investigation(42L, new Conclusion(Focus.DELIVERY_FAILED, List.of("D1")),
+                    List.of(new Observation(Tool.TERMINAL_DELIVERIES, read.apply(Tool.TERMINAL_DELIVERIES))));
+        });
+
+        var diagnosis = diagnosisService.diagnose(instanceId.toString());
+        assertEquals(DiagnosisMode.AGENT, diagnosis.diagnosisMode());
+        assertEquals("查到终态回调投递失败", diagnosis.title());
+        assertEquals(List.of(record), diagnosis.citedRecordIds());
+        assertEquals("42", diagnosis.runId());
+        assertEquals(List.of("核验流程实例", "查询终态投递"),
+                diagnosis.steps().stream().map(DiagnosisStep::title).toList());
+    }
+
+    @Test
+    void emptyDeliveriesLeadToSubscriptionCheck() {
+        setAccountType(1);
+        Long instanceId = startInstance("diagnosis_agent_no_deliveries");
+        finishInstance(instanceId);
+        when(agent.investigate(any(), any())).thenAnswer(invocation -> {
+            Function<Tool, Evidence> read = invocation.getArgument(1);
+            Evidence deliveries = read.apply(Tool.TERMINAL_DELIVERIES);
+            assertEquals(List.of(), deliveries.modelData().get("records"));
+            Evidence subscriptions = read.apply(Tool.CALLBACK_SUBSCRIPTIONS);
+            return new Investigation(44L, new Conclusion(Focus.NO_MATCHING_SUBSCRIPTION, List.of()),
+                    List.of(new Observation(Tool.TERMINAL_DELIVERIES, deliveries),
+                            new Observation(Tool.CALLBACK_SUBSCRIPTIONS, subscriptions)));
+        });
+
+        var diagnosis = diagnosisService.diagnose(instanceId.toString());
+        assertEquals(DiagnosisMode.AGENT, diagnosis.diagnosisMode());
+        assertEquals("44", diagnosis.runId());
+        assertEquals(List.of("核验流程实例", "查询终态投递", "核对回调订阅"),
+                diagnosis.steps().stream().map(DiagnosisStep::title).toList());
+        assertTrue(diagnosis.citedRecordIds().isEmpty());
+    }
+
+    @Test
+    void rejectsUnsupportedCitationAndCompletesMissingChecksWithRules() {
+        setAccountType(1);
+        Long instanceId = startInstance("diagnosis_agent_invalid_evidence");
+        LocalDateTime endTime = finishInstance(instanceId);
+        saveRecord(instanceId, 1L, 11L, "instanceFinished", endTime.plusSeconds(1), "SUCCESS", 204);
+        when(agent.investigate(any(), any())).thenAnswer(invocation -> {
+            Function<Tool, Evidence> read = invocation.getArgument(1);
+            return new Investigation(43L, new Conclusion(Focus.DELIVERY_FAILED, List.of("D9")),
+                    List.of(new Observation(Tool.TERMINAL_DELIVERIES, read.apply(Tool.TERMINAL_DELIVERIES))));
+        });
+
+        var diagnosis = diagnosisService.diagnose(instanceId.toString());
+        assertEquals(DiagnosisMode.RULE, diagnosis.diagnosisMode());
+        assertTrue(diagnosis.citedRecordIds().isEmpty());
+        assertEquals("43", diagnosis.runId());
+        assertEquals(List.of(
+                new DiagnosisStep("查询终态投递", "查到 1 个回调的最近记录。", DiagnosisMode.AGENT),
+                new DiagnosisStep("核对回调订阅", "查到 0 个已启用的终态回调订阅。", DiagnosisMode.RULE)),
+                diagnosis.steps().subList(1, 3));
     }
 
     private Long startInstance(String key) {

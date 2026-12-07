@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -16,6 +17,8 @@ import java.util.stream.Collectors;
  */
 @Component
 public class ToolRegistry {
+
+    private static final Set<String> LEGACY_TOOLS = Set.of("sql_query", "http_fetch", "document_search");
 
     private final Map<String, AgentTool> tools;
     private final AiMetrics aiMetrics;
@@ -31,6 +34,17 @@ public class ToolRegistry {
         this.tools = toolList.stream()
                 .collect(Collectors.toMap(AgentTool::name, Function.identity()));
         this.aiMetrics = aiMetrics;
+    }
+
+    /** 保留旧对话、团队、定时和恢复入口原有的通用工具集合。 */
+    public ToolRegistry legacyRun() {
+        return new ToolRegistry(tools.values().stream().filter(tool -> LEGACY_TOOLS.contains(tool.name())).toList(),
+                aiMetrics);
+    }
+
+    /** 用任务实例提供独立的工具目录，运行期间沿用底座指标。 */
+    public ToolRegistry businessRun(List<AgentTool> authorizedTools) {
+        return new ToolRegistry(authorizedTools, aiMetrics);
     }
 
     public AgentTool get(String name) {
@@ -94,7 +108,7 @@ public class ToolRegistry {
      * 工具是否在白名单内（null/空白名单 = 允许全部）
      */
     public boolean isAllowed(String name, java.util.Collection<String> allowed) {
-        return allowed == null || allowed.isEmpty() || allowed.contains(name);
+        return tools.containsKey(name) && (allowed == null || allowed.isEmpty() || allowed.contains(name));
     }
 
     public boolean hasHighRisk(java.util.Collection<String> toolNames) {

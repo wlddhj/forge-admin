@@ -120,7 +120,7 @@ const handleReset = () => { queryParams.status = ''; handleQuery() }
 const handleDetail = (row: AgentRun) => drawerRef.value?.open(row)
 
 const statusLabel = (s: string) => ({ RUNNING: '运行中', WAITING_APPROVAL: '待确认', SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消' } as Record<string, string>)[s] || s
-const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动', SCHEDULED: '调度' } as Record<string, string>)[t] || t
+const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动', SCHEDULED: '调度', BUSINESS: '业务' } as Record<string, string>)[t] || t
 const triggerType = (t: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' =>
   (({ CONVERSATION: 'primary', MANUAL: 'warning', SCHEDULED: 'success' } as Record<string, 'primary' | 'success' | 'warning' | 'info' | 'danger'>)[t] || 'info')
 const statusType = (s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' =>

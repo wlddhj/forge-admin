@@ -149,6 +149,7 @@ forge:
       - sys_print_template
       - ai_sql_whitelist
       - ai_model_config
+      - ai_agent_config
       # 插件管理四表：跨租户管理操作（平台管理员），tenant_id 为显式列不参与自动注入
       - sys_plugin
       - sys_plugin_tenant

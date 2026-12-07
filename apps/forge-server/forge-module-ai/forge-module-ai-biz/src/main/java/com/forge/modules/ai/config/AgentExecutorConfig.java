@@ -6,12 +6,12 @@ import com.forge.modules.ai.agent.AgentProperties;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.task.TaskDecorator;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionHandler;
 import java.util.concurrent.ThreadPoolExecutor;
 
 /**
@@ -76,14 +76,25 @@ public class AgentExecutorConfig {
      */
     @Bean("toolExecutor")
     public ThreadPoolTaskExecutor toolExecutor() {
+        return newToolExecutor("agent-tool-", new ThreadPoolExecutor.CallerRunsPolicy());
+    }
+
+    /** 业务工具在池满时快速拒绝，避免请求线程执行工具而绕开运行截止时间。 */
+    @Bean("businessToolExecutor")
+    public ThreadPoolTaskExecutor businessToolExecutor() {
+        return newToolExecutor("agent-business-tool-", new ThreadPoolExecutor.AbortPolicy());
+    }
+
+    private ThreadPoolTaskExecutor newToolExecutor(String prefix,
+                                                  RejectedExecutionHandler rejection) {
         AgentProperties.Executor props = agentProperties.getExecutor();
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
         executor.setCorePoolSize(Math.max(2, props.getCore() / 2));
         executor.setMaxPoolSize(Math.max(4, props.getMax()));
         // 0 = SynchronousQueue：无排队，按需扩到 max
         executor.setQueueCapacity(0);
-        executor.setThreadNamePrefix("agent-tool-");
-        executor.setRejectedExecutionHandler(new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+        executor.setThreadNamePrefix(prefix);
+        executor.setRejectedExecutionHandler(rejection);
         executor.setTaskDecorator(TtlRunnable::get);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);

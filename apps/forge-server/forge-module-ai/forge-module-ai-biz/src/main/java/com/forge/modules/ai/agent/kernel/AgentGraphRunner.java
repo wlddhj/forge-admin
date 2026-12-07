@@ -7,6 +7,10 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentRunEvent;
+import com.forge.modules.ai.api.agent.AgentRunRequest;
+import com.forge.modules.ai.api.agent.AgentRunResult;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -22,6 +26,7 @@ import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.mapper.AiConversationMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.bsc.langgraph4j.CompileConfig;
@@ -32,11 +37,15 @@ import org.bsc.langgraph4j.RunnableConfig;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -61,6 +70,36 @@ public class AgentGraphRunner {
     private final AiAgentTeamMapper teamMapper;
     private final AiAgentTeamMemberMapper teamMemberMapper;
     private final ObjectMapper objectMapper;
+    private final AiConversationMapper conversationMapper;
+
+    /** 只读业务运行的证据与结论仅在本次请求中保留。 */
+    private static final class BusinessRun {
+        private final AgentRunRequest request;
+        private final ToolRegistry tools;
+        private final long deadlineNanos;
+        private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
+        private String answer;
+
+        private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools) {
+            this.request = request;
+            this.tools = tools;
+            this.deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        }
+    }
+
+    /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
+    AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request,
+                               Consumer<AgentRunEvent> observer) {
+        BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()));
+        AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
+                List.of(), event -> {
+                    if (observer != null) {
+                        observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
+                    }
+                }, business);
+        return new AgentRunResult(run.getId(), run.getStatus(), business.answer,
+                business.observations.stream().sorted(Comparator.comparingInt(ToolObservation::sequence)).toList());
+    }
 
     /**
      * 流式执行：返回最终状态（SUCCEEDED/WAITING_APPROVAL/FAILED）
@@ -68,24 +107,41 @@ public class AgentGraphRunner {
     public AiAgentRun runStream(AiAgentConfig agentConfig, Long conversationId, Long userId,
                                 String triggerType, String input, List<String> images,
                                 Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        requireLegacy(agentConfig);
+        requireConversationOwner(conversationId, userId);
+        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null);
+    }
+
+    private AiAgentRun runSingle(AiAgentConfig agentConfig, Long conversationId, Long userId,
+                                 String triggerType, String input, List<String> images,
+                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business) {
         AiAgentRun run = new AiAgentRun();
         run.setAgentId(agentConfig.getId());
         run.setConversationId(conversationId);
         run.setUserId(userId);
         run.setTriggerType(triggerType == null ? "CONVERSATION" : triggerType);
         run.setStatus(AiAgentRun.STATUS_RUNNING);
-        run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
+        if (business == null) {
+            run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
+        } else {
+            run.setTenantId(business.request.scope().tenantId());
+            run.setInputSummary(agentConfig.getAgentName());
+        }
         run.setStartTime(LocalDateTime.now());
         runMapper.insert(run);
 
         try {
             Map<String, Object> state = initialState(input, images);
-            String memory = buildConversationMemory(conversationId);
+            String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) {
                 state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             }
-            return execute(run, agentConfig, GraphInput.args(state), sseEmitter, null, null);
+            return execute(run, agentConfig, GraphInput.args(state), emitter, null, null, business);
         } catch (Exception e) {
+            if (business != null) {
+                log.warn("业务 Agent 运行失败 runId={} errorType={}", run.getId(), e.getClass().getSimpleName());
+                return finishRun(run, AiAgentRun.STATUS_FAILED, "业务 Agent 未完成运行");
+            }
             log.error("Agent 运行失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
         }
@@ -97,6 +153,7 @@ public class AgentGraphRunner {
     public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
                                     String triggerType, String input, List<String> images,
                                     Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        requireConversationOwner(conversationId, userId);
         List<AiAgentTeamMember> members = teamMemberMapper.selectList(
                 new LambdaQueryWrapper<AiAgentTeamMember>()
                         .eq(AiAgentTeamMember::getTeamId, team.getId())
@@ -105,6 +162,7 @@ public class AgentGraphRunner {
             throw new BusinessException("团队没有配置成员，无法执行协作");
         }
 
+        requireLegacyMembers(members);
         AiAgentRun run = new AiAgentRun();
         run.setTeamId(team.getId());
         run.setConversationId(conversationId);
@@ -121,12 +179,12 @@ public class AgentGraphRunner {
         state.put(AgentGraphState.EXPERT_STEPS, 0);
         state.put(AgentGraphState.DISPATCH_QUEUE, new java.util.ArrayList<>());
         state.put(AgentGraphState.EXPERT_ROUND, 0);
-        String memory = buildConversationMemory(conversationId);
+        String memory = buildConversationMemory(conversationId, userId);
         if (memory != null) {
             state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
         }
         try {
-            return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members);
+            return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null);
         } catch (Exception e) {
             log.error("Agent 团队运行失败 runId={} team={}", run.getId(), team.getTeamCode(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
@@ -170,12 +228,14 @@ public class AgentGraphRunner {
                     new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AiAgentTeamMember>()
                             .eq(AiAgentTeamMember::getTeamId, team.getId())
                             .orderByAsc(AiAgentTeamMember::getSortOrder));
+            requireLegacyMembers(members);
             agentConfig = virtualTeamConfig(team);
         } else {
             agentConfig = agentConfigMapper.selectById(run.getAgentId());
             if (agentConfig == null) {
                 throw new BusinessException("Agent 配置不存在");
             }
+            requireLegacy(agentConfig);
         }
         try {
             Map<String, Object> resumeUpdate = new HashMap<>();
@@ -184,10 +244,34 @@ public class AgentGraphRunner {
             } else {
                 resumeUpdate.put(AgentGraphState.APPROVAL, approved ? "APPROVED" : "REJECTED");
             }
-            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members);
+            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members, null);
         } catch (Exception e) {
             log.error("Agent 恢复失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
+        }
+    }
+
+    /** 会话由服务端创建，运行和记忆读取都按当前用户及租户隔离。 */
+    private void requireConversationOwner(Long conversationId, Long userId) {
+        if (conversationId != null) {
+            var conversation = conversationMapper.selectById(conversationId);
+            if (conversation == null || userId == null || !Objects.equals(conversation.getUserId(), userId)) {
+                throw new BusinessException(403, "当前用户无法运行该会话");
+            }
+        }
+    }
+
+    /** 所有旧入口通过配置的执行模式隔离业务专用 Agent。 */
+    private void requireLegacy(AiAgentConfig config) {
+        if (!AiAgentConfig.MODE_LEGACY.equals(config.getExecutionMode())) {
+            throw new BusinessException(403, "当前入口无法运行该 Agent");
+        }
+    }
+
+    private void requireLegacyMembers(List<AiAgentTeamMember> members) {
+        var ids = members.stream().map(AiAgentTeamMember::getAgentId).distinct().toList();
+        if (!ids.isEmpty()) {
+            agentConfigMapper.selectByIds(ids).forEach(this::requireLegacy);
         }
     }
 
@@ -195,7 +279,7 @@ public class AgentGraphRunner {
 
     private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                Consumer<AgentEvents.AgentEvent> sseEmitter,
-                               AiAgentTeam team, List<AiAgentTeamMember> teamMembers) {
+                               AiAgentTeam team, List<AiAgentTeamMember> teamMembers, BusinessRun business) {
         StepRecorder stepRecorder = new StepRecorder(run.getId(),
                 run.getUserId() == null ? 0L : run.getUserId(),
                 runStepMapper, objectMapper, agentProperties.getStepBatchSize(), usageRecorder);
@@ -203,11 +287,13 @@ public class AgentGraphRunner {
         MysqlCheckpointSaver saver = new MysqlCheckpointSaver(checkpointMapper, run.getId(),
                 team != null ? Math.max(1, agentProperties.getCheckpointIntervalTeam()) : 1, false);
         try {
-            return doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, stepRecorder, saver);
+            return doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, stepRecorder, saver, business);
         } finally {
             // 任何退出路径（成功/中断/异常）保证恢复点与缓冲步骤落库（released 后 no-op）
             RunnableConfig config = RunnableConfig.builder().threadId("run-" + run.getId()).build();
-            saver.flush(config);
+            if (business == null) {
+                saver.flush(config);
+            }
             stepRecorder.flush();
         }
     }
@@ -215,15 +301,35 @@ public class AgentGraphRunner {
     private AiAgentRun doExecute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                  Consumer<AgentEvents.AgentEvent> sseEmitter,
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
-                                 StepRecorder stepRecorder, MysqlCheckpointSaver saver) {
+                                 StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business) {
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
-            sseEmitter.accept(event);
-            stepRecorder.record(event);
+            if (business == null) {
+                sseEmitter.accept(event);
+                stepRecorder.record(event);
+                return;
+            }
+            AgentEvents.AgentEvent audit = businessAuditEvent(event);
+            if (audit != null) {
+                stepRecorder.record(audit);
+                try {
+                    sseEmitter.accept(audit);
+                } catch (RuntimeException e) {
+                    log.warn("业务 Agent 事件回调失败 runId={}", run.getId());
+                }
+            }
         };
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper);
         AgentGraphContext ctx = new AgentGraphContext(
-                agentConfig, resolveNodeModels(agentConfig, runCache), toolRegistry, emitter, new AtomicInteger());
+                agentConfig, resolveNodeModels(agentConfig, runCache),
+                business == null ? toolRegistry.legacyRun() : business.tools, emitter, new AtomicInteger());
+        if (business != null) {
+            ctx.setInvocationScope(business.request.scope());
+            ctx.setDeadlineNanos(business.deadlineNanos);
+            ctx.setToolsPerStep(agentConfig.getToolsPerStep());
+            ctx.setObservationConsumer(business.observations::add);
+            ctx.remainingBudget();
+        }
         ctx.setRunCache(runCache);
         ctx.setRunId(run.getId());
         ctx.setUserId(run.getUserId());
@@ -238,7 +344,9 @@ public class AgentGraphRunner {
         int maxSteps = agentConfig.getMaxSteps() == null ? 8 : agentConfig.getMaxSteps();
         // 外层团队图每轮 = supervisor + expert_pool 两节点；专家子图独立编译（各自 maxSteps*3 上限）
         int recursionLimit;
-        if (team != null) {
+        if (business != null) {
+            recursionLimit = maxSteps * 3 + 5;
+        } else if (team != null) {
             recursionLimit = maxSteps * 3 + 10;
         } else {
             recursionLimit = maxSteps * 3;
@@ -247,11 +355,12 @@ public class AgentGraphRunner {
         try {
             // releaseThread(false)：动态中断（框架吞异常正常收流）不触发检查点清理，保证审批恢复点；
             // 成功路径由 reachedEnd 后显式 deleteThread 清理
-            app = definition.build(ctx).compile(CompileConfig.builder()
-                    .checkpointSaver(saver)
-                    .recursionLimit(recursionLimit)
-                    .releaseThread(false)
-                    .build());
+            var compile = CompileConfig.builder().recursionLimit(recursionLimit).releaseThread(false);
+            // 只读业务图无需恢复。原始消息、工具投影和模型回答仅保留在进程内。
+            if (business == null) {
+                compile.checkpointSaver(saver);
+            }
+            app = definition.build(ctx).compile(compile.build());
         } catch (org.bsc.langgraph4j.GraphStateException e) {
             throw new BusinessException("编排图构建失败: " + e.getMessage());
         }
@@ -264,6 +373,7 @@ public class AgentGraphRunner {
         try {
             Iterator<NodeOutput<AgentGraphState>> iterator = app.stream(graphInput, config).iterator();
             while (iterator.hasNext()) {
+                ctx.remainingBudget();
                 NodeOutput<AgentGraphState> out = iterator.next();
                 if (out.isEND()) {
                     reachedEnd = true;
@@ -274,7 +384,7 @@ public class AgentGraphRunner {
                 }
             }
         } catch (RuntimeException streamError) {
-            if (containsInterrupt(streamError)) {
+            if (business == null && containsInterrupt(streamError)) {
                 stepRecorder.flush();
                 AiAgentTodo todo = new AiAgentTodo();
                 todo.setRunId(run.getId());
@@ -288,6 +398,17 @@ public class AgentGraphRunner {
                 return finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
             }
             throw streamError;
+        }
+
+        if (business != null) {
+            ctx.remainingBudget();
+            if (!reachedEnd || finalAnswer == null || finalAnswer.isBlank()) {
+                throw new BusinessException("业务 Agent 未返回完整结论");
+            }
+            business.answer = finalAnswer;
+            emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",
+                    Map.of("runId", run.getId())));
+            return finishRun(run, AiAgentRun.STATUS_SUCCEEDED, null);
         }
 
         if (reachedEnd) {
@@ -317,6 +438,23 @@ public class AgentGraphRunner {
         emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.APPROVAL_REQUIRED, null,
                 "approval", Map.of("runId", run.getId(), "todoId", todo.getId())));
         return finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+    }
+
+    /** 业务审计仅输出运行元数据和工具声明可持久化的摘要。 */
+    private AgentEvents.AgentEvent businessAuditEvent(AgentEvents.AgentEvent event) {
+        if (event.type() == AgentEvents.Type.THOUGHT || event.type() == AgentEvents.Type.REASONING) {
+            return null;
+        }
+        Map<String, Object> safe = new LinkedHashMap<>();
+        for (String key : List.of("seq", "status", "durationMs", "modelId", "tokensIn", "tokensOut", "calls", "runId")) {
+            if (event.payload().containsKey(key)) {
+                safe.put(key, event.payload().get(key));
+            }
+        }
+        if (event.type() == AgentEvents.Type.TOOL_RESULT && event.payload().containsKey("output")) {
+            safe.put("output", event.payload().get("output"));
+        }
+        return new AgentEvents.AgentEvent(event.type(), event.node(), event.name(), Map.copyOf(safe));
     }
 
     private boolean containsInterrupt(Throwable error) {
@@ -359,14 +497,15 @@ public class AgentGraphRunner {
      * 多轮记忆：同会话最近 N 次成功 run 的「问/答」摘要（决策/调度提示词注入，追问不重复执行已完成的查询）。
      * 定时任务等无会话场景（conversationId=null）不注入；查询失败静默跳过（不影响主流程）。
      */
-    String buildConversationMemory(Long conversationId) {
-        if (conversationId == null) {
+    String buildConversationMemory(Long conversationId, Long userId) {
+        if (conversationId == null || userId == null) {
             return null;
         }
         try {
             List<AiAgentRun> runs = runMapper.selectList(
                     new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AiAgentRun>()
                             .eq(AiAgentRun::getConversationId, conversationId)
+                            .eq(AiAgentRun::getUserId, userId)
                             .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_SUCCEEDED)
                             .isNotNull(AiAgentRun::getFinalAnswer)
                             .orderByDesc(AiAgentRun::getId)

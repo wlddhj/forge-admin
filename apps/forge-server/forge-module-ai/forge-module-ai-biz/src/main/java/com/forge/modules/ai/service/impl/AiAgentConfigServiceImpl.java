@@ -1,27 +1,34 @@
 package com.forge.modules.ai.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
+/** 管理全局共享的 Agent 配置及对话可用的配置目录。 */
 @Service
 @RequiredArgsConstructor
 public class AiAgentConfigServiceImpl implements AiAgentConfigService {
 
     private final AiAgentConfigMapper agentConfigMapper;
+    private final ObjectMapper objectMapper;
+    private final TenantProperties tenantProperties;
 
     @Override
     public List<AiAgentConfig> listEnabled() {
         return agentConfigMapper.selectList(new LambdaQueryWrapper<AiAgentConfig>()
                 .eq(AiAgentConfig::getStatus, 1)
+                .eq(AiAgentConfig::getExecutionMode, AiAgentConfig.MODE_LEGACY)
                 .orderByAsc(AiAgentConfig::getId));
     }
 
@@ -37,8 +44,13 @@ public class AiAgentConfigServiceImpl implements AiAgentConfigService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void update(Long id, AiAgentConfig config) {
+        // 配置修改影响所有租户。单租户部署沿用管理接口已有的编辑权限。
+        UserContext user = UserContext.get();
+        if (Boolean.TRUE.equals(tenantProperties.getEnable()) && (user == null || !user.isPlatformAdmin())) {
+            throw new BusinessException(403, "仅平台管理员可修改全局 Agent 配置");
+        }
         AiAgentConfig existing = agentConfigMapper.selectById(id);
         if (existing == null) {
             throw new BusinessException("Agent 配置不存在");
@@ -70,6 +82,31 @@ public class AiAgentConfigServiceImpl implements AiAgentConfigService {
         if (config.getRemark() != null) {
             existing.setRemark(config.getRemark());
         }
+        applyBusinessSettings(existing, config);
         agentConfigMapper.updateById(existing);
+    }
+
+    /** 部分更新沿用未传字段。共享校验保证运行入口能安全读取写入后的配置。 */
+    private void applyBusinessSettings(AiAgentConfig existing, AiAgentConfig update) {
+        if (update.getAllowedSources() == null && update.getAllowedTools() == null
+                && update.getToolsPerStep() == null && update.getTimeoutSeconds() == null) {
+            return;
+        }
+        if (!AiAgentConfig.MODE_BUSINESS.equals(existing.getExecutionMode())) {
+            throw new BusinessException("仅业务 Agent 可设置调用来源、工具范围和业务预算");
+        }
+        if (update.getAllowedSources() != null) {
+            existing.setAllowedSources(update.getAllowedSources());
+        }
+        if (update.getAllowedTools() != null) {
+            existing.setAllowedTools(update.getAllowedTools());
+        }
+        if (update.getToolsPerStep() != null) {
+            existing.setToolsPerStep(update.getToolsPerStep());
+        }
+        if (update.getTimeoutSeconds() != null) {
+            existing.setTimeoutSeconds(update.getTimeoutSeconds());
+        }
+        AgentBusinessSettings.from(existing, objectMapper);
     }
 }

@@ -5,6 +5,7 @@ import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.function.Consumer;
 
 /**
@@ -30,4 +31,8 @@ public interface LlmClient {
      */
     ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
                                  Consumer<String> onReasoning);
+
+    /** 在业务运行给出的剩余时间内完成当前决策。失败时由运行方收尾。 */
+    ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
+                                 Consumer<String> onReasoning, Duration remaining);
 }

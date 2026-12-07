@@ -44,18 +44,18 @@ class ConversationMemoryTest {
                 mock(AiAgentConfigMapper.class), runMapper, mock(AiAgentRunStepMapper.class),
                 mock(AiAgentTodoMapper.class), mock(AiAgentCheckpointMapper.class),
                 mock(AiModelConfigMapper.class), mock(AiAgentTeamMapper.class),
-                mock(AiAgentTeamMemberMapper.class), new ObjectMapper());
+                mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null);
     }
 
     @Test
     void 无会话返回null() {
-        assertNull(runner.buildConversationMemory(null));
+        assertNull(runner.buildConversationMemory(null, 1L));
     }
 
     @Test
     void 无成功run返回null() {
         when(runMapper.selectList(any())).thenReturn(List.of());
-        assertNull(runner.buildConversationMemory(9L));
+        assertNull(runner.buildConversationMemory(9L, 1L));
     }
 
     @Test
@@ -65,7 +65,7 @@ class ConversationMemoryTest {
         // orderByDesc 查询结果按时间倒序返回
         when(runMapper.selectList(any())).thenReturn(List.of(newer, older));
 
-        String memory = runner.buildConversationMemory(9L);
+        String memory = runner.buildConversationMemory(9L, 1L);
 
         assertTrue(memory.contains("销售 1000 件"));
         assertTrue(memory.contains("库存 500 件"));
@@ -79,7 +79,7 @@ class ConversationMemoryTest {
         AiAgentRun run = run("问题", "答".repeat(2000));
         when(runMapper.selectList(any())).thenReturn(List.of(run));
 
-        String memory = runner.buildConversationMemory(9L);
+        String memory = runner.buildConversationMemory(9L, 1L);
 
         assertTrue(memory.length() < 1200);
         assertTrue(memory.contains("…"));

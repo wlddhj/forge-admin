@@ -169,10 +169,14 @@ CREATE TABLE IF NOT EXISTS `ai_agent_config` (
   `system_prompt` text COMMENT '系统提示词',
   `user_prompt_template` text COMMENT '用户提示词模板',
   `model_bindings` json DEFAULT NULL COMMENT '步骤模型绑定(节点→modelId/modelType)',
+  `execution_mode` varchar(16) NOT NULL DEFAULT 'LEGACY' COMMENT '执行入口(LEGACY:通用 BUSINESS:业务)',
+  `allowed_sources` json DEFAULT NULL COMMENT '允许的业务入口(JSON数组)',
+  `allowed_tools` json DEFAULT NULL COMMENT '业务工具范围(JSON数组)',
+  `tools_per_step` int DEFAULT NULL COMMENT '业务模式每轮工具数上限',
+  `timeout_seconds` int DEFAULT NULL COMMENT '业务模式总时限(秒)',
   `max_steps` int NOT NULL DEFAULT 8 COMMENT '最大步数上限',
   `status` tinyint NOT NULL DEFAULT 1 COMMENT '状态(0:禁用 1:启用)',
   `remark` varchar(255) DEFAULT NULL COMMENT '备注',
-  `tenant_id` bigint NOT NULL DEFAULT 1 COMMENT '租户ID',
   `create_by` bigint DEFAULT NULL COMMENT '创建者',
   `update_by` varchar(50) DEFAULT NULL COMMENT '更新者',
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -364,6 +368,25 @@ INSERT INTO `ai_agent_config` (`agent_code`, `agent_name`, `graph_key`, `descrip
  '请处理用户请求：{input}',
  JSON_OBJECT('decision', JSON_OBJECT('modelType', 'text'), 'multimodal', JSON_OBJECT('modelType', 'multimodal'), 'summary', JSON_OBJECT('modelType', 'text')),
  8, 1, '内置默认Agent，图结构代码定义');
+
+-- 流程异常排查的调用来源、工具和运行预算由该配置行管理。
+INSERT INTO ai_agent_config
+    (agent_code, agent_name, graph_key, description, system_prompt, model_bindings,
+     execution_mode, allowed_sources, allowed_tools, max_steps, tools_per_step, timeout_seconds, status)
+VALUES (
+    'workflow-callback-diagnosis', '流程异常排查', 'conversational-assistant',
+    '按当前实例查证终态回调投递与订阅',
+    '当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
+先查询终态投递。如果已有失败或成功投递，可据此结束。没有投递记录时，继续核对回调订阅。
+如果投递记录可能属于较早的终态事件，选择 DELIVERY_NEEDS_VERIFICATION。
+每轮只能选择一个工具，每个工具最多调用一次。
+最终答案文本仅包含一个 JSON 对象，省略 Markdown 包裹。例如 {"focus":"DELIVERY_FAILED","evidence":["D1"]}。
+focus 从 DELIVERY_FAILED、DELIVERY_SUCCEEDED、DELIVERY_NEEDS_VERIFICATION、NO_DELIVERY_RECORD、
+NO_MATCHING_SUBSCRIPTION 中选择。evidence 是最多五个工具返回的编号。
+没有投递记录时 evidence 为空数组。成功投递表示接收端已响应。',
+    JSON_OBJECT('decision', JSON_OBJECT('modelType', 'text'), 'summary', JSON_OBJECT('modelType', 'text')),
+    'BUSINESS', JSON_ARRAY('workflow.diagnosis'), JSON_ARRAY('TERMINAL_DELIVERIES', 'CALLBACK_SUBSCRIPTIONS'),
+    2, 1, 15, 1);
 
 -- ========================================
 -- AI 模型类型字典

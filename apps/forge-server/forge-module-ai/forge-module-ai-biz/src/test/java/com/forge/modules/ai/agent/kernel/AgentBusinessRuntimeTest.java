@@ -1,0 +1,332 @@
+package com.forge.modules.ai.agent.kernel;
+
+import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.localcache.LocalCaches;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.agent.graph.DecisionJsonParser;
+import com.forge.modules.ai.agent.graph.MultimodalSupport;
+import com.forge.modules.ai.agent.graph.PromptBudgeter;
+import com.forge.modules.ai.agent.graph.ToolParallelExecutor;
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
+import com.forge.modules.ai.agent.tools.TableSchemaInspector;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentRunRequest;
+import com.forge.modules.ai.api.agent.AgentToolOutput;
+import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.client.NativeToolCalling;
+import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.config.TestAiMetrics;
+import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.entity.AiAgentConfig;
+import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentRunStep;
+import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
+import com.forge.modules.ai.mapper.AiAgentConfigMapper;
+import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
+import com.forge.modules.ai.mapper.AiAgentTodoMapper;
+import com.forge.modules.ai.mapper.AiConversationMapper;
+import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** 用数据库配置驱动独立样例，验证真实图、跨线程授权、统一审计和旧入口隔离。 */
+class AgentBusinessRuntimeTest {
+
+    private static final String CODE = "sample-review";
+    private static final ToolExecutionContext SCOPE = new ToolExecutionContext(8L, 3L, "review.view", "review", "35");
+    private static final String PRIVATE_INPUT = "private-input";
+    private static final String PRIVATE_VALUE = "private-value";
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final LlmClient llm = mock(LlmClient.class);
+    private final NativeToolCalling nativeTools = mock(NativeToolCalling.class);
+    private final AiAgentConfigMapper configs = mock(AiAgentConfigMapper.class);
+    private final AiAgentRunMapper runs = mock(AiAgentRunMapper.class);
+    private final AiAgentRunStepMapper steps = mock(AiAgentRunStepMapper.class);
+    private final AiAgentCheckpointMapper checkpoints = mock(AiAgentCheckpointMapper.class);
+    private final AiAgentTodoMapper todos = mock(AiAgentTodoMapper.class);
+    private final AiModelConfig model = new AiModelConfig();
+
+    private AgentGraphRunner runner;
+    private AgentRuntimeImpl runtime;
+
+    @BeforeEach
+    void setUp() {
+        var user = new UserContext();
+        user.setUserId(SCOPE.userId());
+        UserContext.set(user);
+        TenantContextHolder.setTenantId(SCOPE.tenantId());
+
+        var properties = new AgentProperties();
+        var parser = new DecisionJsonParser(mapper);
+        var multimodal = new MultimodalSupport(llm, parser, properties, new LocalCaches(), TestAiMetrics.noop());
+        Executor workers = command -> Thread.ofVirtual().inheritInheritableThreadLocals(false).start(command);
+        var graph = new ConversationalAssistantGraph(llm, mapper, parser, multimodal,
+                mock(TableSchemaInspector.class), mock(TableColumnSchemaCache.class), new PromptBudgeter(properties),
+                nativeTools, workers, workers, new ToolParallelExecutor(workers, workers, mapper), new AiModuleConfig());
+        var models = mock(AiModelConfigMapper.class);
+        model.setId(9L);
+        model.setModelName("test");
+        when(models.selectList(any())).thenReturn(List.of(model));
+        var legacyTool = new SampleTool("sql_query", scope -> {
+            throw new AssertionError("业务运行不得执行通用 SQL 工具");
+        });
+        runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool)),
+                properties, null, configs, runs, steps, todos, checkpoints, models,
+                mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
+                mock(AiConversationMapper.class));
+        runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper);
+    }
+
+    @AfterEach
+    void clearScope() {
+        UserContext.clear();
+        TenantContextHolder.clear();
+    }
+
+    @Test
+    void executesTwoToolsAndRecordsOnlySafeAuditData() {
+        seedPersistence();
+        var stateTool = new SampleTool("read_state", scope -> new AgentToolOutput(
+                Map.of("records", List.of()), PRIVATE_VALUE, "未发现记录"));
+        var settingsTool = new SampleTool("read_settings", scope -> new AgentToolOutput(
+                Map.of("matchingCount", 2), "config-snapshot", "已有两项配置"));
+        when(llm.chatForDecision(any(), eq(model), any(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            String prompt = invocation.<ChatRequest>getArgument(0).getContent();
+            assertTrue(prompt.contains("read_state"));
+            assertTrue(prompt.contains("read_settings"));
+            assertFalse(prompt.contains("sql_query"));
+            assertFalse(prompt.contains(PRIVATE_VALUE));
+            if (prompt.contains("matchingCount")) {
+                return response("{\"action\":\"final\",\"answer\":\"private-answer\"}");
+            }
+            return decision(prompt.contains("records") ? "read_settings" : "read_state");
+        });
+
+        var result = runtime.run(request(SCOPE, stateTool, settingsTool));
+        assertEquals("SUCCEEDED", result.status());
+        assertEquals(47L, result.runId());
+        assertEquals("private-answer", result.answer());
+        assertEquals(List.of("read_state", "read_settings"),
+                result.observations().stream().map(item -> item.toolName()).toList());
+        assertEquals(PRIVATE_VALUE, result.observations().getFirst().value());
+
+        var run = ArgumentCaptor.forClass(AiAgentRun.class);
+        verify(runs).insert(run.capture());
+        assertEquals(33L, run.getValue().getAgentId());
+        assertEquals(SCOPE.tenantId(), run.getValue().getTenantId());
+        assertEquals("BUSINESS", run.getValue().getTriggerType());
+        assertEquals("样例核对", run.getValue().getInputSummary());
+        assertNull(run.getValue().getFinalAnswer());
+        var step = ArgumentCaptor.forClass(AiAgentRunStep.class);
+        verify(steps, atLeastOnce()).insert(step.capture());
+        var audit = step.getAllValues().stream().map(AiAgentRunStep::getStepOutput).toList().toString();
+        assertTrue(audit.contains("已有两项配置"));
+        for (String privateData : List.of("private-answer", PRIVATE_INPUT, PRIVATE_VALUE, "matchingCount")) {
+            assertFalse(audit.contains(privateData));
+        }
+        verifyNoInteractions(checkpoints, todos);
+    }
+
+    @Test
+    void rejectsNativeDecisionForToolExcludedByGlobalConfig() {
+        seedPersistence();
+        var config = businessConfig();
+        config.setAllowedTools("[\"read_state\"]");
+        when(configs.selectOne(any())).thenReturn(config);
+        when(nativeTools.enabled(model)).thenReturn(true);
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            ToolRegistry registry = invocation.getArgument(2);
+            assertTrue(registry.isAllowed("read_state", null));
+            assertFalse(registry.isAllowed("read_settings", null));
+            assertFalse(registry.isAllowed("sql_query", null));
+            return decision("read_settings");
+        });
+        Function<ToolExecutionContext, AgentToolOutput> forbidden = scope -> {
+            throw new AssertionError("越权决策不得执行工具");
+        };
+        var result = runtime.run(request(SCOPE, new SampleTool("read_state", forbidden),
+                new SampleTool("read_settings", forbidden)));
+        assertEquals("FAILED", result.status());
+        assertEquals(47L, result.runId());
+        assertTrue(result.observations().isEmpty());
+        verifyNoInteractions(llm, checkpoints, todos);
+    }
+
+    @Test
+    void cancelsExpiredToolWithoutPublishingLateEvidence() throws InterruptedException {
+        seedPersistence();
+        var config = businessConfig();
+        config.setMaxSteps(1);
+        config.setTimeoutSeconds(1);
+        when(configs.selectOne(any())).thenReturn(config);
+        when(llm.chatForDecision(any(), eq(model), any(), any(), any(Duration.class)))
+                .thenReturn(decision("read_state"));
+        var interrupted = new CountDownLatch(1);
+        var blocker = new CountDownLatch(1);
+        var tool = new SampleTool("read_state", scope -> {
+            try {
+                blocker.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+                Thread.currentThread().interrupt();
+            }
+            return new AgentToolOutput(Map.of("late", true), PRIVATE_VALUE, "迟到结果");
+        });
+
+        var result = runtime.run(request(SCOPE, tool));
+        assertEquals("FAILED", result.status());
+        assertEquals(47L, result.runId());
+        assertTrue(result.observations().isEmpty());
+        assertTrue(interrupted.await(1, TimeUnit.SECONDS));
+        verifyNoInteractions(checkpoints, todos);
+    }
+
+    @Test
+    void reusesGlobalConfigAcrossTenantsAndAuditsTheirRunsSeparately() {
+        seedPersistence();
+        when(llm.chatForDecision(any(), eq(model), any(), any(), any(Duration.class)))
+                .thenReturn(response("{\"action\":\"final\",\"answer\":\"confirmed\"}"));
+
+        assertEquals("SUCCEEDED", runtime.run(request(SCOPE)).status());
+        var otherScope = new ToolExecutionContext(8L, 4L, SCOPE.source(), "review", "42");
+        TenantContextHolder.setTenantId(otherScope.tenantId());
+        assertEquals("SUCCEEDED", runtime.run(request(otherScope)).status());
+
+        verify(configs, never()).insert(any(AiAgentConfig.class));
+        var run = ArgumentCaptor.forClass(AiAgentRun.class);
+        verify(runs, times(2)).insert(run.capture());
+        assertEquals(List.of(33L, 33L), run.getAllValues().stream().map(AiAgentRun::getAgentId).toList());
+        assertEquals(List.of(3L, 4L), run.getAllValues().stream().map(AiAgentRun::getTenantId).toList());
+    }
+
+    @Test
+    void rejectsTenantSourceAndToolSpoofingBeforePersistence() {
+        when(configs.selectOne(any())).thenReturn(businessConfig());
+        var tool = new SampleTool("read_state", scope -> null);
+        var wrongTenant = new ToolExecutionContext(8L, 4L, SCOPE.source(), "review", "35");
+        var wrongUser = new ToolExecutionContext(9L, 3L, SCOPE.source(), "review", "35");
+        var wrongSource = new ToolExecutionContext(8L, 3L, "conversation", "review", "35");
+        for (var scope : List.of(wrongTenant, wrongUser, wrongSource)) {
+            assertEquals(403, assertThrows(BusinessException.class, () -> runtime.run(request(scope, tool))).getCode());
+        }
+        assertEquals(403, assertThrows(BusinessException.class,
+                () -> runtime.run(request(SCOPE, tool, tool))).getCode());
+        assertEquals(403, assertThrows(BusinessException.class, () -> runner.runStream(
+                businessConfig(), null, SCOPE.userId(), "CONVERSATION", "test", List.of(), event -> {})).getCode());
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void refusesUnconfiguredAgentWithoutCreatingConfigOrRun() {
+        assertEquals(403, assertThrows(BusinessException.class, () -> runtime.run(request(SCOPE))).getCode());
+        verify(configs, never()).insert(any(AiAgentConfig.class));
+        verifyNoInteractions(runs, llm);
+    }
+
+    private static AiAgentConfig businessConfig() {
+        var config = new AiAgentConfig();
+        config.setId(33L);
+        config.setAgentCode(CODE);
+        config.setAgentName("样例核对");
+        config.setGraphKey(ConversationalAssistantGraph.GRAPH_KEY);
+        config.setSystemPrompt("根据两种工具返回的证据核对当前记录。");
+        config.setModelBindings("{\"decision\":{\"modelType\":\"text\"}}");
+        config.setExecutionMode(AiAgentConfig.MODE_BUSINESS);
+        config.setAllowedSources("[\"review.view\"]");
+        config.setAllowedTools("[\"read_state\",\"read_settings\"]");
+        config.setMaxSteps(2);
+        config.setToolsPerStep(1);
+        config.setTimeoutSeconds(5);
+        config.setStatus(1);
+        return config;
+    }
+
+    private void seedPersistence() {
+        when(configs.selectOne(any())).thenReturn(businessConfig());
+        when(runs.insert(any(AiAgentRun.class))).thenAnswer(invocation -> {
+            invocation.<AiAgentRun>getArgument(0).setId(47L);
+            return 1;
+        });
+    }
+
+    private static AgentRunRequest request(ToolExecutionContext scope, AgentTool... tools) {
+        return new AgentRunRequest(CODE, PRIVATE_INPUT, scope, List.of(tools));
+    }
+
+    private static ChatResponse decision(String name) {
+        return response("""
+                {"action":"tool","calls":[{"tool":"%s","args":{}}]}
+                """.formatted(name));
+    }
+
+    private static ChatResponse response(String decision) {
+        var response = new ChatResponse();
+        response.setSuccess(true);
+        response.setContent(decision);
+        return response;
+    }
+
+    private record SampleTool(String name, Function<ToolExecutionContext, AgentToolOutput> read) implements AgentTool {
+        @Override
+        public String description() {
+            return "读取当前记录的证据";
+        }
+
+        @Override
+        public Map<String, String> parameterSpec() {
+            return Map.of();
+        }
+
+        @Override
+        public Object execute(Map<String, Object> args) {
+            throw new IllegalArgumentException("缺少服务端范围");
+        }
+
+        @Override
+        public AgentToolOutput execute(Map<String, Object> args, ToolExecutionContext scope) {
+            assertEquals(SCOPE, scope);
+            assertEquals(scope.tenantId(), TenantContextHolder.getTenantId());
+            assertTrue(Thread.currentThread().isVirtual());
+            return read.apply(scope);
+        }
+    }
+}

@@ -1,20 +1,27 @@
 package com.forge.modules.ai.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldFill;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
-import com.forge.framework.tenant.core.db.TenantBaseDO;
 import lombok.Data;
-import lombok.EqualsAndHashCode;
+
+import java.time.LocalDateTime;
 
 /**
- * AI Agent 配置实体（编排图结构代码定义，配置存库）
+ * 全局共享的 Agent 配置。每个编码对应一份配置，由各租户的运行共同引用。
  */
 @Data
-@EqualsAndHashCode(callSuper = true)
 @TableName("ai_agent_config")
-public class AiAgentConfig extends TenantBaseDO {
+public class AiAgentConfig {
+
+    /** 对话、团队成员、定时触发及审批恢复使用的模式。 */
+    public static final String MODE_LEGACY = "LEGACY";
+
+    /** 由已授权业务 Java 入口发起的只读运行。 */
+    public static final String MODE_BUSINESS = "BUSINESS";
 
     @TableId(type = IdType.AUTO)
     private Long id;
@@ -34,11 +41,36 @@ public class AiAgentConfig extends TenantBaseDO {
     /** JSON：{"节点名":{"modelId":1}|{"modelType":"text"}} */
     private String modelBindings;
 
+    /** 执行模式，现有对话、团队和调度配置默认使用 LEGACY。 */
+    private String executionMode = MODE_LEGACY;
+
+    /** BUSINESS 模式接受的服务端调用来源，必须是非空 JSON 字符串数组。 */
+    private String allowedSources;
+
+    /** BUSINESS 模式的工具编码 JSON 数组，空值或空数组关闭全部工具。 */
+    private String allowedTools;
+
     private Integer maxSteps;
+
+    /** BUSINESS 模式单轮最多调用的工具数量。 */
+    private Integer toolsPerStep;
+
+    /** BUSINESS 模式从编排开始计时的模型与工具总预算，单位秒。 */
+    private Integer timeoutSeconds;
 
     private Integer status;
 
     private String remark;
+
+    @TableField(fill = FieldFill.INSERT)
+    private LocalDateTime createTime;
+
+    @TableField(fill = FieldFill.INSERT_UPDATE)
+    private LocalDateTime updateTime;
+
+    private Long createBy;
+
+    private Long updateBy;
 
     @TableLogic
     private Integer deleted;

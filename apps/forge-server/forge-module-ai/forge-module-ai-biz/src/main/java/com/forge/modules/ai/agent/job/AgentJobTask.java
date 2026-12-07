@@ -83,6 +83,7 @@ public class AgentJobTask implements JobHandler {
         AiAgentConfig config = agentConfigMapper.selectOne(new LambdaQueryWrapper<AiAgentConfig>()
                 .eq(AiAgentConfig::getAgentCode, job.getAgentCode())
                 .eq(AiAgentConfig::getStatus, 1)
+                .eq(AiAgentConfig::getExecutionMode, AiAgentConfig.MODE_LEGACY)
                 .last("LIMIT 1"));
         if (config == null) {
             throw new BusinessException("Agent 不存在或未启用: " + job.getAgentCode());

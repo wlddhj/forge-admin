@@ -618,8 +618,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         return "done";
                     }
                     List<String> toolNames = calls.stream()
-                            .map(c -> String.valueOf(((Map<?, ?>) c).get("tool"))).toList();
-                    List<String> allowed = allowedToolsOf(state);
+                            .map(c -> String.valueOf(((Map<?, ?>) c).get("tool")))
+                            .filter(name -> ctx.getToolRegistry().isAllowed(name, allowedToolsOf(state)))
+                            .toList();
                     return !approved && ctx.getToolRegistry().hasHighRisk(toolNames) ? "approval" : "tools";
                 }), Map.of("tools", NODE_EXPERT_TOOLS, "approval", NODE_EXPERT_APPROVAL, "done", NODE_EXPERT_REPORT))
                 .addConditionalEdges(NODE_EXPERT_APPROVAL, AsyncEdgeAction.edge_async(state ->
@@ -802,8 +803,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
         sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools(allowedTools)).append('\n');
-        String tables = promptBudgeter.renderTables(task,
-                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf);
+        String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task,
+                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
@@ -830,8 +831,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                                                 String task, List<String> allowedTools) {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
-        String tables = promptBudgeter.renderTables(task, tableSchemaInspector.enabledTables(),
-                tableColumnSchemaCache::columnsOf);
+        String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task, tableSchemaInspector.enabledTables(),
+                tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
@@ -969,7 +970,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     } else {
                         try {
                             Object result = ctx.getToolRegistry().execute(toolName, args,
-                                    com.forge.modules.ai.agent.tools.ToolExecutionContext.of(ctx.getUserId()));
+                                    ctx.toolContext());
                             record.put("result", decisionJsonParser.truncate(String.valueOf(result)));
                             record.put("status", "SUCCESS");
                             ctx.emit(AgentEvents.Type.TOOL_RESULT, NODE_EXPERT_TOOLS, toolName, Map.of(

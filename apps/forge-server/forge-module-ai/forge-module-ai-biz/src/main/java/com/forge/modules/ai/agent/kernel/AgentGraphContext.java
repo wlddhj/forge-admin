@@ -2,6 +2,9 @@ package com.forge.modules.ai.agent.kernel;
 
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
@@ -11,6 +14,7 @@ import lombok.Data;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -47,6 +51,18 @@ public class AgentGraphContext {
 
     /** 发起用户（0/空=定时任务/系统触发，工具按全量语义执行） */
     private Long userId;
+
+    /** 业务运行才有的显式授权上下文。 */
+    private ToolExecutionContext invocationScope;
+
+    /** 业务运行与上游调用共用的单调时钟截止点，旧运行保持各自时限。 */
+    private long deadlineNanos;
+
+    /** 该运行每轮可执行的工具数。 */
+    private int toolsPerStep = Integer.MAX_VALUE;
+
+    /** 成功工具的进程内观察回调，值仅返回给该次业务调用方。 */
+    private Consumer<ToolObservation> observationConsumer;
 
     /** 子图检查点 saver 工厂（threadKey → keepOnRelease 的子图 saver），由 Runner 装配 */
     private java.util.function.Function<String, MysqlCheckpointSaver> subSaverFactory;
@@ -85,5 +101,30 @@ public class AgentGraphContext {
 
     public int nextSeq() {
         return stepSeq.incrementAndGet();
+    }
+
+    /** 给工具提供已绑定的身份和资源，旧调用兼容原有用户语义。 */
+    public ToolExecutionContext toolContext() {
+        return invocationScope == null ? ToolExecutionContext.of(userId) : invocationScope;
+    }
+
+    /** 剩余总体预算。旧运行返回 null，已超时的业务运行终止当前节点。 */
+    public Duration remainingBudget() {
+        if (invocationScope == null) {
+            return null;
+        }
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+            throw new BusinessException(504, "Agent 运行超时");
+        }
+        return Duration.ofNanos(remaining);
+    }
+
+    /** 在预算内收集结构化结果，避免中止后的迟到工具结果进入业务响应。 */
+    public void observeToolResult(int sequence, String toolName, Object value) {
+        if (observationConsumer != null) {
+            remainingBudget();
+            observationConsumer.accept(new ToolObservation(sequence, toolName, value));
+        }
     }
 }

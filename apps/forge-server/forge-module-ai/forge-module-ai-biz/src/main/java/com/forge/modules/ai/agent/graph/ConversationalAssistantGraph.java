@@ -33,6 +33,8 @@ import java.util.concurrent.CompletableFuture;
 @Slf4j
 public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
+    /** 对话与有界只读业务调用共用的图编码。 */
+    public static final String GRAPH_KEY = "conversational-assistant";
     public static final String NODE_MULTIMODAL = "multimodal";
     public static final String NODE_DECISION = "decision";
     public static final String NODE_APPROVAL = "approval";
@@ -87,7 +89,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
     @Override
     public String graphKey() {
-        return "conversational-assistant";
+        return GRAPH_KEY;
     }
 
     @Override
@@ -182,8 +184,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 reasoning -> ctx.emit(AgentEvents.Type.REASONING, NODE_DECISION, "决策思考", Map.of("delta", reasoning));
         if (!retryUsedNative() && nativeToolCalling.enabled(model)) {
             try {
-                response = nativeToolCalling.call(buildNativeRequest(ctx, state), model,
-                        ctx.getToolRegistry(), null, onDelta);
+                var remaining = ctx.remainingBudget();
+                response = remaining == null
+                        ? nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta)
+                        : nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta, remaining);
                 nativeMode = true;
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
                 log.info("[agent-decision] native 不支持，回退 JSON 协议: {}", e.getMessage());
@@ -199,8 +203,9 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             ChatRequest request = new ChatRequest();
             request.setContent(buildDecisionPrompt(ctx, state));
             request.setTemperature(0.1);
-            response = llmClient.chatForDecision(request, model, onDelta, onReasoning);
+            response = decideWithJson(ctx, request, model, onDelta, onReasoning);
         }
+        ctx.remainingBudget();
         if (!Boolean.TRUE.equals(response.getSuccess())) {
             throw new BusinessException("决策模型调用失败: " + response.getErrorMessage());
         }
@@ -213,7 +218,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 retryRequest.setContent(buildDecisionPrompt(ctx, state)
                         + "\n\n注意：上一次输出无法解析为合法 JSON（可能被截断或格式错误），请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
-                ChatResponse retryResponse = llmClient.chatForDecision(retryRequest, model, onDelta, onReasoning);
+                ChatResponse retryResponse = decideWithJson(ctx, retryRequest, model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
                     if (retryDecision != null) {
@@ -236,13 +241,23 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         return decision;
     }
 
+    /** 业务入口的 JSON 回退和重试使用同一总体预算。 */
+    private ChatResponse decideWithJson(AgentGraphContext ctx, ChatRequest request, AiModelConfig model,
+                                        java.util.function.Consumer<String> onDelta,
+                                        java.util.function.Consumer<String> onReasoning) {
+        var remaining = ctx.remainingBudget();
+        return remaining == null ? llmClient.chatForDecision(request, model, onDelta, onReasoning)
+                : llmClient.chatForDecision(request, model, onDelta, onReasoning, remaining);
+    }
+
     /** native 轨提示词：不含 JSON 协议说明与工具清单文本（由 tools API 结构化传递），保留表清单/记忆/历史 */
     private ChatRequest buildNativeRequest(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
         sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
-        String tables = promptBudgeter.renderTables(
+        appendBusinessToolBudget(ctx, sb);
+        String tables = ctx.getToolRegistry().isAllowed("sql_query", null) ? promptBudgeter.renderTables(
                 state.value(AgentGraphState.INPUT).map(String::valueOf).orElse(""),
-                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf);
+                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
@@ -270,6 +285,14 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         return false;
     }
 
+    /** 向两种模型协议提示实际的预算，路由仍按服务端限制执行。 */
+    private void appendBusinessToolBudget(AgentGraphContext ctx, StringBuilder prompt) {
+        if (ctx.getInvocationScope() != null) {
+            prompt.append("每轮最多调用 ").append(ctx.getToolsPerStep()).append(" 个工具，全程最多 ")
+                    .append(ctx.getAgentConfig().getMaxSteps()).append(" 轮工具调用。\n");
+        }
+    }
+
     private void appendMemory(AgentGraphContext ctx, AgentGraphState state, StringBuilder sb) {
         String memory = state.value(AgentGraphState.CONVERSATION_MEMORY)
                 .map(String::valueOf).orElse("");
@@ -283,10 +306,11 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     private String buildDecisionPrompt(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
         sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        appendBusinessToolBudget(ctx, sb);
         sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools()).append('\n');
-        String tables = promptBudgeter.renderTables(
+        String tables = ctx.getToolRegistry().isAllowed("sql_query", null) ? promptBudgeter.renderTables(
                 state.value(AgentGraphState.INPUT).map(String::valueOf).orElse(""),
-                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf);
+                tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
@@ -324,16 +348,28 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             // 精确匹配 APPROVED：残留的 REJECTED/已消费的旧结论不得放行后续高危调用
             boolean approved = "APPROVED".equals(state.value(AgentGraphState.APPROVAL)
                     .map(String::valueOf).orElse(""));
-            if ("tool".equals(action) && steps < maxSteps) {
+            ctx.remainingBudget();
+            if (ctx.getInvocationScope() != null && !"tool".equals(action) && !"final".equals(action)) {
+                throw new BusinessException("业务 Agent 返回了无效的动作");
+            }
+            if ("tool".equals(action) && (steps < maxSteps
+                    || (ctx.getInvocationScope() != null && steps == maxSteps))) {
                 List<?> calls = (List<?>) decision.get("calls");
                 List<String> toolNames = calls == null ? List.of() : calls.stream()
                         .map(c -> String.valueOf(((Map<?, ?>) c).get("tool"))).toList();
+                if (ctx.getInvocationScope() != null && (toolNames.isEmpty() || toolNames.size() > ctx.getToolsPerStep()
+                        || toolNames.stream().anyMatch(name -> !ctx.getToolRegistry().isAllowed(name, null)))) {
+                    throw new BusinessException("工具调用超出本次 Agent 运行授权");
+                }
                 if (!approved && ctx.getToolRegistry().hasHighRisk(toolNames)) {
                     return "approval";
                 }
                 return "tools";
             }
             if ("tool".equals(action)) {
+                if (ctx.getInvocationScope() != null) {
+                    throw new BusinessException("业务 Agent 已达到工具调用轮数上限");
+                }
                 // 步数达上限强制收束:可见提示(不再静默)
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, "工具决策", Map.of(
                         "seq", ctx.nextSeq(), "status", "SKIPPED",
@@ -357,7 +393,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             }
             long start = System.currentTimeMillis();
             List<Map<String, Object>> newHistory = toolParallelExecutor.runParallel(ctx, NODE_TOOLS, calls,
-                    com.forge.modules.ai.agent.tools.ToolExecutionContext.of(ctx.getUserId()), null, null,
+                    ctx.toolContext(), null, null,
                     ctx::nextSeq, decisionJsonParser::truncate, TOOL_WAIT_MINUTES);
             history.addAll(newHistory);
             ctx.emit(AgentEvents.Type.STEP_END, NODE_TOOLS, "工具执行", Map.of(

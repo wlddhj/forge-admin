@@ -75,6 +75,14 @@ class ArchitectureTest {
                     .should().dependOnClassesThat().resideInAnyPackage(
                             "com.forge.modules.workflow..", "com.forge.modules.screen..");
 
+    /** 流程 Agent 装配层使用公开运行契约，避免在启动模块重新实现编排。 */
+    @ArchTest
+    static final ArchRule workflow_agent_adapters_use_the_agent_api =
+            noClasses().that().resideInAPackage("com.forge.integration.workflow..")
+                    .should().dependOnClassesThat().resideInAnyPackage(
+                            "com.forge.modules.ai.agent.graph..", "com.forge.modules.ai.agent.kernel..",
+                            "com.forge.modules.ai.client..");
+
     /** screen 不得依赖同级模块（workflow/ai） */
     @ArchTest
     static final ArchRule screen_should_not_depend_on_sibling_modules =
