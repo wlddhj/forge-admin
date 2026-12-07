@@ -177,11 +177,8 @@ public class BusinessCallbackEventListener {
     private List<WfBusinessCallback> enabledCallbacks(CallbackEventType eventType, String processKey) {
         List<WfBusinessCallback> all = callbackMapper.selectList(new LambdaQueryWrapper<WfBusinessCallback>()
                 .eq(WfBusinessCallback::getEnabled, 1));
-        String eventKey = "," + eventType.name() + ",";
         return all.stream()
-                .filter(cb -> ("," + cb.getEvents() + ",").contains(eventKey))
-                .filter(cb -> cb.getProcessKey() == null || cb.getProcessKey().isEmpty()
-                        || cb.getProcessKey().equals(processKey))
+                .filter(cb -> eventType.matchesSubscription(cb, processKey))
                 .toList();
     }
 

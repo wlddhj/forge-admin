@@ -2,6 +2,25 @@ import { request } from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 import type { ProcessInstance, ProcessInstanceQuery, ProcessStartRequest, ApprovalComment, ApprovalDetail, AiDecisionRecords, BizViewData } from '@/types/workflow'
 
+/** 流程诊断引用的只读投递记录。ID 保持字符串，保留后端长整数精度。 */
+export interface InstanceDiagnosisDelivery {
+  recordId: string
+  callbackName?: string
+  statusLabel: string
+  httpStatus?: number
+  retryCount?: number
+  createTime?: string
+}
+
+/** 系统诊断、原始记录摘要与可选的模型建议。 */
+export interface InstanceDiagnosis {
+  title: string
+  findings: string[]
+  nextSteps: string[]
+  deliveries: InstanceDiagnosisDelivery[]
+  aiSuggestion?: string
+}
+
 export const processInstanceApi = {
   page: (params: ProcessInstanceQuery) =>
     request.get<PageResult<ProcessInstance>>('/workflow/instance/list', { params }).then(res => res.data),
@@ -23,6 +42,12 @@ export const processInstanceApi = {
     request.get<ApprovalDetail>(`/workflow/instance/${id}/approval-detail`).then(res => res.data),
   getAiDecisions: (id: string) =>
     request.get<AiDecisionRecords>(`/workflow/instance/${id}/ai-decisions`).then(res => res.data),
+  /** 只读排查指定实例的终态回调，把诊断错误交给详情对话框显示。 */
+  diagnose: (id: string, signal?: AbortSignal) =>
+    request.post<InstanceDiagnosis>(`/workflow/instance/${encodeURIComponent(id)}/diagnosis`, undefined, {
+      silent: true,
+      signal
+    }).then(res => res.data),
   urge: (id: string, data?: { comment?: string }) =>
     request.post(`/workflow/instance/${id}/urge`, data || {}),
   copy: (id: string, data: { copyUserIds: number[]; reason?: string }) =>

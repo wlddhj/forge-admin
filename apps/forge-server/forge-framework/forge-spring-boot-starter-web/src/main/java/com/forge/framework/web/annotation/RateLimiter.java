@@ -50,6 +50,9 @@ public @interface RateLimiter {
         /**
          * 按用户名限流（从方法参数中提取 username 字段）
          */
-        USERNAME
+        USERNAME,
+
+        /** 按服务端登录用户 ID 限流。 */
+        USER
     }
 }

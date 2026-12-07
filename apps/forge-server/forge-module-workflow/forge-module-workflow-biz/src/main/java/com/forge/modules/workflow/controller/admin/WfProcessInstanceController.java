@@ -2,6 +2,7 @@ package com.forge.modules.workflow.controller.admin;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.framework.web.annotation.OperationLog;
+import com.forge.framework.web.annotation.RateLimiter;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
 import com.forge.common.utils.SecurityUtils;
@@ -10,11 +11,13 @@ import com.forge.modules.workflow.dto.comment.ApprovalCommentResponse;
 import com.forge.modules.workflow.dto.instance.AiDecisionResponse;
 import com.forge.modules.workflow.dto.instance.ApprovalDetailResponse;
 import com.forge.modules.workflow.dto.instance.InstanceCopyRequest;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.dto.instance.InstanceUrgeRequest;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceQueryRequest;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.dto.instance.ProcessStartRequest;
 import com.forge.modules.workflow.service.WfProcessInstanceCopyService;
+import com.forge.modules.workflow.service.WfProcessDiagnosisService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import com.forge.modules.workflow.service.WfTaskService;
 import com.forge.modules.workflow.service.bizview.WfBizViewService;
@@ -50,6 +53,7 @@ public class WfProcessInstanceController {
     private final WfProcessInstanceCopyService wfProcessInstanceCopyService;
     private final WfTaskService wfTaskService;
     private final WfBizViewService wfBizViewService;
+    private final WfProcessDiagnosisService wfProcessDiagnosisService;
 
     @Operation(summary = "分页查询流程实例")
     @GetMapping("/list")
@@ -78,6 +82,17 @@ public class WfProcessInstanceController {
     @PreAuthorize("hasAuthority('workflow:instance:query')")
     public Result<ProcessInstanceResponse> getInfo(@PathVariable String id) {
         return Result.success(wfProcessInstanceService.getInstanceById(id));
+    }
+
+    /**
+     * 排查当前实例的终态业务回调。响应包含只读证据与可选 AI 建议。
+     */
+    @Operation(summary = "排查流程实例回调异常")
+    @PostMapping("/{id}/diagnosis")
+    @PreAuthorize("hasAuthority('workflow:instance:query') and hasAuthority('workflow:callback:query')")
+    @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:diagnosis", count = 6)
+    public Result<InstanceDiagnosisResponse> diagnose(@PathVariable String id) {
+        return Result.success(wfProcessDiagnosisService.diagnose(id));
     }
 
     @Operation(summary = "发起流程")

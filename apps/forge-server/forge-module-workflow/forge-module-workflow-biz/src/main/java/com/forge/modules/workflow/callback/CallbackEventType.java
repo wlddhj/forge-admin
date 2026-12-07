@@ -1,5 +1,7 @@
 package com.forge.modules.workflow.callback;
 
+import com.forge.modules.workflow.entity.WfBusinessCallback;
+
 /**
  * 业务回调契约事件类型（稳定对外契约，与引擎内部枚举解耦）
  *
@@ -30,5 +32,15 @@ public enum CallbackEventType {
 
     public String getLabel() {
         return label;
+    }
+
+    /**
+     * 判断已启用的订阅是否覆盖本事件和流程。空流程标识表示订阅所有流程。
+     */
+    public boolean matchesSubscription(WfBusinessCallback callback, String processKey) {
+        String eventKey = "," + name() + ",";
+        String filter = callback.getProcessKey();
+        return ("," + callback.getEvents() + ",").contains(eventKey)
+                && (filter == null || filter.isEmpty() || filter.equals(processKey));
     }
 }

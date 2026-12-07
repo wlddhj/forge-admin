@@ -2,6 +2,7 @@ package com.forge.framework.web.aspect;
 
 import com.forge.framework.web.annotation.RateLimiter;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -77,17 +78,20 @@ public class RateLimiterAspect {
         }
 
         HttpServletRequest request = attributes.getRequest();
-        String ip = getClientIP(request);
-
-        // 构建限流 key
         String keyValue;
-        if (rateLimiter.keyType() == RateLimiter.KeyType.USERNAME) {
+        if (rateLimiter.keyType() == RateLimiter.KeyType.USER) {
+            Long userId = UserContext.getCurrentUserId();
+            if (userId == null) {
+                throw new BusinessException(401, "未获取到当前用户信息");
+            }
+            keyValue = rateLimiter.keyPrefix() + ":user:" + userId;
+        } else if (rateLimiter.keyType() == RateLimiter.KeyType.USERNAME) {
             // 按用户名限流，从方法参数中提取
             String username = extractUsername(joinPoint);
             keyValue = rateLimiter.keyPrefix() + ":username:" + username;
         } else {
             // 默认按 IP 限流
-            keyValue = rateLimiter.keyPrefix() + ":ip:" + ip;
+            keyValue = rateLimiter.keyPrefix() + ":ip:" + getClientIP(request);
         }
 
         // 执行 Lua 脚本（不使用 SHA 缓存）

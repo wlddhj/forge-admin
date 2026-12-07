@@ -15,7 +15,14 @@
           <template #header>
             <div class="card-header">
               <span>实例信息</span>
-              <div>
+              <div class="instance-actions">
+                <el-button
+                  v-if="instanceId && canDiagnose"
+                  size="small"
+                  @click="diagnosisDialogVisible = true"
+                >
+                  排查异常
+                </el-button>
                 <el-button
                   v-if="!instance?.endTime"
                   v-permission="'workflow:instance:urge'"
@@ -248,6 +255,8 @@
       :instance-id="instanceId"
     />
 
+    <InstanceDiagnosisDialog v-model="diagnosisDialogVisible" :instance-id="instanceId" />
+
     <!-- 打印区域（屏幕隐藏，打印时挂到 body 顶层输出：实例信息/申请表单/审批记录） -->
     <div ref="printAreaRef" class="flow-print-area">
       <h1 class="print-title">{{ instance?.processDefinitionName || '流程审批单' }}</h1>
@@ -383,6 +392,9 @@ import BizViewCard from '@/views/workflow/components/BizViewCard.vue'
 import SnapshotCard from '@/views/workflow/components/SnapshotCard.vue'
 import ApprovalTimeline from './components/ApprovalTimeline.vue'
 import InstanceCopyDialog from './components/InstanceCopyDialog.vue'
+import InstanceDiagnosisDialog from './components/InstanceDiagnosisDialog.vue'
+import { hasAllPermissions } from '@/directives/permission'
+import { useUserStore } from '@/stores/user'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -404,6 +416,14 @@ const approvalNodes = ref<ApprovalNode[]>([])
 const comments = ref<ApprovalComment[]>([])
 const aiDecisions = ref<AiDecisionRecords | null>(null)
 const diagramDialogVisible = ref(false)
+const diagnosisDialogVisible = ref(false)
+const userStore = useUserStore()
+// 与工作流管理员口径一致，入口同时要求查看实例和投递记录的权限。
+const canDiagnose = computed(() =>
+  hasAllPermissions(['workflow:instance:query', 'workflow:callback:query']) &&
+  (userStore.userInfo?.accountType === 1 ||
+    userStore.userInfo?.roles?.some(role => ['admin', 'workflow_admin'].includes(role.toLowerCase())))
+)
 // 审批进度默认收起
 const timelineExpanded = ref(false)
 
@@ -753,6 +773,18 @@ onMounted(() => {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        gap: 8px 12px;
+        flex-wrap: wrap;
+      }
+
+      .instance-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+
+        :deep(.el-button + .el-button) {
+          margin-left: 0;
+        }
       }
     }
 
