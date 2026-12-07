@@ -84,6 +84,16 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
         assertEquals(403, assertThrows(BusinessException.class, () -> diagnosisService.diagnose("1")).getCode());
     }
 
+    @Test
+    void platformAdministratorCanDiagnoseOnlyTheSelectedTenant() {
+        setAccountType(2);
+        String instanceId = startInstance("diagnosis_platform_admin").toString();
+        assertEquals("流程尚未结束", diagnosisService.diagnose(instanceId).title());
+
+        TenantContextHolder.setTenantId(2L);
+        assertEquals(404, assertThrows(BusinessException.class, () -> diagnosisService.diagnose(instanceId)).getCode());
+    }
+
     private Long startInstance(String key) {
         Long processId = deploy("""
                 {"name":"诊断测试","key":"%s",

@@ -418,12 +418,13 @@ const aiDecisions = ref<AiDecisionRecords | null>(null)
 const diagramDialogVisible = ref(false)
 const diagnosisDialogVisible = ref(false)
 const userStore = useUserStore()
-// 与工作流管理员口径一致，入口同时要求查看实例和投递记录的权限。
-const canDiagnose = computed(() =>
-  hasAllPermissions(['workflow:instance:query', 'workflow:callback:query']) &&
-  (userStore.userInfo?.accountType === 1 ||
-    userStore.userInfo?.roles?.some(role => ['admin', 'workflow_admin'].includes(role.toLowerCase())))
-)
+// 平台超管的账户类型为 2，角色为 SUPER_ADMIN，仍需同时具备两项诊断查询权限。
+const canDiagnose = computed(() => {
+  const user = userStore.userInfo
+  return hasAllPermissions(['workflow:instance:query', 'workflow:callback:query']) &&
+    (user?.accountType === 1 || user?.accountType === 2 ||
+      user?.roles?.some(role => ['admin', 'workflow_admin'].includes(role.toLowerCase())))
+})
 // 审批进度默认收起
 const timelineExpanded = ref(false)
 

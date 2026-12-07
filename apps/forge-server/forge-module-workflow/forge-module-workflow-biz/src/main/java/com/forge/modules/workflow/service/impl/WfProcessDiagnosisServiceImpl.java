@@ -2,6 +2,7 @@ package com.forge.modules.workflow.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.workflow.callback.CallbackEventType;
@@ -44,7 +45,10 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
 
     @Override
     public InstanceDiagnosisResponse diagnose(String instanceId) {
-        if (!WorkflowPermissionSupport.hasWorkflowAdminRole()) {
+        // 平台超管使用独立账户类型和 SUPER_ADMIN 角色。诊断仍在当前选定的租户内执行。
+        UserContext user = UserContext.get();
+        boolean platformAdmin = user != null && user.isPlatformAdmin();
+        if (!platformAdmin && !WorkflowPermissionSupport.hasWorkflowAdminRole()) {
             throw new BusinessException(403, "仅工作流管理员可排查流程异常");
         }
         if (Boolean.TRUE.equals(tenantProperties.getEnable())
