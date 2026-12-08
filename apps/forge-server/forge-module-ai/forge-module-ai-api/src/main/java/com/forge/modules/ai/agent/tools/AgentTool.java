@@ -1,6 +1,8 @@
 package com.forge.modules.ai.agent.tools;
 
-import java.util.LinkedHashMap;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
+
 import java.util.Map;
 
 /**
@@ -8,48 +10,28 @@ import java.util.Map;
  */
 public interface AgentTool {
 
-    /** 数据副作用与人工确认策略分别声明，未声明的工具仅兼容既有通用对话。 */
-    enum Effect { UNSPECIFIED, READ, WRITE }
+    /** 返回注册时声明的静态描述。绑定不同资源的实例使用同一定义。 */
+    AgentToolDefinition definition();
 
-    /** 业务运行只允许显式 READ 工具，写操作经 ApprovedAgent 提议并审批。 */
-    default Effect effect() { return Effect.UNSPECIFIED; }
+    /** 匹配模型调用与授权时使用的稳定编码。 */
+    default String name() { return definition().code(); }
 
-    /** 全局稳定的工具编码，用于匹配模型调用与 Agent 定义。 */
-    String name();
+    /** 业务入口只允许显式 READ 工具。 */
+    default Effect effect() { return definition().effect(); }
 
-    /** 提供给模型的能力描述。 */
-    String description();
+    /** 是否需要在执行前获得人工确认。 */
+    default boolean highRisk() { return definition().requiresApproval(); }
 
-    /** 展示给会话用户的能力说明，应说明可访问的数据范围。 */
-    default String capabilityDescription() { return description(); }
+    /** 展示给会话用户的能力说明。 */
+    default String capabilityDescription() { return definition().description(); }
 
-    /**
-     * 参数说明（注入决策节点提示词），键为参数名、值为说明文案
-     */
-    Map<String, String> parameterSpec();
-
-    /** 工具是否主动加入通用对话目录。业务工具默认仅限调用方按次授权。 */
+    /** 通用工具可以进一步受部署开关限制。 */
     default boolean availableInConversation() {
-        return false;
+        return definition().scope() == AgentToolDefinition.Scope.CONVERSATION;
     }
 
-    /** 已开放的通用工具可按服务端绑定的发起人进一步限制可见性；数据归属仍由工具执行时校验。 */
+    /** 已开放的通用工具可按发起人进一步限制可见性；数据归属仍由工具执行时校验。 */
     default boolean availableToCaller(ToolExecutionContext context) { return true; }
-
-    /** 原生工具调用的 JSON Schema。旧工具可沿用参数说明，复杂工具可声明数组和必填项。 */
-    default Map<String, Object> inputSchema() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        parameterSpec().forEach((name, detail) ->
-                properties.put(name, Map.of("type", "string", "description", detail)));
-        return Map.of("type", "object", "properties", properties);
-    }
-
-    /**
-     * 是否高危（高危工具调用前需人工确认）
-     */
-    default boolean highRisk() {
-        return false;
-    }
 
     /**
      * 执行工具；抛出异常视为工具失败（决策节点可感知重试或转直接回答）

@@ -5,8 +5,8 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.localcache.LocalCaches;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
-import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.DecisionJsonParser;
 import com.forge.modules.ai.agent.graph.MultimodalSupport;
@@ -19,6 +19,8 @@ import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
@@ -123,6 +125,10 @@ class AgentBusinessRuntimeTest {
         var documents = new DocumentSearchTool(mock(AiDocumentMapper.class), properties);
         var restricted = mock(AgentTool.class);
         when(restricted.name()).thenReturn("restricted_lookup");
+        when(restricted.effect()).thenReturn(Effect.READ);
+        when(restricted.definition()).thenReturn(new AgentToolDefinition("restricted_lookup", "专属检索",
+                "test", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, false,
+                "专属检索", AgentToolDefinition.objectSchema(Map.of())));
         when(restricted.capabilityDescription()).thenReturn("专属检索");
         when(restricted.availableInConversation()).thenReturn(true);
         when(restricted.availableToCaller(ToolExecutionContext.of(9L))).thenReturn(true);
@@ -441,15 +447,10 @@ class AgentBusinessRuntimeTest {
     }
 
     private record SampleTool(String name, Function<ToolExecutionContext, AgentToolOutput> read) implements AgentTool {
-        @Override public Effect effect() { return Effect.READ; }
         @Override
-        public String description() {
-            return "读取当前记录的证据";
-        }
-
-        @Override
-        public Map<String, String> parameterSpec() {
-            return Map.of();
+        public AgentToolDefinition definition() {
+            return new AgentToolDefinition(name, "测试证据", "test", AgentToolDefinition.Scope.BUSINESS,
+                    Effect.READ, false, "读取当前记录的证据", AgentToolDefinition.objectSchema(Map.of()));
         }
 
         @Override

@@ -2,6 +2,8 @@ package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -28,37 +30,20 @@ public class HttpFetchTool implements AgentTool {
 
     private volatile RestClient restClient;
 
-    @Override
-    public String name() {
-        return "http_fetch";
-    }
+    private static final AgentToolDefinition DEFINITION = new AgentToolDefinition(
+            "http_fetch", "网页读取", "ai", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, false,
+            "读取白名单域名下的网址并返回响应文本。",
+            AgentToolDefinition.objectSchema(Map.of(
+                    "url", Map.of("type", "string", "description", "目标 URL（http/https）"),
+                    "method", Map.of("type", "string", "enum", List.of("GET", "HEAD"), "default", "GET")), "url"));
 
     @Override
-    public String description() {
-        return "请求指定 URL 并返回响应文本（仅限白名单域名）";
-    }
+    public AgentToolDefinition definition() { return DEFINITION; }
 
-    @Override
-    public String capabilityDescription() { return "读取允许访问的域名下的网页文本"; }
-
-    @Override
-    public Effect effect() { return Effect.READ; }
-
+    /** 白名单为空时不向通用 Agent 发布此工具。 */
     @Override
     public boolean availableInConversation() {
         return properties.getAllowedHosts() != null && !properties.getAllowedHosts().isEmpty();
-    }
-
-    @Override
-    public Map<String, Object> inputSchema() {
-        return Map.of("type", "object", "required", List.of("url"), "properties", Map.of(
-                "url", Map.of("type", "string", "description", parameterSpec().get("url")),
-                "method", Map.of("type", "string", "enum", List.of("GET", "HEAD"))));
-    }
-
-    @Override
-    public Map<String, String> parameterSpec() {
-        return Map.of("url", "目标 URL（http/https）", "method", "读取方法 GET 或 HEAD，默认 GET");
     }
 
     @Override

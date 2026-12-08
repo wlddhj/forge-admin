@@ -7,7 +7,6 @@ import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphDefinition;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
-import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.dto.request.ChatRequest;
@@ -21,7 +20,6 @@ import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -162,7 +160,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 long start = System.nanoTime();
                 ctx.emit(AgentEvents.Type.STEP_START, NODE_DECISION, "能力说明", Map.of("seq", seq));
                 StringBuilder help = new StringBuilder("我可以回答问题、帮你整理文字。");
-                var tools = ctx.getToolRegistry().all().stream().sorted(Comparator.comparing(AgentTool::name)).toList();
+                var tools = ctx.getToolRegistry().availableTools(null);
                 if (!tools.isEmpty()) {
                     help.append("\n\n当前会话还可以：");
                     tools.forEach(tool -> help.append("\n- ").append(tool.capabilityDescription())

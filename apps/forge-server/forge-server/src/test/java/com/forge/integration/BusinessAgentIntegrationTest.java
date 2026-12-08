@@ -34,8 +34,8 @@ import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
-import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -45,6 +45,7 @@ import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentConfigServiceImpl;
@@ -443,6 +444,19 @@ public class BusinessAgentIntegrationTest {
         assertEquals("采购合同", title());
         assertEquals("SUCCEEDED", runs.selectById(todo.getRunId()).getStatus());
         verify(llm, times(1)).chatForDecision(any(), any(), any(), any(), any(Duration.class));
+    }
+
+    @Test
+    void toolCatalogExposesWorkflowDefinitionsAndEmptyContractScope() {
+        var configService = new AiAgentConfigServiceImpl(configs, json, tenants, catalog);
+        var tools = new AgentToolCatalogService(new ToolRegistry(List.of()), catalog, configService, json);
+
+        var directory = tools.list();
+        assertEquals(List.of("CALLBACK_SUBSCRIPTIONS", "TERMINAL_DELIVERIES"),
+                directory.stream().map(tool -> tool.definition().code()).toList());
+        assertTrue(directory.stream().allMatch(tool -> tool.agents().getFirst().code().equals(diagnosis.spec().code())));
+        var title = configService.listAll().stream().filter(config -> agent.spec().code().equals(config.getAgentCode())).findFirst().orElseThrow();
+        assertTrue(tools.get(title.getId()).tools().isEmpty());
     }
 
     @Test

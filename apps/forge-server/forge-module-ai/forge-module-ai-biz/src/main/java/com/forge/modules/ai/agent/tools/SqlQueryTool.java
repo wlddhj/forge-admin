@@ -2,10 +2,11 @@ package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import javax.sql.DataSource;
 
 /**
  * SQL 查询工具：仅允许单条 SELECT、白名单表、自动注入租户过滤、强制 LIMIT、参数绑定；高危（调用前需人工确认）
@@ -31,42 +33,20 @@ public class SqlQueryTool implements AgentTool {
     private final AgentProperties properties;
     private final SqlTenantRewriter sqlTenantRewriter;
 
-    @Override
-    public String name() {
-        return "sql_query";
-    }
+    private static final AgentToolDefinition DEFINITION = new AgentToolDefinition(
+            "sql_query", "只读 SQL 查询", "ai", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true,
+            "查询和统计当前租户在白名单内的业务数据。仅允许只读 SELECT，自动限制返回行数。",
+            AgentToolDefinition.objectSchema(Map.of(
+                    "sql", Map.of("type", "string", "description", "对白名单表执行的 SELECT 语句"),
+                    "params", Map.of("type", "array", "items", Map.of(), "description", "占位参数数组")), "sql"));
 
     @Override
-    public String description() {
-        return "对系统数据库执行只读 SELECT 查询（仅限白名单内的表，自动限定当前租户数据，自动追加 LIMIT 行数上限）";
-    }
+    public AgentToolDefinition definition() { return DEFINITION; }
 
-    @Override
-    public String capabilityDescription() { return "查询和统计当前租户在白名单内的业务数据"; }
-
-    @Override
-    public Effect effect() { return Effect.READ; }
-
+    /** 受部署的 SQL 查询开关控制。 */
     @Override
     public boolean availableInConversation() {
         return properties.isSqlToolEnabled();
-    }
-
-    @Override
-    public Map<String, Object> inputSchema() {
-        return Map.of("type", "object", "required", List.of("sql"), "properties", Map.of(
-                "sql", Map.of("type", "string", "description", parameterSpec().get("sql")),
-                "params", Map.of("type", "array", "items", Map.of(), "description", parameterSpec().get("params"))));
-    }
-
-    @Override
-    public Map<String, String> parameterSpec() {
-        return Map.of("sql", "SELECT 语句（仅允许白名单表；禁止 UNION/写操作/危险函数；租户过滤自动注入，无需手写）", "params", "可选，占位参数数组");
-    }
-
-    @Override
-    public boolean highRisk() {
-        return true;
     }
 
     @Override

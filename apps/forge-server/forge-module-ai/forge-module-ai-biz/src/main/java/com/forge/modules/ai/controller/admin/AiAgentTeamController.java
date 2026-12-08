@@ -32,11 +32,11 @@ public class AiAgentTeamController {
     @PreAuthorize("hasAuthority('ai:team:query')")
     public Result<List<ToolItem>> tools() {
         return Result.success(tools.conversationTools().stream()
-                .map(tool -> new ToolItem(tool.name(), tool.description(), tool.highRisk())).toList());
+                .map(tool -> new ToolItem(tool.name(), tool.definition().title(), tool.definition().description(), tool.highRisk())).toList());
     }
 
     /** 团队工具选择项，编码用于保存配置，风险用于提示审批。 */
-    public record ToolItem(String code, String description, boolean highRisk) {
+    public record ToolItem(String code, String title, String description, boolean highRisk) {
     }
 
 

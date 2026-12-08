@@ -15,6 +15,7 @@ import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentRunResult;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -58,7 +59,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         }
         var config = enabledConfig(spec.code());
         var prepared = definition.prepare(input, scope);
-        if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.name()))) {
+        if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.definition()))) {
             throw new BusinessException("工具未在业务 Agent 中声明");
         }
         var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools());
@@ -147,7 +148,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         }
         var names = new HashSet<String>();
         for (AgentTool tool : request.tools()) {
-            if (tool.effect() != AgentTool.Effect.READ || tool.highRisk() || tool.name() == null || tool.name().isBlank() || !names.add(tool.name())) {
+            if (tool.effect() != Effect.READ || tool.highRisk() || tool.name() == null || tool.name().isBlank() || !names.add(tool.name())) {
                 throw new BusinessException(403, "工具超出业务 Agent 的授权范围");
             }
         }

@@ -1,6 +1,9 @@
 package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.config.AiMetrics;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -30,13 +33,8 @@ public class ToolRegistry {
     @Autowired
     public ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics) {
         this.tools = toolList.stream()
-                .collect(Collectors.toMap(AgentTool::name, Function.identity()));
+                .collect(Collectors.toUnmodifiableMap(AgentTool::name, Function.identity()));
         this.aiMetrics = aiMetrics;
-    }
-
-    /** 保留旧对话、团队、定时和恢复入口原有的通用工具集合。 */
-    public ToolRegistry legacyRun() {
-        return legacyRun(ToolExecutionContext.UNRESTRICTED);
     }
 
     /** 固定当前发起人的工具集合，能力说明、模型工具定义与执行路由共同使用这份目录。 */
@@ -46,8 +44,14 @@ public class ToolRegistry {
 
     /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */
     public List<AgentTool> conversationTools() {
-        return tools.values().stream().filter(AgentTool::availableInConversation)
-                .filter(tool -> tool.effect() != AgentTool.Effect.WRITE)
+        return registeredConversationTools().stream().filter(AgentTool::availableInConversation).toList();
+    }
+
+    /** 管理目录保留通用工具的定义，即使当前部署已停用某个工具。 */
+    public List<AgentTool> registeredConversationTools() {
+        return tools.values().stream()
+                .filter(tool -> tool.definition().scope() == AgentToolDefinition.Scope.CONVERSATION
+                        && tool.effect() == Effect.READ)
                 .sorted(Comparator.comparing(AgentTool::name)).toList();
     }
 
@@ -67,7 +71,7 @@ public class ToolRegistry {
     /** 带执行上下文的工具执行（不感知上下文的工具经 default 委托保持原行为），含计时指标 */
     public Object execute(String name, Map<String, Object> args, ToolExecutionContext context) {
         AgentTool tool = get(name);
-        if (tool.effect() == AgentTool.Effect.WRITE) {
+        if (tool.effect() == Effect.WRITE) {
             throw new BusinessException("业务写工具必须通过审批命令执行");
         }
         if (aiMetrics == null) {
@@ -84,9 +88,10 @@ public class ToolRegistry {
         }
     }
 
-    /** 全部注册工具（原生 tool-callback 构建用） */
-    public Collection<AgentTool> all() {
-        return tools.values();
+    /** null 继承当前运行的全部工具，显式空集合禁止调用任何工具。 */
+    public List<AgentTool> availableTools(Collection<String> allowed) {
+        return tools.values().stream().filter(tool -> isAllowed(tool.name(), allowed))
+                .sorted(Comparator.comparing(AgentTool::name)).toList();
     }
 
     /**
@@ -97,34 +102,28 @@ public class ToolRegistry {
     }
 
     /**
-     * 工具清单描述（按白名单过滤；null/空集合 = 全部工具）
+     * 用与原生调用相同的定义生成 JSON 回退提示词。
      */
-    public String describeTools(java.util.Collection<String> allowed) {
+    public String describeTools(Collection<String> allowed) {
         StringBuilder sb = new StringBuilder();
-        for (AgentTool tool : tools.values()) {
-            if (allowed != null && !allowed.isEmpty() && !allowed.contains(tool.name())) {
-                continue;
-            }
-            sb.append("- ").append(tool.name())
-                    .append(tool.highRisk() ? "（高危，需人工确认）" : "")
-                    .append(": ").append(tool.description());
-            if (!tool.parameterSpec().isEmpty()) {
-                sb.append(" 参数: ");
-                tool.parameterSpec().forEach((k, v) -> sb.append(k).append("=").append(v).append("; "));
-            }
-            sb.append('\n');
+        for (AgentTool tool : availableTools(allowed)) {
+            var definition = tool.definition();
+            sb.append("- ").append(definition.code())
+                    .append(definition.requiresApproval() ? "（高危，需人工确认）" : "")
+                    .append("：").append(definition.description())
+                    .append(" 参数 Schema：").append(AgentJson.write(definition.inputSchema())).append('\n');
         }
         return sb.toString();
     }
 
     /**
-     * 工具是否在白名单内（null/空白名单 = 允许全部）
+     * 工具是否在白名单内（null 继承本次工具，空集合禁用）
      */
-    public boolean isAllowed(String name, java.util.Collection<String> allowed) {
-        return tools.containsKey(name) && (allowed == null || allowed.isEmpty() || allowed.contains(name));
+    public boolean isAllowed(String name, Collection<String> allowed) {
+        return tools.containsKey(name) && (allowed == null || allowed.contains(name));
     }
 
-    public boolean hasHighRisk(java.util.Collection<String> toolNames) {
+    public boolean hasHighRisk(Collection<String> toolNames) {
         return toolNames.stream().map(tools::get).anyMatch(t -> t != null && t.highRisk());
     }
 }

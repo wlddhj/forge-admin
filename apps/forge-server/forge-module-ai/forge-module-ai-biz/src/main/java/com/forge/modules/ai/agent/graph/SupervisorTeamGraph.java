@@ -1,23 +1,23 @@
 package com.forge.modules.ai.agent.graph;
 
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphDefinition;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.kernel.MysqlCheckpointSaver;
 import com.forge.modules.ai.agent.kernel.RunScopedCache;
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.TeamToolPolicy;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.dto.team.TeamToolMode;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import lombok.extern.slf4j.Slf4j;
 import org.bsc.langgraph4j.CompileConfig;
 import org.bsc.langgraph4j.CompiledGraph;
@@ -28,6 +28,8 @@ import org.bsc.langgraph4j.action.AsyncEdgeAction;
 import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -152,7 +154,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     // ========== Supervisor 调度节点 ==========
 
     /** 成员条目：成员配置 + 引用的 Agent 配置（Agent 不存在/未启用时为 null） */
-    private record MemberEntry(AiAgentTeamMember member, AiAgentConfig agent) {
+    private record MemberEntry(AiAgentTeamMember member, AiAgentConfig agent, TeamToolPolicy policy) {
     }
 
     /** 成员索引（run 级批量构建一次，存 ctx 属性缓存整 run 复用，消灭循环内查库） */
@@ -164,7 +166,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             for (AiAgentTeamMember m : ctx.getTeamMembers()) {
                 AiAgentConfig agent = runCache.agent(m.getAgentId());
                 if (agent != null && agent.getStatus() != null && agent.getStatus() == 1) {
-                    index.put(agent.getAgentCode(), new MemberEntry(m, agent));
+                    index.put(agent.getAgentCode(), new MemberEntry(m, agent, TeamToolPolicy.read(m.getAllowedTools())));
                 }
             }
             return index;
@@ -275,7 +277,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         dispatch.put("agentName", entry.agent().getAgentName());
         dispatch.put("task", task == null || "null".equals(task) ? "" : task);
         dispatch.put("maxSteps", entry.member().getMaxSteps() == null ? 8 : entry.member().getMaxSteps());
-        dispatch.put("allowedTools", parseAllowedTools(entry.member()));
+        dispatch.put("allowedTools", entry.policy().codes());
+        dispatch.put("toolMode", entry.policy().mode().name());
         queue.add(dispatch);
     }
 
@@ -331,10 +334,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             sb.append("- code: ").append(entry.agent().getAgentCode())
                     .append(" | 名称: ").append(entry.agent().getAgentName())
                     .append(" | 职责: ").append(entry.member().getMemberRole());
-            List<String> allowed = parseAllowedTools(entry.member());
-            if (!allowed.isEmpty()) {
-                sb.append(" | 可用工具: ").append(String.join(",", allowed));
-            }
+            var names = ctx.getToolRegistry().availableTools(entry.policy().filter()).stream()
+                    .map(AgentTool::name).toList();
+            sb.append(" | 可用工具: ").append(names.isEmpty() ? "无" : String.join(",", names));
             sb.append('\n');
         }
         sb.append("用户任务：").append(state.value(AgentGraphState.INPUT)
@@ -412,18 +414,6 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             }
         }
         return null;
-    }
-
-    private List<String> parseAllowedTools(AiAgentTeamMember member) {
-        if (member.getAllowedTools() == null || member.getAllowedTools().isBlank()) {
-            return List.of();
-        }
-        try {
-            return objectMapper.readValue(member.getAllowedTools(), new TypeReference<List<String>>() {
-            });
-        } catch (Exception e) {
-            throw new BusinessException("团队工具白名单配置无效");
-        }
     }
 
     // ========== 专家池节点（并行执行专家子图 + 中断聚合 + 恢复分类） ==========
@@ -619,7 +609,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     }
                     List<String> toolNames = calls.stream()
                             .map(c -> String.valueOf(((Map<?, ?>) c).get("tool")))
-                            .filter(name -> ctx.getToolRegistry().isAllowed(name, allowedToolsOf(state)))
+                            .filter(name -> ctx.getToolRegistry().isAllowed(name, allowedToolsOf(ctx, state)))
                             .toList();
                     return !approved && ctx.getToolRegistry().hasHighRisk(toolNames) ? "approval" : "tools";
                 }), Map.of("tools", NODE_EXPERT_TOOLS, "approval", NODE_EXPERT_APPROVAL, "done", NODE_EXPERT_REPORT))
@@ -656,7 +646,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
             String agentCode = str(dispatch, "agentCode");
             String agentName = str(dispatch, "agentName", agentCode);
-            List<String> allowedTools = allowedToolsOf(state);
+            List<String> allowedTools = allowedToolsOf(ctx, state);
             int limit = asInt(dispatch.get("maxSteps"), 8);
             int expertSteps = state.value(AgentGraphState.EXPERT_STEPS).map(v -> (Integer) v).orElse(0);
 
@@ -928,7 +918,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
             String agentCode = str(dispatch, "agentCode");
             String agentName = str(dispatch, "agentName", agentCode);
-            List<String> allowedTools = allowedToolsOf(state);
+            List<String> allowedTools = allowedToolsOf(ctx, state);
             List<?> calls = (List<?>) decision.get("calls");
             List<Map<String, Object>> history = state.value(AgentGraphState.TOOL_HISTORY)
                     .map(v -> (List<Map<String, Object>>) v).orElse(new ArrayList<>());
@@ -1095,14 +1085,24 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
 
     // ========== 辅助 ==========
 
-    @SuppressWarnings("unchecked")
-    private List<String> allowedToolsOf(AgentGraphState state) {
-        return state.value(SUB_DISPATCH)
-                .map(v -> (Map<?, ?>) v)
-                .map(d -> d.get("allowedTools"))
-                .filter(v -> v instanceof List<?>)
-                .map(v -> (List<String>) v)
-                .orElse(List.of());
+    /** 恢复时取分派快照与当前策略的交集，旧检查点的空列表仍表示继承。 */
+    private List<String> allowedToolsOf(AgentGraphContext ctx, AgentGraphState state) {
+        Map<?, ?> dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElse(Map.of());
+        Object raw = dispatch.get("allowedTools");
+        if (!(raw instanceof List<?> snapshot) || snapshot.stream().anyMatch(code -> !(code instanceof String))) {
+            throw new BusinessException("专家工具分派无效");
+        }
+        var entry = memberIndex(ctx).get(str(dispatch, "agentCode"));
+        if (entry == null || TeamToolMode.NONE.name().equals(dispatch.get("toolMode"))) {
+            return List.of();
+        }
+        List<String> current = entry.policy().filter();
+        if (snapshot.isEmpty()) {
+            // 只有旧快照或明确的继承模式允许空名单继承。
+            return dispatch.get("toolMode") == null || TeamToolMode.INHERIT.name().equals(dispatch.get("toolMode"))
+                    ? current : List.of();
+        }
+        return snapshot.stream().map(String.class::cast).filter(code -> current == null || current.contains(code)).toList();
     }
 
     private Map<String, Object> buildReportSkeleton(Map<?, ?> dispatch) {

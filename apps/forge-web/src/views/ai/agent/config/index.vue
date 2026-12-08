@@ -7,6 +7,7 @@
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
+          <el-button v-permission="'ai:agent:query'" @click="toolDirectory?.open()">工具目录</el-button>
           <el-button v-permission="'ai:agent:data-clean'" type="danger" @click="handleCleanData">
             <el-icon><Delete /></el-icon>
             清理运行数据
@@ -28,6 +29,14 @@
             <el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag>
           </template>
         </vxe-column>
+        <vxe-column title="工具" width="90">
+          <template #default="{ row }">
+            <el-button v-permission="'ai:agent:query'" type="primary" link size="small"
+              @click="toolDirectory?.open(row.id)">
+              查看
+            </el-button>
+          </template>
+        </vxe-column>
         <!-- 多租户部署下，共享配置由平台管理员维护。 -->
         <vxe-column v-if="canEditGlobalConfig" title="操作" width="140" fixed="right">
           <template #default="{ row }">
@@ -41,6 +50,7 @@
     </el-card>
 
     <AgentConfigForm ref="formRef" @success="getList" />
+    <AgentToolDirectory ref="toolDirectory" />
   </div>
 </template>
 
@@ -54,6 +64,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
 import AgentConfigForm from './components/AgentConfigForm.vue'
+import AgentToolDirectory from './components/AgentToolDirectory.vue'
 
 defineOptions({ name: 'AiAgentConfig' })
 
@@ -67,6 +78,7 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof AgentConfigForm>>()
+const toolDirectory = ref<InstanceType<typeof AgentToolDirectory>>()
 const loading = ref(false)
 const tableData = ref<AgentConfig[]>([])
 

@@ -1,0 +1,31 @@
+package com.forge.modules.ai.api.agent;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/** 由工具所属模块维护的静态描述，供运行时和管理端使用。它不携带执行实例或资源授权。 */
+public record AgentToolDefinition(String code, String title, String module, Scope scope, Effect effect,
+                                  boolean requiresApproval, String description, Map<String, Object> inputSchema) {
+    /** CONVERSATION 可在通用入口开放，BUSINESS 由业务模块按本次资源授权绑定。 */
+    public enum Scope { CONVERSATION, BUSINESS }
+
+    /** 工具对业务数据的副作用。 */
+    public enum Effect { READ, WRITE }
+
+    public AgentToolDefinition {
+        if (code == null || !code.matches("[a-zA-Z0-9_-]{1,64}") || title == null || title.isBlank()
+                || module == null || module.isBlank() || description == null || description.isBlank()) {
+            throw new IllegalArgumentException("Agent 工具描述无效");
+        }
+        Objects.requireNonNull(scope);
+        Objects.requireNonNull(effect);
+        inputSchema = Map.copyOf(inputSchema);
+    }
+
+    /** 声明对象参数及必填字段。参数的类型、范围和说明都由同一份 Schema 提供。 */
+    public static Map<String, Object> objectSchema(Map<String, Object> properties, String... required) {
+        return Map.of("type", "object", "properties", Map.copyOf(properties),
+                "required", List.of(required), "additionalProperties", false);
+    }
+}

@@ -98,10 +98,8 @@ public class NativeToolCalling {
         try {
             ChatModel chatModel = modelFactory.get(model);
             List<ToolCallback> callbacks = new ArrayList<>();
-            for (AgentTool tool : toolRegistry.all()) {
-                if (allowedTools == null || allowedTools.isEmpty() || allowedTools.contains(tool.name())) {
-                    callbacks.add(new AgentToolCallback(tool, objectMapper));
-                }
+            for (AgentTool tool : toolRegistry.availableTools(allowedTools)) {
+                callbacks.add(new AgentToolCallback(tool, objectMapper));
             }
             OpenAiChatOptions.Builder optionsBuilder = OpenAiChatOptions.builder()
                     .model(model.getModelCode())

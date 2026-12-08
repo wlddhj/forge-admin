@@ -5,6 +5,8 @@ import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.ScopedReadTool;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -13,10 +15,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
+import java.util.Map;
 import java.util.function.Function;
 
 /** 流程模块声明取证范围和结论格式；模型、预算、结果校验与运行记录由底座管理。 */
@@ -27,6 +28,10 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
         AgentDefinition<Function<InstanceDiagnosisAgent.Tool, InstanceDiagnosisAgent.Evidence>, WorkflowDiagnosisAgentAdapter.Answer> {
     static final String CODE = "workflow-callback-diagnosis";
     static final String SOURCE = "workflow.diagnosis";
+    private static final List<AgentToolDefinition> TOOLS = List.of(
+            lookup(Tool.TERMINAL_DELIVERIES, "终态投递记录", "查询当前实例的终态投递、状态和证据编号"),
+            lookup(Tool.CALLBACK_SUBSCRIPTIONS, "终态回调订阅", "查询当前流程启用的终态回调订阅"));
+
     private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance", """
             当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
             先查询终态投递。如果已有失败或成功投递，可据此结束。没有投递记录时，继续核对回调订阅。
@@ -36,7 +41,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             focus 从 DELIVERY_FAILED、DELIVERY_SUCCEEDED、DELIVERY_NEEDS_VERIFICATION、NO_DELIVERY_RECORD、
             NO_MATCHING_SUBSCRIPTION 中选择。evidence 是最多五个工具返回的编号。
             没有投递记录时 evidence 为空数组。成功投递表示接收端已响应。
-            """, Set.of(Tool.TERMINAL_DELIVERIES.name(), Tool.CALLBACK_SUBSCRIPTIONS.name()), 2, 1, 15);
+            """, TOOLS, 2, 1, 15);
     private final ObjectProvider<AgentRuntime> runtimeProvider;
 
     /** 模型结论，引用最多五条已读取的证据；证据真实性由工作流规则进一步校验。 */
@@ -55,13 +60,16 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
 
     @Override
     public Input prepare(Function<Tool, Evidence> readEvidence, ToolExecutionContext scope) {
-        var tools = Arrays.stream(Tool.values()).<AgentTool>map(tool -> new ScopedReadTool(tool.name(),
-                tool == Tool.TERMINAL_DELIVERIES ? "查询当前实例的终态投递、状态和证据编号" : "查询当前流程启用的终态回调订阅",
-                scope, () -> {
-                    Evidence evidence = readEvidence.apply(tool);
+        var tools = TOOLS.stream().<AgentTool>map(tool -> new ScopedReadTool(tool, scope, () -> {
+                    Evidence evidence = readEvidence.apply(Tool.valueOf(tool.code()));
                     return new AgentToolOutput(evidence.modelData(), evidence, evidence.summary());
                 })).toList();
         return new Input("排查当前实例的终态回调投递及订阅。", tools);
+    }
+
+    private static AgentToolDefinition lookup(Tool tool, String title, String description) {
+        return new AgentToolDefinition(tool.name(), title, "workflow", AgentToolDefinition.Scope.BUSINESS,
+                Effect.READ, false, description, AgentToolDefinition.objectSchema(Map.of()));
     }
 
     @Override

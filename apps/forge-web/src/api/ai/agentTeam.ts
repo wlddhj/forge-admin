@@ -1,13 +1,19 @@
 import request from '@/utils/request'
 import type { AgentConfig } from './agent'
 
+/** 继承可用目录、禁用所有工具，或仅允许指定工具。 */
+export type TeamToolMode = 'INHERIT' | 'NONE' | 'SELECTED'
+
 /** Agent 团队成员 */
 export interface TeamMember {
   agentId: number
   agentCode?: string
   agentName?: string
   memberRole: string
+  toolMode?: TeamToolMode
   allowedTools?: string[]
+  /** 后端发现历史策略有误时返回。修复前需要显式选择模式。 */
+  toolPolicyError?: string
   maxSteps?: number | null
   sortOrder?: number
 }
@@ -59,6 +65,7 @@ export const getAgentTeam = (id: number) => agentTeamApi.get(id).then(res => res
 /** 团队可配置工具，编码与服务端目录一致。 */
 export interface TeamToolOption {
   code: string
+  title: string
   description: string
   highRisk: boolean
 }

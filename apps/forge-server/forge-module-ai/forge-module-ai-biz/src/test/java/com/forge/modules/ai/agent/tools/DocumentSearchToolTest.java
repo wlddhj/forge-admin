@@ -116,7 +116,7 @@ class DocumentSearchToolTest {
     void 工具属性() {
         assertEquals("document_search", tool.name());
         assertFalse(tool.highRisk());
-        assertTrue(tool.description().contains("知识库"));
+        assertTrue(tool.definition().description().contains("你已上传"));
     }
 
     @Test

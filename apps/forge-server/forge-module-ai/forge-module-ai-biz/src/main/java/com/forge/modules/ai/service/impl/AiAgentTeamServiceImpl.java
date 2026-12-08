@@ -1,12 +1,14 @@
 package com.forge.modules.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.TeamToolPolicy;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.dto.team.TeamMemberItem;
 import com.forge.modules.ai.dto.team.TeamResponse;
 import com.forge.modules.ai.dto.team.TeamSaveRequest;
+import com.forge.modules.ai.dto.team.TeamToolMode;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
@@ -26,6 +28,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+/** 管理团队成员与可配置的通用工具范围。 */
 @Service
 @RequiredArgsConstructor
 public class AiAgentTeamServiceImpl implements AiAgentTeamService {
@@ -33,7 +36,7 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     private final AiAgentTeamMapper teamMapper;
     private final AiAgentTeamMemberMapper memberMapper;
     private final AiAgentConfigMapper agentConfigMapper;
-    private final ObjectMapper objectMapper;
+    private final ToolRegistry toolRegistry;
 
     @Override
     public List<TeamResponse> list(Integer status) {
@@ -69,7 +72,7 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void add(TeamSaveRequest request) {
         checkCodeUnique(null, request.getTeamCode());
         validateMembers(request.getMembers());
@@ -80,13 +83,16 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void update(Long id, TeamSaveRequest request) {
-        AiAgentTeam existing = teamMapper.selectById(id);
+        // 串行化同一团队的全量成员更新，策略校验和成员替换使用同一份已锁定配置。
+        AiAgentTeam existing = teamMapper.selectOne(new LambdaQueryWrapper<AiAgentTeam>()
+                .eq(AiAgentTeam::getId, id).last("FOR UPDATE"));
         if (existing == null) {
             throw new BusinessException("团队不存在");
         }
         checkCodeUnique(id, request.getTeamCode());
+        requireExplicitRepairs(id, request.getMembers());
         validateMembers(request.getMembers());
         copy(existing, request);
         teamMapper.updateById(existing);
@@ -96,7 +102,7 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void delete(List<Long> ids) {
         for (Long id : ids) {
             memberMapper.delete(new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -126,11 +132,10 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
         if (members.isEmpty()) {
             throw new BusinessException("团队没有配置成员，无法执行协作");
         }
+        var agents = loadAgents(members);
         for (AiAgentTeamMember member : members) {
-            AiAgentConfig agent = agentConfigMapper.selectById(member.getAgentId());
-            if (agent == null || agent.getStatus() == null || agent.getStatus() != 1) {
-                throw new BusinessException("团队成员引用的 Agent 不存在或未启用: " + member.getMemberRole());
-            }
+            requireTeamAgent(agents.get(member.getAgentId()), member.getAgentId());
+            TeamToolPolicy.read(member.getAllowedTools());
         }
         return members;
     }
@@ -148,6 +153,8 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
 
     private void validateMembers(List<TeamMemberItem> members) {
         Set<Long> agentIds = new HashSet<>();
+        Set<String> toolCodes = toolRegistry.registeredConversationTools().stream()
+                .map(AgentTool::name).collect(Collectors.toSet());
         for (TeamMemberItem member : members) {
             if (member.getAgentId() == null) {
                 throw new BusinessException("成员必须选择 Agent");
@@ -158,10 +165,35 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
             if (!agentIds.add(member.getAgentId())) {
                 throw new BusinessException("同一 Agent 不允许重复加入团队");
             }
-            AiAgentConfig agent = agentConfigMapper.selectById(member.getAgentId());
-            if (agent == null || agent.getStatus() == null || agent.getStatus() != 1) {
-                throw new BusinessException("成员引用的 Agent 不存在或未启用: " + member.getAgentId());
+            requireTeamAgent(agentConfigMapper.selectById(member.getAgentId()), member.getAgentId());
+            if (member.getToolMode() == null && member.getToolPolicyError() != null) {
+                throw new BusinessException("请先修复成员的工具策略");
             }
+            var policy = TeamToolPolicy.fromRequest(member.getToolMode(), member.getAllowedTools());
+            if (!toolCodes.containsAll(policy.codes())) {
+                throw new BusinessException("成员工具范围包含未注册的通用工具");
+            }
+        }
+    }
+
+    /** 旧客户端缺少模式字段时，禁止把禁用或损坏的策略覆盖为继承。 */
+    private void requireExplicitRepairs(Long teamId, List<TeamMemberItem> requested) {
+        var existing = memberMapper.selectList(new LambdaQueryWrapper<AiAgentTeamMember>()
+                .eq(AiAgentTeamMember::getTeamId, teamId)).stream()
+                .collect(Collectors.toMap(AiAgentTeamMember::getAgentId, Function.identity()));
+        for (TeamMemberItem item : requested) {
+            var member = existing.get(item.getAgentId());
+            if (item.getToolMode() == null && member != null
+                    && TeamToolPolicy.read(member.getAllowedTools()).mode() == TeamToolMode.NONE) {
+                throw new BusinessException("请明确选择成员的工具策略");
+            }
+        }
+    }
+
+    private void requireTeamAgent(AiAgentConfig agent, Long id) {
+        if (agent == null || !Integer.valueOf(1).equals(agent.getStatus())
+                || !AiAgentConfig.MODE_LEGACY.equals(agent.getExecutionMode())) {
+            throw new BusinessException("成员必须引用已启用的通用 Agent: " + id);
         }
     }
 
@@ -183,34 +215,11 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
             member.setTeamId(teamId);
             member.setAgentId(item.getAgentId());
             member.setMemberRole(item.getMemberRole());
-            member.setAllowedTools(toolsToJson(item.getAllowedTools()));
+            member.setAllowedTools(TeamToolPolicy.fromRequest(item.getToolMode(), item.getAllowedTools()).write());
             member.setMaxSteps(item.getMaxSteps());
             member.setSortOrder(item.getSortOrder() == null ? sort : item.getSortOrder());
             memberMapper.insert(member);
             sort++;
-        }
-    }
-
-    private String toolsToJson(List<String> tools) {
-        if (tools == null || tools.isEmpty()) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(tools);
-        } catch (Exception e) {
-            throw new BusinessException("工具白名单序列化失败");
-        }
-    }
-
-    private List<String> jsonToTools(String json) {
-        if (json == null || json.isBlank()) {
-            return List.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<List<String>>() {
-            });
-        } catch (Exception e) {
-            return List.of();
         }
     }
 
@@ -246,7 +255,14 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
                 item.setAgentName(agent.getAgentName());
             }
             item.setMemberRole(member.getMemberRole());
-            item.setAllowedTools(jsonToTools(member.getAllowedTools()));
+            // 无法解释的策略在编辑页保留错误态，防止保存时变成继承。
+            try {
+                var policy = TeamToolPolicy.read(member.getAllowedTools());
+                item.setToolMode(policy.mode());
+                item.setAllowedTools(policy.codes());
+            } catch (BusinessException invalid) {
+                item.setToolPolicyError(invalid.getMessage());
+            }
             item.setMaxSteps(member.getMaxSteps());
             item.setSortOrder(member.getSortOrder());
             items.add(item);

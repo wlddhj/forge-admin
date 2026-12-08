@@ -154,7 +154,9 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 - 专家为"逻辑子图"：复用单 Agent 的审批中断（专用 `expertApproval` 状态键，驳回不污染后续专家）、检查点恢复、SSE 事件（payload 附 `agentCode/agentName`）
 - 护栏三层：团队 `max_rounds`（主管轮次）→ 成员 `max_steps`（专家内循环）→ recursionLimit 按成员步数动态估算
 
-对话和团队沿用 `sql_query`（高危，走 SQL 安全层及租户改写）、`http_fetch`（白名单抓取）和 `document_search`。团队成员可将 `allowed_tools` 收窄到这些工具。
+对话和团队可使用 `sql_query`（需人工确认）、`http_fetch` 和 `document_search`。进入「AI 管理 → Agent 管理 → 工具目录」可查看工具所属模块、参数、审批要求及关联 Agent。Agent 每行的「工具 → 查看」显示该配置的工具范围与来源。
+
+团队成员可继承当前开放的通用工具、禁用全部工具，或只允许所选工具。编排使用同一策略生成模型工具清单、校验执行并处理审批恢复。遇到损坏的存量配置，编辑页会提示重新选择策略。
 
 **触发入口：** 对话 `POST /ai/agent/chat/stream`（`agentCode` 与 `teamCode` 二选一）；定时任务 `ai_agent_job`（`agent_code` 与 `team_code` 二选一）
 
@@ -165,7 +167,7 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 **接入只读 Agent**
 
 1. 实现 `AgentDefinition<I, R>`。在 `spec()` 中声明能力和默认配置，在 `resultType()` 返回结果 DTO 的类型。底座按该类型生成 JSON Schema 并附在模型提示词中。可以用 record 构造器校验文本长度和跨字段约束。
-2. 在业务入口完成鉴权，用当前用户、租户及已授权的资源构造 `ToolExecutionContext`。在 `prepare` 中构造模型可见的输入及工具。无参、每次运行限一次的查询可以用 `ScopedReadTool`。自定义读工具须声明 `Effect.READ` 并校验参数。
+2. 在业务入口完成鉴权，用当前用户、租户及已授权的资源构造 `ToolExecutionContext`。在 `Spec.tools` 声明 `AgentToolDefinition`，集中维护编码、名称、模块、参数 Schema、读写性质和审批要求。原生调用和 JSON 回退从同一份定义读取参数。在 `prepare` 中构造模型可见输入，并把已声明的工具绑定到本次授权资源。无参、每次运行限一次的查询可用 `ScopedReadTool`。自定义读工具仍负责领域参数校验。
 3. 调用 `runtime.run(definition, scope, input)`。运行结果包含状态、运行 ID、类型化结论和本次实际取得的证据。结果格式无效时状态为 `INVALID_OUTPUT`，业务仍可使用工具证据降级。
 
 流程诊断的接入类为 `WorkflowDiagnosisAgentAdapter`，位于工作流模块的 `framework.ai` 包。其两项工具分别查询指定实例的终态投递和回调订阅。工具可分别返回模型可读数据、领域对象和可落库摘要，诊断服务会用实际证据校验结论。新增 Agent 无需在启动模块装配适配器，也无需编写配置种子 SQL。
@@ -313,7 +315,7 @@ ai:
 | `ai_api_usage` | 用量统计 | `user_id`、`model_id`、`usage_date`、`request_count`、`success_count`/`failure_count`、`total_input_tokens`/`total_output_tokens`、`total_cost`、`avg_response_time` |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
-| `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（白名单，空=全部）、`max_steps`、`sort_order` |
+| `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
 | `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |

@@ -42,6 +42,9 @@ public class AgentCatalog implements ApplicationRunner {
     /** 查找实际部署的业务能力，也用于从持久化命令恢复。 */
     public AgentDefinition<?, ?> find(String code) { return definitions.get(code); }
 
+    /** 返回已部署的业务定义，供管理端读取其静态能力。 */
+    public List<AgentDefinition<?, ?>> definitions() { return List.copyOf(definitions.values()); }
+
     @Override
     public void run(ApplicationArguments args) {
         for (var definition : definitions.values()) {
@@ -56,7 +59,7 @@ public class AgentCatalog implements ApplicationRunner {
                 config.setGraphKey("conversational-assistant");
                 config.setSystemPrompt(spec.prompt());
                 config.setAllowedSources(json.writeValueAsString(List.of(spec.source())));
-                config.setAllowedTools(json.writeValueAsString(spec.tools()));
+                config.setAllowedTools(json.writeValueAsString(spec.toolCodes()));
                 config.setModelBindings("{\"decision\":{\"modelType\":\"text\"}}");
                 config.setMaxSteps(spec.maxSteps());
                 config.setToolsPerStep(spec.toolsPerStep());
@@ -74,11 +77,11 @@ public class AgentCatalog implements ApplicationRunner {
             }
             // 来源和工具随部署的能力更新。仅更新这两列，保留管理员同时修改的模型、提示词和预算。
             var stored = AgentBusinessSettings.from(config, json);
-            if (!stored.sources().equals(Set.of(spec.source())) || !stored.tools().equals(spec.tools())) {
+            if (!stored.sources().equals(Set.of(spec.source())) || !stored.tools().equals(spec.toolCodes())) {
                 configs.update(null, new LambdaUpdateWrapper<AiAgentConfig>()
                         .eq(AiAgentConfig::getId, config.getId())
                         .set(AiAgentConfig::getAllowedSources, json.writeValueAsString(List.of(spec.source())))
-                        .set(AiAgentConfig::getAllowedTools, json.writeValueAsString(spec.tools())));
+                        .set(AiAgentConfig::getAllowedTools, json.writeValueAsString(spec.toolCodes())));
             }
         }
     }

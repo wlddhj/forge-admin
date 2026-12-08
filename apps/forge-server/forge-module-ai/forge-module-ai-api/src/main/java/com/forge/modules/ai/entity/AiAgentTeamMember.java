@@ -26,7 +26,7 @@ public class AiAgentTeamMember extends TenantBaseDO {
     /** 职责描述（注入 Supervisor 路由提示词） */
     private String memberRole;
 
-    /** 工具白名单 JSON 数组（空=继承全部工具） */
+    /** 团队工具策略。NULL 或历史空数组继承，非空数组限制编码，mode 为 NONE 的对象禁用 */
     private String allowedTools;
 
     /** 专家内最大循环步数（NULL=取 Agent 配置） */

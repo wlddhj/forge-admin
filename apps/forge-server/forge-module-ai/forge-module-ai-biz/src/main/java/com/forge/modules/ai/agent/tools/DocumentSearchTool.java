@@ -3,6 +3,8 @@ package com.forge.modules.ai.agent.tools;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.entity.AiDocument;
 import com.forge.modules.ai.enums.DocumentStatus;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
@@ -17,8 +19,7 @@ import java.util.Map;
 /**
  * 文档知识库检索工具：按关键词检索已解析完成的文档（文件名/摘要/正文 OR LIKE），
  * 正文命中返回上下文窗口片段（不回传整篇）；只读、非高危。
- * 数据可见性：部署内共享知识库语义（不过滤上传者）；多租户部署注意 ai_document 无 tenant_id 列
- * （租户拦截器开启时该表查询将报错而非泄露，存量边界，见表外遗留 ai-agent-opt-round2）。
+ * 文档归属按服务端绑定的发起人校验。
  */
 @Component
 @RequiredArgsConstructor
@@ -33,39 +34,20 @@ public class DocumentSearchTool implements AgentTool {
     private final AiDocumentMapper documentMapper;
     private final AgentProperties properties;
 
-    @Override
-    public String name() {
-        return "document_search";
-    }
+    private static final AgentToolDefinition DEFINITION = new AgentToolDefinition(
+            "document_search", "文档检索", "ai", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, false,
+            "按关键词检索你已上传并完成解析的文档，匹配文件名、摘要和正文并返回相关片段。",
+            AgentToolDefinition.objectSchema(Map.of(
+                    "keyword", Map.of("type", "string", "description", "检索关键词"),
+                    "limit", Map.of("type", "integer", "minimum", 1, "maximum", 10, "default", 5)), "keyword"));
 
     @Override
-    public String description() {
-        return "检索知识库中已上传解析的文档（按关键词匹配文件名/摘要/正文，返回最相关的文档片段），回答文档相关问题应优先使用";
-    }
+    public AgentToolDefinition definition() { return DEFINITION; }
 
+    /** 私有文档检索仅对已绑定用户身份的运行开放。 */
     @Override
-    public String capabilityDescription() { return "按关键词检索你已上传并完成解析的文档"; }
-
-    @Override
-    public Effect effect() { return Effect.READ; }
-
-    @Override
-    public boolean availableInConversation() {
-        return true;
-    }
-
-    @Override
-    public Map<String, Object> inputSchema() {
-        return Map.of("type", "object", "required", List.of("keyword"), "properties", Map.of(
-                "keyword", Map.of("type", "string", "description", parameterSpec().get("keyword")),
-                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 10)));
-    }
-
-    @Override
-    public Map<String, String> parameterSpec() {
-        return Map.of(
-                "keyword", "检索关键词（非空）",
-                "limit", "可选，返回条数上限，默认 5");
+    public boolean availableToCaller(ToolExecutionContext context) {
+        return context != null && context.hasUser();
     }
 
     @Override
@@ -74,8 +56,7 @@ public class DocumentSearchTool implements AgentTool {
     }
 
     /**
-     * 带上下文执行:会话用户(有效 userId)仅检索本人文档(对齐文档管理页非管理员语义);
-     * 定时任务/系统触发(无用户)全量检索
+     * 按发起人检索本人文档。没有有效用户身份时拒绝检索。
      */
     @Override
     public Object execute(Map<String, Object> args, ToolExecutionContext context) {

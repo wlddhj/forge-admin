@@ -1,9 +1,10 @@
 package com.forge.modules.ai.client;
 
-import tools.jackson.databind.ObjectMapper;
 import com.forge.framework.localcache.LocalCaches;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -19,6 +20,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatModel;
 import reactor.core.publisher.Flux;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -166,18 +168,9 @@ class NativeToolCallingTest {
     /** 测试用工具 */
     static class EchoTool implements AgentTool {
         @Override
-        public String name() {
-            return "echo_tool";
-        }
-
-        @Override
-        public String description() {
-            return "回显文本";
-        }
-
-        @Override
-        public Map<String, String> parameterSpec() {
-            return Map.of("text", "要回显的文本");
+        public AgentToolDefinition definition() {
+            return new AgentToolDefinition("echo_tool", "回显", "test", AgentToolDefinition.Scope.CONVERSATION,
+                    Effect.READ, false, "回显", AgentToolDefinition.objectSchema(Map.of("text", Map.of("type", "string"))));
         }
 
         @Override

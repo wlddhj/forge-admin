@@ -12,6 +12,8 @@ import com.forge.modules.ai.agent.kernel.MysqlCheckpointSaver;
 import com.forge.modules.ai.agent.kernel.RunScopedCache;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiModuleConfig;
@@ -347,6 +349,22 @@ class SupervisorTeamParallelTest {
         return dispatch;
     }
 
+    @Test
+    void 工具禁用后恢复不能执行原待办的工具() {
+        stubLlm(new CountDownLatch(2), true);
+        var pending = runner.runTeamStream(team, null, 1L, "CONVERSATION", "分析数据", null, event -> {});
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, pending.getStatus());
+
+        // 审批恢复使用新读取的成员策略，旧分派中的授权不能恢复已关闭的工具。
+        members.getFirst().setAllowedTools("{\"mode\":\"NONE\"}");
+        pending.setStatus(AiAgentRun.STATUS_RUNNING);
+        when(runMapper.selectById(pending.getId())).thenReturn(pending);
+        var resumed = runner.resume(pending.getId(), true, event -> {});
+
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, resumed.getStatus());
+        assertEquals(0, riskExecutions.get());
+    }
+
     // ========== LLM 桩 ==========
 
     /**
@@ -422,18 +440,9 @@ class SupervisorTeamParallelTest {
 
     class EchoTool implements AgentTool {
         @Override
-        public String name() {
-            return "echo_tool";
-        }
-
-        @Override
-        public String description() {
-            return "回显";
-        }
-
-        @Override
-        public Map<String, String> parameterSpec() {
-            return Map.of("text", "文本");
+        public AgentToolDefinition definition() {
+            return new AgentToolDefinition("echo_tool", "回显", "test", AgentToolDefinition.Scope.CONVERSATION,
+                    Effect.READ, false, "回显", AgentToolDefinition.objectSchema(Map.of("text", Map.of("type", "string"))));
         }
 
         @Override
@@ -445,23 +454,9 @@ class SupervisorTeamParallelTest {
 
     class RiskTool implements AgentTool {
         @Override
-        public String name() {
-            return "risk_tool";
-        }
-
-        @Override
-        public String description() {
-            return "高危工具";
-        }
-
-        @Override
-        public Map<String, String> parameterSpec() {
-            return Map.of();
-        }
-
-        @Override
-        public boolean highRisk() {
-            return true;
+        public AgentToolDefinition definition() {
+            return new AgentToolDefinition("risk_tool", "高危工具", "test", AgentToolDefinition.Scope.CONVERSATION,
+                    Effect.READ, true, "高危工具", AgentToolDefinition.objectSchema(Map.of()));
         }
 
         @Override

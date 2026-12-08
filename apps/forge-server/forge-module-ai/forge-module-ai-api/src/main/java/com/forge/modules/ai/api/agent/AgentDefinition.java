@@ -2,9 +2,11 @@ package com.forge.modules.ai.api.agent;
 
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** 业务模块注册为 Spring Bean。I 可以携带进程内授权查询，只有准备好的 prompt 会发给模型。 */
 public interface AgentDefinition<I, R> {
@@ -22,17 +24,24 @@ public interface AgentDefinition<I, R> {
 
     /** 一个定义只归属一种资源和调用来源。预算同时作为管理员可调整的上限。 */
     record Spec(String code, String name, String source, String resourceType, String prompt,
-                Set<String> tools, int maxSteps, int toolsPerStep, int timeoutSeconds) {
+                List<AgentToolDefinition> tools, int maxSteps, int toolsPerStep, int timeoutSeconds) {
         public Spec {
-            tools = Set.copyOf(tools);
+            tools = List.copyOf(tools);
             if (code == null || !code.matches("[a-zA-Z0-9_.-]{1,50}") || name == null || name.isBlank()
                     || name.length() > 100 || source == null || source.isBlank() || source.length() > 80
                     || resourceType == null || resourceType.isBlank() || resourceType.length() > 80
-                    || tools.stream().anyMatch(String::isBlank)
+                    || tools.stream().anyMatch(tool -> tool.scope() != AgentToolDefinition.Scope.BUSINESS
+                            || tool.effect() != Effect.READ || tool.requiresApproval())
+                    || tools.stream().map(AgentToolDefinition::code).distinct().count() != tools.size()
                     || prompt == null || prompt.isBlank() || maxSteps < 1 || maxSteps > 50
                     || toolsPerStep < 1 || timeoutSeconds < 1) {
                 throw new IllegalArgumentException("业务 Agent 定义无效");
             }
+        }
+
+        /** 存储和日志使用工具编码，描述与参数来自模块声明。 */
+        public Set<String> toolCodes() {
+            return tools.stream().map(AgentToolDefinition::code).collect(Collectors.toUnmodifiableSet());
         }
     }
 

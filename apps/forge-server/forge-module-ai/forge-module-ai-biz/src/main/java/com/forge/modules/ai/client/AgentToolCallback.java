@@ -11,10 +11,11 @@ public class AgentToolCallback implements ToolCallback {
     private final ToolDefinition definition;
 
     public AgentToolCallback(AgentTool agentTool, ObjectMapper objectMapper) {
+        var tool = agentTool.definition();
         this.definition = ToolDefinition.builder()
-                .name(agentTool.name())
-                .description(agentTool.description() + (agentTool.highRisk() ? "（高危，需人工确认）" : ""))
-                .inputSchema(objectMapper.writeValueAsString(agentTool.inputSchema()))
+                .name(tool.code())
+                .description(tool.description() + (tool.requiresApproval() ? "（高危，需人工确认）" : ""))
+                .inputSchema(objectMapper.writeValueAsString(tool.inputSchema()))
                 .build();
     }
 

@@ -28,7 +28,7 @@ import java.util.Set;
 public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draft, ContractTitleAgent.Title, ContractTitleAgent.Rename> {
     private static final Spec SPEC = new Spec("contract-draft-title", "合同草稿标题建议", "contract.draft.title",
             "contract", "润色用户提供的合同标题，保留原意，不补充主体或金额。最终答案仅输出 JSON 对象，字段 title 为新标题。",
-            Set.of(), 1, 1, 30);
+            List.of(), 1, 1, 30);
     private static final String EDIT = "contract:contract:update";
     private final CtContractMapper contracts;
     private final SysUserService users;

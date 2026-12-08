@@ -57,11 +57,19 @@
             <el-input v-model="row.memberRole" placeholder="如：负责订单数据 SQL 查询与统计" />
           </template>
         </vxe-column>
-        <vxe-column title="工具白名单（空=全部）" width="230">
+        <vxe-column title="工具范围" width="230">
           <template #default="{ row }">
-            <el-select v-model="row.allowedTools" multiple clearable placeholder="全部工具">
+            <el-select v-model="row.toolMode" placeholder="选择工具策略" aria-label="工具策略"
+              @change="(mode: TeamToolMode) => changeToolMode(row, mode)">
+              <el-option label="继承可用工具" value="INHERIT" />
+              <el-option label="禁用所有工具" value="NONE" />
+              <el-option label="仅允许所选工具" value="SELECTED" />
+            </el-select>
+            <div v-if="row.toolPolicyError && !row.toolMode" class="tool-policy-error">{{ row.toolPolicyError }}</div>
+            <el-select v-if="row.toolMode === 'SELECTED'" v-model="row.allowedTools" multiple filterable
+              collapse-tags collapse-tags-tooltip placeholder="选择允许的工具" aria-label="允许的工具">
               <el-option v-for="tool in toolOptions" :key="tool.code" :value="tool.code"
-                :label="tool.highRisk ? `${tool.code}（需审批）` : tool.code" :title="tool.description" />
+                :label="tool.highRisk ? `${tool.title}（需审批）` : tool.title" :title="tool.description" />
             </el-select>
           </template>
         </vxe-column>
@@ -90,10 +98,8 @@
 import { ref, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { agentTeamApi } from '@/api/ai/agentTeam'
-import type { AgentTeam, TeamMember } from '@/api/ai/agentTeam'
-import { getTeamTools } from '@/api/ai/agentTeam'
-import type { TeamToolOption } from '@/api/ai/agentTeam'
+import { agentTeamApi, getTeamTools } from '@/api/ai/agentTeam'
+import type { AgentTeam, TeamMember, TeamToolMode, TeamToolOption } from '@/api/ai/agentTeam'
 
 defineOptions({ name: 'TeamForm' })
 
@@ -131,13 +137,20 @@ const isAgentTaken = (agentId: number, currentIndex: number) =>
   formData.members.some((m, i) => i !== currentIndex && m.agentId === agentId)
 
 const addMember = () => {
-  formData.members.push({ agentId: undefined as unknown as number, memberRole: '', allowedTools: [], maxSteps: null })
+  formData.members.push({ agentId: undefined as unknown as number, memberRole: '', toolMode: 'INHERIT', allowedTools: [], maxSteps: null })
 }
 
 const removeMember = (index: number) => {
   formData.members.splice(index, 1)
 }
 
+/** 模式切换时清除其他模式不使用的编码，避免表单含有冲突字段。 */
+const changeToolMode = (member: TeamMember, mode: TeamToolMode) => {
+  member.toolPolicyError = undefined
+  if (mode !== 'SELECTED') member.allowedTools = []
+}
+
+/** 打开团队配置。旧数据优先使用服务端解析结果和修复提示。 */
 const open = async (row?: AgentTeam) => {
   toolOptions.value = await getTeamTools()
   Object.assign(formData, emptyForm())
@@ -152,7 +165,11 @@ const open = async (row?: AgentTeam) => {
       maxRounds: row.maxRounds,
       status: row.status,
       remark: row.remark || '',
-      members: (row.members || []).map(m => ({ ...m, allowedTools: m.allowedTools || [] }))
+      members: (row.members || []).map(m => ({
+        ...m,
+        toolMode: m.toolPolicyError ? undefined : m.toolMode ?? (m.allowedTools?.length ? 'SELECTED' : 'INHERIT'),
+        allowedTools: [...(m.allowedTools ?? [])]
+      }))
     })
   } else {
     currentId.value = undefined
@@ -170,6 +187,10 @@ const handleSubmit = async () => {
   for (const m of formData.members) {
     if (!m.agentId) {
       ElMessage.error('存在未选择 Agent 的成员')
+      return
+    }
+    if (!m.toolMode || (m.toolMode === 'SELECTED' && !m.allowedTools?.length)) {
+      ElMessage.error('请为每个成员设置有效的工具范围')
       return
     }
     if (!m.memberRole || !m.memberRole.trim()) {
@@ -208,3 +229,11 @@ const handleSubmit = async () => {
 
 defineExpose({ open })
 </script>
+
+
+<style scoped>
+.tool-policy-error {
+  color: var(--el-color-danger);
+  white-space: normal;
+}
+</style>
