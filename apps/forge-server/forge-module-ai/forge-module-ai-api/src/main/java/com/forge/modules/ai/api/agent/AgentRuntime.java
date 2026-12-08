@@ -9,7 +9,7 @@ import java.util.function.Consumer;
 public interface AgentRuntime {
 
     /**
-     * 按已注册的代码定义运行，结果结构在记录成功或生成审批待办前校验。
+     * 按已注册的代码定义运行，结果结构和业务完成条件在记录成功或生成审批待办前校验。
      * 仅实现既有请求入口的适配器可继续作为函数式接口使用。
      */
     default <I, R> AgentOutcome<R> run(AgentDefinition<I, R> definition,

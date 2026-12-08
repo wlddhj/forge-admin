@@ -167,24 +167,24 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 **接入只读 Agent**
 
 1. 实现 `AgentDefinition<I, R>`。在 `spec()` 中声明能力和默认配置，在 `resultType()` 返回结果 DTO 的类型。底座按该类型生成 JSON Schema 并附在模型提示词中。可以用 record 构造器校验文本长度和跨字段约束。
-2. 在业务入口完成鉴权，用当前用户、租户及已授权的资源构造 `ToolExecutionContext`。在 `Spec.tools` 声明 `AgentToolDefinition`，集中维护编码、名称、模块、参数 Schema、读写性质和审批要求。原生调用和 JSON 回退从同一份定义读取参数。在 `prepare` 中构造模型可见输入，并把已声明的工具绑定到本次授权资源。无参、每次运行限一次的查询可用 `ScopedReadTool`。自定义读工具仍负责领域参数校验。
-3. 调用 `runtime.run(definition, scope, input)`。运行结果包含状态、运行 ID、类型化结论和本次实际取得的证据。结果格式无效时状态为 `INVALID_OUTPUT`，业务仍可使用工具证据降级。
+2. 在业务入口完成鉴权，用 `spec().scope(userId, tenantId, resourceId)` 绑定服务端身份和已授权资源。在 `Spec.tools` 声明 `AgentToolDefinition`，集中维护编码、名称、模块、参数 Schema、读写性质和审批要求。原生调用和 JSON 回退从同一份定义读取参数。在 `prepare` 中构造模型可见输入并绑定工具。无参、每次运行限一次的查询可用 `AgentToolDefinition.businessLookup` 和 `ScopedReadTool`。自定义读工具仍负责领域参数校验。
+3. 在 `verifyResult` 中声明完成条件。底座先校验输出结构，再把本次已完成的工具证据交给业务验收。调用 `Completion.accept(summary)` 接受通过验收的结论，并可附上允许显示在运行历史的摘要。证据缺失、引用错误或结论与证据不符时，调用 `Completion.reject()`。
+4. 调用 `runtime.run(definition, scope, input)`，取得运行 ID、状态、类型化结论和已取得的工具证据。结构校验或业务验收失败时状态为 `INVALID_OUTPUT`，调用方可以复用已有证据降级处理。
 
-流程诊断的接入类为 `WorkflowDiagnosisAgentAdapter`，位于工作流模块的 `framework.ai` 包。其两项工具分别查询指定实例的终态投递和回调订阅。工具可分别返回模型可读数据、领域对象和可落库摘要，诊断服务会用实际证据校验结论。新增 Agent 无需在启动模块装配适配器，也无需编写配置种子 SQL。
+流程诊断的接入类为 `WorkflowDiagnosisAgentAdapter`，位于工作流模块的 `framework.ai` 包。其两项工具分别查询指定实例的终态投递和回调订阅。工具返回模型投影、领域对象和可落库摘要。诊断服务核对结论与实际证据，一致时由底座记录完成。验收失败时，规则诊断仅补查缺少的证据。业务模块提供 Spring Bean 即可注册 Agent 并补齐初始管理配置。
 
 **接入审批写操作**
 
-1. 实现 `ApprovedAgent<I, R, C>`。模型返回建议 `R`，业务模块在 `propose` 中复核资源。需要变更时返回 `Optional.of(proposal)`，提议包含带版本的命令、候选用户 ID 集合和变更明细。待办、命令和运行的待审批状态同事务提交。无需变更时返回 `Optional.empty()`，运行以 `SUCCEEDED` 结束。
+1. 实现 `ApprovedAgent<I, R, C>`。模型返回建议 `R`，业务模块在 `propose` 中复核资源。需要变更时返回 `Optional.of(proposal)`，提议包含带版本的命令、候选用户 ID 集合和变更明细。待办、命令和运行的待审批状态同事务提交。无需变更时返回 `Optional.empty()`，运行以 `SUCCEEDED` 结束，并记录无需变更的说明。
 2. 审批人从右上角用户菜单进入「我的 Agent 待办」。当前租户内任一指定候选人可通过或驳回。通过后命令进入可执行状态，驳回后运行结束。待办详情分别展示审批状态与业务执行状态，失败时还可查看原因。两种决定均使用条件更新防止重复办理。
-3. 在 `execute(operationId, command, scope, approverId)` 中复核当前业务权限与资源状态，再执行本地写入。后台节点按租户领取命令，具有稳定的 `operationId`。业务写入、执行完成标记和运行终态须使用同一数据源和事务。暂时性失败回滚后退避重试，累计五次失败后终止。领域拒绝或命令版本不匹配直接终止。服务重启后扫描已批准的命令继续执行。
+3. 在 `execute(operationId, command, scope, approverId)` 中复核当前业务权限与资源状态，执行并验证本地写入，再返回可显示在运行历史的安全摘要。后台节点按租户领取命令，每个命令具有稳定的 `operationId`。业务写入、执行完成标记、运行终态和摘要在同一数据源和事务中提交。暂时性失败回滚后退避重试，累计五次失败后终止。领域拒绝或命令版本不匹配直接终止。服务重启后扫描已批准的命令继续执行。
 4. 同事务保证适用于本地数据库。接入远程副作用时，业务模块需要提供能按操作 ID 去重的外部接收端及事务消息投递。
 
-合同模块的 `ContractTitleAgent` 是写操作示例。编辑人在草稿行点击「AI 标题建议」，模型只接收原标题。合同模块指定创建人为审批人，并冻结原值、建议值和草稿版本。批准后重新检查草稿版本、当前创建人和发起人的编辑权限。
+合同模块的 `ContractTitleAgent` 是写操作示例。编辑人在草稿行点击「AI 标题建议」，模型只接收原标题。合同模块指定创建人为审批人，并冻结原值、建议值和草稿版本。批准后重新检查草稿版本、当前创建人和发起人的编辑权限。更新后在同一事务内回读合同，确认草稿已经保存建议标题，再记录完成摘要。
 
 ```java
 // id 已经通过业务入口鉴权，用户和租户取自服务端上下文。
-var spec = titleAgent.spec();
-var scope = new ToolExecutionContext(userId, tenantId, spec.source(), spec.resourceType(), id.toString());
+var scope = titleAgent.spec().scope(userId, tenantId, id.toString());
 var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
 ```
 

@@ -11,6 +11,7 @@ import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Conclusion;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Evidence;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.EvidenceAccess;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Investigation;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Observation;
@@ -26,9 +27,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -120,9 +121,11 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
             Scope scope = invocation.getArgument(0);
             assertEquals(instanceId.toString(), scope.instanceId());
             assertEquals(1L, scope.tenantId());
-            Function<Tool, Evidence> read = invocation.getArgument(1);
-            return new Investigation(42L, new Conclusion(Focus.DELIVERY_FAILED, List.of("D1")),
-                    List.of(new Observation(Tool.TERMINAL_DELIVERIES, read.apply(Tool.TERMINAL_DELIVERIES))));
+            EvidenceAccess access = invocation.getArgument(1);
+            var conclusion = new Conclusion(Focus.DELIVERY_FAILED, List.of("D1"));
+            var evidence = List.of(new Observation(Tool.TERMINAL_DELIVERIES, access.read().apply(Tool.TERMINAL_DELIVERIES)));
+            assertEquals("查到终态回调投递失败", access.verifiedSummary().apply(conclusion, evidence));
+            return new Investigation(42L, conclusion, evidence);
         });
 
         var diagnosis = diagnosisService.diagnose(instanceId.toString());
@@ -140,10 +143,10 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
         Long instanceId = startInstance("diagnosis_agent_no_deliveries");
         finishInstance(instanceId);
         when(agent.investigate(any(), any())).thenAnswer(invocation -> {
-            Function<Tool, Evidence> read = invocation.getArgument(1);
-            Evidence deliveries = read.apply(Tool.TERMINAL_DELIVERIES);
+            EvidenceAccess access = invocation.getArgument(1);
+            Evidence deliveries = access.read().apply(Tool.TERMINAL_DELIVERIES);
             assertEquals(List.of(), deliveries.modelData().get("records"));
-            Evidence subscriptions = read.apply(Tool.CALLBACK_SUBSCRIPTIONS);
+            Evidence subscriptions = access.read().apply(Tool.CALLBACK_SUBSCRIPTIONS);
             return new Investigation(44L, new Conclusion(Focus.NO_MATCHING_SUBSCRIPTION, List.of()),
                     List.of(new Observation(Tool.TERMINAL_DELIVERIES, deliveries),
                             new Observation(Tool.CALLBACK_SUBSCRIPTIONS, subscriptions)));
@@ -164,9 +167,13 @@ class InstanceDiagnosisTenantTest extends TenantEnabledTestBase {
         LocalDateTime endTime = finishInstance(instanceId);
         saveRecord(instanceId, 1L, 11L, "instanceFinished", endTime.plusSeconds(1), "SUCCESS", 204);
         when(agent.investigate(any(), any())).thenAnswer(invocation -> {
-            Function<Tool, Evidence> read = invocation.getArgument(1);
-            return new Investigation(43L, new Conclusion(Focus.DELIVERY_FAILED, List.of("D9")),
-                    List.of(new Observation(Tool.TERMINAL_DELIVERIES, read.apply(Tool.TERMINAL_DELIVERIES))));
+            EvidenceAccess access = invocation.getArgument(1);
+            var claimedFailure = new Conclusion(Focus.DELIVERY_FAILED, List.of("D1"));
+            var unsupportedReference = new Conclusion(Focus.DELIVERY_SUCCEEDED, List.of("D9"));
+            var evidence = List.of(new Observation(Tool.TERMINAL_DELIVERIES, access.read().apply(Tool.TERMINAL_DELIVERIES)));
+            assertNull(access.verifiedSummary().apply(claimedFailure, evidence));
+            assertNull(access.verifiedSummary().apply(unsupportedReference, evidence));
+            return new Investigation(43L, null, evidence);
         });
 
         var diagnosis = diagnosisService.diagnose(instanceId.toString());

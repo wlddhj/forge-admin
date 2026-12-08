@@ -2,6 +2,7 @@ package com.forge.modules.workflow.service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -13,10 +14,14 @@ public interface InstanceDiagnosisAgent {
      * 根据工具结果选择下一步。工具能力仅限当前已授权且已结束的实例。
      *
      * @param scope 服务端确定的发起者、租户和实例范围
-     * @param readEvidence 按固定的业务范围读取证据，可在工具线程执行
+     * @param evidence 本次授权取证与业务验收规则
      * @return 本次运行、实际取得的证据和可用的诊断结论，无法启动时返回 null 以便规则补查
      */
-    Investigation investigate(Scope scope, Function<Tool, Evidence> readEvidence);
+    Investigation investigate(Scope scope, EvidenceAccess evidence);
+
+    /** read 在工具线程按范围取证。verifiedSummary 在原请求线程验收结论，证据不足时返回 null。 */
+    record EvidenceAccess(Function<Tool, Evidence> read, BiFunction<Conclusion, List<Observation>, String> verifiedSummary) {
+    }
 
     /** 调用方通过工作流访问控制后绑定的执行范围。 */
     record Scope(Long userId, Long tenantId, String instanceId) {

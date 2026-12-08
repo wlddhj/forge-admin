@@ -4,9 +4,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
-import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.ScopedReadTool;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -17,20 +18,20 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.Map;
-import java.util.function.Function;
 
 /** 流程模块声明取证范围和结论格式；模型、预算、结果校验与运行记录由底座管理。 */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
-        AgentDefinition<Function<InstanceDiagnosisAgent.Tool, InstanceDiagnosisAgent.Evidence>, WorkflowDiagnosisAgentAdapter.Answer> {
+        AgentDefinition<InstanceDiagnosisAgent.EvidenceAccess, WorkflowDiagnosisAgentAdapter.Answer> {
     static final String CODE = "workflow-callback-diagnosis";
     static final String SOURCE = "workflow.diagnosis";
     private static final List<AgentToolDefinition> TOOLS = List.of(
-            lookup(Tool.TERMINAL_DELIVERIES, "终态投递记录", "查询当前实例的终态投递、状态和证据编号"),
-            lookup(Tool.CALLBACK_SUBSCRIPTIONS, "终态回调订阅", "查询当前流程启用的终态回调订阅"));
+            AgentToolDefinition.businessLookup(Tool.TERMINAL_DELIVERIES.name(), "终态投递记录", "workflow",
+                    "查询当前实例的终态投递、状态和证据编号"),
+            AgentToolDefinition.businessLookup(Tool.CALLBACK_SUBSCRIPTIONS.name(), "终态回调订阅", "workflow",
+                    "查询当前流程启用的终态回调订阅"));
 
     private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance", """
             当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
@@ -59,33 +60,40 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
     @Override public Class<Answer> resultType() { return Answer.class; }
 
     @Override
-    public Input prepare(Function<Tool, Evidence> readEvidence, ToolExecutionContext scope) {
+    public Input prepare(EvidenceAccess access, ToolExecutionContext scope) {
         var tools = TOOLS.stream().<AgentTool>map(tool -> new ScopedReadTool(tool, scope, () -> {
-                    Evidence evidence = readEvidence.apply(Tool.valueOf(tool.code()));
+                    Evidence evidence = access.read().apply(Tool.valueOf(tool.code()));
                     return new AgentToolOutput(evidence.modelData(), evidence, evidence.summary());
                 })).toList();
         return new Input("排查当前实例的终态回调投递及订阅。", tools);
     }
 
-    private static AgentToolDefinition lookup(Tool tool, String title, String description) {
-        return new AgentToolDefinition(tool.name(), title, "workflow", AgentToolDefinition.Scope.BUSINESS,
-                Effect.READ, false, description, AgentToolDefinition.objectSchema(Map.of()));
+    @Override
+    public Completion verifyResult(EvidenceAccess access, Answer answer, List<ToolObservation> evidence) {
+        String summary = access.verifiedSummary().apply(toConclusion(answer), toObservations(evidence));
+        return summary == null ? Completion.reject() : Completion.accept(summary);
     }
 
     @Override
-    public Investigation investigate(Scope scope, Function<Tool, Evidence> readEvidence) {
+    public Investigation investigate(Scope scope, EvidenceAccess access) {
         AgentRuntime runtime = runtimeProvider.getIfAvailable();
         if (runtime == null) { return null; }
-        var context = new ToolExecutionContext(scope.userId(), scope.tenantId(), SOURCE, SPEC.resourceType(), scope.instanceId());
+        var context = SPEC.scope(scope.userId(), scope.tenantId(), scope.instanceId());
         try {
-            var result = runtime.run(this, context, readEvidence);
-            var observations = result.observations().stream()
-                    .map(o -> new Observation(Tool.valueOf(o.toolName()), (Evidence) o.value())).toList();
-            Answer answer = result.value();
-            return new Investigation(result.runId(), answer == null ? null : new Conclusion(answer.focus(), answer.references()), observations);
+            var result = runtime.run(this, context, access);
+            Conclusion conclusion = result.status() == AgentOutcome.Status.SUCCEEDED ? toConclusion(result.value()) : null;
+            return new Investigation(result.runId(), conclusion, toObservations(result.observations()));
         } catch (RuntimeException e) {
             log.warn("流程诊断 Agent 无法运行 errorType={}", e.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private static Conclusion toConclusion(Answer answer) {
+        return new Conclusion(answer.focus(), answer.references());
+    }
+
+    private static List<Observation> toObservations(List<ToolObservation> evidence) {
+        return evidence.stream().map(o -> new Observation(Tool.valueOf(o.toolName()), (Evidence) o.value())).toList();
     }
 }

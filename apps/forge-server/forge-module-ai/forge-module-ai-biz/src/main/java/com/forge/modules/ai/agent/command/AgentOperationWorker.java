@@ -59,10 +59,13 @@ public class AgentOperationWorker {
                         || !agent.spec().source().equals(op.getSource()) || !agent.spec().resourceType().equals(op.getResourceType())) {
                     throw new BusinessException("业务能力已移除或版本已变化");
                 }
-                execute(agent, op);
+                String summary = execute(agent, op);
+                if (summary == null || summary.isBlank()) {
+                    throw new IllegalStateException("业务命令缺少执行确认摘要");
+                }
                 operations.update(null, new LambdaUpdateWrapper<AiAgentOperation>()
                         .eq(AiAgentOperation::getRunId, id).set(AiAgentOperation::getStatus, "DONE"));
-                service.transition(id, AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_SUCCEEDED, null);
+                service.transition(id, AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_SUCCEEDED, null, summary);
             });
         } catch (RuntimeException failure) {
             // 上一事务已经回滚，重新获取行锁，避免覆盖另一节点已经提交的成功结果。
@@ -75,7 +78,7 @@ public class AgentOperationWorker {
                 if (failure instanceof BusinessException || attempts >= 5) {
                     update.set(AiAgentOperation::getStatus, "FAILED");
                     service.transition(id, AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_FAILED,
-                            failure instanceof BusinessException ? failure.getMessage() : "业务命令执行失败");
+                            failure instanceof BusinessException ? failure.getMessage() : "业务命令执行失败", null);
                 } else {
                     update.setSql("next_attempt = TIMESTAMPADD(SECOND, {0}, CURRENT_TIMESTAMP)", 5 * attempts);
                 }
@@ -91,9 +94,9 @@ public class AgentOperationWorker {
                 .apply("next_attempt <= CURRENT_TIMESTAMP").last("FOR UPDATE"));
     }
 
-    private <C> void execute(ApprovedAgent<?, ?, C> agent, AiAgentOperation op) {
+    private <C> String execute(ApprovedAgent<?, ?, C> agent, AiAgentOperation op) {
         var scope = new ToolExecutionContext(op.getRequesterId(), op.getTenantId(), op.getSource(),
                 op.getResourceType(), op.getResourceId());
-        agent.execute(op.getRunId(), AgentJson.readCommand(op.getCommandJson(), agent.commandType()), scope, op.getApproverId());
+        return agent.execute(op.getRunId(), AgentJson.readCommand(op.getCommandJson(), agent.commandType()), scope, op.getApproverId());
     }
 }

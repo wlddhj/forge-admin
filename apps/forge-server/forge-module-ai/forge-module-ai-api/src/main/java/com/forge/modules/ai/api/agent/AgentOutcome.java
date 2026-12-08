@@ -8,6 +8,6 @@ public record AgentOutcome<R>(Long runId, Status status, R value, List<AgentRunR
         observations = List.copyOf(observations);
     }
 
-    /** INVALID_OUTPUT 保留已读取的证据，供业务规则降级。 */
+    /** INVALID_OUTPUT 表示结构或业务验收失败，仍保留已读取的证据供业务规则降级。 */
     public enum Status { SUCCEEDED, INVALID_OUTPUT, FAILED, WAITING_APPROVAL }
 }

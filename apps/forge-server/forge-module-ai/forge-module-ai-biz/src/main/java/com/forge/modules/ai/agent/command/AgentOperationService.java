@@ -62,7 +62,7 @@ public class AgentOperationService {
         todo.setContent(proposal.detail());
         todo.setApproverIds(AgentJson.write(proposal.approvers()));
         todos.insert(todo);
-        transition(run.getId(), AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+        transition(run.getId(), AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_WAITING_APPROVAL, null, null);
         return true;
     }
 
@@ -75,16 +75,17 @@ public class AgentOperationService {
                 .set(AiAgentOperation::getApproverId, approverId));
         if (changed != 1) { throw new BusinessException(409, "业务命令已处理或不存在"); }
         String status = approved ? AiAgentRun.STATUS_RUNNING : AiAgentRun.STATUS_CANCELLED;
-        transition(run.getId(), AiAgentRun.STATUS_WAITING_APPROVAL, status, null);
+        transition(run.getId(), AiAgentRun.STATUS_WAITING_APPROVAL, status, null, null);
         run.setStatus(status);
     }
 
-    /** 仅允许预期前态推进，找不到关联运行则回滚命令修改。 */
-    void transition(long runId, String before, String after, String error) {
+    /** 仅从预期前态推进，同时写入本次安全摘要或失败原因。找不到关联运行时回滚命令修改。 */
+    void transition(long runId, String before, String after, String error, String summary) {
         boolean terminal = !AiAgentRun.STATUS_RUNNING.equals(after) && !AiAgentRun.STATUS_WAITING_APPROVAL.equals(after);
         int count = runs.update(null, new LambdaUpdateWrapper<AiAgentRun>()
                 .eq(AiAgentRun::getId, runId).eq(AiAgentRun::getStatus, before)
                 .set(AiAgentRun::getStatus, after)
+                .set(AiAgentRun::getFinalAnswer, summary)
                 .set(AiAgentRun::getErrorMsg, error == null || error.length() <= 500 ? error : error.substring(0, 500))
                 .set(AiAgentRun::getEndTime, terminal ? LocalDateTime.now() : null));
         if (count != 1) { throw new BusinessException(409, "运行状态已变化"); }

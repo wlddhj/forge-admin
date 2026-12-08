@@ -2,6 +2,7 @@ package com.forge.modules.ai.api.agent;
 
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 
 import java.util.List;
@@ -21,6 +22,23 @@ public interface AgentDefinition<I, R> {
 
     /** 从业务输入构造模型可见文本和本次授权的只读工具。 */
     Input prepare(I input, ToolExecutionContext scope);
+
+    /**
+     * 在记录成功或生成审批提议前，按业务输入和本次成功取得的工具证据验证结论。
+     * 在原请求线程运行，应只读且不外呼。纯生成任务可沿用结果 DTO 的结构校验。
+     */
+    default Completion verifyResult(I input, R result, List<ToolObservation> observations) {
+        return Completion.accept(null);
+    }
+
+    /** 业务验收结论。summary 由业务代码提供，可进入运行历史，缺省时不记录摘要。 */
+    record Completion(boolean accepted, String summary) {
+        /** 接受已验证结果，可附不含敏感数据的简短结论。 */
+        public static Completion accept(String summary) { return new Completion(true, summary); }
+
+        /** 结论缺少依据或不满足业务条件，工具证据仍返回给调用方。 */
+        public static Completion reject() { return new Completion(false, null); }
+    }
 
     /** 一个定义只归属一种资源和调用来源。预算同时作为管理员可调整的上限。 */
     record Spec(String code, String name, String source, String resourceType, String prompt,
@@ -42,6 +60,11 @@ public interface AgentDefinition<I, R> {
         /** 存储和日志使用工具编码，描述与参数来自模块声明。 */
         public Set<String> toolCodes() {
             return tools.stream().map(AgentToolDefinition::code).collect(Collectors.toUnmodifiableSet());
+        }
+
+        /** 用服务端身份和已授权的业务资源构造调用范围，来源和资源类型直接取自定义。 */
+        public ToolExecutionContext scope(Long userId, Long tenantId, String resourceId) {
+            return new ToolExecutionContext(userId, tenantId, source, resourceType, resourceId);
         }
     }
 

@@ -50,7 +50,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 /**
@@ -77,7 +76,7 @@ public class AgentGraphRunner {
     private final AiConversationMapper conversationMapper;
     private final AiModelResolver modelResolver;
 
-    /** 只读业务运行的证据与结论仅在本次请求中保留。 */
+    /** 模型原文和工具领域对象仅供本次业务调用验证。 */
     private static final class BusinessRun {
         private final AgentRunRequest request;
         private final ToolRegistry tools;
@@ -85,16 +84,26 @@ public class AgentGraphRunner {
         private final boolean preferFastResponse;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
-        private final BiFunction<AiAgentRun, String, String> complete;
+        private final BusinessCompletion complete;
 
         private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools,
-                            boolean preferFastResponse, BiFunction<AiAgentRun, String, String> complete) {
+                            boolean preferFastResponse, BusinessCompletion complete) {
             this.complete = complete;
             this.preferFastResponse = preferFastResponse;
             this.request = request;
             this.tools = tools;
             this.deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
         }
+
+        private List<ToolObservation> evidence() {
+            return observations.stream().sorted(Comparator.comparingInt(ToolObservation::sequence)).toList();
+        }
+    }
+
+    /** 原请求线程用模型回答和已完成工具的有序快照决定业务终态。 */
+    @FunctionalInterface
+    interface BusinessCompletion {
+        String apply(AiAgentRun run, String answer, List<ToolObservation> observations);
     }
 
     /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
@@ -105,7 +114,7 @@ public class AgentGraphRunner {
 
     /** 结构校验和业务提议在运行被记为成功之前处理。待审批状态由提议事务写入。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request, Consumer<AgentRunEvent> observer,
-                               boolean preferFastResponse, BiFunction<AiAgentRun, String, String> complete) {
+                               boolean preferFastResponse, BusinessCompletion complete) {
         BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()),
                 preferFastResponse, complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
@@ -114,8 +123,7 @@ public class AgentGraphRunner {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
                 }, business);
-        return new AgentRunResult(run.getId(), run.getStatus(), business.answer,
-                business.observations.stream().sorted(Comparator.comparingInt(ToolObservation::sequence)).toList());
+        return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence());
     }
 
     /**
@@ -157,6 +165,7 @@ public class AgentGraphRunner {
         } catch (Exception e) {
             if (business != null) {
                 String reason = businessFailureMessage(e);
+                run.setFinalAnswer(null);
                 log.warn("Agent 运行失败 runId={} agentCode={} status=FAILED reason={} errorType={}",
                         run.getId(), agentConfig.getAgentCode(), reason, e.getClass().getSimpleName());
                 return finishRun(run, AiAgentRun.STATUS_FAILED, reason);
@@ -449,13 +458,14 @@ public class AgentGraphRunner {
             if (!reachedEnd || finalAnswer == null || finalAnswer.isBlank()) {
                 throw new BusinessException("业务 Agent 未返回完整结论");
             }
-            String status = business.complete == null ? AiAgentRun.STATUS_SUCCEEDED : business.complete.apply(run, finalAnswer);
+            String status = business.complete == null ? AiAgentRun.STATUS_SUCCEEDED
+                    : business.complete.apply(run, finalAnswer, business.evidence());
             if (AiAgentRun.STATUS_WAITING_APPROVAL.equals(status)) {
                 run.setStatus(status);
                 return run;
             }
             if (AiAgentRun.STATUS_INVALID_OUTPUT.equals(status)) {
-                return finishRun(run, status, "模型输出未通过业务结果校验");
+                return finishRun(run, status, run.getErrorMsg());
             }
             business.answer = finalAnswer;
             emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",

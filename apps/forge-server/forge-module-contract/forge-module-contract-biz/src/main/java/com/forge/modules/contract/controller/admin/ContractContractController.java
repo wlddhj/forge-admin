@@ -8,7 +8,6 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.framework.web.utils.ExcelUtils;
-import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.entity.CtContract;
@@ -58,9 +57,7 @@ public class ContractContractController {
     @PreAuthorize("hasAuthority('contract:contract:update')")
     @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)
     public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id) {
-        var spec = titleAgent.spec();
-        var scope = new ToolExecutionContext(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(),
-                spec.source(), spec.resourceType(), id.toString());
+        var scope = titleAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), id.toString());
         var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
         return Result.success(new ContractDtos.TitleProposalResponse(outcome.runId(), outcome.status().name()));
     }

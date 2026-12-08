@@ -85,7 +85,7 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     }
 
     @Override
-    public void execute(long operationId, Rename command, ToolExecutionContext scope, long approverId) {
+    public String execute(long operationId, Rename command, ToolExecutionContext scope, long approverId) {
         long id = Long.parseLong(scope.resourceId());
         // 命令行锁由底座持有；合同锁保证版本比较和修改之间不能插入另一次编辑或提交流程。
         var current = snapshot(contracts.selectOne(new LambdaQueryWrapper<CtContract>()
@@ -106,6 +106,13 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
                     .set(CtContract::getTitle, command.title()).set(CtContract::getUpdateBy, approverId));
             if (updated != 1) { throw new BusinessException(409, "合同草稿更新冲突"); }
         }
+        // 在业务写入和运行终态共用的事务内回读，核验失败会回滚本次修改。
+        var saved = contracts.selectById(id);
+        if (saved == null || !Integer.valueOf(CtContract.STATUS_DRAFT).equals(saved.getStatus())
+                || !command.title().equals(saved.getTitle())) {
+            throw new BusinessException(409, "合同草稿标题写入核验失败");
+        }
+        return "合同草稿标题已更新并核验";
     }
 
     private boolean active(SysUser user, Long tenantId) {

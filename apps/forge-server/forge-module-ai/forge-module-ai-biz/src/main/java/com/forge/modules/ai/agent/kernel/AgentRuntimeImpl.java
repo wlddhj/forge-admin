@@ -73,7 +73,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         config.setToolsPerStep(Math.min(spec.toolsPerStep(), config.getToolsPerStep()));
         config.setTimeoutSeconds(Math.min(spec.timeoutSeconds(), config.getTimeoutSeconds()));
         var value = new AtomicReference<R>();
-        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), (run, answer) -> {
+        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), (run, answer, observations) -> {
             R decoded;
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));
@@ -81,15 +81,30 @@ public class AgentRuntimeImpl implements AgentRuntime {
                 // Jackson 异常消息可能包含原始模型回答，仅记录目标类型和错误分类。
                 log.warn("Agent 结果校验失败 runId={} agentCode={} resultType={} errorType={}", run.getId(),
                         spec.code(), definition.resultType().getSimpleName(), invalid.getClass().getSimpleName());
+                run.setErrorMsg("模型输出结构校验失败");
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
-            // 已校验的结果只有在实际创建待办后才进入待审批状态。
-            boolean waiting = definition instanceof ApprovedAgent<I, R, ?> writer
-                    && operations.propose(run, scope, writer, input, decoded);
+            var completion = definition.verifyResult(input, decoded, observations);
+            if (!completion.accepted()) {
+                run.setErrorMsg("模型结论未满足业务完成条件");
+                return AiAgentRun.STATUS_INVALID_OUTPUT;
+            }
+            // 审批待办提交后才发布待审批结果。空提议表示业务已确认无需变更。
+            if (definition instanceof ApprovedAgent<I, R, ?> writer) {
+                if (operations.propose(run, scope, writer, input, decoded)) {
+                    value.set(decoded);
+                    return AiAgentRun.STATUS_WAITING_APPROVAL;
+                }
+                run.setFinalAnswer("业务已确认无需变更");
+            } else {
+                run.setFinalAnswer(completion.summary());
+            }
             value.set(decoded);
-            return waiting ? AiAgentRun.STATUS_WAITING_APPROVAL : AiAgentRun.STATUS_SUCCEEDED;
+            return AiAgentRun.STATUS_SUCCEEDED;
         });
-        return new AgentOutcome<>(result.runId(), AgentOutcome.Status.valueOf(result.status()), value.get(), result.observations());
+        var status = AgentOutcome.Status.valueOf(result.status());
+        R verified = status == AgentOutcome.Status.SUCCEEDED || status == AgentOutcome.Status.WAITING_APPROVAL ? value.get() : null;
+        return new AgentOutcome<>(result.runId(), status, verified, result.observations());
     }
 
     @Override

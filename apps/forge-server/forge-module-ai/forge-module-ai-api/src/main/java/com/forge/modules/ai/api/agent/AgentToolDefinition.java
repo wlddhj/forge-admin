@@ -28,4 +28,9 @@ public record AgentToolDefinition(String code, String title, String module, Scop
         return Map.of("type", "object", "properties", Map.copyOf(properties),
                 "required", List.of(required), "additionalProperties", false);
     }
+
+    /** 声明可由 {@link ScopedReadTool} 绑定到本次业务资源的无参查询。 */
+    public static AgentToolDefinition businessLookup(String code, String title, String module, String description) {
+        return new AgentToolDefinition(code, title, module, Scope.BUSINESS, Effect.READ, false, description, objectSchema(Map.of()));
+    }
 }

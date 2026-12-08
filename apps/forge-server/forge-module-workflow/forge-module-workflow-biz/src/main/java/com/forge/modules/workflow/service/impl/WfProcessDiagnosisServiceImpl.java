@@ -20,8 +20,10 @@ import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Conclusion;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.DeliverySignal;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Evidence;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.EvidenceAccess;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Investigation;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Observation;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Scope;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Tool;
 import com.forge.modules.workflow.service.WfProcessDiagnosisService;
@@ -82,14 +84,16 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
         DiagnosisRun run = new DiagnosisRun(instanceId, processKey, endTime);
         InstanceDiagnosisAgent agent = agentProvider.getIfAvailable();
         Scope scope = new Scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), instanceId.toString());
-        Investigation investigation = agent == null ? null : agent.investigate(scope, run::queryEvidence);
+        var access = new EvidenceAccess(run::queryEvidence, (conclusion, evidence) ->
+                validateReferences(conclusion, evidence) == null ? null : focusTitle(conclusion.focus(), processKey));
+        Investigation investigation = agent == null ? null : agent.investigate(scope, access);
         if (investigation != null) {
             run.runId = investigation.runId();
             investigation.observations().forEach(observation ->
                     run.accept(observation.tool(), observation.evidence(), DiagnosisMode.AGENT));
         }
         Conclusion conclusion = investigation == null ? null : investigation.conclusion();
-        List<String> citedIds = run.validateReferences(conclusion);
+        List<String> citedIds = conclusion == null ? null : validateReferences(conclusion, investigation.observations());
         if (citedIds == null) {
             // 模型中断或结论缺证据时，只补查尚未取得的证据，并如实记录其来源。
             run.readIfMissing(Tool.TERMINAL_DELIVERIES);
@@ -228,6 +232,45 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
     private record SubscriptionSnapshot(List<WfBusinessCallback> subscriptions) {
     }
 
+    /** 同一套业务规则验收 Agent 结果和页面引用，证据只来自本轮已经完成的查询。 */
+    private static List<String> validateReferences(Conclusion conclusion, List<Observation> evidence) {
+        if (conclusion.focus() == null || conclusion.references() == null) {
+            return null;
+        }
+        DeliverySnapshot deliveries = null;
+        SubscriptionSnapshot subscriptions = null;
+        for (Observation observation : evidence) {
+            if (observation.tool() == Tool.TERMINAL_DELIVERIES && observation.evidence().value() instanceof DeliverySnapshot snapshot) {
+                deliveries = snapshot;
+            } else if (observation.tool() == Tool.CALLBACK_SUBSCRIPTIONS && observation.evidence().value() instanceof SubscriptionSnapshot snapshot) {
+                subscriptions = snapshot;
+            }
+        }
+        if (deliveries == null) {
+            return null;
+        }
+        Map<String, WfCallbackRecord> recordsByReference = new LinkedHashMap<>();
+        for (WfCallbackRecord record : deliveries.latestByCallback().values()) {
+            recordsByReference.put("D" + (recordsByReference.size() + 1), record);
+        }
+        List<String> references = conclusion.references();
+        if (new HashSet<>(references).size() != references.size() || !recordsByReference.keySet().containsAll(references)) {
+            return null;
+        }
+        List<WfCallbackRecord> cited = references.stream().map(recordsByReference::get).toList();
+        boolean missingDelivery = recordsByReference.isEmpty() && subscriptions != null;
+        boolean valid = switch (conclusion.focus()) {
+            case DELIVERY_FAILED -> !deliveries.earlierDelivery() && !cited.isEmpty()
+                    && cited.stream().noneMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
+            case DELIVERY_SUCCEEDED -> !deliveries.earlierDelivery() && !cited.isEmpty()
+                    && cited.stream().allMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
+            case DELIVERY_NEEDS_VERIFICATION -> deliveries.earlierDelivery() && !cited.isEmpty();
+            case NO_DELIVERY_RECORD -> missingDelivery && !subscriptions.subscriptions().isEmpty();
+            case NO_MATCHING_SUBSCRIPTION -> missingDelivery && subscriptions.subscriptions().isEmpty();
+        };
+        return valid ? cited.stream().map(record -> String.valueOf(record.getId())).toList() : null;
+    }
+
     /**
      * 工具线程按固定范围读取证据，返回的快照由原请求线程归集和校验。
      */
@@ -237,7 +280,6 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
         private final String processKey;
         private final LocalDateTime endTime;
         private final List<DiagnosisStep> steps = new ArrayList<>();
-        private final Map<String, WfCallbackRecord> recordsByReference = new LinkedHashMap<>();
         private DeliverySnapshot deliveries;
         private List<WfBusinessCallback> subscriptions;
         private Long runId;
@@ -297,9 +339,6 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
                 case TERMINAL_DELIVERIES -> {
                     if (deliveries == null && evidence.value() instanceof DeliverySnapshot snapshot) {
                         deliveries = snapshot;
-                        for (WfCallbackRecord record : deliveries.latestByCallback().values()) {
-                            recordsByReference.put("D" + (recordsByReference.size() + 1), record);
-                        }
                         steps.add(new DiagnosisStep("查询终态投递", evidence.summary(), source));
                     }
                 }
@@ -312,29 +351,5 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
             }
         }
 
-        /** 校验模型的重点及引用与实际查证一致，再转为原始审计 ID供页面标记。 */
-        private List<String> validateReferences(Conclusion conclusion) {
-            if (conclusion == null || deliveries == null || conclusion.focus() == null
-                    || conclusion.references() == null) {
-                return null;
-            }
-            List<String> references = conclusion.references();
-            if (new HashSet<>(references).size() != references.size()
-                    || !recordsByReference.keySet().containsAll(references)) {
-                return null;
-            }
-            List<WfCallbackRecord> cited = references.stream().map(recordsByReference::get).toList();
-            boolean missingDelivery = recordsByReference.isEmpty() && subscriptions != null;
-            boolean valid = switch (conclusion.focus()) {
-                case DELIVERY_FAILED -> !deliveries.earlierDelivery() && !cited.isEmpty()
-                        && cited.stream().noneMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
-                case DELIVERY_SUCCEEDED -> !deliveries.earlierDelivery() && !cited.isEmpty()
-                        && cited.stream().allMatch(WfProcessDiagnosisServiceImpl::isSuccessful);
-                case DELIVERY_NEEDS_VERIFICATION -> deliveries.earlierDelivery() && !cited.isEmpty();
-                case NO_DELIVERY_RECORD -> missingDelivery && !subscriptions.isEmpty();
-                case NO_MATCHING_SUBSCRIPTION -> missingDelivery && subscriptions.isEmpty();
-            };
-            return valid ? cited.stream().map(record -> String.valueOf(record.getId())).toList() : null;
-        }
     }
 }

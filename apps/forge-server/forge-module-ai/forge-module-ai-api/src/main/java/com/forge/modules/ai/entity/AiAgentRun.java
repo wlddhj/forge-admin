@@ -22,7 +22,7 @@ public class AiAgentRun extends TenantBaseDO {
     public static final String STATUS_WAITING_APPROVAL = "WAITING_APPROVAL";
     public static final String STATUS_SUCCEEDED = "SUCCEEDED";
     public static final String STATUS_FAILED = "FAILED";
-    /** 已收到模型回答，但无法解析成业务定义的结果。 */
+    /** 已收到模型回答，但未通过结构或业务结果校验。 */
     public static final String STATUS_INVALID_OUTPUT = "INVALID_OUTPUT";
     public static final String STATUS_CANCELLED = "CANCELLED";
 
@@ -48,6 +48,7 @@ public class AiAgentRun extends TenantBaseDO {
 
     private String inputSummary;
 
+    /** 对话的最终回答，或业务代码提供的可持久化完成摘要。 */
     private String finalAnswer;
 
     private LocalDateTime startTime;

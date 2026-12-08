@@ -301,6 +301,7 @@ public class BusinessAgentIntegrationTest {
         approve(todo);
         assertThrows(BusinessException.class, () -> inbox.handleTodo(todo.getId(), true, ""));
         assertEquals("READY", operations.selectById(todo.getRunId()).getStatus());
+        assertNull(runs.selectById(todo.getRunId()).getFinalAnswer());
         assertEquals("原合同", title());
         // 使用两个全新 worker 同时扫描已提交任务，模拟审批进程退出后被两个节点接管。
         var start = new CountDownLatch(1);
@@ -314,7 +315,9 @@ public class BusinessAgentIntegrationTest {
         newWorker().recover();
         assertEquals("采购合同", title());
         assertEquals("DONE", operations.selectById(todo.getRunId()).getStatus());
-        assertEquals("SUCCEEDED", runs.selectById(todo.getRunId()).getStatus());
+        var finished = runs.selectById(todo.getRunId());
+        assertEquals("SUCCEEDED", finished.getStatus());
+        assertEquals("合同草稿标题已更新并核验", finished.getFinalAnswer());
         var records = (List<?>) inbox.pageTodos("APPROVED", 1, 10, true).get("records");
         assertEquals("SUCCEEDED", ((AiAgentTodo) records.getFirst()).getRunStatus());
         verify(agent, times(1)).execute(eq(todo.getRunId()), any(), any(), eq(OWNER));
@@ -339,6 +342,7 @@ public class BusinessAgentIntegrationTest {
             assertEquals("SUCCEEDED", result.status());
             var run = runs.selectById(result.runId());
             assertEquals("SUCCEEDED", run.getStatus());
+            assertEquals("业务已确认无需变更", run.getFinalAnswer());
             assertNotNull(run.getEndTime());
             assertNull(operations.selectById(result.runId()));
             assertEquals(0, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
@@ -383,20 +387,36 @@ public class BusinessAgentIntegrationTest {
     void workflowReadsScopedEvidenceAndUsesTheSameTypedRuntime() {
         var scope = new InstanceDiagnosisAgent.Scope(REQUESTER, TENANT, "42");
         var evidence = new InstanceDiagnosisAgent.Evidence(Map.of("reference", "D1"), "领域证据", "一条失败投递");
+        var access = new InstanceDiagnosisAgent.EvidenceAccess(tool -> evidence, (conclusion, observations) ->
+                observations.size() == 1 && observations.getFirst().evidence().equals(evidence)
+                        && conclusion.references().equals(List.of("D1")) ? "已核验终态投递结果" : null);
         var read = response(Map.of("action", "tool", "calls", List.of(Map.of("tool", "TERMINAL_DELIVERIES", "args", Map.of()))));
         var valid = response(Map.of("action", "final", "answer", "{\"focus\":\"DELIVERY_FAILED\",\"evidence\":[\"D1\"]}"));
+        var unsupported = response(Map.of("action", "final", "answer", "{\"focus\":\"DELIVERY_FAILED\",\"evidence\":[\"D9\"]}"));
         var invalid = response(Map.of("action", "final", "answer", "{}"));
-        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(read, valid, read, invalid);
-        var success = diagnosis.investigate(scope, tool -> evidence);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class)))
+                .thenReturn(read, valid, read, invalid, read, unsupported, valid);
+        var success = diagnosis.investigate(scope, access);
         assertEquals(InstanceDiagnosisAgent.Focus.DELIVERY_FAILED, success.conclusion().focus());
         assertEquals(List.of("D1"), success.conclusion().references());
-        assertEquals("SUCCEEDED", runs.selectById(success.runId()).getStatus());
-        var fallback = diagnosis.investigate(scope, tool -> evidence);
-        assertNull(fallback.conclusion());
-        assertEquals(evidence, fallback.observations().getFirst().evidence());
-        assertEquals("INVALID_OUTPUT", runs.selectById(fallback.runId()).getStatus());
+        var completed = runs.selectById(success.runId());
+        assertEquals("SUCCEEDED", completed.getStatus());
+        assertEquals("已核验终态投递结果", completed.getFinalAnswer());
+        for (String reason : List.of("模型输出结构校验失败", "模型结论未满足业务完成条件")) {
+            var fallback = diagnosis.investigate(scope, access);
+            assertNull(fallback.conclusion());
+            assertEquals(evidence, fallback.observations().getFirst().evidence());
+            var rejected = runs.selectById(fallback.runId());
+            assertEquals("INVALID_OUTPUT", rejected.getStatus());
+            assertEquals(reason, rejected.getErrorMsg());
+            assertNull(rejected.getFinalAnswer());
+        }
+        var noEvidence = diagnosis.investigate(scope, access);
+        assertTrue(noEvidence.observations().isEmpty());
+        assertNull(noEvidence.conclusion());
+        assertEquals("INVALID_OUTPUT", runs.selectById(noEvidence.runId()).getStatus());
         var models = ArgumentCaptor.forClass(AiModelConfig.class);
-        verify(llm, times(4)).chatForDecision(any(), models.capture(), any(), any(), any(Duration.class));
+        verify(llm, times(7)).chatForDecision(any(), models.capture(), any(), any(), any(Duration.class));
         assertTrue(models.getAllValues().stream().allMatch(model -> model.getThinkingDisabled() == 0));
     }
 
@@ -438,6 +458,7 @@ public class BusinessAgentIntegrationTest {
         newWorker().recover();
         assertEquals("原合同", title());
         assertEquals("READY", operations.selectById(todo.getRunId()).getStatus());
+        assertNull(runs.selectById(todo.getRunId()).getFinalAnswer());
         assertEquals(1, operations.selectById(todo.getRunId()).getAttempts());
         jdbc.update("UPDATE ai_agent_operation SET next_attempt = '2000-01-01' WHERE run_id = ?", todo.getRunId());
         newWorker().recover();

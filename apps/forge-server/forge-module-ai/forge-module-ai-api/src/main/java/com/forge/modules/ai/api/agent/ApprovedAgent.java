@@ -16,8 +16,12 @@ public interface ApprovedAgent<I, R, C> extends AgentDefinition<I, R> {
     /** 复核资源后返回待审批变更及有权办理的用户。无需变更时返回空，运行直接成功结束。 */
     Optional<Proposal<C>> propose(I input, R result, ToolExecutionContext scope);
 
-    /** 在底座的本地事务中校验当前资源与授权、执行命令。operationId 是重复投递时稳定的操作标识。 */
-    void execute(long operationId, C command, ToolExecutionContext scope, long approverId);
+    /**
+     * 在底座的本地事务中复核授权、执行命令、验证业务写入结果。
+     * operationId 是重复投递时稳定的操作标识。只有验证成功后才返回可写入运行历史的非空安全摘要。
+     * 领域拒绝或执行失败时抛出异常，底座回滚本次事务。
+     */
+    String execute(long operationId, C command, ToolExecutionContext scope, long approverId);
 
     /** 候选人为当前租户中的用户 ID，不能由模型提供。 */
     record Proposal<C>(C command, Set<Long> approvers, String detail) {
