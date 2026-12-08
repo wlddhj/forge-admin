@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 流程实例参与人判定（业务单据视图的统一权限闸口）。
+ * 供要求实例参与人身份的流程功能判定访问权限。
  * <p>
  * 参与人 = 发起人 ∨ 当前/历史任务 actor（用户、其角色、其部门三类 actor 均算，
  * 历史侧天然含抄送人与发起节点；FlwHisTaskActor 继承 FlwTaskActor 统一处理）∨ 工作流管理员。

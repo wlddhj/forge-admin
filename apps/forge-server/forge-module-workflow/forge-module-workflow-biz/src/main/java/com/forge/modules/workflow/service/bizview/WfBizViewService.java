@@ -8,7 +8,6 @@ import com.forge.modules.system.dto.attachment.AttachmentResponse;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
-import com.forge.modules.workflow.framework.instance.WfInstanceAccessService;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
@@ -24,8 +23,9 @@ import java.util.Map;
  * 业务单据视图组装服务（formType=20 业务表单的透出通道）。
  * <p>
  * businessKey 按约定 {bizType}:{bizId} 解析后路由到 {@link WfBizViewProvider}，
- * 统一走「实例参与人」鉴权；provider 缺失/单据不存在/实现异常一律降级
- * available=false，由前端回退实例变量快照，不阻断审批界面。
+ * 管理端通过 workflow:instance:query 授权，实例和业务单据按租户查询。
+ * Provider 缺失、单据不存在或实现异常时，视图返回 available=false，
+ * 由前端使用实例变量快照。
  *
  * @author forge-admin
  */
@@ -36,7 +36,6 @@ public class WfBizViewService {
 
     private final List<WfBizViewProvider> providers;
     private final QueryService queryService;
-    private final WfInstanceAccessService accessService;
     private final SysAttachmentService sysAttachmentService;
 
     private final Map<String, WfBizViewProvider> providerMap = new HashMap<>();
@@ -63,10 +62,10 @@ public class WfBizViewService {
     }
 
     /**
-     * 获取实例业务单据只读视图
+     * 为已登录用户获取流程实例绑定的业务单据只读视图
      */
     public WfBizViewResponse getBizView(String instanceIdStr, Long userId) {
-        Long instanceId = requireParticipant(instanceIdStr, userId);
+        Long instanceId = requireInstanceId(instanceIdStr, userId);
         BizKey bizKey = resolveBizKey(instanceId);
         if (bizKey == null) {
             return unavailable();
@@ -99,12 +98,12 @@ public class WfBizViewService {
     }
 
     /**
-     * 获取单据预览字节流（如合同 PDF）
+     * 为已登录用户获取流程实例绑定的单据预览字节流
      *
      * @throws BusinessException 404 该流程无业务单据视图或不支持预览
      */
     public BizPreviewPayload getBizPreview(String instanceIdStr, Long userId) {
-        Long instanceId = requireParticipant(instanceIdStr, userId);
+        Long instanceId = requireInstanceId(instanceIdStr, userId);
         BizKey bizKey = resolveBizKey(instanceId);
         WfBizViewProvider provider = bizKey == null ? null : providerMap.get(bizKey.bizType());
         if (provider == null) {
@@ -118,12 +117,12 @@ public class WfBizViewService {
     }
 
     /**
-     * 下载业务单据附件（附件必须属于该实例单据的 attachmentRef 域，防跨实例探测）
+     * 为已登录用户下载流程实例绑定的单据附件，附件须属于该单据的 attachmentRef 范围
      *
      * @throws BusinessException 404 附件不属于该单据或不存在
      */
     public AttachmentPayload downloadAttachment(String instanceIdStr, Long attachmentId, Long userId) {
-        Long instanceId = requireParticipant(instanceIdStr, userId);
+        Long instanceId = requireInstanceId(instanceIdStr, userId);
         BizKey bizKey = resolveBizKey(instanceId);
         WfBizViewProvider provider = bizKey == null ? null : providerMap.get(bizKey.bizType());
         if (provider == null) {
@@ -149,10 +148,8 @@ public class WfBizViewService {
                 target.getOriginalName(), target.getFileType());
     }
 
-    /**
-     * 参与人校验统一入口：解析实例 ID 并校验当前用户参与人身份
-     */
-    private Long requireParticipant(String instanceIdStr, Long userId) {
+    /** 解析实例 ID 并确认登录身份，具体授权由管理端权限和单据归属校验负责。 */
+    private Long requireInstanceId(String instanceIdStr, Long userId) {
         Long instanceId;
         try {
             instanceId = Long.parseLong(instanceIdStr);
@@ -161,9 +158,6 @@ public class WfBizViewService {
         }
         if (userId == null) {
             throw new BusinessException(401, "未获取到当前用户信息");
-        }
-        if (!accessService.isParticipant(instanceId, userId)) {
-//            throw new BusinessException(403, "无权查看该流程的业务单据");
         }
         return instanceId;
     }

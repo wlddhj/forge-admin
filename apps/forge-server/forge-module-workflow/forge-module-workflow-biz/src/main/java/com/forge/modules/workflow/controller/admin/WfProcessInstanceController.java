@@ -200,14 +200,16 @@ public class WfProcessInstanceController {
         return Result.success(wfProcessInstanceService.getInstanceByBusinessKey(processDefinitionId, businessKey));
     }
 
-    @Operation(summary = "获取业务单据视图（实例参与人，formType=20 业务表单）")
+    /** 查询流程实例绑定的业务单据视图，需要实例查询权限。 */
+    @Operation(summary = "获取业务单据视图（formType=20 业务表单）")
     @GetMapping("/{id}/biz-view")
     @PreAuthorize("hasAuthority('workflow:instance:query')")
     public Result<WfBizViewResponse> getBizView(@PathVariable String id) {
         return Result.success(wfBizViewService.getBizView(id, SecurityUtils.getCurrentUserId()));
     }
 
-    @Operation(summary = "获取业务单据预览（如合同 PDF，实例参与人）")
+    /** 读取流程实例绑定的单据预览，需要实例查询权限。 */
+    @Operation(summary = "获取业务单据预览（如合同 PDF）")
     @GetMapping("/{id}/biz-preview")
     @PreAuthorize("hasAuthority('workflow:instance:query')")
     public ResponseEntity<byte[]> getBizPreview(@PathVariable String id) {
@@ -217,7 +219,8 @@ public class WfProcessInstanceController {
                 .body(payload.content());
     }
 
-    @Operation(summary = "下载业务单据附件（实例参与人，附件须属于该单据）")
+    /** 下载单据范围内的附件，需要实例查询权限。 */
+    @Operation(summary = "下载业务单据附件（附件须属于该单据）")
     @GetMapping("/{id}/biz-attachment/{attachmentId}")
     @PreAuthorize("hasAuthority('workflow:instance:query')")
     public ResponseEntity<InputStreamResource> downloadBizAttachment(@PathVariable String id, @PathVariable Long attachmentId) {

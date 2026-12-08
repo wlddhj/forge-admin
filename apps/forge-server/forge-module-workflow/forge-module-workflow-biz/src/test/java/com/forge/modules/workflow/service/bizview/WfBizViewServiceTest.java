@@ -10,7 +10,6 @@ import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
-import com.forge.modules.workflow.framework.instance.WfInstanceAccessService;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -34,7 +32,6 @@ import static org.mockito.Mockito.when;
 class WfBizViewServiceTest {
 
     private QueryService queryService;
-    private WfInstanceAccessService accessService;
     private SysAttachmentService sysAttachmentService;
     private StubProvider provider;
     private WfBizViewService service;
@@ -68,12 +65,11 @@ class WfBizViewServiceTest {
     @BeforeEach
     void setUp() {
         queryService = mock(QueryService.class);
-        accessService = mock(WfInstanceAccessService.class);
         sysAttachmentService = mock(SysAttachmentService.class);
         provider = new StubProvider();
         provider.data.setTitle("演示单据");
         provider.data.setFields(List.of(new WfBizViewField("名称", "值")));
-        service = new WfBizViewService(List.of(provider), queryService, accessService, sysAttachmentService);
+        service = new WfBizViewService(List.of(provider), queryService, sysAttachmentService);
         service.initProviderMap();
 
         FlwInstance instance = new FlwInstance();
@@ -81,7 +77,6 @@ class WfBizViewServiceTest {
         instance.setCreateId("1");
         instance.setBusinessKey("demo:5");
         when(queryService.getInstance(100L)).thenReturn(instance);
-        when(accessService.isParticipant(anyLong(), anyLong())).thenReturn(true);
     }
 
     @Test
@@ -149,18 +144,26 @@ class WfBizViewServiceTest {
     }
 
     @Test
-    @DisplayName("非参与人：403")
-    void nonParticipantForbidden() {
-        when(accessService.isParticipant(100L, 2L)).thenReturn(false);
-        BusinessException e = assertThrows(BusinessException.class,
-                () -> service.getBizView("100", 2L));
-        assertEquals(403, e.getCode());
+    @DisplayName("单据视图面向具备实例查询权限的用户")
+    void viewAvailableToOtherQueryUser() {
+        assertTrue(service.getBizView("100", 2L).isAvailable());
+    }
+
+    @Test
+    @DisplayName("三个业务单据入口均要求登录身份")
+    void allEndpointsRequireLogin() {
+        assertEquals(401, assertThrows(BusinessException.class,
+                () -> service.getBizView("100", null)).getCode());
+        assertEquals(401, assertThrows(BusinessException.class,
+                () -> service.getBizPreview("100", null)).getCode());
+        assertEquals(401, assertThrows(BusinessException.class,
+                () -> service.downloadAttachment("100", 9L, null)).getCode());
     }
 
     @Test
     @DisplayName("预览：返回字节流与 Content-Type")
     void previewPayload() {
-        WfBizViewService.BizPreviewPayload payload = service.getBizPreview("100", 1L);
+        WfBizViewService.BizPreviewPayload payload = service.getBizPreview("100", 2L);
         assertNotNull(payload);
         assertEquals(3, payload.content().length);
         assertEquals("application/pdf", payload.contentType());
@@ -189,7 +192,7 @@ class WfBizViewServiceTest {
         when(sysAttachmentService.openBusinessStream(9L, "contract", 5L)).thenReturn(new AttachmentContent(
                 new ByteArrayInputStream(new byte[]{9}), "扫描件.pdf", "application/pdf", 1L));
 
-        WfBizViewService.AttachmentPayload payload = service.downloadAttachment("100", 9L, 1L);
+        WfBizViewService.AttachmentPayload payload = service.downloadAttachment("100", 9L, 2L);
         assertEquals("扫描件.pdf", payload.fileName());
         assertEquals(9, payload.content().readAllBytes()[0]);
     }
@@ -209,7 +212,7 @@ class WfBizViewServiceTest {
     @DisplayName("bizType 冲突：初始化 fail-fast")
     void duplicateBizTypeFailsFast() {
         WfBizViewService conflicting = new WfBizViewService(
-                List.of(provider, new StubProvider()), queryService, accessService, sysAttachmentService);
+                List.of(provider, new StubProvider()), queryService, sysAttachmentService);
         assertThrows(IllegalStateException.class, conflicting::initProviderMap);
     }
 

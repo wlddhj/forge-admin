@@ -6,7 +6,7 @@ import lombok.NoArgsConstructor;
 
 /**
  * 业务单据附件引用（指向 sys_attachment 的 biz_type + biz_id 域，
- * 由 workflow 侧统一查询附件清单并经代理端点供实例参与人下载）
+ * 由 workflow 侧统一查询附件清单并经代理端点供有实例查询权限的用户下载）
  *
  * @author forge-admin
  */
