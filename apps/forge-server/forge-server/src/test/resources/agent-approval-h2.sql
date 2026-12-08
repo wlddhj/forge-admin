@@ -1,0 +1,71 @@
+-- 流程诊断 Agent 集成测试使用的运行配置、记录和步骤表。
+
+CREATE TABLE ai_agent_config (
+    id bigint NOT NULL AUTO_INCREMENT,
+    agent_code varchar(50) NOT NULL,
+    agent_name varchar(100) NOT NULL,
+    graph_key varchar(50) NOT NULL,
+    description varchar(500) DEFAULT NULL,
+    system_prompt text,
+    user_prompt_template text,
+    model_bindings VARCHAR DEFAULT NULL,
+    execution_mode varchar(16) NOT NULL DEFAULT 'LEGACY',
+    allowed_sources VARCHAR DEFAULT NULL,
+    allowed_tools VARCHAR DEFAULT NULL,
+    tools_per_step int DEFAULT NULL,
+    timeout_seconds int DEFAULT NULL,
+    max_steps int NOT NULL DEFAULT 8,
+    status tinyint NOT NULL DEFAULT 1,
+    remark varchar(255) DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by varchar(50) DEFAULT NULL,
+    create_time datetime DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint DEFAULT 0,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE ai_agent_run (
+    id bigint NOT NULL AUTO_INCREMENT,
+    agent_id bigint DEFAULT NULL,
+    team_id bigint DEFAULT NULL,
+    conversation_id bigint DEFAULT NULL,
+    user_id bigint NOT NULL,
+    trigger_type varchar(20) NOT NULL DEFAULT 'CONVERSATION',
+    status varchar(20) NOT NULL DEFAULT 'RUNNING',
+    last_node varchar(100) DEFAULT NULL,
+    error_msg varchar(500) DEFAULT NULL,
+    input_summary varchar(500) DEFAULT NULL,
+    final_answer text,
+    start_time datetime DEFAULT CURRENT_TIMESTAMP,
+    end_time datetime DEFAULT NULL,
+    tenant_id bigint NOT NULL DEFAULT 1,
+    create_by bigint DEFAULT NULL,
+    update_by varchar(50) DEFAULT NULL,
+    create_time datetime DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint DEFAULT 0,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE ai_agent_run_step (
+    id bigint NOT NULL AUTO_INCREMENT,
+    run_id bigint NOT NULL,
+    seq int NOT NULL,
+    node_name varchar(100) NOT NULL,
+    step_type varchar(20) NOT NULL,
+    model_id bigint DEFAULT NULL,
+    tool_name varchar(50) DEFAULT NULL,
+    step_input VARCHAR,
+    step_output VARCHAR,
+    tokens_in int DEFAULT 0,
+    tokens_out int DEFAULT 0,
+    duration_ms int DEFAULT 0,
+    status varchar(20) NOT NULL DEFAULT 'SUCCESS',
+    error varchar(500) DEFAULT NULL,
+    tenant_id bigint NOT NULL DEFAULT 1,
+    create_by bigint DEFAULT NULL,
+    update_by varchar(50) DEFAULT NULL,
+    create_time datetime DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id)
+);

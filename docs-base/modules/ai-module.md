@@ -168,6 +168,8 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 2. 在业务入口完成鉴权，用当前用户、租户及已授权的资源构造 `ToolExecutionContext`。在 `prepare` 中构造模型可见的输入及工具。无参、每次运行限一次的查询可以用 `ScopedReadTool`。自定义读工具须声明 `Effect.READ` 并校验参数。
 3. 调用 `runtime.run(definition, scope, input)`。运行结果包含状态、运行 ID、类型化结论和本次实际取得的证据。结果格式无效时状态为 `INVALID_OUTPUT`，业务仍可使用工具证据降级。
 
+流程诊断的接入类为 `WorkflowDiagnosisAgentAdapter`，位于工作流模块的 `framework.ai` 包。其两项工具分别查询指定实例的终态投递和回调订阅。工具可分别返回模型可读数据、领域对象和可落库摘要，诊断服务会用实际证据校验结论。新增 Agent 无需在启动模块装配适配器，也无需编写配置种子 SQL。
+
 **接入审批写操作**
 
 1. 实现 `ApprovedAgent<I, R, C>`。模型返回建议 `R`，业务模块在 `propose` 中重新读取资源并生成 `Proposal<C>`，包含带版本的命令、候选用户 ID 集合和供审批人核对的变更明细。待办、命令和运行的待审批状态同事务提交。

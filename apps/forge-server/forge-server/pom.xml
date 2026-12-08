@@ -74,6 +74,12 @@
             <artifactId>jasypt-spring-boot-starter</artifactId>
         </dependency>
 
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- 分层架构守护（放在启动模块：classpath 聚合了全部业务模块与框架层） -->
         <dependency>
             <groupId>com.tngtech.archunit</groupId>
