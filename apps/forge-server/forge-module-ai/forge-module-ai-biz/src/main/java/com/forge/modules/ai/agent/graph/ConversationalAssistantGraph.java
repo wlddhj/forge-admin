@@ -150,13 +150,25 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             }
             int seq = ctx.nextSeq();
             int steps = state.value(AgentGraphState.STEPS).map(v -> (Integer) v).orElse(0);
-            ctx.emit(AgentEvents.Type.STEP_START, NODE_DECISION, "工具决策", Map.of(
+            String name = ctx.isDirectResult() ? "生成业务结果" : "工具决策";
+            ctx.emit(AgentEvents.Type.STEP_START, NODE_DECISION, name, Map.of(
                     "seq", seq, "model", model.getModelName(), "step", steps + 1));
             long start = System.currentTimeMillis();
 
-            Map<String, Object> decision = decide(ctx, state, model, 0);
+            Map<String, Object> decision;
+            try {
+                decision = decide(ctx, state, model, 0);
+            } catch (RuntimeException e) {
+                // 失败的模型步骤也要留下耗时和模型编号，业务输入及上游异常正文不进入审计。
+                if (ctx.getInvocationScope() != null) {
+                    ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, name, Map.of(
+                            "seq", seq, "status", "FAILED", "modelId", model.getId(),
+                            "durationMs", System.currentTimeMillis() - start));
+                }
+                throw e;
+            }
             ChatResponse last = (ChatResponse) decision.remove("__response");
-            ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, "工具决策", Map.of(
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, name, Map.of(
                     "seq", seq, "status", "SUCCESS",
                     "output", decisionJsonParser.truncate(String.valueOf(decision.get("__raw"))),
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
@@ -171,46 +183,54 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     }
 
     /**
-     * 决策调用双轨：native tool-calling（结构化，无协议解析）优先，端点不支持或模式关闭时回退
-     * JSON 协议（决策流式聚合 + decision-timeout + 并行 failover）；文本增量实时推送 THOUGHT 事件
+     * 无工具的类型化调用直接生成业务结果；需要决策时优先走 native tool-calling，
+     * 端点不支持或调用失败且仍有预算时回退 JSON 协议。
      */
     private Map<String, Object> decide(AgentGraphContext ctx, AgentGraphState state,
                                        AiModelConfig model, int retry) {
-        ChatResponse response;
-        boolean nativeMode = false;
+        ChatResponse response = null;
         java.util.function.Consumer<String> onDelta =
                 delta -> ctx.emit(AgentEvents.Type.THOUGHT, NODE_DECISION, "工具决策", Map.of("delta", delta));
         java.util.function.Consumer<String> onReasoning =
                 reasoning -> ctx.emit(AgentEvents.Type.REASONING, NODE_DECISION, "决策思考", Map.of("delta", reasoning));
-        if (!retryUsedNative() && nativeToolCalling.enabled(model)) {
+        if (ctx.isDirectResult()) {
+            // 业务审批只消费校验后的完整结果，无须逐帧回传正文和思考过程。
+            response = callDecisionModel(ctx, buildDirectResultRequest(ctx, state), model, null, null);
+        } else if (nativeToolCalling.enabled(model)) {
+            var remaining = ctx.remainingBudget();
             try {
-                var remaining = ctx.remainingBudget();
                 response = remaining == null
                         ? nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta)
                         : nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta, remaining);
-                nativeMode = true;
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
+                ctx.remainingBudget();
                 log.info("[agent-decision] native 不支持，回退 JSON 协议: {}", e.getMessage());
-                response = null;
             } catch (Exception e) {
+                // native 可能已用尽整次运行预算，此时直接结束，避免误报已切换协议。
+                ctx.remainingBudget();
                 log.warn("[agent-decision] native 调用失败，回退 JSON 协议: {}", e.getMessage());
-                response = null;
             }
-        } else {
-            response = null;
         }
         if (response == null) {
             ChatRequest request = new ChatRequest();
             request.setContent(buildDecisionPrompt(ctx, state));
             request.setTemperature(0.1);
-            response = decideWithJson(ctx, request, model, onDelta, onReasoning);
+            response = callDecisionModel(ctx, request, model, onDelta, onReasoning);
         }
         ctx.remainingBudget();
         if (!Boolean.TRUE.equals(response.getSuccess())) {
             throw new BusinessException("决策模型调用失败: " + response.getErrorMessage());
         }
-        Map<String, Object> decision = decisionJsonParser.parseDecision(response.getContent());
-        if (decision == null && !retryUsedNative()) {
+        Map<String, Object> decision;
+        if (ctx.isDirectResult()) {
+            // 结果正文只交给业务类型校验，不再解析成工具决策或触发格式重试。
+            decision = new LinkedHashMap<>();
+            decision.put("action", "final");
+            decision.put("answer", response.getContent());
+        } else {
+            decision = decisionJsonParser.parseDecision(response.getContent());
+        }
+        if (decision == null) {
             log.warn("[agent-decision] 解析失败（输出长度={}），retry={}",
                     response.getContent() == null ? 0 : response.getContent().length(), retry);
             if (retry < 1) {
@@ -218,7 +238,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 retryRequest.setContent(buildDecisionPrompt(ctx, state)
                         + "\n\n注意：上一次输出无法解析为合法 JSON（可能被截断或格式错误），请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
-                ChatResponse retryResponse = decideWithJson(ctx, retryRequest, model, onDelta, onReasoning);
+                ChatResponse retryResponse = callDecisionModel(ctx, retryRequest, model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
                     if (retryDecision != null) {
@@ -241,13 +261,19 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         return decision;
     }
 
-    /** 业务入口的 JSON 回退和重试使用同一总体预算。 */
-    private ChatResponse decideWithJson(AgentGraphContext ctx, ChatRequest request, AiModelConfig model,
+    /** 直接生成、JSON 回退和格式重试共享业务截止时间。模型侧提前超时也按超时终止运行。 */
+    private ChatResponse callDecisionModel(AgentGraphContext ctx, ChatRequest request, AiModelConfig model,
                                         java.util.function.Consumer<String> onDelta,
                                         java.util.function.Consumer<String> onReasoning) {
         var remaining = ctx.remainingBudget();
-        return remaining == null ? llmClient.chatForDecision(request, model, onDelta, onReasoning)
-                : llmClient.chatForDecision(request, model, onDelta, onReasoning, remaining);
+        if (remaining == null) {
+            return llmClient.chatForDecision(request, model, onDelta, onReasoning);
+        }
+        var response = llmClient.chatForDecision(request, model, onDelta, onReasoning, remaining);
+        if ("TIMEOUT".equals(response.getErrorCode())) {
+            throw new BusinessException(504, "Agent 运行超时");
+        }
+        return response;
     }
 
     /** native 轨提示词：不含 JSON 协议说明与工具清单文本（由 tools API 结构化传递），保留表清单/记忆/历史 */
@@ -261,10 +287,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
-        String input = state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("");
-        String userTemplate = ctx.getAgentConfig().getUserPromptTemplate();
-        sb.append(userTemplate == null || userTemplate.isBlank() ? input
-                : userTemplate.replace("{input}", input)).append('\n');
+        sb.append(userInput(ctx, state)).append('\n');
         state.value(AgentGraphState.IMAGE_TEXT)
                 .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
         appendMemory(ctx, state, sb);
@@ -280,9 +303,22 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         return request;
     }
 
-    private boolean retryUsedNative() {
-        // 重试路径固定走 JSON 协议（native 输出本就是结构化，无需重试提示）
-        return false;
+    /** 系统消息承载任务与结果 Schema，用户消息仅按业务模板填入本次输入。 */
+    private ChatRequest buildDirectResultRequest(AgentGraphContext ctx, AgentGraphState state) {
+        var system = new ChatRequest.MessageItem();
+        system.setRole("system");
+        system.setContent(ctx.getAgentConfig().getSystemPrompt());
+        var request = new ChatRequest();
+        request.setMessages(List.of(system));
+        request.setContent(userInput(ctx, state));
+        request.setTemperature(0.1);
+        return request;
+    }
+
+    private String userInput(AgentGraphContext ctx, AgentGraphState state) {
+        String input = state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("");
+        String template = ctx.getAgentConfig().getUserPromptTemplate();
+        return template == null || template.isBlank() ? input : template.replace("{input}", input);
     }
 
     /** 向两种模型协议提示实际的预算，路由仍按服务端限制执行。 */
@@ -314,10 +350,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
         }
-        String input = state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("");
-        String userTemplate = ctx.getAgentConfig().getUserPromptTemplate();
-        sb.append(userTemplate == null || userTemplate.isBlank() ? input
-                : userTemplate.replace("{input}", input)).append('\n');
+        sb.append(userInput(ctx, state)).append('\n');
         state.value(AgentGraphState.IMAGE_TEXT)
                 .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
         appendMemory(ctx, state, sb);

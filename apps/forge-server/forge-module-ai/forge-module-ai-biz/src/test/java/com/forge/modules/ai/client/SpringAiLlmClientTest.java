@@ -17,6 +17,7 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatModel;
 import reactor.core.publisher.Flux;
 
+import java.net.http.HttpClient;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +34,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class SpringAiLlmClientTest {
 
+    @Mock
+    private HttpClient completionHttpClient;
     @Mock
     private OpenAiChatModelFactory modelFactory;
     @Mock
@@ -53,7 +56,7 @@ class SpringAiLlmClientTest {
                 new com.forge.modules.ai.config.AiModuleConfig(), java.util.concurrent.Executors.newFixedThreadPool(2), java.util.concurrent.Executors.newFixedThreadPool(2),
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(),
                         new com.forge.modules.ai.config.AiModuleConfig()),
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
         modelConfig = new AiModelConfig();
         modelConfig.setId(1L);
         modelConfig.setModelName("DeepSeek Chat");

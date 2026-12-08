@@ -80,12 +80,15 @@ public class AgentGraphRunner {
         private final AgentRunRequest request;
         private final ToolRegistry tools;
         private final long deadlineNanos;
+        private final boolean preferFastResponse;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
         private final BiFunction<AiAgentRun, String, String> complete;
 
-        private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools, BiFunction<AiAgentRun, String, String> complete) {
+        private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools,
+                            boolean preferFastResponse, BiFunction<AiAgentRun, String, String> complete) {
             this.complete = complete;
+            this.preferFastResponse = preferFastResponse;
             this.request = request;
             this.tools = tools;
             this.deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -95,13 +98,14 @@ public class AgentGraphRunner {
     /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request,
                                Consumer<AgentRunEvent> observer) {
-        return runBusiness(config, request, observer, null);
+        return runBusiness(config, request, observer, false, null);
     }
 
     /** 结构校验和业务提议在运行被记为成功之前处理。待审批状态由提议事务写入。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request, Consumer<AgentRunEvent> observer,
-                               BiFunction<AiAgentRun, String, String> complete) {
-        BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()), complete);
+                               boolean preferFastResponse, BiFunction<AiAgentRun, String, String> complete) {
+        BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()),
+                preferFastResponse, complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
                 List.of(), event -> {
                     if (observer != null) {
@@ -151,7 +155,7 @@ public class AgentGraphRunner {
         } catch (Exception e) {
             if (business != null) {
                 log.warn("业务 Agent 运行失败 runId={} errorType={}", run.getId(), e.getClass().getSimpleName());
-                return finishRun(run, AiAgentRun.STATUS_FAILED, "业务 Agent 未完成运行");
+                return finishRun(run, AiAgentRun.STATUS_FAILED, businessFailureMessage(e));
             }
             log.error("Agent 运行失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
@@ -336,10 +340,11 @@ public class AgentGraphRunner {
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
         AgentGraphContext ctx = new AgentGraphContext(
-                agentConfig, resolveNodeModels(agentConfig, runCache),
+                agentConfig, resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse),
                 business == null ? toolRegistry.legacyRun() : business.tools, emitter, new AtomicInteger());
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
+            ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
             ctx.setDeadlineNanos(business.deadlineNanos);
             ctx.setToolsPerStep(agentConfig.getToolsPerStep());
             ctx.setObservationConsumer(business.observations::add);
@@ -478,6 +483,16 @@ public class AgentGraphRunner {
             safe.put("output", event.payload().get("output"));
         }
         return new AgentEvents.AgentEvent(event.type(), event.node(), event.name(), Map.copyOf(safe));
+    }
+
+    /** 图执行可能包装节点异常。审计仅持久化可识别的超时原因，避免写入上游报文或业务输入。 */
+    private String businessFailureMessage(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof BusinessException failure && Integer.valueOf(504).equals(failure.getCode())) {
+                return "Agent 运行超时";
+            }
+        }
+        return "业务 Agent 未完成运行";
     }
 
     private boolean containsInterrupt(Throwable error) {
@@ -682,7 +697,8 @@ public class AgentGraphRunner {
     /**
      * 解析 model_bindings：{"节点":{"modelId":1}|{"modelType":"text"}}（经 run 级缓存取模型）
      */
-    private Map<String, AiModelConfig> resolveNodeModels(AiAgentConfig agentConfig, RunScopedCache runCache) {
+    private Map<String, AiModelConfig> resolveNodeModels(AiAgentConfig agentConfig, RunScopedCache runCache,
+                                                        boolean preferFastResponse) {
         Map<String, AiModelConfig> nodeModels = new HashMap<>();
         if (agentConfig.getModelBindings() == null || agentConfig.getModelBindings().isBlank()) {
             return nodeModels;
@@ -699,7 +715,7 @@ public class AgentGraphRunner {
                     model = runCache.modelByType(binding.get("modelType").asText());
                 }
                 if (model != null) {
-                    nodeModels.put(node, model);
+                    nodeModels.put(node, preferFastResponse ? modelResolver.forFastResponse(model) : model);
                 }
             });
         } catch (Exception e) {

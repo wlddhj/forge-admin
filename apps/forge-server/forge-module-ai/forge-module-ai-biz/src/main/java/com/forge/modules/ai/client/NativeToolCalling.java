@@ -114,14 +114,15 @@ public class NativeToolCalling {
             }
             Prompt prompt = new Prompt(List.of(new UserMessage(request.getContent())), optionsBuilder.build());
 
-            long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
-                    ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
-            if (remaining != null) {
-                timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
+            Duration timeout = Duration.ofMillis(aiModuleConfig.getClient().getDecisionTimeout() == null
+                    ? 45000L : aiModuleConfig.getClient().getDecisionTimeout());
+            if (remaining != null && remaining.compareTo(timeout) < 0) {
+                // 保留剩余预算的纳秒精度，避免在截止点前因毫秒取整误触发 JSON 回退。
+                timeout = remaining;
             }
             // 原生决策调用追踪（debug 级：运行时模型配置与工具注入数量）
             log.debug("[native-diag] model={}, thinkingDisabled={}, decisionTimeout={}ms, tools={}",
-                    model.getModelName(), model.getThinkingDisabled(), timeout, callbacks.size());
+                    model.getModelName(), model.getThinkingDisabled(), timeout.toMillis(), callbacks.size());
             StringBuilder content = new StringBuilder();
             // FQN-OK 原因：org.springframework.ai.chat.model.ChatResponse 与 com.forge.modules.ai.dto.response.ChatResponse 同名冲突，无法 import 简名
             AtomicReference<org.springframework.ai.chat.model.ChatResponse> aggregated = new AtomicReference<>(); // FQN-OK
@@ -137,7 +138,7 @@ public class NativeToolCalling {
                                     }
                                 }
                             }), aggregated::set)
-                    .blockLast(Duration.ofMillis(timeout));
+                    .blockLast(timeout);
 
             org.springframework.ai.chat.model.ChatResponse source = // FQN-OK
                     aggregated.get() != null ? aggregated.get() : aiResponse;

@@ -52,6 +52,8 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
 
     @Override public Spec spec() { return SPEC; }
     @Override public Class<Title> resultType() { return Title.class; }
+    /** 单行标题润色可直接生成，节省交互请求的模型等待时间。 */
+    @Override public boolean preferFastResponse() { return true; }
     @Override public Class<Rename> commandType() { return Rename.class; }
     @Override public int commandVersion() { return 1; }
 

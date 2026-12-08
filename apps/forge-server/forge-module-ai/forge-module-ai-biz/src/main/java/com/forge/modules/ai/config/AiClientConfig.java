@@ -5,16 +5,24 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
+
 /**
  * LLM 客户端配置
  *
- * <p>Spring AI 2.0 起模型传输由官方 OpenAI Java SDK 自带 OkHttp 承担
- * （超时/重试在 OpenAiChatModelFactory 内按 ai.client 配置传入），
- * 原 llmWebClientBuilder/llmRestClientBuilder 已随 OpenAiApi 一并移除。
+ * <p>同步短文本复用 JDK HTTP 连接池。需要增量的请求由 SSE 客户端或 Spring AI SDK 处理。
  */
 @Configuration
 @RequiredArgsConstructor
 public class AiClientConfig {
+
+    /** 单次文本生成共享 HTTPS 连接池；每次请求仍有独立的总时限。 */
+    @Bean
+    public HttpClient aiCompletionHttpClient() {
+        return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10)).build();
+    }
 
     /**
      * 通用 RestTemplate（system 模块 AppAuthService 等使用）

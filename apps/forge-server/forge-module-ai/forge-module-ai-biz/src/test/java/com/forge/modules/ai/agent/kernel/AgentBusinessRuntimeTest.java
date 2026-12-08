@@ -195,6 +195,45 @@ class AgentBusinessRuntimeTest {
     }
 
     @Test
+    void unsupportedNativeToolsFallbackWithinRemainingBudget() {
+        seedPersistence();
+        when(nativeTools.enabled(model)).thenReturn(true);
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class)))
+                .thenThrow(new NativeToolCalling.ToolsUnsupportedException("模型不支持工具", null));
+        when(llm.chatForDecision(any(), eq(model), any(), any(), any(Duration.class)))
+                .thenReturn(response("{\"action\":\"final\",\"answer\":\"confirmed\"}"));
+        var tool = new SampleTool("read_state", scope -> { throw new AssertionError("模型已给出最终答案"); });
+
+        var result = runtime.run(request(SCOPE, tool));
+
+        assertEquals("SUCCEEDED", result.status());
+        assertEquals("confirmed", result.answer());
+        verify(llm).chatForDecision(any(), eq(model), any(), any(), any(Duration.class));
+    }
+
+    @Test
+    void expiredNativeDecisionEndsRunWithoutJsonFallback() {
+        seedPersistence();
+        var config = businessConfig();
+        config.setTimeoutSeconds(1);
+        when(configs.selectOne(any())).thenReturn(config);
+        when(nativeTools.enabled(model)).thenReturn(true);
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            Thread.sleep(invocation.<Duration>getArgument(5));
+            throw new IllegalStateException("Timeout on blocking read");
+        });
+        var tool = new SampleTool("read_state", scope -> { throw new AssertionError("超时后不得执行工具"); });
+
+        var result = runtime.run(request(SCOPE, tool));
+
+        assertEquals("FAILED", result.status());
+        var stored = ArgumentCaptor.forClass(AiAgentRun.class);
+        verify(runs).updateById(stored.capture());
+        assertEquals("Agent 运行超时", stored.getValue().getErrorMsg());
+        verifyNoInteractions(llm, checkpoints, todos);
+    }
+
+    @Test
     void cancelsExpiredToolWithoutPublishingLateEvidence() throws InterruptedException {
         seedPersistence();
         var config = businessConfig();

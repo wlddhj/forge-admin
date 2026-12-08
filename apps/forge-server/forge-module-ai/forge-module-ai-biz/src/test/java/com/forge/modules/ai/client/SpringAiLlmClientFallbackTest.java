@@ -16,6 +16,7 @@ import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.openai.OpenAiChatModel;
 
+import java.net.http.HttpClient;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +31,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class SpringAiLlmClientFallbackTest {
 
+    @Mock
+    private HttpClient completionHttpClient;
     @Mock
     private OpenAiChatModelFactory modelFactory;
     @Mock
@@ -50,7 +53,7 @@ class SpringAiLlmClientFallbackTest {
         client = new SpringAiLlmClient(modelFactory, new ObjectMapper(), modelConfigMapper, sysConfigService,
                 aiModuleConfig, java.util.concurrent.Executors.newFixedThreadPool(2), java.util.concurrent.Executors.newFixedThreadPool(2),
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(), aiModuleConfig),
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
         lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
     }
 

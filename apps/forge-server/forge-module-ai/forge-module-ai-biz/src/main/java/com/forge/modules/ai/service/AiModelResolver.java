@@ -7,6 +7,7 @@ import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.enums.AiModelTypes;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
 
@@ -19,6 +20,18 @@ public class AiModelResolver {
 
     private final AiModelConfigMapper modelConfigMapper;
     private final AiModuleConfig aiModuleConfig;
+
+    /** 对已适配的快速生成模型返回本次调用的配置副本，共享模型及其他运行继续使用原配置。 */
+    public AiModelConfig forFastResponse(AiModelConfig model) {
+        if (!"glm".equalsIgnoreCase(model.getProvider()) || !"glm-4.7-flashx".equalsIgnoreCase(model.getModelCode())
+                || Integer.valueOf(1).equals(model.getThinkingDisabled())) {
+            return model;
+        }
+        var scoped = new AiModelConfig();
+        BeanUtils.copyProperties(model, scoped);
+        scoped.setThinkingDisabled(1);
+        return scoped;
+    }
 
     /**
      * 解析请求对应的模型配置；无任何可用模型时返回 null

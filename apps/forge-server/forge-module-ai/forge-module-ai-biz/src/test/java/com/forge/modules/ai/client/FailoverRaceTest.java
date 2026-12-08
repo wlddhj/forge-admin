@@ -17,6 +17,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.net.http.HttpClient;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,6 +40,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class FailoverRaceTest {
 
+    @Mock
+    private HttpClient completionHttpClient;
     @Mock
     private OpenAiChatModelFactory modelFactory;
     @Mock
@@ -68,7 +71,7 @@ class FailoverRaceTest {
         client = new SpringAiLlmClient(modelFactory,
                 new ObjectMapper(), modelConfigMapper,
                 sysConfigService, aiModuleConfig, executor, executor, healthCache,
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
         lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
     }
 

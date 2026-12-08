@@ -38,7 +38,7 @@ public interface LlmClient {
     ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
                                  Consumer<String> onReasoning);
 
-    /** 在业务运行给出的剩余时间内完成当前决策。失败时由运行方收尾。 */
+    /** 在业务运行的剩余时间内生成结果。两种增量回调均为空时可一次返回完整正文和用量。 */
     ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
                                  Consumer<String> onReasoning, Duration remaining);
 }

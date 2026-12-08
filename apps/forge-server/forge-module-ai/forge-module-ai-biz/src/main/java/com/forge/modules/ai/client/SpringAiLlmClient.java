@@ -27,6 +27,11 @@ import org.springframework.web.reactive.function.client.WebClientResponseExcepti
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -66,6 +71,7 @@ public class SpringAiLlmClient implements LlmClient {
     private final ModelHealthCache healthCache;
     private final com.forge.modules.ai.config.AiMetrics aiMetrics;
     private final OpenAiCompatStreamClient streamClient;
+    private final HttpClient completionHttpClient;
 
     public SpringAiLlmClient(OpenAiChatModelFactory modelFactory,
                              ObjectMapper objectMapper,
@@ -76,7 +82,8 @@ public class SpringAiLlmClient implements LlmClient {
                              @Qualifier("toolExecutor") Executor toolExecutor,
                              ModelHealthCache healthCache,
                              com.forge.modules.ai.config.AiMetrics aiMetrics,
-                             OpenAiCompatStreamClient streamClient) {
+                             OpenAiCompatStreamClient streamClient,
+                             @Qualifier("aiCompletionHttpClient") HttpClient completionHttpClient) {
         this.modelFactory = modelFactory;
         this.objectMapper = objectMapper;
         this.modelConfigMapper = modelConfigMapper;
@@ -87,6 +94,7 @@ public class SpringAiLlmClient implements LlmClient {
         this.healthCache = healthCache;
         this.aiMetrics = aiMetrics;
         this.streamClient = streamClient;
+        this.completionHttpClient = completionHttpClient;
     }
 
     @Override
@@ -227,7 +235,7 @@ public class SpringAiLlmClient implements LlmClient {
         return Flux.defer(() -> {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
-            String body = toOpenAiStreamBody(prompt, modelConfig);
+            String body = toOpenAiBody(prompt, modelConfig, true);
             if (body == null) {
                 return springAiStreamFrames(prompt, modelConfig);
             }
@@ -302,17 +310,22 @@ public class SpringAiLlmClient implements LlmClient {
         response.setProvider(modelConfig.getProvider());
         long start = System.currentTimeMillis();
         response.setModelName(modelConfig.getModelName());
+        long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
+                ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
+        if (remaining != null) {
+            timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
+        }
         try {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
-            long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
-                    ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
-            if (remaining != null) {
-                timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
-            }
 
-            String body = toOpenAiStreamBody(prompt, modelConfig);
-            if (body != null) {
+            // 关闭思考、只消费完整结果的业务调用使用连接池，一次取回正文和用量。
+            boolean wholeResult = remaining != null && onDelta == null && onReasoning == null
+                    && Integer.valueOf(1).equals(modelConfig.getThinkingDisabled());
+            String body = toOpenAiBody(prompt, modelConfig, !wholeResult);
+            if (body != null && wholeResult) {
+                completeText(modelConfig, body, Duration.ofMillis(timeout), response);
+            } else if (body != null) {
                 completeDecisionNative(modelConfig, body, timeout, onDelta, onReasoning, response);
             } else {
                 // 含图片等 media：回退 Spring AI 通路（无 reasoning 回调）
@@ -323,15 +336,15 @@ public class SpringAiLlmClient implements LlmClient {
         } catch (Exception e) {
             String friendly = friendlyError(e instanceof Exception ex ? ex : new RuntimeException(e));
             String message = String.valueOf(e.getMessage()).toLowerCase();
-            boolean timeout = e instanceof TimeoutException
+            boolean timedOut = e instanceof TimeoutException
                     || (e.getCause() instanceof TimeoutException)
+                    || e instanceof HttpTimeoutException || e.getCause() instanceof HttpTimeoutException
                     || message.contains("timeout");
-            log.error("LLM 决策调用失败 [{}] timeout={}: {}", modelConfig.getModelName(), timeout, friendly);
+            log.error("LLM 决策调用失败 [{}] timeout={}: {}", modelConfig.getModelName(), timedOut, friendly);
             response.setSuccess(false);
-            response.setErrorCode(timeout ? "TIMEOUT" : "UPSTREAM_FAILURE");
-            response.setErrorMessage(timeout
-                    ? "决策模型响应超时（" + (aiModuleConfig.getClient().getDecisionTimeout() == null
-                            ? 45000 : aiModuleConfig.getClient().getDecisionTimeout()) + "ms）"
+            response.setErrorCode(timedOut ? "TIMEOUT" : "UPSTREAM_FAILURE");
+            response.setErrorMessage(timedOut
+                    ? "决策模型响应超时（" + timeout + "ms）"
                     : friendly);
             response.setResponseTime(System.currentTimeMillis() - start);
         }
@@ -345,6 +358,34 @@ public class SpringAiLlmClient implements LlmClient {
         aiMetrics.llmCall("decision", modelConfig.getModelName(),
                 Boolean.TRUE.equals(response.getSuccess()), response.getResponseTime());
         return response;
+    }
+
+    /** 非流式生成只接收完整正文。超时取消底层 HTTP 请求，总预算覆盖读取响应体的时间。 */
+    private void completeText(AiModelConfig model, String body, Duration timeout, ChatResponse response) {
+        URI uri = URI.create(chatCompletionsUrl(model.getApiEndpoint()));
+        if (!"https".equalsIgnoreCase(uri.getScheme())) {
+            throw new IllegalArgumentException("模型文本生成端点须使用 HTTPS");
+        }
+        var request = HttpRequest.newBuilder(uri).timeout(timeout)
+                .header("Authorization", "Bearer " + model.getApiKey())
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var reply = Mono.fromFuture(completionHttpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()))
+                .block(timeout);
+        if (reply.statusCode() != 200) {
+            throw new OpenAiCompatStreamClient.UpstreamStreamException(reply.statusCode(), null);
+        }
+        var result = objectMapper.readTree(reply.body());
+        var choice = result.path("choices").path(0);
+        var content = choice.path("message").path("content");
+        if (result.hasNonNull("error") || !content.isString() || content.stringValue().isBlank()
+                || "length".equals(choice.path("finish_reason").asString(""))) {
+            throw new IllegalStateException("模型未返回完整文本");
+        }
+        response.setContent(content.stringValue());
+        var usage = result.path("usage");
+        response.setInputTokens(usage.path("prompt_tokens").asInt(0));
+        response.setOutputTokens(usage.path("completion_tokens").asInt(0));
     }
 
     /**
@@ -606,7 +647,7 @@ public class SpringAiLlmClient implements LlmClient {
      * 将 Prompt 序列化为 chat/completions 请求体；含 media 或未支持消息类型返回 null（调用方回退 Spring AI 通路）。
      * 消息与温度/上限均取自 buildPrompt 产物，保证与旧通路请求语义一致。
      */
-    private String toOpenAiStreamBody(Prompt prompt, AiModelConfig modelConfig) {
+    private String toOpenAiBody(Prompt prompt, AiModelConfig modelConfig, boolean stream) {
         List<Map<String, String>> messages = new ArrayList<>();
         for (Message message : prompt.getInstructions()) {
             if (message instanceof org.springframework.ai.chat.messages.UserMessage userMessage
@@ -638,11 +679,13 @@ public class SpringAiLlmClient implements LlmClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", modelCodeOf(prompt));
         body.put("messages", messages);
-        body.put("stream", true);
+        body.put("stream", stream);
         if (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled())) {
             body.put("thinking", Map.of("type", "disabled"));
         }
-        body.put("stream_options", Map.of("include_usage", true));
+        if (stream) {
+            body.put("stream_options", Map.of("include_usage", true));
+        }
         if (prompt.getOptions() instanceof OpenAiChatOptions options) {
             if (options.getTemperature() != null) {
                 body.put("temperature", options.getTemperature());

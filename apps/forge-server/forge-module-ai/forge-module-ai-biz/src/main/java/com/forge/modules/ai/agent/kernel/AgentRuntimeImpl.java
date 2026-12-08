@@ -63,13 +63,14 @@ public class AgentRuntimeImpl implements AgentRuntime {
         validateInputAndTools(request);
         AgentBusinessSettings.validateBudget(config);
         // 管理员可以更改任务说明，代码声明的结果格式始终随本次请求传给模型。
-        config.setSystemPrompt(Objects.toString(config.getSystemPrompt(), "") + "\n最终答案文本须符合以下 JSON Schema：\n"
+        config.setSystemPrompt(Objects.toString(config.getSystemPrompt(), "")
+                + "\n最终答案文本只输出符合以下 JSON Schema 的 JSON，不附 Markdown 代码围栏或解释：\n"
                 + AgentJson.resultSchema(definition.resultType()));
         config.setMaxSteps(Math.min(spec.maxSteps(), config.getMaxSteps()));
         config.setToolsPerStep(Math.min(spec.toolsPerStep(), config.getToolsPerStep()));
         config.setTimeoutSeconds(Math.min(spec.timeoutSeconds(), config.getTimeoutSeconds()));
         var value = new AtomicReference<R>();
-        var result = runner.runBusiness(config, request, null, (run, answer) -> {
+        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), (run, answer) -> {
             R decoded;
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));

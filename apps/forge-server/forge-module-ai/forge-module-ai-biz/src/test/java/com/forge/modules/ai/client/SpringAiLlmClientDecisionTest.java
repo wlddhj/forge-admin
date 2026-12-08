@@ -14,24 +14,34 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Flux;
 
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * 决策类调用单测：流式聚合、增量回调（含 reasoning）、超时失败、备用模型并行竞速首成功即返回（AC2）
  *
- * 决策通路已切原生 SSE 客户端（reasoning 透传），此处 mock OpenAiCompatStreamClient。
+ * 分别模拟 SSE 上游和非流式 HTTP 响应，覆盖思考增量与短文本结果。
  */
 @ExtendWith(MockitoExtension.class)
 class SpringAiLlmClientDecisionTest {
 
+    @Mock
+    private HttpClient completionHttpClient;
+    @Mock
+    private HttpResponse<String> completion;
     @Mock
     private AiModelConfigMapper modelConfigMapper;
     @Mock
@@ -54,7 +64,7 @@ class SpringAiLlmClientDecisionTest {
         client = new SpringAiLlmClient(modelFactory(), new ObjectMapper(), modelConfigMapper,
                 sysConfigService, aiModuleConfig, executor, executor,
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(), aiModuleConfig),
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
         lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
     }
 
@@ -70,7 +80,7 @@ class SpringAiLlmClientDecisionTest {
         config.setModelType("text");
         config.setStatus(1);
         config.setMaxTokens(4096);
-        config.setApiEndpoint("http://llm.fake/v4");
+        config.setApiEndpoint("https://llm.fake/v4");
         config.setApiKey("sk-test");
         return config;
     }
@@ -79,6 +89,38 @@ class SpringAiLlmClientDecisionTest {
         ChatRequest request = new ChatRequest();
         request.setContent("决策");
         return request;
+    }
+
+    @Test
+    void 无增量的快速业务请求一次返回正文和用量() {
+        primary.setThinkingDisabled(1);
+        when(completion.statusCode()).thenReturn(200);
+        when(completion.body()).thenReturn("""
+                {"choices":[{"message":{"content":"建议"},"finish_reason":"stop"}],
+                 "usage":{"prompt_tokens":18,"completion_tokens":2}}
+                """);
+        when(completionHttpClient.<String>sendAsync(any(HttpRequest.class), any()))
+                .thenReturn(CompletableFuture.completedFuture(completion));
+
+        var result = client.chatForDecision(request(), primary, null, null, Duration.ofSeconds(1));
+
+        assertThat(result.getContent()).isEqualTo("建议");
+        assertThat(result.getInputTokens()).isEqualTo(18);
+        assertThat(result.getOutputTokens()).isEqualTo(2);
+        verifyNoInteractions(streamClient);
+    }
+
+    @Test
+    void 快速业务请求超时时取消尚未完成的响应() {
+        primary.setThinkingDisabled(1);
+        var pending = new CompletableFuture<HttpResponse<String>>();
+        when(completionHttpClient.<String>sendAsync(any(HttpRequest.class), any())).thenReturn(pending);
+
+        var result = client.chatForDecision(request(), primary, null, null, Duration.ofMillis(20));
+
+        assertThat(result.getErrorCode()).isEqualTo("TIMEOUT");
+        assertThat(pending.isCancelled()).isTrue();
+        verifyNoInteractions(streamClient);
     }
 
     @Test
@@ -113,6 +155,16 @@ class SpringAiLlmClientDecisionTest {
         assertThat(reasonings).containsExactly("先分析", "再决策");
         assertThat(deltas).containsExactly("{\"action\":\"final\"}");
         assertThat(response.getContent()).isEqualTo("{\"action\":\"final\"}");
+    }
+
+    @Test
+    void 剩余预算短于模型超时时报告实际时限() {
+        when(streamClient.stream(any(OpenAiCompatStreamClient.StreamRequest.class))).thenReturn(Flux.never());
+
+        ChatResponse response = client.chatForDecision(request(), primary, null, null, Duration.ofMillis(20));
+
+        assertThat(response.getErrorCode()).isEqualTo("TIMEOUT");
+        assertThat(response.getErrorMessage()).contains("20ms");
     }
 
     @Test

@@ -45,6 +45,18 @@ class AiModelResolverTest {
     }
 
     @Test
+    void 快速响应只调整支持模型的本次调用() {
+        var glm = model(3L, "标题建议", "GLM-4.7-FlashX", 1);
+        glm.setProvider("glm");
+        glm.setThinkingDisabled(0);
+        var scoped = resolver.forFastResponse(glm);
+        assertThat(scoped.getThinkingDisabled()).isEqualTo(1);
+        assertThat(scoped.getId()).isEqualTo(glm.getId());
+        assertThat(glm.getThinkingDisabled()).isZero();
+        assertThat(resolver.forFastResponse(defaultModel)).isSameAs(defaultModel);
+    }
+
+    @Test
     void modelId优先命中() {
         when(mapper.selectById(2L)).thenReturn(model(2L, "GLM", "glm-4-flash", 0));
 

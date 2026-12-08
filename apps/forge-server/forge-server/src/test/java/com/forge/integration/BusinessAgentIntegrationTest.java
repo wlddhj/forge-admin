@@ -96,6 +96,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 合同入口、真实编排、租户 SQL、待办事务及重启恢复串测。用确定性模型响应验证业务写入边界。 */
@@ -106,6 +107,7 @@ public class BusinessAgentIntegrationTest {
     private final TenantProperties tenants = new TenantProperties();
     private final SysUserService users = mock(SysUserService.class);
     private final LlmClient llm = mock(LlmClient.class);
+    private final NativeToolCalling nativeTools = mock(NativeToolCalling.class);
     private final SysUser requester = user(REQUESTER);
     private final JsonMapper json;
     private JdbcTemplate jdbc;
@@ -193,7 +195,7 @@ public class BusinessAgentIntegrationTest {
         var multimodal = new MultimodalSupport(llm, parser, props, new LocalCaches(), mock(AiMetrics.class));
         var module = new AiModuleConfig();
         var graph = new ConversationalAssistantGraph(llm, json, parser, multimodal, mock(TableSchemaInspector.class),
-                mock(TableColumnSchemaCache.class), new PromptBudgeter(props), mock(NativeToolCalling.class),
+                mock(TableColumnSchemaCache.class), new PromptBudgeter(props), nativeTools,
                 Runnable::run, Runnable::run, new ToolParallelExecutor(Runnable::run, Runnable::run, json), module);
         var models = mock(AiModelConfigMapper.class);
         var model = new AiModelConfig();
@@ -201,6 +203,9 @@ public class BusinessAgentIntegrationTest {
         model.setStatus(1);
         model.setModelType("text");
         model.setModelName("验收模型");
+        model.setProvider("glm");
+        model.setModelCode("GLM-4.7-FlashX");
+        model.setThinkingDisabled(0);
         when(models.selectOne(any())).thenReturn(model);
         return new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of()), props,
                 null, configs, runs, steps, todos, null, models, null, null, json, null, new AiModelResolver(models, module));
@@ -244,15 +249,19 @@ public class BusinessAgentIntegrationTest {
     }
 
     private ChatResponse response(Map<String, Object> decision) {
+        return response(json.writeValueAsString(decision));
+    }
+
+    private ChatResponse response(String content) {
         var response = new ChatResponse();
         response.setSuccess(true);
-        response.setContent(json.writeValueAsString(decision));
+        response.setContent(content);
         return response;
     }
 
     private ContractDtos.TitleProposalResponse propose(String answer) {
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class)))
-                .thenReturn(response(Map.of("action", "final", "answer", answer)));
+                .thenReturn(response(answer));
         return controller.proposeTitle(contractId).getData();
     }
 
@@ -308,9 +317,34 @@ public class BusinessAgentIntegrationTest {
         assertEquals("SUCCEEDED", ((AiAgentTodo) records.getFirst()).getRunStatus());
         verify(agent, times(1)).execute(eq(todo.getRunId()), any(), any(), eq(OWNER));
         var prompt = ArgumentCaptor.forClass(ChatRequest.class);
-        verify(llm).chatForDecision(prompt.capture(), any(), any(), any(), any(Duration.class));
-        assertTrue(prompt.getValue().getContent().contains("JSON Schema"));
-        assertTrue(prompt.getValue().getContent().contains("\"title\""));
+        var model = ArgumentCaptor.forClass(AiModelConfig.class);
+        verify(llm).chatForDecision(prompt.capture(), model.capture(), any(), any(), any(Duration.class));
+        assertEquals(1, model.getValue().getThinkingDisabled());
+        assertEquals("原合同", prompt.getValue().getContent());
+        var instructions = prompt.getValue().getMessages().getFirst();
+        assertEquals("system", instructions.getRole());
+        assertTrue(instructions.getContent().contains("JSON Schema"));
+        assertTrue(instructions.getContent().contains("\"title\""));
+        verifyNoInteractions(nativeTools);
+    }
+
+    @Test
+    void modelTimeoutRecordsReasonWithoutCreatingApproval() {
+        var timeout = new ChatResponse();
+        timeout.setSuccess(false);
+        timeout.setErrorCode("TIMEOUT");
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(timeout);
+
+        var result = controller.proposeTitle(contractId).getData();
+        assertEquals("FAILED", result.status());
+        assertEquals("Agent 运行超时", runs.selectById(result.runId()).getErrorMsg());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id = ? "
+                + "AND node_name = 'decision' AND status = 'FAILED' AND model_id = 9", Integer.class, result.runId()));
+        assertNull(operations.selectById(result.runId()));
+        assertEquals(0, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
+        assertEquals("原合同", title());
+        verify(llm).chatForDecision(any(), any(), any(), any(), any(Duration.class));
+        verifyNoInteractions(nativeTools);
     }
 
     @Test
@@ -329,6 +363,9 @@ public class BusinessAgentIntegrationTest {
         assertNull(fallback.conclusion());
         assertEquals(evidence, fallback.observations().getFirst().evidence());
         assertEquals("INVALID_OUTPUT", runs.selectById(fallback.runId()).getStatus());
+        var models = ArgumentCaptor.forClass(AiModelConfig.class);
+        verify(llm, times(4)).chatForDecision(any(), models.capture(), any(), any(), any(Duration.class));
+        assertTrue(models.getAllValues().stream().allMatch(model -> model.getThinkingDisabled() == 0));
     }
 
     @Test
@@ -411,8 +448,31 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
+    void fencedModelTitleCreatesApprovalForDraftCreator() {
+        String answer = """
+                ```json
+                {
+                  "title": "春季办公室文具采购合同"
+                }
+                ```
+                """;
+        var result = propose(answer);
+
+        assertEquals("WAITING_APPROVAL", result.status());
+        var todo = todos.selectOne(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId()));
+        assertTrue(todo.getContent().contains("春季办公室文具采购合同"));
+        assertEquals("原合同", title());
+        approve(todo);
+        newWorker().recover();
+        assertEquals("春季办公室文具采购合同", title());
+    }
+
+    @Test
     void invalidResultCannotCreateCommandOrTodo() {
-        for (String invalid : List.of("{\"title\":17}", "{\"title\":\"建议\",\"owner\":2}", "{\"title\":\" \"}")) {
+        String fenced = "```json\n{\"title\":\"建议\"}\n```";
+        for (String invalid : List.of("{\"title\":17}", "{\"title\":\"建议\",\"owner\":2}", "{\"title\":\" \"}",
+                "```json\n{\"title\":17}\n```", "```json\n{\"title\":\"建议\",\"owner\":2}\n```",
+                fenced + "\n" + fenced, fenced + "\n说明", "标题如下：\n" + fenced)) {
             var result = propose(invalid);
             assertEquals("INVALID_OUTPUT", result.status());
             assertEquals("INVALID_OUTPUT", runs.selectById(result.runId()).getStatus());
