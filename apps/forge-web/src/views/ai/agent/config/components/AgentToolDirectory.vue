@@ -10,10 +10,12 @@
       </el-descriptions-item>
     </el-descriptions>
     <!-- spec-guard-disable-r4: 工具目录由已部署模块声明，全量展示便于查看归属 -->
-    <vxe-table v-if="!failed" id="agentToolDirectoryTable"
+    <!-- 多行内容随单元格撑开；停用虚拟滚动以免套用单行高度。 -->
+    <vxe-table v-if="!failed" id="agentToolDirectoryTable" class="tool-directory"
       :data="tools" :loading="loading" :max-height="440"
       :empty-text="agent?.configuredCodes.length ? '工具由业务调用方按次提供' : '没有可展示的工具'"
-      :row-config="{ isHover: true }" show-overflow="tooltip">
+      :row-config="{ isHover: true }" :row-style="{ height: '56px' }"
+      :show-overflow="false" :scroll-x="{ enabled: false }" :scroll-y="{ enabled: false }">
       <vxe-column type="seq" title="序号" width="55" />
       <vxe-column title="工具" min-width="170">
         <template #default="{ row }">
@@ -108,6 +110,12 @@ defineExpose({ open })
 <style scoped>
 .tool-scope {
   margin-bottom: 12px;
+}
+
+.tool-directory :deep(.vxe-body--column > .vxe-cell) {
+  padding-block: 8px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
 .tool-schema {
