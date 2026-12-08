@@ -14,8 +14,7 @@ public class TenantJobAspect {
     public Object around(ProceedingJoinPoint joinPoint) throws Throwable {
         Long tenantId = TenantContextHolder.getTenantId();
         if (tenantId == null) {
-            log.warn("[tenant-job] 定时任务 {} 未指定 tenantId，将忽略租户过滤",
-                    joinPoint.getSignature().toShortString());
+//            log.warn("[tenant-job] 定时任务 {} 未指定 tenantId，将忽略租户过滤", joinPoint.getSignature().toShortString());
             TenantContextHolder.setIgnore(true);
         }
         try {
