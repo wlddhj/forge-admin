@@ -52,8 +52,8 @@ public class ContractContractController {
     private final ContractTitleAgent titleAgent;
     private final AgentRuntime agentRuntime;
 
-    /** 为当前草稿生成标题建议。模型、调用方均不能指定审批人或直接修改合同。 */
-    @Operation(summary = "生成合同草稿标题建议并交创建人确认")
+    /** 为当前草稿生成标题建议，标题有变化时提交给合同创建人确认。 */
+    @Operation(summary = "生成合同草稿标题建议，有变更时提交审批")
     @PostMapping("/{id}/title-proposal")
     @PreAuthorize("hasAuthority('contract:contract:update')")
     @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)

@@ -77,13 +77,11 @@ public class AgentRuntimeImpl implements AgentRuntime {
             } catch (RuntimeException invalid) {
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
-            if (definition instanceof ApprovedAgent<I, R, ?> writer) {
-                operations.propose(run, scope, writer, input, decoded);
-                value.set(decoded);
-                return AiAgentRun.STATUS_WAITING_APPROVAL;
-            }
+            // 已校验的结果只有在实际创建待办后才进入待审批状态。
+            boolean waiting = definition instanceof ApprovedAgent<I, R, ?> writer
+                    && operations.propose(run, scope, writer, input, decoded);
             value.set(decoded);
-            return AiAgentRun.STATUS_SUCCEEDED;
+            return waiting ? AiAgentRun.STATUS_WAITING_APPROVAL : AiAgentRun.STATUS_SUCCEEDED;
         });
         return new AgentOutcome<>(result.runId(), AgentOutcome.Status.valueOf(result.status()), value.get(), result.observations());
     }

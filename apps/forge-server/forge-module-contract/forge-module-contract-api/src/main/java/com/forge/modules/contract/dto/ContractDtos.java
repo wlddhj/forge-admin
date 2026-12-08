@@ -20,7 +20,7 @@ public class ContractDtos {
     private ContractDtos() {
     }
 
-    /** 标题建议请求的运行编号和状态，供发起人关联待办与执行结果。 */
+    /** 标题建议的运行编号及状态。SUCCEEDED 表示标题无需修改，WAITING_APPROVAL 表示有变更待确认。 */
     public record TitleProposalResponse(Long runId, String status) {}
 
     /** 新建合同草稿（锁定模板当前版本） */

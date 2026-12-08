@@ -19,6 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /** 草稿标题建议。模型只接收原始标题，合同创建人确认后才可更改同一份草稿。 */
@@ -71,12 +72,16 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     }
 
     @Override
-    public Proposal<Rename> propose(Draft input, Title result, ToolExecutionContext scope) {
+    public Optional<Proposal<Rename>> propose(Draft input, Title result, ToolExecutionContext scope) {
         if (!load(input.id()).equals(input)) {
             throw new BusinessException(409, "合同草稿已变化，请重新生成建议");
         }
-        return new Proposal<>(new Rename(input.title(), result.title(), input.revision(), input.owner()),
-                Set.of(input.owner()), "合同 #" + input.id() + "\n原标题：" + input.title() + "\n建议标题：" + result.title());
+        // 建议标题已在构造时去除首尾空白，按相同规则比较原标题。
+        if (input.title().strip().equals(result.title())) {
+            return Optional.empty();
+        }
+        return Optional.of(new Proposal<>(new Rename(input.title(), result.title(), input.revision(), input.owner()),
+                Set.of(input.owner()), "合同 #" + input.id() + "\n原标题：" + input.title() + "\n建议标题：" + result.title()));
     }
 
     @Override

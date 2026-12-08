@@ -25,11 +25,15 @@ public class AgentOperationService {
     private final AiAgentRunMapper runs;
     private final AiAgentTodoMapper todos;
 
-    /** 绑定不可变的业务参数及候选人，任何一步失败都不产生可办理的待办。 */
+    /** 有变更时在同一事务内创建命令和待办并返回 true。业务确认无需变更时返回 false。 */
     @Transactional(rollbackFor = Exception.class)
-    public <I, R, C> void propose(AiAgentRun run, ToolExecutionContext scope, ApprovedAgent<I, R, C> agent,
+    public <I, R, C> boolean propose(AiAgentRun run, ToolExecutionContext scope, ApprovedAgent<I, R, C> agent,
                                    I input, R answer) {
-        var proposal = agent.propose(input, answer, scope);
+        var change = agent.propose(input, answer, scope);
+        if (change.isEmpty()) {
+            return false;
+        }
+        var proposal = change.orElseThrow();
         var op = new AiAgentOperation();
         op.setRunId(run.getId());
         // 单租户模式沿用运行记录由数据库填充的 tenant_id。
@@ -55,6 +59,7 @@ public class AgentOperationService {
         todo.setApproverIds(AgentJson.write(proposal.approvers()));
         todos.insert(todo);
         transition(run.getId(), AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+        return true;
     }
 
     /** 随待办的条件更新一起提交。READY 本身即恢复任务，进程重启后仍可领取。 */

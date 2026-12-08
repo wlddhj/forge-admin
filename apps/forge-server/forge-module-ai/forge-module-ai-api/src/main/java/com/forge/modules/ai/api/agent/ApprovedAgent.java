@@ -2,6 +2,7 @@ package com.forge.modules.ai.api.agent;
 
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 
+import java.util.Optional;
 import java.util.Set;
 
 /** 需审批的本地数据库命令。模型只提出建议，由业务代码在已授权资源范围内生成不可变命令。 */
@@ -12,8 +13,8 @@ public interface ApprovedAgent<I, R, C> extends AgentDefinition<I, R> {
     /** 持久化命令的 Java 类型。仅冻结执行业务变更需要的字段。 */
     Class<C> commandType();
 
-    /** 服务端根据资源状态绑定参数和有权办理此操作的用户，返回供审批人核对的变更明细。 */
-    Proposal<C> propose(I input, R result, ToolExecutionContext scope);
+    /** 复核资源后返回待审批变更及有权办理的用户。无需变更时返回空，运行直接成功结束。 */
+    Optional<Proposal<C>> propose(I input, R result, ToolExecutionContext scope);
 
     /** 在底座的本地事务中校验当前资源与授权、执行命令。operationId 是重复投递时稳定的操作标识。 */
     void execute(long operationId, C command, ToolExecutionContext scope, long approverId);

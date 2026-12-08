@@ -86,6 +86,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -326,6 +327,36 @@ public class BusinessAgentIntegrationTest {
         assertTrue(instructions.getContent().contains("JSON Schema"));
         assertTrue(instructions.getContent().contains("\"title\""));
         verifyNoInteractions(nativeTools);
+    }
+
+    @Test
+    void unchangedTitleCompletesWithoutCommandOrTodo() {
+        for (String original : List.of("原合同", "　原合同 ")) {
+            jdbc.update("UPDATE ct_contract SET title = ? WHERE id = ?", original, contractId);
+            var result = propose("{\"title\":\"原合同\"}");
+
+            assertEquals("SUCCEEDED", result.status());
+            var run = runs.selectById(result.runId());
+            assertEquals("SUCCEEDED", run.getStatus());
+            assertNotNull(run.getEndTime());
+            assertNull(operations.selectById(result.runId()));
+            assertEquals(0, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
+            assertEquals(original, title());
+        }
+    }
+
+    @Test
+    void matchingSuggestionForStaleDraftCannotReportSuccess() {
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            jdbc.update("UPDATE ct_contract SET title = ? WHERE id = ?", "人工修订", contractId);
+            return response("{\"title\":\"原合同\"}");
+        });
+
+        var result = controller.proposeTitle(contractId).getData();
+        assertEquals("FAILED", result.status());
+        assertNull(operations.selectById(result.runId()));
+        assertEquals(0, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
+        assertEquals("人工修订", title());
     }
 
     @Test

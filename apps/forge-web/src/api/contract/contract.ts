@@ -24,9 +24,9 @@ export const contractApi = {
   update: (data: { id: string; title: string; contractNo?: string; remark?: string; fieldValues?: Record<string, unknown> }) =>
     request.put('/contract/contract', data),
 
-  /** 提交草稿标题建议，后台生成的提议需由合同创建人确认。 */
+  /** 生成草稿标题建议。标题相同返回 SUCCEEDED，有变更时返回 WAITING_APPROVAL。 */
   proposeTitle: (id: string) =>
-    request.post<{ runId: string; status: 'WAITING_APPROVAL' | 'INVALID_OUTPUT' | 'FAILED' }>(
+    request.post<{ runId: string; status: 'SUCCEEDED' | 'WAITING_APPROVAL' | 'INVALID_OUTPUT' | 'FAILED' }>(
       `/contract/contract/${id}/title-proposal`, undefined, { timeout: 45000 }
     ).then(res => res.data),
 

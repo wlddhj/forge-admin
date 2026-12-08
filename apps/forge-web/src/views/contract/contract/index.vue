@@ -155,7 +155,7 @@ defineOptions({ name: 'ContractContract' })
 const router = useRouter()
 const generating = reactive(new Set<string>())
 
-/** 请求草稿建议，审批与标题写入由后端分别处理。 */
+/** 按后端结果提示标题无需修改、已提交审批或生成失败。 */
 const proposeTitle = async (row: ContractItem) => {
   if (generating.has(row.id)) return
   generating.add(row.id)
@@ -163,6 +163,8 @@ const proposeTitle = async (row: ContractItem) => {
     const run = await contractApi.proposeTitle(row.id)
     if (run.status === 'WAITING_APPROVAL') {
       ElMessage.success(`建议已提交，合同创建人可在「我的 Agent 待办」确认。运行 #${run.runId}`)
+    } else if (run.status === 'SUCCEEDED') {
+      ElMessage.info('建议标题与原标题一致，无需修改')
     } else if (run.status === 'INVALID_OUTPUT') {
       ElMessage.warning(`模型返回的标题未通过校验，本次未生成审批待办。运行 #${run.runId}`)
     } else {
