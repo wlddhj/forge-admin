@@ -107,6 +107,8 @@ export interface ContractItem {
   categoryCode?: string
   templateVersionId: string
   templateVersionNo?: number
+  /** 合同详情携带绑定模板版本的变量定义，按 key 与 fieldValues 对应。 */
+  fieldDefs?: FieldDef[]
   fieldValues?: Record<string, unknown>
   status: number
   categoryName?: string

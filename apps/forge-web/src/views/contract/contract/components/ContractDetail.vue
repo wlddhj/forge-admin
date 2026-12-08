@@ -22,7 +22,7 @@
       <el-divider content-position="left">变量内容</el-divider>
       <el-empty v-if="!fieldEntries.length" description="无变量" :image-size="60" />
       <el-descriptions v-else :column="2" border size="small">
-        <el-descriptions-item v-for="[key, value] in fieldEntries" :key="key" :label="key">
+        <el-descriptions-item v-for="{ key, label, value } in fieldEntries" :key="key" :label="label">
           {{ value ?? '-' }}
         </el-descriptions-item>
       </el-descriptions>
@@ -84,9 +84,13 @@ const printVisible = ref(false)
 const processDrawerVisible = ref(false)
 const processInstanceId = ref('')
 
-const fieldEntries = computed<Array<[string, unknown]>>(() =>
-  Object.entries(detail.value?.fieldValues ?? {})
-)
+const fieldEntries = computed(() => {
+  const labels = new Map(detail.value?.fieldDefs?.map(def => [def.key, def.label?.trim()]))
+  // 按合同实际保存的变量逐项展示；历史变量缺少显示名时保留原键以便辨认。
+  return Object.entries(detail.value?.fieldValues ?? {}).map(([key, value]) => ({
+    key, label: labels.get(key) || key, value
+  }))
+})
 
 const loadDetail = async () => {
   loading.value = true

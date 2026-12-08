@@ -15,7 +15,7 @@ public interface ContractService {
     Page<ContractDtos.ContractResponse> pageContracts(int pageNum, int pageSize, String title,
                                                       String contractNo, Long categoryId, Integer status);
 
-    /** 合同详情（含模板名/版本号） */
+    /** 查询合同详情，含模板名、绑定的版本号与该版本的变量定义。 */
     ContractDtos.ContractResponse getContract(Long id);
 
     /** 新建草稿（锁定模板当前版本） */

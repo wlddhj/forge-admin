@@ -110,7 +110,7 @@ public class ContractServiceImpl implements ContractService {
         Page<ContractDtos.ContractResponse> result = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
         List<ContractDtos.ContractResponse> records =
                 page.getRecords().stream().map(ContractDtos.ContractResponse::from).toList();
-        batchFillTemplateInfo(records);
+        batchFillTemplateInfo(records, false);
         result.setRecords(records);
         return result;
     }
@@ -118,7 +118,7 @@ public class ContractServiceImpl implements ContractService {
     @Override
     public ContractDtos.ContractResponse getContract(Long id) {
         ContractDtos.ContractResponse resp = ContractDtos.ContractResponse.from(requireContract(id));
-        batchFillTemplateInfo(List.of(resp));
+        batchFillTemplateInfo(List.of(resp), true);
         return resp;
     }
 
@@ -349,8 +349,8 @@ public class ContractServiceImpl implements ContractService {
 
     // ---------- 私有工具 ----------
 
-    /** 批量装配模板名、分类与版本号（避免列表页 N+1 单查） */
-    private void batchFillTemplateInfo(List<ContractDtos.ContractResponse> records) {
+    /** 批量装配模板名、分类与版本号。详情额外解析绑定版本的变量定义，供弹窗显示变量名。 */
+    private void batchFillTemplateInfo(List<ContractDtos.ContractResponse> records, boolean includeFieldDefs) {
         if (records.isEmpty()) {
             return;
         }
@@ -381,6 +381,9 @@ public class ContractServiceImpl implements ContractService {
             CtTemplateVersion v = versionMap.get(resp.getTemplateVersionId());
             if (v != null) {
                 resp.setTemplateVersionNo(v.getVersionNo());
+                if (includeFieldDefs) {
+                    resp.setFieldDefs(parseFieldDefs(v.getFieldDefsJson()));
+                }
             }
         }
     }

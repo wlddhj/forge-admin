@@ -15,6 +15,7 @@ export const contractApi = {
     status?: number
   }) => request.get<PageResult<ContractItem>>('/contract/contract/list', { params }).then(res => res.data),
 
+  /** 获取合同详情及其绑定模板版本的变量定义。 */
   detail: (id: string) =>
     request.get<ContractItem>(`/contract/contract/${id}`).then(res => res.data),
 

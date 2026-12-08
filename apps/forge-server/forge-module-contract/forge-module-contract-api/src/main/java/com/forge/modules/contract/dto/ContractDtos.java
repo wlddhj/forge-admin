@@ -8,6 +8,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -101,6 +102,8 @@ public class ContractDtos {
         private String categoryName;
         private Long templateVersionId;
         private Integer templateVersionNo;
+        /** 详情按合同绑定的模板版本提供变量定义，用于按 key 匹配显示名称。 */
+        private List<FieldDef> fieldDefs;
         private Map<String, Object> fieldValues;
         private Integer status;
         private Long pdfAttachmentId;
