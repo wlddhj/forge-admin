@@ -1,9 +1,8 @@
 package com.forge.modules.ai.agent.graph;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
-import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
@@ -15,6 +14,7 @@ import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
+import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiAgentCheckpoint;
@@ -24,7 +24,6 @@ import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
-import org.bsc.langgraph4j.action.AsyncNodeAction;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
@@ -33,14 +32,17 @@ import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.service.AiModelResolver;
+import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Flux;
+import tools.jackson.databind.ObjectMapper;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -56,14 +58,12 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -135,13 +135,13 @@ class SupervisorTeamParallelTest {
                 new com.forge.modules.ai.agent.tools.TableColumnSchemaCache(
                         mock(javax.sql.DataSource.class), new com.forge.framework.localcache.LocalCaches()),
                 promptBudgeter, nativeToolCalling,
-                agentProperties, agentExecutor, agentExecutor, new com.forge.modules.ai.config.AiModuleConfig());
+                agentProperties, agentExecutor, agentExecutor, new AiModuleConfig());
         AgentGraphRegistry registry = new AgentGraphRegistry(List.of(teamGraph));
 
         runner = new AgentGraphRunner(registry, toolRegistry, agentProperties, null,
                 agentConfigMapper, runMapper, mock(AiAgentRunStepMapper.class),
                 todoMapper, checkpointMapper, modelConfigMapper,
-                teamMapper, teamMemberMapper, objectMapper, null);
+                teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()));
 
         // 无记忆、无表白名单
         lenient().when(runMapper.selectList(any())).thenReturn(List.of());
@@ -303,7 +303,7 @@ class SupervisorTeamParallelTest {
             ctx.setTeamMembers(members);
             ctx.setRunId(1L);
             ctx.setUserId(1L);
-            ctx.setRunCache(new RunScopedCache(agentConfigMapper, modelConfigMapper));
+            ctx.setRunCache(new RunScopedCache(agentConfigMapper, modelConfigMapper, new AiModelResolver(modelConfigMapper, new AiModuleConfig())));
             ctx.setSubSaverFactory(threadKey -> new MysqlCheckpointSaver(checkpointMapper, 1L, 1, true));
 
             Map<String, Object> data = new HashMap<>();

@@ -45,7 +45,11 @@ public class AiModelResolver {
         return Boolean.TRUE.equals(aiModuleConfig.getEnabled()) ? resolveDefault(AiModelTypes.TEXT) : null;
     }
 
-    private AiModelConfig resolveDefault(String requiredType) {
+    /** 文本与 Agent 节点共享管理员默认、配置默认、首个启用兼容模型的选择顺序。 */
+    public AiModelConfig resolveDefault(String requiredType) {
+        if (!Boolean.TRUE.equals(aiModuleConfig.getEnabled()) || !AiModelTypes.supportsChat(requiredType)) {
+            return null;
+        }
         AiModelConfig selected = modelConfigMapper.selectOne(enabled(requiredType)
                 .eq(AiModelConfig::getIsDefault, 1).orderByAsc(AiModelConfig::getId).last("LIMIT 1"));
         if (selected != null) {

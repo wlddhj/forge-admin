@@ -18,6 +18,16 @@ public record AgentBusinessSettings(Set<String> sources, Set<String> tools) {
                 || !ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey())) {
             throw new BusinessException("当前编排图不支持业务 Agent");
         }
+        validateBudget(config);
+        Set<String> sources = readCodes(config.getAllowedSources(), mapper, "调用来源");
+        if (sources.isEmpty()) {
+            throw new BusinessException("业务 Agent 至少需要一个允许的调用来源");
+        }
+        return new AgentBusinessSettings(sources, readCodes(config.getAllowedTools(), mapper, "工具范围"));
+    }
+
+    /** 所有业务模式在使用配置预算前统一校验。 */
+    static void validateBudget(AiAgentConfig config) {
         Integer maxSteps = config.getMaxSteps();
         Integer toolsPerStep = config.getToolsPerStep();
         Integer timeoutSeconds = config.getTimeoutSeconds();
@@ -25,11 +35,6 @@ public record AgentBusinessSettings(Set<String> sources, Set<String> tools) {
                 || toolsPerStep == null || toolsPerStep < 1 || timeoutSeconds == null || timeoutSeconds < 1) {
             throw new BusinessException("业务 Agent 的工具轮数、每轮工具数或超时配置无效");
         }
-        Set<String> sources = readCodes(config.getAllowedSources(), mapper, "调用来源");
-        if (sources.isEmpty()) {
-            throw new BusinessException("业务 Agent 至少需要一个允许的调用来源");
-        }
-        return new AgentBusinessSettings(sources, readCodes(config.getAllowedTools(), mapper, "工具范围"));
     }
 
     private static Set<String> readCodes(String json, ObjectMapper mapper, String label) {

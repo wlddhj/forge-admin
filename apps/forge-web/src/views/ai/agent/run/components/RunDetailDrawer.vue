@@ -2,7 +2,7 @@
   <el-drawer v-model="visible" :title="`运行 #${run?.id} 步骤明细`" size="62%">
     <div v-if="run" class="run-summary">
       <div>
-        <el-tag :type="statusType(run.status)" size="small">{{ statusLabel(run.status) }}</el-tag>
+        <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="run.status" />
         <el-tag v-if="run.triggerType" size="small" type="info" style="margin-left: 6px">{{ triggerLabel(run.triggerType) }}</el-tag>
       </div>
       <span>输入：{{ run.inputSummary || '-' }}</span>
@@ -35,6 +35,7 @@
 </template>
 
 <script setup lang="ts">
+import { DICT_TYPE } from '@/constants/dict'
 import { ref, computed } from 'vue'
 import { getAgentSteps } from '@/api/ai/agent'
 import type { AgentRun, AgentRunStep } from '@/api/ai/agent'
@@ -145,9 +146,6 @@ const parseSteps = (rows: AgentRunStep[]): ParsedStep[] => {
 
 const parsedSteps = computed(() => parseSteps(steps.value))
 
-const statusLabel = (s: string) => ({ RUNNING: '运行中', WAITING_APPROVAL: '待确认', SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消' } as Record<string, string>)[s] || s
-const statusType = (s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' =>
-  (({ RUNNING: 'primary', WAITING_APPROVAL: 'warning', SUCCEEDED: 'success', FAILED: 'danger', CANCELLED: 'info' } as Record<string, 'primary' | 'success' | 'warning' | 'info' | 'danger'>)[s] || 'info')
 const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动', SCHEDULED: '调度', BUSINESS: '业务' } as Record<string, string>)[t] || t
 </script>
 

@@ -206,7 +206,7 @@ public class NativeToolCalling {
             return objectMapper.readValue(arguments,
                     objectMapper.getTypeFactory().constructMapType(Map.class, String.class, Object.class));
         } catch (Exception e) {
-            return Map.of("raw", arguments);
+            throw new IllegalArgumentException("模型工具参数必须为 JSON 对象", e);
         }
     }
 

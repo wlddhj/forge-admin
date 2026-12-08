@@ -8,6 +8,12 @@ import java.util.Map;
  */
 public interface AgentTool {
 
+    /** 数据副作用与人工确认策略分别声明，未声明的工具仅兼容既有通用对话。 */
+    enum Effect { UNSPECIFIED, READ, WRITE }
+
+    /** 业务运行只允许显式 READ 工具，写操作经 ApprovedAgent 提议并审批。 */
+    default Effect effect() { return Effect.UNSPECIFIED; }
+
     /** 全局稳定的工具编码，用于匹配模型调用与 Agent 定义。 */
     String name();
 

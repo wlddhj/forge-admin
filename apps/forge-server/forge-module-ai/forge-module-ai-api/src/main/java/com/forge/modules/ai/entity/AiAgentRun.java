@@ -22,6 +22,8 @@ public class AiAgentRun extends TenantBaseDO {
     public static final String STATUS_WAITING_APPROVAL = "WAITING_APPROVAL";
     public static final String STATUS_SUCCEEDED = "SUCCEEDED";
     public static final String STATUS_FAILED = "FAILED";
+    /** 已收到模型回答，但无法解析成业务定义的结果。 */
+    public static final String STATUS_INVALID_OUTPUT = "INVALID_OUTPUT";
     public static final String STATUS_CANCELLED = "CANCELLED";
 
     @TableId(type = IdType.AUTO)

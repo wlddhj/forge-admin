@@ -39,6 +39,9 @@ public class HttpFetchTool implements AgentTool {
     }
 
     @Override
+    public Effect effect() { return Effect.READ; }
+
+    @Override
     public boolean availableInConversation() {
         return properties.getAllowedHosts() != null && !properties.getAllowedHosts().isEmpty();
     }

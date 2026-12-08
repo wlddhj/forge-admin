@@ -1,13 +1,13 @@
 package com.forge.modules.ai.agent.kernel;
 
+import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AiModelResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -30,7 +30,7 @@ class RunScopedCacheTest {
     void setUp() {
         agentMapper = mock(AiAgentConfigMapper.class);
         modelMapper = mock(AiModelConfigMapper.class);
-        cache = new RunScopedCache(agentMapper, modelMapper);
+        cache = new RunScopedCache(agentMapper, modelMapper, new AiModelResolver(modelMapper, new AiModuleConfig()));
     }
 
     @Test
@@ -62,11 +62,11 @@ class RunScopedCacheTest {
     void 按类型获取缓存后不再查库() {
         AiModelConfig model = new AiModelConfig();
         model.setId(5L);
-        when(modelMapper.selectList(any())).thenReturn(List.of(model));
+        when(modelMapper.selectOne(any())).thenReturn(model);
 
         assertEquals(model, cache.modelByType("text"));
         assertEquals(model, cache.modelByType("text"));
-        verify(modelMapper, times(1)).selectList(any());
+        verify(modelMapper, times(1)).selectOne(any());
     }
 
     @Test

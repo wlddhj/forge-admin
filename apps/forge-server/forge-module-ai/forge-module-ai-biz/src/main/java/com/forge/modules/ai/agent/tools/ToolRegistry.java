@@ -43,6 +43,7 @@ public class ToolRegistry {
     /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */
     public List<AgentTool> conversationTools() {
         return tools.values().stream().filter(AgentTool::availableInConversation)
+                .filter(tool -> tool.effect() != AgentTool.Effect.WRITE)
                 .sorted(Comparator.comparing(AgentTool::name)).toList();
     }
 
@@ -61,12 +62,16 @@ public class ToolRegistry {
 
     /** 带执行上下文的工具执行（不感知上下文的工具经 default 委托保持原行为），含计时指标 */
     public Object execute(String name, Map<String, Object> args, ToolExecutionContext context) {
+        AgentTool tool = get(name);
+        if (tool.effect() == AgentTool.Effect.WRITE) {
+            throw new BusinessException("业务写工具必须通过审批命令执行");
+        }
         if (aiMetrics == null) {
-            return get(name).execute(args, context);
+            return tool.execute(args, context);
         }
         long start = System.currentTimeMillis();
         try {
-            Object result = get(name).execute(args, context);
+            Object result = tool.execute(args, context);
             aiMetrics.toolCall(name, true, System.currentTimeMillis() - start);
             return result;
         } catch (RuntimeException e) {

@@ -3,6 +3,7 @@ package com.forge.modules.ai.service.impl;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -22,7 +23,7 @@ class AiAgentConfigGlobalAccessTest {
     private final AiAgentConfigMapper mapper = mock(AiAgentConfigMapper.class);
     private final TenantProperties tenants = new TenantProperties();
     private final AiAgentConfigServiceImpl service =
-            new AiAgentConfigServiceImpl(mapper, new ObjectMapper(), tenants);
+            new AiAgentConfigServiceImpl(mapper, new ObjectMapper(), tenants, mock(AgentCatalog.class));
 
     @AfterEach
     void clearUser() {

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.forge.framework.tenant.core.db.TenantBaseDO;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -33,6 +34,9 @@ public class AiAgentTodo extends TenantBaseDO {
 
     private String status;
 
+    /** 业务指定候选用户的 JSON 数组。旧通用待办为空，沿用权限码授权。 */
+    private String approverIds;
+
     private Long handlerId;
 
     private String handlerName;
@@ -40,6 +44,13 @@ public class AiAgentTodo extends TenantBaseDO {
     private String handleComment;
 
     private LocalDateTime handleTime;
+
+    /** 向业务候选人展示已批准命令的执行进度，仅在待办列表中批量填充。 */
+    @TableField(exist = false)
+    private String runStatus;
+    /** 已授权业务操作的失败原因，供审批人查看结果。 */
+    @TableField(exist = false)
+    private String runError;
 
     @TableLogic
     private Integer deleted;

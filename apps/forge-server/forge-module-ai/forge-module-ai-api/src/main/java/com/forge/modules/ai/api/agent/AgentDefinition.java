@@ -1,0 +1,42 @@
+package com.forge.modules.ai.api.agent;
+
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+
+import java.util.List;
+import java.util.Set;
+
+/** 业务模块注册为 Spring Bean。I 可以携带进程内授权查询，只有准备好的 prompt 会发给模型。 */
+public interface AgentDefinition<I, R> {
+    /** 稳定编码、业务边界与首次安装的默认配置。管理员配置只能在代码声明的范围内生效。 */
+    Spec spec();
+
+    /** 最终答案的 JSON 类型。record 构造器可校验必填字段、长度和枚举等领域约束。 */
+    Class<R> resultType();
+
+    /** 从业务输入构造模型可见文本和本次授权的只读工具。 */
+    Input prepare(I input, ToolExecutionContext scope);
+
+    /** 一个定义只归属一种资源和调用来源。预算同时作为管理员可调整的上限。 */
+    record Spec(String code, String name, String source, String resourceType, String prompt,
+                Set<String> tools, int maxSteps, int toolsPerStep, int timeoutSeconds) {
+        public Spec {
+            tools = Set.copyOf(tools);
+            if (code == null || !code.matches("[a-zA-Z0-9_.-]{1,50}") || name == null || name.isBlank()
+                    || name.length() > 100 || source == null || source.isBlank() || source.length() > 80
+                    || resourceType == null || resourceType.isBlank() || resourceType.length() > 80
+                    || tools.stream().anyMatch(String::isBlank)
+                    || prompt == null || prompt.isBlank() || maxSteps < 1 || maxSteps > 50
+                    || toolsPerStep < 1 || timeoutSeconds < 1) {
+                throw new IllegalArgumentException("业务 Agent 定义无效");
+            }
+        }
+    }
+
+    /** 每次调用的文本和工具快照。 */
+    record Input(String prompt, List<AgentTool> tools) {
+        public Input {
+            tools = List.copyOf(tools);
+        }
+    }
+}

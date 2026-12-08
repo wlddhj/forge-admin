@@ -1,0 +1,31 @@
+package com.forge.modules.ai.api.agent;
+
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+
+import java.util.Set;
+
+/** 需审批的本地数据库命令。模型只提出建议，由业务代码在已授权资源范围内生成不可变命令。 */
+public interface ApprovedAgent<I, R, C> extends AgentDefinition<I, R> {
+    /** 命令序列化版本；不兼容的新版本不得执行旧版待办。 */
+    int commandVersion();
+
+    /** 持久化命令的 Java 类型。仅冻结执行业务变更需要的字段。 */
+    Class<C> commandType();
+
+    /** 服务端根据资源状态绑定参数和有权办理此操作的用户，返回供审批人核对的变更明细。 */
+    Proposal<C> propose(I input, R result, ToolExecutionContext scope);
+
+    /** 在底座的本地事务中校验当前资源与授权、执行命令。operationId 是重复投递时稳定的操作标识。 */
+    void execute(long operationId, C command, ToolExecutionContext scope, long approverId);
+
+    /** 候选人为当前租户中的用户 ID，不能由模型提供。 */
+    record Proposal<C>(C command, Set<Long> approvers, String detail) {
+        public Proposal {
+            approvers = Set.copyOf(approvers);
+            if (command == null || approvers.isEmpty() || approvers.stream().anyMatch(id -> id <= 0)
+                    || detail == null || detail.isBlank()) {
+                throw new IllegalArgumentException("写操作必须提供参数、审批人和变更明细");
+            }
+        }
+    }
+}

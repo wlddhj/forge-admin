@@ -3,7 +3,6 @@ package com.forge.modules.ai.service;
 import com.forge.modules.ai.dto.response.AgentConversationResponse;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
-import com.forge.modules.ai.entity.AiAgentTodo;
 
 import java.util.List;
 import java.util.Map;
@@ -33,12 +32,17 @@ public interface AiAgentRunService {
     AiAgentRun getRun(Long id);
 
     /**
-     * 分页查询待办（status 可选过滤）
+     * 按当前租户与候选人查询待办。assignedOnly 为真时只返回业务模块指派的待办。
      */
-    Map<String, Object> pageTodos(String status, int pageNum, int pageSize);
+    Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly);
+
+    /** 管理页面兼容入口，按权限同时列出可办理的通用待办。 */
+    default Map<String, Object> pageTodos(String status, int pageNum, int pageSize) {
+        return pageTodos(status, pageNum, pageSize, false);
+    }
 
     /**
-     * 确认/驳回待办并恢复执行；返回恢复后的运行状态
+     * 办理待办并返回已提交的运行状态。业务命令通过后由恢复任务执行，驳回则终止。
      */
     AiAgentRun handleTodo(Long todoId, boolean approved, String comment);
 }

@@ -9,7 +9,7 @@
 
     <select id="selectExpiredRunIds" resultType="java.lang.Long">
         SELECT id FROM ai_agent_run
-        WHERE status IN ('SUCCEEDED','FAILED','CANCELLED') AND create_time &lt; #{cutoff}
+        WHERE status IN ('SUCCEEDED','FAILED','CANCELLED','INVALID_OUTPUT') AND create_time &lt; #{cutoff}
         <include refid="batchLimit"/>
     </select>
 
@@ -26,7 +26,8 @@
     </select>
 
     <select id="selectExpiredTodoIds" resultType="java.lang.Long">
-        SELECT id FROM ai_agent_todo WHERE status &lt;&gt; 'PENDING' AND create_time &lt; #{cutoff}
+        SELECT t.id FROM ai_agent_todo t WHERE t.status &lt;&gt; 'PENDING' AND t.create_time &lt; #{cutoff}
+        AND NOT EXISTS (SELECT 1 FROM ai_agent_operation o WHERE o.run_id = t.run_id AND o.status IN ('WAITING','READY'))
         <include refid="batchLimit"/>
     </select>
 
@@ -42,7 +43,7 @@
         SELECT c.id FROM ai_agent_checkpoint c
         INNER JOIN ai_agent_run r ON c.run_id = r.id
         WHERE c.create_time &lt; #{cutoff}
-          AND (r.deleted &lt;&gt; 0 OR r.status IN ('SUCCEEDED','FAILED','CANCELLED'))
+          AND (r.deleted &lt;&gt; 0 OR r.status IN ('SUCCEEDED','FAILED','CANCELLED','INVALID_OUTPUT'))
         <include refid="batchLimit"/>
     </select>
 

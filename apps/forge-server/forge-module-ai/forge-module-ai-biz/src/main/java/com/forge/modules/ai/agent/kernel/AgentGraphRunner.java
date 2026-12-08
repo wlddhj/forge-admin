@@ -1,8 +1,6 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
@@ -18,15 +16,16 @@ import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
+import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
-import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.mapper.AiConversationMapper;
+import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AiModelResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.bsc.langgraph4j.CompileConfig;
@@ -35,6 +34,8 @@ import org.bsc.langgraph4j.GraphInput;
 import org.bsc.langgraph4j.NodeOutput;
 import org.bsc.langgraph4j.RunnableConfig;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -47,6 +48,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 /**
@@ -71,6 +73,7 @@ public class AgentGraphRunner {
     private final AiAgentTeamMemberMapper teamMemberMapper;
     private final ObjectMapper objectMapper;
     private final AiConversationMapper conversationMapper;
+    private final AiModelResolver modelResolver;
 
     /** 只读业务运行的证据与结论仅在本次请求中保留。 */
     private static final class BusinessRun {
@@ -79,8 +82,10 @@ public class AgentGraphRunner {
         private final long deadlineNanos;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
+        private final BiFunction<AiAgentRun, String, String> complete;
 
-        private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools) {
+        private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools, BiFunction<AiAgentRun, String, String> complete) {
+            this.complete = complete;
             this.request = request;
             this.tools = tools;
             this.deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -90,7 +95,13 @@ public class AgentGraphRunner {
     /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request,
                                Consumer<AgentRunEvent> observer) {
-        BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()));
+        return runBusiness(config, request, observer, null);
+    }
+
+    /** 结构校验和业务提议在运行被记为成功之前处理。待审批状态由提议事务写入。 */
+    AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request, Consumer<AgentRunEvent> observer,
+                               BiFunction<AiAgentRun, String, String> complete) {
+        BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()), complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
                 List.of(), event -> {
                     if (observer != null) {
@@ -294,7 +305,11 @@ public class AgentGraphRunner {
             if (business == null) {
                 saver.flush(config);
             }
-            stepRecorder.flush();
+            try {
+                stepRecorder.flush();
+            } catch (RuntimeException e) {
+                log.error("运行步骤落库失败 runId={}", run.getId(), e);
+            }
         }
     }
 
@@ -319,7 +334,7 @@ public class AgentGraphRunner {
             }
         };
 
-        RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper);
+        RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
         AgentGraphContext ctx = new AgentGraphContext(
                 agentConfig, resolveNodeModels(agentConfig, runCache),
                 business == null ? toolRegistry.legacyRun() : business.tools, emitter, new AtomicInteger());
@@ -404,6 +419,14 @@ public class AgentGraphRunner {
             ctx.remainingBudget();
             if (!reachedEnd || finalAnswer == null || finalAnswer.isBlank()) {
                 throw new BusinessException("业务 Agent 未返回完整结论");
+            }
+            String status = business.complete == null ? AiAgentRun.STATUS_SUCCEEDED : business.complete.apply(run, finalAnswer);
+            if (AiAgentRun.STATUS_WAITING_APPROVAL.equals(status)) {
+                run.setStatus(status);
+                return run;
+            }
+            if (AiAgentRun.STATUS_INVALID_OUTPUT.equals(status)) {
+                return finishRun(run, status, "模型输出未通过业务结果校验");
             }
             business.answer = finalAnswer;
             emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",

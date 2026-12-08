@@ -55,5 +55,7 @@ export const DICT_TYPE = {
   CONTRACT_STATUS: 'contract_status',
 
   /** AI模型类型 */
+  AI_AGENT_RUN_STATUS: 'ai_agent_run_status',
+  AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',
   AI_MODEL_TYPE: 'ai_model_type'
 } as const

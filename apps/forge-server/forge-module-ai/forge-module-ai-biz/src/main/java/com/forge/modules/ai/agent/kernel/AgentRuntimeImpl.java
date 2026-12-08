@@ -5,20 +5,29 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentRunResult;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.agent.ApprovedAgent;
 import com.forge.modules.ai.entity.AiAgentConfig;
+import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /** 解析全局配置和本次工具授权，将业务运行交给通用编排图。 */
@@ -30,31 +39,87 @@ public class AgentRuntimeImpl implements AgentRuntime {
     private final AgentGraphRunner runner;
     private final TenantProperties tenantProperties;
     private final ObjectMapper objectMapper;
+    private final AgentCatalog catalog;
+    private final AgentOperationService operations;
 
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public <I, R> AgentOutcome<R> run(AgentDefinition<I, R> definition, ToolExecutionContext scope, I input) {
+        requireTrustedScope(scope);
+        var spec = definition.spec();
+        if (catalog.find(spec.code()) != definition || !spec.source().equals(scope.source())
+                || !spec.resourceType().equals(scope.resourceType())) {
+            throw new BusinessException(403, "业务 Agent 与调用范围不匹配");
+        }
+        if (definition instanceof ApprovedAgent<?, ?, ?> && scope.resourceId().length() > 128) {
+            throw new BusinessException("业务资源标识超过 128 字符");
+        }
+        var config = enabledConfig(spec.code());
+        var prepared = definition.prepare(input, scope);
+        if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.name()))) {
+            throw new BusinessException("工具未在业务 Agent 中声明");
+        }
+        var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools());
+        validateInputAndTools(request);
+        AgentBusinessSettings.validateBudget(config);
+        // 管理员可以更改任务说明，代码声明的结果格式始终随本次请求传给模型。
+        config.setSystemPrompt(Objects.toString(config.getSystemPrompt(), "") + "\n最终答案文本须符合以下 JSON Schema：\n"
+                + AgentJson.resultSchema(definition.resultType()));
+        config.setMaxSteps(Math.min(spec.maxSteps(), config.getMaxSteps()));
+        config.setToolsPerStep(Math.min(spec.toolsPerStep(), config.getToolsPerStep()));
+        config.setTimeoutSeconds(Math.min(spec.timeoutSeconds(), config.getTimeoutSeconds()));
+        var value = new AtomicReference<R>();
+        var result = runner.runBusiness(config, request, null, (run, answer) -> {
+            R decoded;
+            try {
+                decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));
+            } catch (RuntimeException invalid) {
+                return AiAgentRun.STATUS_INVALID_OUTPUT;
+            }
+            if (definition instanceof ApprovedAgent<I, R, ?> writer) {
+                operations.propose(run, scope, writer, input, decoded);
+                value.set(decoded);
+                return AiAgentRun.STATUS_WAITING_APPROVAL;
+            }
+            value.set(decoded);
+            return AiAgentRun.STATUS_SUCCEEDED;
+        });
+        return new AgentOutcome<>(result.runId(), AgentOutcome.Status.valueOf(result.status()), value.get(), result.observations());
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public AgentRunResult run(AgentRunRequest request, Consumer<AgentRunEvent> observer) {
         ToolExecutionContext scope = request.scope();
         requireTrustedScope(scope);
-        if (request.agentCode() == null || request.agentCode().isBlank()
-                || request.input() == null || request.input().isBlank()) {
-            throw new BusinessException("Agent 编码和输入不能为空");
+        if (catalog.find(request.agentCode()) != null) {
+            throw new BusinessException(403, "已注册的 Agent 需通过其定义调用");
         }
+        var config = enabledConfig(request.agentCode());
+        return runner.runBusiness(config, effectiveRequest(request, config), observer);
+    }
+
+    private AiAgentConfig enabledConfig(String code) {
         AiAgentConfig config = configMapper.selectOne(new LambdaQueryWrapper<AiAgentConfig>()
-                .eq(AiAgentConfig::getAgentCode, request.agentCode()));
+                .eq(AiAgentConfig::getAgentCode, code));
         if (config == null || !AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode())) {
             throw new BusinessException(403, "当前入口无法运行该 Agent");
         }
         if (!Integer.valueOf(1).equals(config.getStatus())) {
             throw new BusinessException(403, "Agent 已停用");
         }
+        return config;
+    }
+
+    private AgentRunRequest effectiveRequest(AgentRunRequest request, AiAgentConfig config) {
+        validateInputAndTools(request);
+        ToolExecutionContext scope = request.scope();
         AgentBusinessSettings settings = AgentBusinessSettings.from(config, objectMapper);
         if (scope.source() == null || !settings.sources().contains(scope.source())) {
             throw new BusinessException(403, "当前入口无法运行该 Agent");
         }
-        requireReadOnlyTools(request);
         var effectiveTools = request.tools().stream().filter(tool -> settings.tools().contains(tool.name())).toList();
-        var effectiveRequest = new AgentRunRequest(request.agentCode(), request.input(), scope, effectiveTools);
-        return runner.runBusiness(config, effectiveRequest, observer);
+        return new AgentRunRequest(request.agentCode(), request.input(), scope, effectiveTools);
     }
 
     /** 校验来源绑定的调用人和租户，业务资源的授权由业务调用方先完成。 */
@@ -72,10 +137,13 @@ public class AgentRuntimeImpl implements AgentRuntime {
     }
 
     /** 业务入口只执行只读工具，拒绝重复编码以免工具实现相互覆盖。 */
-    private void requireReadOnlyTools(AgentRunRequest request) {
+    private void validateInputAndTools(AgentRunRequest request) {
+        if (request.input() == null || request.input().isBlank()) {
+            throw new BusinessException("Agent 输入不能为空");
+        }
         var names = new HashSet<String>();
         for (AgentTool tool : request.tools()) {
-            if (tool.highRisk() || tool.name() == null || tool.name().isBlank() || !names.add(tool.name())) {
+            if (tool.effect() != AgentTool.Effect.READ || tool.highRisk() || tool.name() == null || tool.name().isBlank() || !names.add(tool.name())) {
                 throw new BusinessException(403, "工具超出业务 Agent 的授权范围");
             }
         }

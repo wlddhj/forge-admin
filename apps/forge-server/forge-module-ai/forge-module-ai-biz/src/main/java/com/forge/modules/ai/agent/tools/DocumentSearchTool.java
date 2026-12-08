@@ -44,6 +44,9 @@ public class DocumentSearchTool implements AgentTool {
     }
 
     @Override
+    public Effect effect() { return Effect.READ; }
+
+    @Override
     public boolean availableInConversation() {
         return true;
     }

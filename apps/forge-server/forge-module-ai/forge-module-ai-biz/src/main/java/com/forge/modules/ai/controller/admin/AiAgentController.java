@@ -1,6 +1,5 @@
 package com.forge.modules.ai.controller.admin;
 
-import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.Result;
 import com.forge.framework.security.utils.SecurityHelper;
@@ -13,7 +12,6 @@ import com.forge.modules.ai.dto.response.CleanupResultResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
-import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -24,12 +22,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -130,16 +129,17 @@ public class AiAgentController {
 
     @Operation(summary = "待办分页")
     @GetMapping("/todo/list")
-    @PreAuthorize("hasAuthority('ai:agent:approve') or hasAuthority('ai:agent:reject')")
+    @PreAuthorize("isAuthenticated()")
     public Result<Map<String, Object>> pageTodos(@RequestParam(required = false) String status,
                                                  @RequestParam(defaultValue = "1") int pageNum,
-                                                 @RequestParam(defaultValue = "10") int pageSize) {
-        return Result.success(agentRunService.pageTodos(status, pageNum, pageSize));
+                                                 @RequestParam(defaultValue = "10") int pageSize,
+                                                 @RequestParam(defaultValue = "false") boolean assignedOnly) {
+        return Result.success(agentRunService.pageTodos(status, pageNum, pageSize, assignedOnly));
     }
 
     @Operation(summary = "待办审批通过")
     @PostMapping("/todo/{id}/approve")
-    @PreAuthorize("hasAuthority('ai:agent:approve')")
+    @PreAuthorize("isAuthenticated()")
     @OperationLog(title = "AI Agent待办审批", businessType = OperationLog.BusinessType.UPDATE)
     public Result<AiAgentRun> approve(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         return Result.success(agentRunService.handleTodo(id, true, body == null ? null : body.get("comment")));
@@ -147,7 +147,7 @@ public class AiAgentController {
 
     @Operation(summary = "待办驳回")
     @PostMapping("/todo/{id}/reject")
-    @PreAuthorize("hasAuthority('ai:agent:reject')")
+    @PreAuthorize("isAuthenticated()")
     @OperationLog(title = "AI Agent待办驳回", businessType = OperationLog.BusinessType.UPDATE)
     public Result<AiAgentRun> reject(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         return Result.success(agentRunService.handleTodo(id, false, body == null ? null : body.get("comment")));
@@ -203,14 +203,19 @@ public class AiAgentController {
                 TenantContextHolder.setTenantId(tenantSnapshot);
             }
             try {
+                AiAgentRun finished;
                 if (finalTeam != null) {
-                    graphRunner.runTeamStream(finalTeam, request.getConversationId(), userId, "CONVERSATION",
+                    finished = graphRunner.runTeamStream(finalTeam, request.getConversationId(), userId, "CONVERSATION",
                             request.getContent(), request.getImages(),
                             event -> sink.next(toFrame(event)));
                 } else {
-                    graphRunner.runStream(finalConfig, request.getConversationId(), userId, "CONVERSATION",
+                    finished = graphRunner.runStream(finalConfig, request.getConversationId(), userId, "CONVERSATION",
                             request.getContent(), request.getImages(),
                             event -> sink.next(toFrame(event)));
+                }
+                if (finished != null && AiAgentRun.STATUS_FAILED.equals(finished.getStatus())) {
+                    sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
+                            Map.of("runId", finished.getId(), "message", finished.getErrorMsg() == null ? "Agent 执行失败" : finished.getErrorMsg()))));
                 }
                 sink.complete();
             } catch (Exception e) {

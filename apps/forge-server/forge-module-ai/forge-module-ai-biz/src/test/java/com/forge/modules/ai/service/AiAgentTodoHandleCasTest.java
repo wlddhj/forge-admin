@@ -4,9 +4,9 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
-import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
-import org.springframework.context.ApplicationEventPublisher;
 import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
@@ -25,6 +25,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -74,7 +76,7 @@ class AiAgentTodoHandleCasTest {
     @BeforeEach
     void setUp() {
         service = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                aiChatService, events);
+                aiChatService, events, null, singleTenant());
         securityHelper = mockStatic(SecurityHelper.class);
     }
 
@@ -84,7 +86,16 @@ class AiAgentTodoHandleCasTest {
     }
 
     /** 通过前置校验、到达 CAS 抢占段的用例统一装配当前用户静态桩 */
+    private static TenantProperties singleTenant() {
+        var tenants = new TenantProperties();
+        tenants.setEnable(false);
+        return tenants;
+    }
+
     private void stubApprover() {
+        var auth = new TestingAuthenticationToken(
+                "user", null, "ai:agent:approve", "ai:agent:reject");
+        securityHelper.when(SecurityHelper::getAuthentication).thenReturn(auth);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(USER_ID);
         securityHelper.when(SecurityHelper::getCurrentUsername).thenReturn("审批人乙");
     }
@@ -170,6 +181,7 @@ class AiAgentTodoHandleCasTest {
     @Test
     @DisplayName("已处理待办（快照即非 PENDING）：前置校验拒绝，不发起条件更新")
     void handleTodo_alreadyProcessedRejected() {
+        stubApprover();
         AiAgentTodo done = pendingTodo();
         done.setStatus(AiAgentTodo.STATUS_APPROVED);
         when(todoMapper.selectById(TODO_ID)).thenReturn(done);

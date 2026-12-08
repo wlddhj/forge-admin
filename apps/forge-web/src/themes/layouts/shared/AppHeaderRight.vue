@@ -65,6 +65,7 @@
       </span>
       <template #dropdown>
         <el-dropdown-menu>
+          <el-dropdown-item command="agent-todos">我的 Agent 待办</el-dropdown-item>
           <el-dropdown-item command="profile">个人中心</el-dropdown-item>
           <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
         </el-dropdown-menu>
@@ -114,6 +115,8 @@ const handleCommand = async (command: string) => {
       resetRouter()
       router.push('/login')
     }
+  } else if (command === 'agent-todos') {
+    router.push('/my/agent-todos')
   } else if (command === 'profile') {
     router.push('/profile')
   }

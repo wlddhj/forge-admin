@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.dto.request.DocumentSummaryRequest;
 import com.forge.modules.ai.dto.response.DocumentResponse;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -90,7 +91,7 @@ class AiResourceOwnershipTest {
         documentService = new AiDocumentServiceImpl(documentParser, documentSummarizer, modelResolver,
                 documentMapper, attachmentService, modelService);
         runService = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                aiChatService, event -> {});
+                aiChatService, event -> {}, null, new TenantProperties());
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
         securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);

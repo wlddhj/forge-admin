@@ -4,6 +4,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
+import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -12,8 +16,6 @@ import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.service.AiAgentRunService;
-import com.forge.framework.security.utils.SecurityHelper;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -25,6 +27,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -37,6 +41,23 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     private final com.forge.modules.ai.mapper.AiAgentTeamMapper teamMapper;
     private final com.forge.modules.ai.service.AiChatService aiChatService;
     private final ApplicationEventPublisher events;
+    private final AgentOperationService commands;
+    private final TenantProperties tenants;
+
+    /** 业务待办只在当前租户内授权，平台的跨租户视图不能替代候选人身份。 */
+    private Long approvalUser() {
+        Long userId = SecurityHelper.getCurrentUserId();
+        if (userId == null || Boolean.TRUE.equals(tenants.getEnable())
+                && (TenantContextHolder.getTenantId() == null || TenantContextHolder.isIgnore())) {
+            throw new BusinessException(403, "请在有效租户内办理 Agent 待办");
+        }
+        return userId;
+    }
+
+    private boolean hasAuthority(String code) {
+        var auth = SecurityHelper.getAuthentication();
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
+    }
 
     @Override
     public Map<String, Object> pageRuns(Long agentId, String status, String triggerType, Long conversationId,
@@ -119,7 +140,6 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
 
     /**
      * 运行记录归属校验：非管理员仅可查看本人运行；不存在/无权统一按 404 拒绝。
-     * （待办审批页 pageTodos 保持管理员语义不变）
      */
     private AiAgentRun requireOwnedRun(Long runId) {
         AiAgentRun run = runMapper.selectById(runId);
@@ -132,11 +152,33 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     }
 
     @Override
-    public Map<String, Object> pageTodos(String status, int pageNum, int pageSize) {
+    public Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly) {
         LambdaQueryWrapper<AiAgentTodo> wrapper = new LambdaQueryWrapper<>();
+        Long user = approvalUser();
+        boolean legacy = hasAuthority("ai:agent:approve") || hasAuthority("ai:agent:reject");
+        wrapper.and(w -> {
+            if (legacy && !assignedOnly) { w.isNull(AiAgentTodo::getApproverIds).or(); }
+            w.apply("JSON_CONTAINS(approver_ids, {0})", user.toString());
+        });
         wrapper.eq(status != null && !status.isBlank(), AiAgentTodo::getStatus, status);
         wrapper.orderByDesc(AiAgentTodo::getId);
         Page<AiAgentTodo> page = todoMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        // 只投影候选人已获授权的业务运行状态。审批通过与业务成功可发生在不同时间。
+        var assigned = page.getRecords().stream().filter(todo -> todo.getApproverIds() != null).toList();
+        if (!assigned.isEmpty()) {
+            var ids = assigned.stream().map(AiAgentTodo::getRunId).distinct().toList();
+            var states = runMapper.selectList(new LambdaQueryWrapper<AiAgentRun>()
+                    .select(AiAgentRun::getId, AiAgentRun::getStatus, AiAgentRun::getErrorMsg)
+                    .in(AiAgentRun::getId, ids).eq(AiAgentRun::getTriggerType, "BUSINESS")).stream()
+                    .collect(Collectors.toMap(AiAgentRun::getId, Function.identity()));
+            for (var todo : assigned) {
+                var state = states.get(todo.getRunId());
+                if (state != null) {
+                    todo.setRunStatus(state.getStatus());
+                    todo.setRunError(state.getErrorMsg());
+                }
+            }
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("records", page.getRecords());
         result.put("total", page.getTotal());
@@ -146,9 +188,20 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     @Override
     @Transactional
     public AiAgentRun handleTodo(Long todoId, boolean approved, String comment) {
+        Long actor = approvalUser();
         AiAgentTodo todo = todoMapper.selectById(todoId);
         if (todo == null) {
             throw new BusinessException("待办不存在");
+        }
+        boolean assigned = todo.getApproverIds() != null;
+        if (assigned) {
+            // 与分页使用相同的租户和候选人谓词，不信任前端传入的待办 ID。
+            if (!todoMapper.exists(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getId, todoId)
+                    .apply("JSON_CONTAINS(approver_ids, {0})", actor.toString()))) {
+                throw new BusinessException(403, "当前用户不在待办审批人范围内");
+            }
+        } else if (!hasAuthority(approved ? "ai:agent:approve" : "ai:agent:reject")) {
+            throw new BusinessException(403, "缺少待办办理权限");
         }
         if (!AiAgentTodo.STATUS_PENDING.equals(todo.getStatus())) {
             throw new BusinessException("待办已处理");
@@ -177,6 +230,10 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
             throw new BusinessException("待办已被处理");
         }
 
+        if (assigned) {
+            commands.decide(run, actor, approved);
+            return run;
+        }
         int resumed = runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>()
                 .eq(AiAgentRun::getId, run.getId())
                 .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_WAITING_APPROVAL)

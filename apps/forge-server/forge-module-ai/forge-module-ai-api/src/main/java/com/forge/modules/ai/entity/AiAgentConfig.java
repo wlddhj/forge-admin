@@ -20,7 +20,7 @@ public class AiAgentConfig {
     /** 对话、团队成员、定时触发及审批恢复使用的模式。 */
     public static final String MODE_LEGACY = "LEGACY";
 
-    /** 由已授权业务 Java 入口发起的只读运行。 */
+    /** 由已授权业务 Java 入口发起的查询或审批写操作。 */
     public static final String MODE_BUSINESS = "BUSINESS";
 
     @TableId(type = IdType.AUTO)

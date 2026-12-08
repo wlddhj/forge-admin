@@ -37,6 +37,7 @@ import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AiModelResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -107,15 +108,15 @@ class AgentBusinessRuntimeTest {
         model.setStatus(1);
         model.setId(9L);
         model.setModelName("test");
-        when(models.selectList(any())).thenReturn(List.of(model));
+        when(models.selectOne(any())).thenReturn(model);
         var legacyTool = new SampleTool("sql_query", scope -> {
             throw new AssertionError("业务运行不得执行通用 SQL 工具");
         });
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool)),
                 properties, null, configs, runs, steps, todos, checkpoints, models,
                 mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
-                mock(AiConversationMapper.class));
-        runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper);
+                mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()));
+        runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper, new AgentCatalog(List.of(), configs, mapper), null);
     }
 
     @AfterEach
@@ -308,6 +309,7 @@ class AgentBusinessRuntimeTest {
     }
 
     private record SampleTool(String name, Function<ToolExecutionContext, AgentToolOutput> read) implements AgentTool {
+        @Override public Effect effect() { return Effect.READ; }
         @Override
         public String description() {
             return "读取当前记录的证据";

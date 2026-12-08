@@ -93,7 +93,7 @@ Controller → AiModelResolver.resolve(request)   # 解析出 AiModelConfig
 
 显式指定模型 ID、名称或编码时，模型必须已启用且匹配所需能力。省略模型时，按管理端默认模型、`ai.models.default-model`、ID 最小的启用兼容模型依次选择。文本生成和图文理解目前走聊天协议。健康探测结果单独展示，管理员控制启停。
 
-业务模块仅依赖 `forge-module-ai-api`。文本生成和结构化决策使用 `AiTextRuntime.generate(AiTextRequest)`，含业务工具的运行使用 `AgentRuntime.run(AgentRunRequest)`。工作流审批和路由是文本调用示例，回调诊断是带授权工具的示例。
+业务模块仅依赖 `forge-module-ai-api`。文本生成和结构化决策使用 `AiTextRuntime.generate(AiTextRequest)`，业务 Agent 使用 `AgentRuntime.run(definition, scope, input)`。工作流审批和路由是文本调用示例，回调诊断是带授权工具的示例。
 
 调用方准备已授权发送的数据，提供场景编码、模型、总时限及可选 JSON 对象约束。业务文本接口按明确指定的备用模型顺序尝试，返回实际模型、用量和终态。服务端以请求 ID、租户、来源和模型记录尝试日志，工作流继续校验输出字段并执行自身降级。
 
@@ -160,32 +160,22 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 
 ### 2.7 接入业务 Agent
 
-业务 Agent 的执行配置存放在全局 `ai_agent_config`。`forge-module-ai-api` 提供 `AgentRuntime`、`AgentTool` 和运行结果。运行时根据配置校验入口、筛选工具、执行编排并记录审计。流程异常排查的适配器位于 `forge-module-workflow-biz` 的 `framework.ai` 包。工作流模块通过 `AgentRuntime` 调用底座，运行时缺失时由工作流服务继续执行规则诊断。
+业务模块依赖 `forge-module-ai-api`，把 Agent 定义注册为 Spring Bean。底座在启动时按稳定编码补齐全局配置，已有模型、提示词、预算和启停设置继续生效。业务代码控制来源、资源类型、工具与预算上限。管理员在「AI 管理 → Agent 管理」中调整决策模型、提示词、工具轮数、每轮工具数和总时限。
 
-1. 用迁移脚本在 `ai_agent_config` 登记编码、提示词和模型，设置 `execution_mode = 'BUSINESS'`，并填入调用来源、工具范围和预算。
-2. 业务服务先鉴权并取得目标资源，用服务端用户 ID、当前租户、固定来源和已授权资源 ID 创建 `ToolExecutionContext`。
-3. 将领域查询包装为 `AgentTool`，用已绑定的资源范围校验模型参数。工具返回 `AgentToolOutput`，其中 `modelData` 供模型阅读，`value` 供业务服务校验证据，`summary` 供运行历史审计。
-4. 调用 `AgentRuntime.run`。业务服务根据实际工具证据验收结论，可用返回的运行 ID 到「AI 管理 → 运行历史」关联步骤。
+**接入只读 Agent**
 
-```sql
-INSERT INTO ai_agent_config
-    (agent_code, agent_name, graph_key, system_prompt, model_bindings, execution_mode,
-     allowed_sources, allowed_tools, max_steps, tools_per_step, timeout_seconds)
-VALUES (
-    'sample-review', '记录核对', 'conversational-assistant', '根据工具证据核对当前记录。',
-    JSON_OBJECT('decision', JSON_OBJECT('modelType', 'text')), 'BUSINESS',
-    JSON_ARRAY('review.view'), JSON_ARRAY('read_state'), 2, 1, 15);
-```
+1. 实现 `AgentDefinition<I, R>`。在 `spec()` 中声明能力和默认配置，在 `resultType()` 返回结果 DTO 的类型。底座按该类型生成 JSON Schema 并附在模型提示词中。可以用 record 构造器校验文本长度和跨字段约束。
+2. 在业务入口完成鉴权，用当前用户、租户及已授权的资源构造 `ToolExecutionContext`。在 `prepare` 中构造模型可见的输入及工具。无参、每次运行限一次的查询可以用 `ScopedReadTool`。自定义读工具须声明 `Effect.READ` 并校验参数。
+3. 调用 `runtime.run(definition, scope, input)`。运行结果包含状态、运行 ID、类型化结论和本次实际取得的证据。结果格式无效时状态为 `INVALID_OUTPUT`，业务仍可使用工具证据降级。
 
-```java
-// 以下身份、租户及记录 ID 均由业务服务鉴权后取得。
-var scope = new ToolExecutionContext(userId, tenantId, "review.view", "review", authorizedRecordId);
-var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前记录", scope, List.of(readState)));
-```
+**接入审批写操作**
 
-同步业务入口支持单 Agent 图和只读工具。实际可用工具取数据库配置与本次业务请求提供的工具的交集。配置 API 的 `allowedSources` 和 `allowedTools` 接收 JSON 数组字符串，工具范围为空时关闭全部工具。预算包括工具轮数 `maxSteps`、每轮工具数量 `toolsPerStep`、总时限 `timeoutSeconds`。多租户部署时由具备配置权限的平台管理员修改。运行、业务资源与工具执行按租户隔离。
+1. 实现 `ApprovedAgent<I, R, C>`。模型返回建议 `R`，业务模块在 `propose` 中重新读取资源并生成 `Proposal<C>`，包含带版本的命令、候选用户 ID 集合和供审批人核对的变更明细。待办、命令和运行的待审批状态同事务提交。
+2. 审批人从右上角用户菜单进入「我的 Agent 待办」。当前租户内任一指定候选人可通过或驳回。通过后命令进入可执行状态，驳回后运行结束。待办详情分别展示审批状态与业务执行状态，失败时还可查看原因。两种决定均使用条件更新防止重复办理。
+3. 在 `execute(operationId, command, scope, approverId)` 中复核当前业务权限与资源状态，再执行本地写入。后台节点按租户领取命令，具有稳定的 `operationId`。业务写入、执行完成标记和运行终态须使用同一数据源和事务。暂时性失败回滚后退避重试，累计五次失败后终止。领域拒绝或命令版本不匹配直接终止。服务重启后扫描已批准的命令继续执行。
+4. 同事务保证适用于本地数据库。接入远程副作用时，业务模块需要提供能按操作 ID 去重的外部接收端及事务消息投递。
 
-现有库按顺序应用 `V2026120701__agent_platform.sql` 和 `V2026120702__agent_config_runtime.sql`。后者保留已存在的流程排查配置 ID、提示词、模型和启停状态，补齐业务运行字段。全新数据库使用更新后的 `sql/init-ai.sql`。试行过按租户配置的数据库如果存在同编码多行，第一条迁移会保留原表并报唯一键冲突，需先确认保留的配置。
+已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。历史通用对话待办仍沿用原权限和图检查点恢复机制。
 
 ---
 
@@ -200,7 +190,7 @@ var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前
 | Agent 管理 | `views/ai/agent/config` | Agent 配置：提示词/模型绑定/步数上限编辑、启停 |
 | Agent 团队 | `views/ai/agent-team` | 团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
-| 人工待办 | `views/ai/agent/todo` | 高危工具审批：通过/驳回（团队与单 Agent 通用） |
+| 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
 
 对应 API 定义：`src/api/ai/chat.ts`、`src/api/ai/model.ts`、`src/api/ai/document.ts`、`src/api/ai/agent.ts`、`src/api/ai/agentTeam.ts`、`src/api/ai/sql-whitelist.ts`。
@@ -263,9 +253,9 @@ var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前
 | GET | `/ai/agent/run/{id}/steps` | `ai:agent:query` | 运行步骤明细（团队步骤含专家标识） |
 | GET | `/ai/agent/conversations` | `ai:agent:query` | Agent 会话列表（按会话分组） |
 | DELETE | `/ai/agent/conversation/{id}` | `ai:chat:delete` | 删除 Agent 会话 |
-| GET | `/ai/agent/todo/list` | `ai:agent:approve` 或 `ai:agent:reject` | 人工待办分页 |
-| POST | `/ai/agent/todo/{id}/approve` | `ai:agent:approve` | 待办通过（恢复执行） |
-| POST | `/ai/agent/todo/{id}/reject` | `ai:agent:reject` | 待办驳回 |
+| GET | `/ai/agent/todo/list` | 业务候选人或原审批权限 | 当前用户可办理的待办，`assignedOnly=true` 只看业务指派 |
+| POST | `/ai/agent/todo/{id}/approve` | 业务候选人或通用待办的 `ai:agent:approve` | 通过并恢复执行 |
+| POST | `/ai/agent/todo/{id}/reject` | 业务候选人或通用待办的 `ai:agent:reject` | 驳回 |
 | POST | `/ai/agent/data-lifecycle/clean` | `ai:agent:data-clean` | 手动清理运行数据 |
 | GET/POST/PUT/DELETE | `/ai/agent/job/**` | `ai:agent:job:*` | Agent/团队定时任务 CRUD 与手动执行 |
 
@@ -313,9 +303,10 @@ ai:
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（白名单，空=全部）、`max_steps`、`sort_order` |
-| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/FAILED）、`final_answer` |
+| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
-| `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行高危工具明细）、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
+| `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
+| `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
 | `ai_agent_checkpoint` | 检查点（LangGraph4j） | `run_id`、`thread_id`、`checkpoint_id`、`state`（状态快照 JSON）——审批恢复依据 |
 | `ai_agent_job` | Agent 定时任务 | `agent_code`/`team_code`（二选一）、`input_template`（{date} 等占位符）、`cron_expression`、`sys_job_id` |
 
@@ -340,7 +331,7 @@ ai:
 
 ### 7.3 数据库升级
 
-全新安装使用 `sql/init-ai.sql`。存量库按版本执行增量脚本。此次升级须先确认 `ai_api_usage.tenant_id` 已存在，再执行 `V2026120801__ai_usage_tenant_key.sql` 与 `V2026120802__ai_model_health.sql`。旧状态 2 的模型迁移为停用且连接异常，平台管理员可探测后手动启用。旧租户用量已经合并的计数保留在原记录。
+全新安装使用 `sql/init-ai.sql`。存量库按版本执行增量脚本。此次升级须先确认 `ai_api_usage.tenant_id` 已存在，再执行 `V2026120801__ai_usage_tenant_key.sql` 与 `V2026120802__ai_model_health.sql`。旧状态 2 的模型迁移为停用且连接异常，平台管理员可探测后手动启用。业务 Agent 审批需要随后执行 `V2026120803__agent_approved_operations.sql`。旧租户用量已经合并的计数保留在原记录。
 
 ### 7.4 修改配置的生效方式
 

@@ -44,7 +44,7 @@ export interface AgentRun {
   conversationId: number | null
   userId: number
   triggerType: 'CONVERSATION' | 'MANUAL' | 'SCHEDULED' | 'BUSINESS'
-  status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
+  status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT' | 'CANCELLED'
   lastNode: string | null
   errorMsg: string | null
   inputSummary: string | null
@@ -80,6 +80,10 @@ export interface AgentTodo {
   content: string | null
   status: 'PENDING' | 'APPROVED' | 'REJECTED'
   handlerId: number | null
+  /** 非空表示服务端按当前用户的业务候选人身份返回。 */
+  approverIds?: string | null
+  runStatus?: string | null
+  runError?: string | null
   handlerName: string | null
   handleComment: string | null
   handleTime: string | null
@@ -139,7 +143,7 @@ export const agentApi = {
   getRun: (id: number) =>
     request.get<AgentRun>(`/ai/agent/run/${id}`),
 
-  pageTodos: (params: { status?: string; pageNum: number; pageSize: number }) =>
+  pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
     request.get<{ records: AgentTodo[]; total: number }>('/ai/agent/todo/list', { params }),
 
   approveTodo: (id: number, comment?: string) =>
@@ -178,7 +182,7 @@ export const getAgentRuns = (params: { agentId?: number; status?: string; trigge
 export const getAgentConversations = () => agentApi.listConversations().then(res => res.data)
 export const getAgentSteps = (runId: number) => agentApi.getSteps(runId).then(res => res.data)
 export const getAgentRun = (id: number) => agentApi.getRun(id).then(res => res.data)
-export const getAgentTodos = (params: { status?: string; pageNum: number; pageSize: number }) =>
+export const getAgentTodos = (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
   agentApi.pageTodos(params).then(res => res.data)
 
 /** Agent 对话 SSE：onEvent 收到解析后的事件帧（agentCode 与 teamCode 二选一） */

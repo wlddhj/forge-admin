@@ -1,11 +1,11 @@
 package com.forge.modules.ai.agent.kernel;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.enums.AiModelTypes;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AiModelResolver;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -18,12 +18,14 @@ public class RunScopedCache {
 
     private final AiAgentConfigMapper agentConfigMapper;
     private final AiModelConfigMapper modelConfigMapper;
+    private final AiModelResolver resolver;
 
     private final Map<Long, AiAgentConfig> agents = new ConcurrentHashMap<>();
     private final Map<Long, AiModelConfig> models = new ConcurrentHashMap<>();
     private final Map<String, AiModelConfig> modelsByType = new ConcurrentHashMap<>();
 
-    public RunScopedCache(AiAgentConfigMapper agentConfigMapper, AiModelConfigMapper modelConfigMapper) {
+    public RunScopedCache(AiAgentConfigMapper agentConfigMapper, AiModelConfigMapper modelConfigMapper, AiModelResolver resolver) {
+        this.resolver = resolver;
         this.agentConfigMapper = agentConfigMapper;
         this.modelConfigMapper = modelConfigMapper;
     }
@@ -46,17 +48,11 @@ public class RunScopedCache {
         });
     }
 
-    /** 按模型类型取首个启用模型（modelType=..., status=1，按 id 升序） */
+    /** 在本次运行中复用同类型的默认模型解析结果。 */
     public AiModelConfig modelByType(String modelType) {
         if (!AiModelTypes.supportsChat(modelType)) {
             return null;
         }
-        return modelsByType.computeIfAbsent(modelType, type -> modelConfigMapper.selectList(
-                        new LambdaQueryWrapper<AiModelConfig>()
-                                .eq(AiModelConfig::getModelType, type)
-                                .eq(AiModelConfig::getStatus, 1)
-                                .orderByAsc(AiModelConfig::getId)
-                                .last("LIMIT 1"))
-                .stream().findFirst().orElse(null));
+        return modelsByType.computeIfAbsent(modelType, resolver::resolveDefault);
     }
 }

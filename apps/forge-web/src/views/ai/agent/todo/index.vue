@@ -4,9 +4,7 @@
       <el-form :model="queryParams" inline @submit.prevent>
         <el-form-item label="状态">
           <el-select v-model="queryParams.status" placeholder="全部状态" clearable style="width: 160px">
-            <el-option label="待处理" value="PENDING" />
-            <el-option label="已通过" value="APPROVED" />
-            <el-option label="已驳回" value="REJECTED" />
+            <el-option v-for="item in statusOptions" :key="item.dictValue" :label="item.dictLabel" :value="item.dictValue" />
           </el-select>
         </el-form-item>
         <el-form-item>
@@ -30,7 +28,12 @@
         </vxe-column>
         <vxe-column title="状态" width="100">
           <template #default="{ row }">
-            <el-tag :type="todoType(row.status)">{{ todoLabel(row.status) }}</el-tag>
+            <dict-value :dict-type="DICT_TYPE.AI_AGENT_TODO_STATUS" :value="row.status" />
+          </template>
+        </vxe-column>
+        <vxe-column v-if="assignedOnly" title="执行状态" width="110">
+          <template #default="{ row }">
+            <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="row.runStatus" />
           </template>
         </vxe-column>
         <vxe-column field="handlerName" title="处理人" width="100" />
@@ -41,8 +44,14 @@
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click="handleDetail(row)">详情</el-button>
             <template v-if="row.status === 'PENDING'">
-              <el-button v-permission="'ai:agent:approve'" type="success" link size="small" @click="handle(row, true)">通过</el-button>
-              <el-button v-permission="'ai:agent:reject'" type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
+              <template v-if="row.approverIds">
+                <el-button type="success" link size="small" @click="handle(row, true)">通过</el-button>
+                <el-button type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
+              </template>
+              <template v-else>
+                <el-button v-permission="'ai:agent:approve'" type="success" link size="small" @click="handle(row, true)">通过</el-button>
+                <el-button v-permission="'ai:agent:reject'" type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
+              </template>
             </template>
           </template>
         </vxe-column>
@@ -51,29 +60,17 @@
         :total="total" @change="getList" />
     </el-card>
 
-    <el-dialog v-model="detailVisible" :title="`待办详情 #${currentTodo?.id}`" width="640px">
-      <el-descriptions :column="2" border size="small">
-        <el-descriptions-item label="运行ID">#{{ currentTodo?.runId }}</el-descriptions-item>
-        <el-descriptions-item label="状态">
-          <el-tag :type="todoType(currentTodo?.status || '')" size="small">{{ todoLabel(currentTodo?.status || '') }}</el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ currentTodo?.createTime ? formatDateTime(currentTodo.createTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="处理时间">{{ currentTodo?.handleTime ? formatDateTime(currentTodo.handleTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="处理人">{{ currentTodo?.handlerName || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="标题" :span="2">{{ currentTodo?.title }}</el-descriptions-item>
-        <el-descriptions-item label="待执行内容" :span="2">
-          <div class="todo-review-detail">{{ currentTodo?.content || '（无明细）' }}</div>
-        </el-descriptions-item>
-        <el-descriptions-item label="处理意见" :span="2">{{ currentTodo?.handleComment || '-' }}</el-descriptions-item>
-      </el-descriptions>
-    </el-dialog>
+    <TodoDetailDialog v-model="detailVisible" :todo="currentTodo" />
   </div>
 </template>
 
 <script setup lang="ts">
+import TodoDetailDialog from './components/TodoDetailDialog.vue'
+import { useDict } from '@/composables/useDict'
+import { DICT_TYPE } from '@/constants/dict'
 import { ref, reactive, onMounted, h } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
+import type { VxeTableInstance } from 'vxe-table'
 import { getAgentTodos, agentApi } from '@/api/ai/agent'
 import type { AgentTodo } from '@/api/ai/agent'
 import { formatDateTime } from '@/utils/dateFormat'
@@ -81,7 +78,9 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 
 defineOptions({ name: 'AiAgentTodo' })
+const props = defineProps<{ assignedOnly?: boolean }>()
 
+const { dictData: statusOptions } = useDict(DICT_TYPE.AI_AGENT_TODO_STATUS)
 const { tableHeight } = useTableHeight()
 const { seqMethod } = useTableSeq({
   currentPage: computed(() => queryParams.pageNum),
@@ -89,21 +88,19 @@ const { seqMethod } = useTableSeq({
 })
 
 const tableRef = ref<VxeTableInstance | null>(null)
-const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const loading = ref(false)
 const tableData = ref<AgentTodo[]>([])
 const total = ref(0)
 const queryParams = reactive({ status: '', pageNum: 1, pageSize: 10 })
 
 onMounted(() => {
-  tableRef.value?.connect(toolbarRef.value!)
   getList()
 })
 
 const getList = async () => {
   loading.value = true
   try {
-    const result = await getAgentTodos({ status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize })
+    const result = await getAgentTodos({ assignedOnly: props.assignedOnly, status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize })
     tableData.value = result.records
     total.value = Number(result.total)
   } finally {
@@ -126,7 +123,7 @@ const handle = (row: AgentTodo, approved: boolean) => {
     h('div', null, [
       h('div', { class: 'todo-review-detail' }, row.content || '（无调用明细）'),
       h('div', { style: 'margin-top:10px;color:var(--el-text-color-regular);' },
-        approved ? '确认允许以上高危操作继续执行？可填写意见。' : '确认驳回以上高危操作？可填写意见。')
+        approved ? '确认执行以上操作？可填写意见。' : '确认驳回以上操作？可填写意见。')
     ]),
     approved ? '通过确认' : '驳回确认',
     { type: 'warning', inputPlaceholder: '处理意见（可选）', customStyle: { maxWidth: '640px', width: '90%' } }
@@ -134,14 +131,11 @@ const handle = (row: AgentTodo, approved: boolean) => {
     const run = approved
       ? await agentApi.approveTodo(row.id, value).then(r => r.data)
       : await agentApi.rejectTodo(row.id, value).then(r => r.data)
-    ElMessage.success(`已提交：运行 #${run.id} 正在后台恢复执行，结果请稍后在运行历史查看`)
+    ElMessage.success(run.status === 'CANCELLED' ? '已驳回，业务操作已取消' : `已提交，运行 #${run.id} 将继续执行`)
     getList()
   }).catch(() => { /* 取消 */ })
 }
 
-const todoLabel = (s: string) => ({ PENDING: '待处理', APPROVED: '已通过', REJECTED: '已驳回' } as Record<string, string>)[s] || s
-const todoType = (s: string): 'primary' | 'success' | 'warning' | 'info' | 'danger' =>
-  (({ PENDING: 'warning', APPROVED: 'success', REJECTED: 'danger' } as Record<string, 'primary' | 'success' | 'warning' | 'info' | 'danger'>)[s] || 'info')
 </script>
 
 <style scoped lang="scss">
@@ -151,7 +145,7 @@ const todoType = (s: string): 'primary' | 'success' | 'warning' | 'info' | 'dang
   font-size: 12px;
 }
 
-:deep(.todo-review-detail) {
+:global(.el-message-box .todo-review-detail) {
   white-space: pre-wrap;
   word-break: break-all;
   font-size: 13px;

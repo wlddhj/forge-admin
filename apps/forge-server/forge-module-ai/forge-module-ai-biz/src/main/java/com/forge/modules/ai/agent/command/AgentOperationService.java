@@ -1,0 +1,83 @@
+package com.forge.modules.ai.agent.command;
+
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.ApprovedAgent;
+import com.forge.modules.ai.entity.AiAgentOperation;
+import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentTodo;
+import com.forge.modules.ai.mapper.AiAgentOperationMapper;
+import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiAgentTodoMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+
+/** 将已校验的业务提议冻结为一项待办。审批结果与持久化执行任务共用事务。 */
+@Service
+@RequiredArgsConstructor
+public class AgentOperationService {
+    private final AiAgentOperationMapper operations;
+    private final AiAgentRunMapper runs;
+    private final AiAgentTodoMapper todos;
+
+    /** 绑定不可变的业务参数及候选人，任何一步失败都不产生可办理的待办。 */
+    @Transactional(rollbackFor = Exception.class)
+    public <I, R, C> void propose(AiAgentRun run, ToolExecutionContext scope, ApprovedAgent<I, R, C> agent,
+                                   I input, R answer) {
+        var proposal = agent.propose(input, answer, scope);
+        var op = new AiAgentOperation();
+        op.setRunId(run.getId());
+        // 单租户模式沿用运行记录由数据库填充的 tenant_id。
+        op.setTenantId(scope.tenantId() == null ? runs.selectById(run.getId()).getTenantId() : scope.tenantId());
+        op.setAgentCode(agent.spec().code());
+        op.setCommandVersion(agent.commandVersion());
+        op.setSource(scope.source());
+        op.setResourceType(scope.resourceType());
+        op.setResourceId(scope.resourceId());
+        op.setRequesterId(scope.userId());
+        String payload = AgentJson.write(proposal.command());
+        // 待办对外可见前确认快照能以同一版本还原。
+        AgentJson.readCommand(payload, agent.commandType());
+        op.setCommandJson(payload);
+        op.setStatus("WAITING");
+        operations.insert(op);
+        var todo = new AiAgentTodo();
+        todo.setRunId(run.getId());
+        todo.setTenantId(op.getTenantId());
+        todo.setStatus(AiAgentTodo.STATUS_PENDING);
+        todo.setTitle(agent.spec().name());
+        todo.setContent(proposal.detail());
+        todo.setApproverIds(AgentJson.write(proposal.approvers()));
+        todos.insert(todo);
+        transition(run.getId(), AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+    }
+
+    /** 随待办的条件更新一起提交。READY 本身即恢复任务，进程重启后仍可领取。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void decide(AiAgentRun run, long approverId, boolean approved) {
+        int changed = operations.update(null, new LambdaUpdateWrapper<AiAgentOperation>()
+                .eq(AiAgentOperation::getRunId, run.getId()).eq(AiAgentOperation::getStatus, "WAITING")
+                .set(AiAgentOperation::getStatus, approved ? "READY" : "REJECTED")
+                .set(AiAgentOperation::getApproverId, approverId));
+        if (changed != 1) { throw new BusinessException(409, "业务命令已处理或不存在"); }
+        String status = approved ? AiAgentRun.STATUS_RUNNING : AiAgentRun.STATUS_CANCELLED;
+        transition(run.getId(), AiAgentRun.STATUS_WAITING_APPROVAL, status, null);
+        run.setStatus(status);
+    }
+
+    /** 仅允许预期前态推进，找不到关联运行则回滚命令修改。 */
+    void transition(long runId, String before, String after, String error) {
+        boolean terminal = !AiAgentRun.STATUS_RUNNING.equals(after) && !AiAgentRun.STATUS_WAITING_APPROVAL.equals(after);
+        int count = runs.update(null, new LambdaUpdateWrapper<AiAgentRun>()
+                .eq(AiAgentRun::getId, runId).eq(AiAgentRun::getStatus, before)
+                .set(AiAgentRun::getStatus, after)
+                .set(AiAgentRun::getErrorMsg, error == null || error.length() <= 500 ? error : error.substring(0, 500))
+                .set(AiAgentRun::getEndTime, terminal ? LocalDateTime.now() : null));
+        if (count != 1) { throw new BusinessException(409, "运行状态已变化"); }
+    }
+}

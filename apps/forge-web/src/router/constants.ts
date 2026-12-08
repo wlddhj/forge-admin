@@ -83,6 +83,18 @@ export const CONSTANT_ROUTES = [
     }
   },
   {
+    path: '/my',
+    component: () => import('@/layouts/BasicLayout.vue'),
+    meta: { hidden: true },
+    children: [{
+      path: 'agent-todos',
+      name: 'MyAgentTodos',
+      component: () => import('@/views/ai/agent/todo/index.vue'),
+      props: { assignedOnly: true },
+      meta: { title: '我的 Agent 待办', hidden: true }
+    }]
+  },
+  {
     path: '/workflow/model/designer',
     name: 'FlowLongModelDesigner',
     component: () => import('@/views/workflow/model/FlowLongModelDesigner.vue'),
