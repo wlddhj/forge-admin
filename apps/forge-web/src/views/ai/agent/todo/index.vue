@@ -15,8 +15,10 @@
     </el-card>
 
     <el-card shadow="never" class="table-card">
-      <vxe-table id="agentTodoTable" ref="tableRef" :data="tableData" :height="tableHeight" :loading="loading"
-        :row-config="{ isHover: true }" stripe show-overflow="tooltip">
+      <!-- 关闭单行省略和虚拟滚动，让行高随可见内容增长；列表最多展示四行，详情展示全文。 -->
+      <vxe-table id="agentTodoTable" ref="tableRef" class="agent-todo-table" :data="tableData" :height="tableHeight" :loading="loading"
+        :row-config="{ isHover: true }" stripe :show-overflow="false"
+        :scroll-x="{ enabled: false }" :scroll-y="{ enabled: false }">
         <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
         <vxe-column field="id" title="待办ID" width="90" />
         <vxe-column field="runId" title="运行ID" width="90" />
@@ -139,6 +141,14 @@ const handle = (row: AgentTodo, approved: boolean) => {
 </script>
 
 <style scoped lang="scss">
+.agent-todo-table :deep(.vxe-body--column > .vxe-cell) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+
 .todo-content {
   white-space: pre-wrap;
   word-break: break-all;
