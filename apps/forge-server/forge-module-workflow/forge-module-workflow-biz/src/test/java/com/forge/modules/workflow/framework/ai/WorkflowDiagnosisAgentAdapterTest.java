@@ -1,4 +1,4 @@
-package com.forge.integration.workflow;
+package com.forge.modules.workflow.framework.ai;
 
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunResult;
@@ -10,6 +10,7 @@ import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Scope;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Tool;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
@@ -19,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+/** 验证工作流诊断适配器的运行范围、结论解析与规则降级入口。 */
 class WorkflowDiagnosisAgentAdapterTest {
 
     private final Scope scope = new Scope(7L, 4L, "112");
@@ -43,7 +45,7 @@ class WorkflowDiagnosisAgentAdapterTest {
                     {"focus":"DELIVERY_FAILED","evidence":["D1"]}
                     """, List.of(new ToolObservation(1, tool.name(), output.value())));
         };
-        var result = new WorkflowDiagnosisAgentAdapter(runtime, new ObjectMapper()).investigate(scope, tool -> {
+        var result = adapterWith(runtime).investigate(scope, tool -> {
             assertEquals(Tool.TERMINAL_DELIVERIES, tool);
             return delivery;
         });
@@ -58,9 +60,24 @@ class WorkflowDiagnosisAgentAdapterTest {
         AgentRuntime runtime = (request, observer) -> new AgentRunResult(92L, "SUCCEEDED",
                 "{\"focus\":\"DELIVERY_FAILED\",\"evidence\":[1]}",
                 List.of(new ToolObservation(1, Tool.TERMINAL_DELIVERIES.name(), delivery)));
-        var result = new WorkflowDiagnosisAgentAdapter(runtime, new ObjectMapper()).investigate(scope, tool -> delivery);
+        var result = adapterWith(runtime).investigate(scope, tool -> delivery);
         assertEquals(92L, result.runId());
         assertNull(result.conclusion());
         assertEquals(delivery, result.observations().getFirst().evidence());
+    }
+
+    @Test
+    void returnsControlToRulesWhenRuntimeIsUnavailable() {
+        var beans = new StaticListableBeanFactory();
+        var adapter = new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class), new ObjectMapper());
+
+        assertNull(adapter.investigate(scope, tool -> {
+            throw new AssertionError("无 Agent 运行时时，证据由规则诊断读取");
+        }));
+    }
+
+    private WorkflowDiagnosisAgentAdapter adapterWith(AgentRuntime runtime) {
+        var beans = new StaticListableBeanFactory(Map.of("agentRuntime", runtime));
+        return new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class), new ObjectMapper());
     }
 }

@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 /**
- * 执行当前工作流实例的只读查证。应用组装层将查证能力接入通用 Agent 底座。
+ * 工作流当前实例的只读查证入口。适配器通过 AI 公共契约运行授权工具。
  */
 public interface InstanceDiagnosisAgent {
 
@@ -14,7 +14,7 @@ public interface InstanceDiagnosisAgent {
      *
      * @param scope 服务端确定的发起者、租户和实例范围
      * @param readEvidence 按固定的业务范围读取证据，可在工具线程执行
-     * @return 本次运行、实际取得的证据和可用的诊断结论
+     * @return 本次运行、实际取得的证据和可用的诊断结论，无法启动时返回 null 以便规则补查
      */
     Investigation investigate(Scope scope, Function<Tool, Evidence> readEvidence);
 

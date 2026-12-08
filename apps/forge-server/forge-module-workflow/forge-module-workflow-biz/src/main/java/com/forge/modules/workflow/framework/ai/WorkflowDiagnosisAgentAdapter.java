@@ -1,4 +1,4 @@
-package com.forge.integration.workflow;
+package com.forge.modules.workflow.framework.ai;
 
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
@@ -9,6 +9,7 @@ import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,7 +22,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
-/** 将工作流查证和结论格式接入通用 Agent 运行接口。 */
+/** 将工作流的取证工具与结论格式转换为 AI 模块公开的运行契约。 */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -32,11 +33,16 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent {
     private static final String RESOURCE = "workflow-instance";
     private static final int MAX_REFERENCES = 5;
 
-    private final AgentRuntime runtime;
+    private final ObjectProvider<AgentRuntime> runtimeProvider;
     private final ObjectMapper objectMapper;
 
+    /** 使用已授权的工作流范围查证，缺少 AI 运行时则交回工作流执行规则诊断。 */
     @Override
     public Investigation investigate(Scope scope, Function<Tool, Evidence> readEvidence) {
+        AgentRuntime runtime = runtimeProvider.getIfAvailable();
+        if (runtime == null) {
+            return null;
+        }
         ToolExecutionContext context = new ToolExecutionContext(scope.userId(), scope.tenantId(),
                 SOURCE, RESOURCE, scope.instanceId());
         Set<Tool> used = ConcurrentHashMap.newKeySet();

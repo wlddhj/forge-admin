@@ -160,7 +160,7 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 
 ### 2.7 接入业务 Agent
 
-业务 Agent 的执行配置存放在全局 `ai_agent_config`。`forge-module-ai-api` 提供 `AgentRuntime`、`AgentTool` 和运行结果。运行时根据配置校验入口、筛选工具、执行编排并记录审计。流程异常排查的装配示例是 `WorkflowDiagnosisAgentAdapter`。
+业务 Agent 的执行配置存放在全局 `ai_agent_config`。`forge-module-ai-api` 提供 `AgentRuntime`、`AgentTool` 和运行结果。运行时根据配置校验入口、筛选工具、执行编排并记录审计。流程异常排查的适配器位于 `forge-module-workflow-biz` 的 `framework.ai` 包。工作流模块通过 `AgentRuntime` 调用底座，运行时缺失时由工作流服务继续执行规则诊断。
 
 1. 用迁移脚本在 `ai_agent_config` 登记编码、提示词和模型，设置 `execution_mode = 'BUSINESS'`，并填入调用来源、工具范围和预算。
 2. 业务服务先鉴权并取得目标资源，用服务端用户 ID、当前租户、固定来源和已授权资源 ID 创建 `ToolExecutionContext`。

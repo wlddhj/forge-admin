@@ -2,6 +2,7 @@ package com.forge.architecture;
 
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
@@ -78,13 +79,11 @@ class ArchitectureTest {
                     .should().dependOnClassesThat().resideInAnyPackage(
                             "com.forge.modules.workflow..", "com.forge.modules.screen..");
 
-    /** 流程 Agent 装配层使用公开运行契约，避免在启动模块重新实现编排。 */
+    /** 实例诊断的领域适配器归属工作流模块。 */
     @ArchTest
-    static final ArchRule workflow_agent_adapters_use_the_agent_api =
-            noClasses().that().resideInAPackage("com.forge.integration.workflow..")
-                    .should().dependOnClassesThat().resideInAnyPackage(
-                            "com.forge.modules.ai.agent.graph..", "com.forge.modules.ai.agent.kernel..",
-                            "com.forge.modules.ai.client..");
+    static final ArchRule workflow_diagnosis_adapters_belong_to_workflow =
+            classes().that().implement(InstanceDiagnosisAgent.class)
+                    .should().resideInAPackage("com.forge.modules.workflow.framework.ai..");
 
     /** screen 不得依赖同级模块（workflow/ai） */
     @ArchTest
