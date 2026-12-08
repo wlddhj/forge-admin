@@ -3,6 +3,9 @@ import request from '@/utils/request'
 /** 文本生成类型标识（与后端 AiModelTypes.TEXT、字典 ai_model_type 的 value 一致） */
 export const AI_MODEL_TYPE_TEXT = 'text'
 
+/** 已实现端点调用的 AI 模型能力。显示名称从 ai_model_type 字典读取。 */
+export const AI_SUPPORTED_MODEL_TYPES = [AI_MODEL_TYPE_TEXT, 'multimodal']
+
 // 模型配置响应
 export interface ModelConfigResponse {
   id: number
@@ -19,7 +22,8 @@ export interface ModelConfigResponse {
   inputPrice: number | null
   outputPrice: number | null
   isDefault: number // 0: 否, 1: 是
-  status: number // 0: 禁用, 1: 启用, 2: 连接异常
+  status: number // 0: 禁用, 1: 启用
+  healthStatus: number // 0: 未探测, 1: 正常, 2: 异常
   remark: string | null
   createTime: string
   updateTime: string
@@ -82,7 +86,11 @@ export const modelApi = {
   delete: (id: number) =>
     request.delete(`/ai/model/${id}`),
 
-  // 刷新模型状态
+  /** 更新人工启停。健康探测状态独立保存。 */
+  setStatus: (id: number, status: 0 | 1) =>
+    request.put(`/ai/model/${id}/status`, undefined, { params: { status } }),
+
+  /** 重新探测连接，返回健康状态。 */
   refreshStatus: (id: number) =>
     request.post<ModelConfigResponse>(`/ai/model/${id}/refresh`),
 

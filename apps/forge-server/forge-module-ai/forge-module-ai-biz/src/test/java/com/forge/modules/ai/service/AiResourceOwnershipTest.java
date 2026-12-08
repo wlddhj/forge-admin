@@ -144,13 +144,8 @@ class AiResourceOwnershipTest {
         request.setText("文本");
         request.setStyle("brief");
         request.setMaxLength(500);
-        DocumentResponse response = new DocumentResponse();
-        response.setStatus(1);
-        response.setSummary("摘要");
-        when(modelResolver.resolve(any())).thenReturn(new com.forge.modules.ai.entity.AiModelConfig());
-        when(documentSummarizer.summarize(any(), any(), any(), any())).thenReturn(response);
-
         assertThrows(BusinessException.class, () -> documentService.summarize(request));
+        verify(documentSummarizer, never()).summarize(any(), any(), any(), any());
         verify(documentMapper, never()).updateById(any(AiDocument.class));
     }
 

@@ -4,13 +4,15 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.client.StreamFrame;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.entity.AiConversation;
+import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.entity.AiMessage;
 import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiMessageMapper;
-import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.impl.AiChatServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
@@ -22,13 +24,23 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionOperations;
+import reactor.core.publisher.Flux;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -36,7 +48,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * AI 会话资源归属校验单元测试（安全堵口第一批 T3）：
- * 非管理员的读/写/删/流式上下文/save-ai 均限本人会话，404 语义不泄露存在性。
+ * 非管理员的读/写/删/流式上下文 均限本人会话，404 语义不泄露存在性。
  */
 @ExtendWith(MockitoExtension.class)
 class AiChatServiceOwnershipTest {
@@ -54,7 +66,7 @@ class AiChatServiceOwnershipTest {
     @Mock
     private AiMessageMapper messageMapper;
     @Mock
-    private AiModelConfigMapper modelConfigMapper;
+    private TransactionOperations transactions;
     @Mock
     private AiUsageRecorder usageRecorder;
 
@@ -72,7 +84,7 @@ class AiChatServiceOwnershipTest {
     @BeforeEach
     void setUp() {
         service = new AiChatServiceImpl(llmClient, modelResolver, conversationMapper,
-                messageMapper, modelConfigMapper, usageRecorder);
+                messageMapper, usageRecorder, transactions, new ObjectMapper());
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
         securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);
@@ -120,23 +132,97 @@ class AiChatServiceOwnershipTest {
     }
 
     @Test
-    @DisplayName("非管理员向他人会话 save-ai 伪造 assistant 消息被拒（404）")
-    void saveAiMessage_shouldDenyOutsider() {
+    @DisplayName("非管理员不能为他人会话开启流式请求")
+    void chatStream_shouldDenyOutsider() {
         ownedConversation();
-        assertThrows(BusinessException.class, () -> service.saveAiMessage(CONV_ID, "伪造回复", "推理"));
+        stubTransaction();
+        ChatRequest request = new ChatRequest();
+        request.setConversationId(CONV_ID);
+        request.setContent("hello");
+        assertThrows(BusinessException.class, () -> service.chatStream(request));
         verify(messageMapper, never()).insert(any(AiMessage.class));
+    }
+
+    private void stubTransaction() {
+        when(transactions.execute(any())).thenAnswer(invocation -> {
+            TransactionCallback<?> callback = invocation.getArgument(0);
+            return callback.doInTransaction(mock(TransactionStatus.class));
+        });
     }
 
     @Test
     @DisplayName("非管理员 sendMessage 指定他人会话被拒（404），不落消息不调 LLM")
     void sendMessage_shouldDenyOutsider() {
         ownedConversation();
+        stubTransaction();
         ChatRequest request = new ChatRequest();
         request.setConversationId(CONV_ID);
         request.setContent("hello");
         assertThrows(BusinessException.class, () -> service.sendMessage(request));
         verify(messageMapper, never()).insert(any(AiMessage.class));
         verify(llmClient, never()).chat(any(), any());
+    }
+
+    @Test
+    void 流结束后先更新回复再发出完成帧() {
+        ChatRequest request = streamRequest(Flux.just(StreamFrame.content("正文"), StreamFrame.done(14L, 6L)));
+        when(messageMapper.update(any(), any())).thenAnswer(invocation -> {
+            assertEquals(17L, TenantContextHolder.getTenantId());
+            return 1;
+        });
+        TenantContextHolder.setTenantId(17L);
+        try {
+            Flux<String> frames = service.chatStream(request);
+            // 模拟 SSE 异步线程没有请求线程租户，服务必须恢复发起时的租户。
+            TenantContextHolder.setTenantId(28L);
+            List<String> events = frames.doOnNext(frame -> {
+                if ("[DONE]".equals(frame)) {
+                    verify(messageMapper).update(any(), any());
+                    verify(usageRecorder).record(org.mockito.ArgumentMatchers.eq(OUTSIDER), org.mockito.ArgumentMatchers.eq(5L),
+                            org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(14),
+                            org.mockito.ArgumentMatchers.eq(6), org.mockito.ArgumentMatchers.anyInt());
+                }
+            }).collectList().block(Duration.ofSeconds(2));
+            assertEquals(List.of("{\"messageId\":\"2\"}", "{\"content\":\"正文\"}", "[DONE]"), events);
+            assertEquals(28L, TenantContextHolder.getTenantId());
+        } finally {
+            TenantContextHolder.clear();
+        }
+    }
+
+    @Test
+    void 上游断流标记失败并且不发出完成帧() {
+        ChatRequest request = streamRequest(Flux.just(StreamFrame.content("部分正文")));
+        when(messageMapper.update(any(), any())).thenReturn(1);
+        assertThrows(BusinessException.class, () -> service.chatStream(request).collectList()
+                .block(Duration.ofSeconds(2)));
+        verify(messageMapper).update(any(), any());
+    }
+
+    private ChatRequest streamRequest(Flux<StreamFrame> frames) {
+        ownedConversation().setUserId(OUTSIDER);
+        stubTransaction();
+        doAnswer(invocation -> {
+            Consumer<TransactionStatus> callback = invocation.getArgument(0);
+            callback.accept(mock(TransactionStatus.class));
+            return null;
+        }).when(transactions).executeWithoutResult(any());
+        var model = new AiModelConfig();
+        model.setId(5L);
+        model.setModelType("text");
+        when(modelResolver.resolve(any())).thenReturn(model);
+        when(conversationMapper.update(any(), any())).thenReturn(1);
+        var ids = new AtomicInteger();
+        when(messageMapper.insert(any(AiMessage.class))).thenAnswer(invocation -> {
+            AiMessage message = invocation.getArgument(0);
+            message.setId((long) ids.incrementAndGet());
+            return 1;
+        });
+        when(llmClient.streamFrames(any(), any())).thenReturn(frames);
+        ChatRequest request = new ChatRequest();
+        request.setConversationId(CONV_ID);
+        request.setContent("问题");
+        return request;
     }
 
     @Test

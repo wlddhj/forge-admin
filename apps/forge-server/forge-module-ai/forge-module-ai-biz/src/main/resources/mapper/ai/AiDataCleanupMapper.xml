@@ -38,7 +38,11 @@
     </select>
 
     <select id="selectExpiredCheckpointIds" resultType="java.lang.Long">
-        SELECT id FROM ai_agent_checkpoint WHERE create_time &lt; #{cutoff}
+        <!-- 运行中和待审批的检查点是恢复依据。孤儿由独立批次清理。 -->
+        SELECT c.id FROM ai_agent_checkpoint c
+        INNER JOIN ai_agent_run r ON c.run_id = r.id
+        WHERE c.create_time &lt; #{cutoff}
+          AND (r.deleted &lt;&gt; 0 OR r.status IN ('SUCCEEDED','FAILED','CANCELLED'))
         <include refid="batchLimit"/>
     </select>
 

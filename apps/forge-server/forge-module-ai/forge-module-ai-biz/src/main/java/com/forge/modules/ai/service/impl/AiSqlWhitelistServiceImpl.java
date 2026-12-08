@@ -3,6 +3,7 @@ package com.forge.modules.ai.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.dto.request.SqlWhitelistQueryRequest;
 import com.forge.modules.ai.dto.request.SqlWhitelistRequest;
 import com.forge.modules.ai.dto.response.SqlWhitelistResponse;
@@ -24,6 +25,7 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
 
+    private final AiSharedConfigAccess sharedConfigAccess;
     private final AiSqlWhitelistMapper whitelistMapper;
 
     private volatile long cachedAt;
@@ -48,6 +50,7 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
     @Override
     public void add(SqlWhitelistRequest request) {
+        sharedConfigAccess.requirePlatformWriter();
         String tableName = normalize(request.getTableName());
         checkDuplicate(tableName, null);
         AiSqlWhitelist entity = new AiSqlWhitelist();
@@ -61,6 +64,7 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
     @Override
     public void update(SqlWhitelistRequest request) {
+        sharedConfigAccess.requirePlatformWriter();
         if (request.getId() == null) {
             throw new BusinessException("ID 不能为空");
         }
@@ -82,6 +86,7 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
     @Override
     public void remove(List<Long> ids) {
+        sharedConfigAccess.requirePlatformWriter();
         if (ids == null || ids.isEmpty()) {
             throw new BusinessException("请选择要删除的记录");
         }

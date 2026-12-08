@@ -1,12 +1,9 @@
 package com.forge.modules.workflow.test;
 
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.aizuda.bpm.engine.core.enums.InstanceState;
 import com.aizuda.bpm.engine.entity.FlwTask;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.dto.request.ChatRequest;
-import com.forge.modules.ai.dto.response.ChatResponse;
-import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.workflow.dto.instance.AiDecisionResponse;
 import com.forge.modules.workflow.entity.WfAiRouteRecord;
 import com.forge.modules.workflow.mapper.WfAiRouteRecordMapper;
@@ -31,10 +28,7 @@ import static org.mockito.Mockito.*;
 class E2eAiRoutingTest extends WorkflowIntegrationTestBase {
 
     @Autowired
-    private LlmClient llmClient;
-
-    @Autowired
-    private AiModelResolver aiModelResolver;
+    private AiTextRuntime aiTextRuntime;
 
     @Autowired
     private WfAiRouteRecordMapper routeRecordMapper;
@@ -45,30 +39,17 @@ class E2eAiRoutingTest extends WorkflowIntegrationTestBase {
     @AfterEach
     void resetLlmStubs() {
         // 共享 Spring mock，避免桩残留影响同上下文的其他测试类
-        reset(llmClient, aiModelResolver);
-    }
-
-    private void stubModelResolved() {
-        AiModelConfig modelConfig = new AiModelConfig();
-        modelConfig.setProvider("deepseek");
-        when(aiModelResolver.resolve(any())).thenReturn(modelConfig);
+        reset(aiTextRuntime);
     }
 
     private void stubLlmContent(String content) {
-        stubModelResolved();
-        ChatResponse response = new ChatResponse();
-        response.setSuccess(true);
-        response.setContent(content);
-        response.setModelName("test-model");
-        when(llmClient.chatForDecision(any(ChatRequest.class), any(AiModelConfig.class), any(), any())).thenReturn(response);
+        when(aiTextRuntime.generate(any())).thenReturn(new AiTextResult(AiTextResult.Status.SUCCESS,
+                content, 1L, "test-model", "deepseek", 10, 5, null));
     }
 
     private void stubLlmFailure() {
-        stubModelResolved();
-        ChatResponse response = new ChatResponse();
-        response.setSuccess(false);
-        response.setErrorMessage("上游不可用");
-        when(llmClient.chatForDecision(any(ChatRequest.class), any(AiModelConfig.class), any(), any())).thenReturn(response);
+        when(aiTextRuntime.generate(any())).thenReturn(new AiTextResult(AiTextResult.Status.UPSTREAM_FAILURE,
+                null, 1L, "test-model", "deepseek", null, null, "上游不可用"));
     }
 
     /**
@@ -276,7 +257,7 @@ class E2eAiRoutingTest extends WorkflowIntegrationTestBase {
         assertEquals(1, tasks.size());
         assertEquals("大于审批", tasks.get(0).getTaskName());
 
-        verifyNoInteractions(llmClient);
+        verifyNoInteractions(aiTextRuntime);
         assertEquals(0, routeRecordMapper.selectCount(
                 new LambdaQueryWrapper<WfAiRouteRecord>().eq(WfAiRouteRecord::getProcessInstanceId, instance.getId())).intValue());
     }

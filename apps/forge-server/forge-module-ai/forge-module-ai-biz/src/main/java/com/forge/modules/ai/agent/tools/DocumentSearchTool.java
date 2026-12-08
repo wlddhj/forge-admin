@@ -44,6 +44,18 @@ public class DocumentSearchTool implements AgentTool {
     }
 
     @Override
+    public boolean availableInConversation() {
+        return true;
+    }
+
+    @Override
+    public Map<String, Object> inputSchema() {
+        return Map.of("type", "object", "required", List.of("keyword"), "properties", Map.of(
+                "keyword", Map.of("type", "string", "description", parameterSpec().get("keyword")),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 10)));
+    }
+
+    @Override
     public Map<String, String> parameterSpec() {
         return Map.of(
                 "keyword", "检索关键词（非空）",
@@ -70,9 +82,11 @@ public class DocumentSearchTool implements AgentTool {
                 .and(w -> w.like(AiDocument::getFileName, escaped)
                         .or().like(AiDocument::getSummary, escaped)
                         .or().like(AiDocument::getContent, escaped));
-        if (context != null && context.hasUser()) {
-            wrapper.eq(AiDocument::getUserId, context.userId());
+        // 私有文档必须绑定发起人。系统任务可使用专门授权的业务工具检索其资源。
+        if (context == null || !context.hasUser()) {
+            throw new BusinessException("文档检索需要已授权的用户身份");
         }
+        wrapper.eq(AiDocument::getUserId, context.userId());
         List<AiDocument> docs = documentMapper.selectList(wrapper
                 .orderByDesc(AiDocument::getUpdateTime)
                 .last("LIMIT " + (limit + 1)));

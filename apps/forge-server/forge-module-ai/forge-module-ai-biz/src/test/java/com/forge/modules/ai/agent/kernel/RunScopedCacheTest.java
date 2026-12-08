@@ -49,6 +49,8 @@ class RunScopedCacheTest {
     void 同一模型多次获取仅查库一次() {
         AiModelConfig model = new AiModelConfig();
         model.setId(3L);
+        model.setStatus(1);
+        model.setModelType("text");
         when(modelMapper.selectById(3L)).thenReturn(model);
 
         assertEquals(model, cache.model(3L));

@@ -154,12 +154,13 @@
                     <MarkdownRenderer :content="msg.reasoningContent" />
                   </div>
                 </div>
-                <MarkdownRenderer :content="msg.content" />
+                <MarkdownRenderer v-if="msg.content" :content="msg.content" />
+                <span v-if="msg.status === 0">回复未完成</span>
               </div>
               <div class="message-time">{{ formatDateTime(msg.createTime) }}</div>
             </div>
           </div>
-          <div v-if="streamingContent || streamingReasoning || connectingModel" class="message-item assistant streaming">
+          <div v-if="currentConversation?.id === streamingConversationId && (streamingContent || streamingReasoning || connectingModel)" class="message-item assistant streaming">
             <div class="message-avatar">
               <el-avatar :size="32" class="ai-avatar">AI</el-avatar>
             </div>
@@ -209,7 +210,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { getModelList, AI_MODEL_TYPE_TEXT } from '@/api/ai/model'
-import { createConversation, getConversationList, getConversationMessages, deleteConversation, saveAiMessage, updateConversationTitle, generateConversationTitle } from '@/api/ai/chat'
+import { createConversation, getConversationList, getConversationMessages, deleteConversation, updateConversationTitle, generateConversationTitle } from '@/api/ai/chat'
 import { createSSE, parseSSEData } from '@/utils/sse'
 import type { ModelConfigResponse } from '@/api/ai/model'
 import type { ConversationResponse, MessageResponse } from '@/api/ai/chat'
@@ -232,6 +233,7 @@ const inputRef = ref()
 const inputMessage = ref('')
 const isStreaming = ref(false)
 const streamingContent = ref('')
+const streamingConversationId = ref<number>()
 const messageContainerRef = ref<HTMLElement | null>(null)
 /** 首帧未到时的连接中状态：上游排队/慢网络时给用户"在转"的反馈，而非黑屏干等 */
 const connectingModel = ref(false)
@@ -362,13 +364,14 @@ const unsubscribeNotification = onNotification(async (notification) => {
 })
 onUnmounted(() => {
   unsubscribeNotification()
+  sseClient.abort()
   if (reasoningTimer != null) clearInterval(reasoningTimer)
   stopConnectingWatch()
 })
 
 onMounted(async () => {
-  modelList.value = await getModelList(AI_MODEL_TYPE_TEXT)
-  const defaultModel = modelList.value.find(m => m.isDefault === 1)
+  modelList.value = (await getModelList(AI_MODEL_TYPE_TEXT)).filter(model => model.status === 1)
+  const defaultModel = modelList.value.find(m => m.isDefault === 1) ?? modelList.value[0]
   if (defaultModel) {
     selectedModelId.value = defaultModel.id
   }
@@ -673,8 +676,11 @@ const handleNewConversation = async () => {
 
 const handleSelectConversation = async (conv: ConversationResponse) => {
   currentConversation.value = conv
-  messageList.value = await getConversationMessages(conv.id)
-  scrollToBottom()
+  const messages = await getConversationMessages(conv.id)
+  if (currentConversation.value?.id === conv.id) {
+    messageList.value = messages
+    scrollToBottom()
+  }
 }
 
 const handleRenameConversation = (conv: ConversationResponse) => {
@@ -700,114 +706,80 @@ const handleDeleteConversation = (conv: ConversationResponse) => {
   })
 }
 
+/** 流式请求始终绑定发起会话，收到提交确认后从服务端读取正式消息。 */
 const handleSend = async () => {
   if (agentMode.value) {
     await handleAgentSend()
     return
   }
-  if (!inputMessage.value.trim() || !currentConversation.value || isStreaming.value) return
-
+  const conversation = currentConversation.value
   const content = inputMessage.value.trim()
+  if (!content || !conversation || isStreaming.value) return
+
   inputMessage.value = ''
   isStreaming.value = true
+  streamingConversationId.value = conversation.id
   streamingContent.value = ''
   resetThinking()
   startConnectingWatch()
-
-  // 添加用户消息
-  const userMsg: MessageResponse = {
+  messageList.value.push({
     id: Date.now(),
-    conversationId: currentConversation.value.id,
+    conversationId: conversation.id,
     role: 'user',
-    content: content,
+    content,
     createTime: new Date().toISOString()
-  }
-  messageList.value.push(userMsg)
+  })
   scrollToBottom()
 
+  let committed = false
   try {
     await sseClient.connectPost('/ai/chat/message/stream', {
-      conversationId: currentConversation.value.id,
-      content: content
+      conversationId: conversation.id,
+      content
     }, {
+      requireDoneFrame: true,
       onReasoning: (text) => {
         stopConnectingWatch()
         if (!reasoningActive.value) startThinking()
         streamingReasoning.value += text
         scrollToBottom()
       },
-      onMessage: (dataStr) => {
-        // 兼容两种格式：JSON { content: "xxx" } 或纯字符串
-        const data = parseSSEData<{ content?: string; done?: boolean; error?: boolean; message?: string }>(dataStr)
-        // 检查错误消息
+      onMessage: (frame) => {
+        const data = parseSSEData<{ content?: string; error?: boolean; message?: string }>(frame)
         if (data?.error) {
-          ElMessage.error(data.message || 'AI服务暂时不可用')
-          isStreaming.value = false
-          streamingContent.value = ''
-          resetThinking()
-          stopConnectingWatch()
-          return
+          throw new Error(data.message || 'AI 服务暂时不可用')
         }
         if (data?.content) {
-          // 正文开始：思考结束，自动折叠
           stopConnectingWatch()
           stopThinking()
           streamingContent.value += data.content
           scrollToBottom()
-        } else if (dataStr && dataStr !== '[DONE]' && !dataStr.startsWith('{')) {
-          // 纯字符串格式
-          stopConnectingWatch()
-          stopThinking()
-          streamingContent.value += dataStr
-          scrollToBottom()
         }
       },
-      onDone: async () => {
-        // 将累积的流式内容作为 AI 回复添加到消息列表
-        if (streamingContent.value || streamingReasoning.value) {
-          const aiMsg: MessageResponse = {
-            id: Date.now(),
-            conversationId: currentConversation.value!.id,
-            role: 'assistant',
-            content: streamingContent.value,
-            reasoningContent: streamingReasoning.value || undefined,
-            createTime: new Date().toISOString()
-          }
-          messageList.value.push(aiMsg)
-          // 保存到数据库
-          await saveAiMessage(currentConversation.value!.id, streamingContent.value, streamingReasoning.value || undefined)
-          // 有回复内容才生成会话标题（模型报错时不触发；异步静默，不阻塞界面）
-          const doneConv = currentConversation.value
-          if (doneConv) {
-            maybeGenerateTitle(doneConv.id, content, doneConv.title, (title) => {
-              const item = conversationList.value.find(c => c.id === doneConv.id)
-              if (item) item.title = title
-              if (currentConversation.value?.id === doneConv.id) currentConversation.value.title = title
-            })
-          }
-        }
-        streamingContent.value = ''
-        resetThinking()
-        stopConnectingWatch()
-        isStreaming.value = false
-        scrollToBottom()
-        // 自动聚焦输入框
-        nextTick(() => inputRef.value?.focus())
-      },
-      onError: (error) => {
-        ElMessage.error(error.message || '发送失败')
-        isStreaming.value = false
-        streamingContent.value = ''
-        resetThinking()
-        stopConnectingWatch()
-      }
+      onDone: () => { committed = true },
+      onError: (error) => ElMessage.error(error.message || '发送失败')
     })
-  } catch (e) {
-    ElMessage.error('发送失败')
-    isStreaming.value = false
+    if (currentConversation.value?.id === conversation.id) {
+      const messages = await getConversationMessages(conversation.id)
+      if (currentConversation.value?.id === conversation.id) messageList.value = messages
+    }
+    if (committed) {
+      maybeGenerateTitle(conversation.id, content, conversation.title, (title) => {
+        const item = conversationList.value.find(c => c.id === conversation.id)
+        if (item) item.title = title
+        if (currentConversation.value?.id === conversation.id) currentConversation.value.title = title
+      })
+    }
+  } catch {
+    ElMessage.error('读取会话失败，请重新打开会话')
+  } finally {
     streamingContent.value = ''
+    streamingConversationId.value = undefined
     resetThinking()
     stopConnectingWatch()
+    isStreaming.value = false
+    scrollToBottom()
+    nextTick(() => inputRef.value?.focus())
   }
 }
 

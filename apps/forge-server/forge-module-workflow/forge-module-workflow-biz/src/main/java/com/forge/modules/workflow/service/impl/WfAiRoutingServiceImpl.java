@@ -1,28 +1,23 @@
 package com.forge.modules.workflow.service.impl;
 
+import com.forge.modules.ai.api.model.AiTextRequest;
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import cn.hutool.core.util.StrUtil;
 import com.aizuda.bpm.engine.model.ConditionNode;
 import com.aizuda.bpm.engine.model.NodeModel;
 import tools.jackson.databind.ObjectMapper;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.dto.request.ChatRequest;
-import com.forge.modules.ai.dto.response.ChatResponse;
-import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.workflow.dto.ai.AiRoutingConfig;
 import com.forge.modules.workflow.entity.WfAiRouteRecord;
 import com.forge.modules.workflow.mapper.WfAiRouteRecordMapper;
 import com.forge.modules.workflow.service.WfAiRoutingService;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
-import org.springframework.beans.factory.annotation.Qualifier;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 /**
@@ -32,27 +27,12 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class WfAiRoutingServiceImpl implements WfAiRoutingService {
 
-    private final LlmClient llmClient;
-    private final AiModelResolver modelResolver;
+    private final AiTextRuntime aiTextRuntime;
     private final ObjectMapper objectMapper;
     private final WfAiRouteRecordMapper routeRecordMapper;
-
-    public WfAiRoutingServiceImpl(
-                              LlmClient llmClient,
-                              AiModelResolver modelResolver,
-                              ObjectMapper objectMapper,
-                              WfAiRouteRecordMapper routeRecordMapper,
-                              @Qualifier("decisionExecutor") Executor decisionExecutor) {
-        this.llmClient = llmClient;
-        this.modelResolver = modelResolver;
-        this.objectMapper = objectMapper;
-        this.routeRecordMapper = routeRecordMapper;
-        this.decisionExecutor = decisionExecutor;
-    }
-    /** 决策专用池（见 WorkflowAsyncConfig） */
-    private final Executor decisionExecutor;
 
     @Override
     public AiRoutingConfig parseRoutingConfig(NodeModel nodeModel) {
@@ -94,23 +74,23 @@ public class WfAiRoutingServiceImpl implements WfAiRoutingService {
             return decision;
         }
 
-        ChatRequest chatRequest = buildChatRequest(config, nodeModel, candidates, inclusive, args);
-        ChatResponse response = executeWithTimeout(config, chatRequest, decision);
-        if (response == null || !Boolean.TRUE.equals(response.getSuccess())) {
-            if (!"TIMEOUT".equals(decision.getStatus())) {
-                decision.setStatus("ERROR");
-                if (response != null && StrUtil.isNotBlank(response.getErrorMessage())) {
-                    decision.setReasoning("LLM调用失败：" + response.getErrorMessage());
-                }
-            }
+        AiTextResult response = executeDecision(config, nodeModel, candidates, inclusive, args);
+        decision.setProvider(response.provider());
+        decision.setModelName(response.modelName());
+        decision.setRawResponse(response.content());
+        if (response.status() != AiTextResult.Status.SUCCESS) {
+            decision.setStatus(switch (response.status()) {
+                case TIMEOUT -> "TIMEOUT";
+                case INVALID_OUTPUT -> "FALLBACK";
+                default -> "ERROR";
+            });
+            decision.setReasoning(response.errorMessage());
             log.warn("AI路由调用失败，走规则降级: nodeKey={}, status={}", nodeModel.getNodeKey(), decision.getStatus());
             saveRecord(nodeModel, candidates, decision, instanceId);
             return decision;
         }
 
-        decision.setRawResponse(response.getContent());
-        decision.setModelName(response.getModelName());
-        parseAndMatch(decision, response.getContent(), candidates, inclusive, config);
+        parseAndMatch(decision, response.content(), candidates, inclusive, config);
 
         if ("SUCCESS".equals(decision.getStatus())) {
             log.info("AI路由决策: nodeKey={}, instanceId={}, selected={}, confidence={}, reasoning={}",
@@ -124,60 +104,19 @@ public class WfAiRoutingServiceImpl implements WfAiRoutingService {
         return decision;
     }
 
-    /**
-     * 按节点 timeoutSeconds 限时执行 LLM 路由决策
-     * <p>
-     * 模型解析在调用线程完成（保持租户上下文，DB 快查），仅 LLM 调用异步限时
-     */
-    private ChatResponse executeWithTimeout(AiRoutingConfig config, ChatRequest chatRequest, RoutingDecision decision) {
-        AiModelConfig modelConfig;
+    /** 工作流负责提示词与分支校验，模型调用由底座按节点配置的时限执行。 */
+    private AiTextResult executeDecision(AiRoutingConfig config, NodeModel nodeModel, List<ConditionNode> candidates,
+                                         boolean inclusive, Map<String, Object> args) {
+        var request = new AiTextRequest("workflow.routing", config.getModelName(), buildSystemPrompt(inclusive),
+                buildUserPrompt(config, nodeModel, candidates, args), 0.2,
+                Duration.ofSeconds(config.getTimeoutSecondsOrDefault()), true, List.of());
         try {
-            modelConfig = modelResolver.resolve(chatRequest);
-        } catch (Exception e) {
-            decision.setStatus("ERROR");
-            decision.setReasoning("AI模型配置解析异常：" + e.getMessage());
-            return null;
+            return aiTextRuntime.generate(request);
+        } catch (RuntimeException e) {
+            log.warn("AI 路由调用异常 nodeKey={}", nodeModel.getNodeKey(), e);
+            return new AiTextResult(AiTextResult.Status.UPSTREAM_FAILURE, null, null, null,
+                    null, null, null, "AI路由调用异常");
         }
-        if (modelConfig == null) {
-            decision.setStatus("ERROR");
-            decision.setReasoning("未找到可用的AI模型配置");
-            return null;
-        }
-        decision.setProvider(modelConfig.getProvider());
-
-        int timeoutSeconds = config.getTimeoutSecondsOrDefault();
-        AiModelConfig resolvedModel = modelConfig;
-        // 决策专用池（commonPool 超时后 cancel 无效会白烧线程）+ 决策入口（自带 decision-timeout）
-        CompletableFuture<ChatResponse> future = CompletableFuture.supplyAsync(() ->
-                llmClient.chatForDecision(chatRequest, resolvedModel, null, null), decisionExecutor);
-        try {
-            return future.get(timeoutSeconds, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            future.cancel(true);
-            decision.setStatus("TIMEOUT");
-            decision.setReasoning("AI路由调用超时（" + timeoutSeconds + "秒）");
-            return null;
-        } catch (Exception e) {
-            future.cancel(true);
-            decision.setStatus("ERROR");
-            decision.setReasoning("AI路由调用异常：" + e.getMessage());
-            return null;
-        }
-    }
-
-    private ChatRequest buildChatRequest(AiRoutingConfig config, NodeModel nodeModel,
-                                         List<ConditionNode> candidates, boolean inclusive,
-                                         Map<String, Object> args) {
-        ChatRequest chatRequest = new ChatRequest();
-        chatRequest.setModelName(config.getModelName());
-        chatRequest.setTemperature(0.2);
-        chatRequest.setContent(buildUserPrompt(config, nodeModel, candidates, args));
-
-        ChatRequest.MessageItem systemMsg = new ChatRequest.MessageItem();
-        systemMsg.setRole("system");
-        systemMsg.setContent(buildSystemPrompt(inclusive));
-        chatRequest.setMessages(List.of(systemMsg));
-        return chatRequest;
     }
 
     private String buildSystemPrompt(boolean inclusive) {

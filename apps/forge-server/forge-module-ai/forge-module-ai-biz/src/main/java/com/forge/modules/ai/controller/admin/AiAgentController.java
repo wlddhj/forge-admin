@@ -130,7 +130,7 @@ public class AiAgentController {
 
     @Operation(summary = "待办分页")
     @GetMapping("/todo/list")
-    @PreAuthorize("hasAuthority('ai:agent:query')")
+    @PreAuthorize("hasAuthority('ai:agent:approve') or hasAuthority('ai:agent:reject')")
     public Result<Map<String, Object>> pageTodos(@RequestParam(required = false) String status,
                                                  @RequestParam(defaultValue = "1") int pageNum,
                                                  @RequestParam(defaultValue = "10") int pageSize) {

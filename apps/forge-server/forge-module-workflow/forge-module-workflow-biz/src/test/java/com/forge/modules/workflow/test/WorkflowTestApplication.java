@@ -1,8 +1,7 @@
 package com.forge.modules.workflow.test;
 
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.framework.web.websocket.NotificationService;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.service.AiModelResolver;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -36,13 +35,8 @@ public class WorkflowTestApplication {
         }
 
         @Bean
-        public LlmClient llmClient() {
-            return org.mockito.Mockito.mock(LlmClient.class);
-        }
-
-        @Bean
-        public AiModelResolver aiModelResolver() {
-            return org.mockito.Mockito.mock(AiModelResolver.class);
+        public AiTextRuntime aiTextRuntime() {
+            return org.mockito.Mockito.mock(AiTextRuntime.class);
         }
 
         @Bean

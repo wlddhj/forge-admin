@@ -42,6 +42,18 @@ public class SqlQueryTool implements AgentTool {
     }
 
     @Override
+    public boolean availableInConversation() {
+        return properties.isSqlToolEnabled();
+    }
+
+    @Override
+    public Map<String, Object> inputSchema() {
+        return Map.of("type", "object", "required", List.of("sql"), "properties", Map.of(
+                "sql", Map.of("type", "string", "description", parameterSpec().get("sql")),
+                "params", Map.of("type", "array", "items", Map.of(), "description", parameterSpec().get("params"))));
+    }
+
+    @Override
     public Map<String, String> parameterSpec() {
         return Map.of("sql", "SELECT 语句（仅允许白名单表；禁止 UNION/写操作/危险函数；租户过滤自动注入，无需手写）", "params", "可选，占位参数数组");
     }

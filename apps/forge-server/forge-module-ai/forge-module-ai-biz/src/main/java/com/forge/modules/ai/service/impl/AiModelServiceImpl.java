@@ -1,7 +1,9 @@
 package com.forge.modules.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.client.ModelHealthProbe;
 import com.forge.modules.ai.client.OpenAiChatModelFactory;
 import com.forge.modules.ai.dto.response.ModelListResponse;
@@ -9,6 +11,7 @@ import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.enums.AiModelTypes;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.AiModelService;
+import com.forge.modules.ai.service.AiModelResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -26,13 +29,16 @@ import java.util.List;
 @RequiredArgsConstructor
 public class AiModelServiceImpl implements AiModelService {
 
+    private final AiSharedConfigAccess sharedConfigAccess;
+    private final AiModelResolver modelResolver;
     private final ModelHealthProbe modelHealthProbe;
     private final OpenAiChatModelFactory modelFactory;
     private final AiModelConfigMapper modelConfigMapper;
 
     @Override
     public ModelListResponse getAvailableModels() {
-        List<AiModelConfig> configs = getAllModelConfigs(AiModelTypes.TEXT);
+        List<AiModelConfig> configs = getAllModelConfigs(AiModelTypes.TEXT).stream()
+                .filter(config -> Integer.valueOf(1).equals(config.getStatus())).toList();
         ModelListResponse response = new ModelListResponse();
         response.setAvailable(!configs.isEmpty());
         List<ModelListResponse.ModelConfigResponse> models = new ArrayList<>();
@@ -73,30 +79,34 @@ public class AiModelServiceImpl implements AiModelService {
 
     @Override
     public AiModelConfig getDefaultModel() {
-        LambdaQueryWrapper<AiModelConfig> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(AiModelConfig::getIsDefault, 1);
-        wrapper.eq(AiModelConfig::getStatus, 1);
-        wrapper.eq(AiModelConfig::getModelType, AiModelTypes.TEXT);
-        wrapper.last("LIMIT 1");
-        return modelConfigMapper.selectOne(wrapper);
+        return modelResolver.resolveDefault();
     }
 
     @Override
     @Transactional
     public void updateModelStatus(Long id, Integer status) {
-        AiModelConfig config = modelConfigMapper.selectById(id);
-        if (config != null) {
-            config.setStatus(status);
-            modelConfigMapper.updateById(config);
+        sharedConfigAccess.requirePlatformWriter();
+        if (!Integer.valueOf(0).equals(status) && !Integer.valueOf(1).equals(status)) {
+            throw new BusinessException("模型启停状态无效");
+        }
+        int updated = modelConfigMapper.update(null, new LambdaUpdateWrapper<AiModelConfig>()
+                .eq(AiModelConfig::getId, id).set(AiModelConfig::getStatus, status));
+        if (updated == 0) {
+            throw new BusinessException("模型配置不存在");
         }
     }
 
     @Override
     @Transactional
     public void setDefaultModel(Long id) {
+        sharedConfigAccess.requirePlatformWriter();
         AiModelConfig config = modelConfigMapper.selectById(id);
         if (config == null) {
             throw new BusinessException("模型配置不存在");
+        }
+
+        if (!AiModelTypes.TEXT.equals(config.getModelType()) || !Integer.valueOf(1).equals(config.getStatus())) {
+            throw new BusinessException("仅启用的文本模型可设为默认");
         }
 
         // 先取消当前默认模型
@@ -110,12 +120,12 @@ public class AiModelServiceImpl implements AiModelService {
 
         // 设置新的默认模型
         config.setIsDefault(1);
-        config.setStatus(1); // 同时启用
         modelConfigMapper.updateById(config);
     }
 
     @Override
     public void refreshModelCache() {
+        sharedConfigAccess.requirePlatformWriter();
         // 模型目录已由 ai_model_config 表维护，刷新动作即重建实例缓存并探测全部模型状态
         refreshAllModelStatus();
     }
@@ -123,6 +133,7 @@ public class AiModelServiceImpl implements AiModelService {
     @Override
     @Transactional
     public void updateModelConfig(Long id, AiModelConfig config) {
+        sharedConfigAccess.requirePlatformWriter();
         AiModelConfig existing = modelConfigMapper.selectById(id);
         if (existing == null) {
             throw new BusinessException("模型配置不存在");
@@ -143,7 +154,13 @@ public class AiModelServiceImpl implements AiModelService {
             existing.setModelCode(config.getModelCode());
         }
         if (config.getModelType() != null) {
-            existing.setModelType(config.getModelType());
+            if (!config.getModelType().equals(existing.getModelType())) {
+                requireSupportedModelType(config.getModelType());
+                if (Integer.valueOf(1).equals(existing.getIsDefault()) && !AiModelTypes.TEXT.equals(config.getModelType())) {
+                    throw new BusinessException("请先切换默认模型");
+                }
+                existing.setModelType(config.getModelType());
+            }
         }
         if (config.getProvider() != null) {
             existing.setProvider(config.getProvider());
@@ -167,44 +184,43 @@ public class AiModelServiceImpl implements AiModelService {
         if (config.getThinkingDisabled() != null) {
             existing.setThinkingDisabled(config.getThinkingDisabled());
         }
+        existing.setHealthStatus(0);
         modelConfigMapper.updateById(existing);
     }
 
     @Override
     public AiModelConfig refreshModelStatus(Long id) {
+        sharedConfigAccess.requirePlatformWriter();
         AiModelConfig config = modelConfigMapper.selectById(id);
         if (config == null) {
             throw new BusinessException("模型配置不存在");
         }
-        modelFactory.evict(config.getId());
-        boolean available = modelHealthProbe.probe(config);
-        config.setStatus(available ? 1 : 2);
-        modelConfigMapper.updateById(config);
-        return config;
+        return probeHealth(config);
     }
 
     @Override
     public List<AiModelConfig> refreshAllModelStatus() {
-        List<AiModelConfig> configs = getAllModelConfigs();
-        List<AiModelConfig> updatedConfigs = new ArrayList<>();
-        for (AiModelConfig config : configs) {
-            modelFactory.evict(config.getId());
-            try {
-                boolean available = modelHealthProbe.probe(config);
-                config.setStatus(available ? 1 : 2);
-            } catch (Exception e) {
-                log.warn("检查模型 {} 状态失败: {}", config.getModelName(), e.getMessage());
-                config.setStatus(2);
-            }
-            modelConfigMapper.updateById(config);
-            updatedConfigs.add(config);
-        }
-        return updatedConfigs;
+        sharedConfigAccess.requirePlatformWriter();
+        return getAllModelConfigs().stream().map(this::probeHealth).toList();
     }
 
+    /** 健康探测只更新健康字段。启停状态和探测期间修改的配置由管理员维护。 */
+    private AiModelConfig probeHealth(AiModelConfig config) {
+        modelFactory.evict(config.getId());
+        int health = modelHealthProbe.probe(config) ? 1 : 2;
+        modelConfigMapper.update(null, new LambdaUpdateWrapper<AiModelConfig>()
+                .eq(AiModelConfig::getId, config.getId())
+                .eq(config.getUpdateTime() != null, AiModelConfig::getUpdateTime, config.getUpdateTime())
+                .set(AiModelConfig::getHealthStatus, health));
+        config.setHealthStatus(health);
+        return config;
+    }
+
+    /** 新配置只能登记已实现调用通路的能力。 */
     @Override
     @Transactional
     public void addModelConfig(AiModelConfig config) {
+        sharedConfigAccess.requirePlatformWriter();
         if (config.getModelName() == null || config.getModelName().isBlank()) {
             throw new BusinessException("模型名称不能为空");
         }
@@ -226,7 +242,9 @@ public class AiModelServiceImpl implements AiModelService {
         if (config.getApiKey() != null && config.getApiKey().isBlank()) {
             config.setApiKey(null);
         }
+        requireSupportedModelType(config.getModelType());
         config.setStatus(1);
+        config.setHealthStatus(0);
         config.setIsDefault(0);
         if (config.getMaxTokens() == null) {
             config.setMaxTokens(4096);
@@ -240,6 +258,7 @@ public class AiModelServiceImpl implements AiModelService {
     @Override
     @Transactional
     public void deleteModelConfig(Long id) {
+        sharedConfigAccess.requirePlatformWriter();
         AiModelConfig config = modelConfigMapper.selectById(id);
         if (config == null) {
             throw new BusinessException("模型配置不存在");
@@ -248,5 +267,10 @@ public class AiModelServiceImpl implements AiModelService {
             throw new BusinessException("不能删除默认模型");
         }
         modelConfigMapper.deleteById(id);
+    }
+    private void requireSupportedModelType(String modelType) {
+        if (!AiModelTypes.supportsChat(modelType)) {
+            throw new BusinessException("当前仅支持文本生成和多模态理解模型");
+        }
     }
 }

@@ -55,9 +55,9 @@ export const documentApi = {
   get: (id: number) =>
     request.get<DocumentResponse>(`/ai/document/${id}`),
 
-  // 获取文档摘要 - 改为 GET 请求，使用默认模型
+  /** 生成并保存文档摘要，使用默认文本模型。 */
   summary: (id: number) =>
-    request.get<DocumentResponse>(`/ai/document/${id}/summary`),
+    request.post<DocumentResponse>(`/ai/document/${id}/summary`),
 
   // 删除文档
   delete: (id: number) =>
@@ -75,6 +75,7 @@ export const getDocumentList = (params: DocumentQuery) =>
   documentApi.list(params).then(res => res.data)
 export const getDocumentDetail = (id: number) =>
   documentApi.get(id).then(res => res.data)
+/** 返回本次生成的摘要，模型失败时拒绝请求。 */
 export const getDocumentSummary = (id: number) =>
   documentApi.summary(id).then(res => res.data)
 export const deleteDocument = (id: number) => documentApi.delete(id)

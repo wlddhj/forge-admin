@@ -67,9 +67,14 @@
         </vxe-column>
         <vxe-column title="状态" width="90">
           <template #default="{ row }">
-            <el-tag v-if="row.status === 1" type="success">正常</el-tag>
-            <el-tag v-else-if="row.status === 0" type="info">禁用</el-tag>
-            <el-tag v-else type="danger">异常</el-tag>
+            <span>{{ row.status === 1 ? '启用' : '停用' }}</span>
+          </template>
+        </vxe-column>
+        <vxe-column title="连接" width="90">
+          <template #default="{ row }">
+            <span v-if="row.healthStatus === 1">正常</span>
+            <span v-else-if="row.healthStatus === 2">异常</span>
+            <span v-else>未探测</span>
           </template>
         </vxe-column>
         <vxe-column title="默认" width="80">
@@ -83,11 +88,12 @@
             {{ formatDateTime(row.createTime) }}
           </template>
         </vxe-column>
-        <vxe-column title="操作" width="220" fixed="right">
+        <vxe-column title="操作" width="270" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'ai:model:switch'" type="warning" link size="small" :disabled="row.isDefault === 1" @click="handleSetDefault(row)">设为默认</el-button>
-            <el-button type="success" link size="small" @click="handleRefresh(row)">刷新</el-button>
+            <el-button v-permission="'ai:model:switch'" type="warning" link size="small" :disabled="row.isDefault === 1 || row.status !== 1 || row.modelType !== AI_MODEL_TYPE_TEXT" @click="handleSetDefault(row)">设为默认</el-button>
+            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click="handleChangeStatus(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
+            <el-button v-permission="'ai:model:config'" type="success" link size="small" @click="handleRefresh(row)">探测</el-button>
             <el-button v-permission="'ai:model:delete'" type="danger" link size="small" :disabled="row.isDefault === 1" @click="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
@@ -102,7 +108,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { getModelList, switchModel, deleteModel, refreshModelStatus, refreshAllModels } from '@/api/ai/model'
+import { getModelList, modelApi, AI_MODEL_TYPE_TEXT, switchModel, deleteModel, refreshModelStatus, refreshAllModels } from '@/api/ai/model'
 import type { ModelConfigResponse } from '@/api/ai/model'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -176,11 +182,17 @@ const handleDelete = async (row: ModelConfigResponse) => {
   })
 }
 
+/** 停用或启用模型，连接状态由单独的探测操作更新。 */
+const handleChangeStatus = async (row: ModelConfigResponse) => {
+  await modelApi.setStatus(row.id, row.status === 1 ? 0 : 1)
+  await getList()
+}
+
 // 刷新状态
 const handleRefresh = async (row: ModelConfigResponse) => {
   try {
     const result = await refreshModelStatus(row.id)
-    ElMessage.success(result.status === 1 ? '连接正常' : '连接异常')
+    ElMessage({ type: result.healthStatus === 1 ? 'success' : 'warning', message: result.healthStatus === 1 ? '连接正常' : '连接异常' })
     getList()
   } catch (e) {
     ElMessage.error('刷新失败')

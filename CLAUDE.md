@@ -316,7 +316,7 @@ forge-module-ai-biz/
 **关键约定：**
 - 四个 provider（deepseek/qwen/glm/ernie）统一走 OpenAI 兼容协议，端点存 `ai_model_config.api_endpoint`（base-url，如 `https://api.deepseek.com/v1`、qwen 用 `https://dashscope.aliyuncs.com/compatible-mode/v1`、ernie 用 `https://qianfan.baidubce.com/v2`）
 - `ai_model_config` 表是唯一模型配置源（endpoint/apiKey/温度/maxTokens），配置变更自动重建模型实例
-- 流式对话分工：`POST /ai/chat/message/stream` 只发 SSE 不落库，前端收完后调 `/ai/chat/message/save-ai` 保存
+- 普通流式对话由服务端绑定会话并保存回复，写入完成后发送 SSE `[DONE]`。业务文本调用走 `AiTextRuntime`，带业务工具的调用走 `AgentRuntime`
 - 依赖：spring-ai-bom（forge-dependencies 管理），不使用 spring-ai-starter-* 自动配置
 
 ## 大屏编辑器架构（`apps/forge-screen/`）

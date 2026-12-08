@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent.tools;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -17,6 +18,19 @@ public interface AgentTool {
      * 参数说明（注入决策节点提示词），键为参数名、值为说明文案
      */
     Map<String, String> parameterSpec();
+
+    /** 工具是否主动加入通用对话目录。业务工具默认仅限调用方按次授权。 */
+    default boolean availableInConversation() {
+        return false;
+    }
+
+    /** 原生工具调用的 JSON Schema。旧工具可沿用参数说明，复杂工具可声明数组和必填项。 */
+    default Map<String, Object> inputSchema() {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        parameterSpec().forEach((name, detail) ->
+                properties.put(name, Map.of("type", "string", "description", detail)));
+        return Map.of("type", "object", "properties", properties);
+    }
 
     /**
      * 是否高危（高危工具调用前需人工确认）

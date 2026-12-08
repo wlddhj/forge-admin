@@ -25,6 +25,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -139,6 +140,9 @@ public class SpringAiLlmClient implements LlmClient {
                 .eq(AiModelConfig::getModelType, primary.getModelType())
                 .eq(AiModelConfig::getStatus, 1)
                 .ne(AiModelConfig::getId, primary.getId())
+                // 旧入口的自动转移只使用当前提供商与端点。跨端点备用由业务入口显式授权。
+                .eq(primary.getProvider() != null, AiModelConfig::getProvider, primary.getProvider())
+                .eq(primary.getApiEndpoint() != null, AiModelConfig::getApiEndpoint, primary.getApiEndpoint())
                 .orderByAsc(AiModelConfig::getId)
                 .last("LIMIT " + FALLBACK_MAX_CANDIDATES));
         // 健康预筛：近期失败的候选不进入故障转移（零额外探测延迟，失败历史负缓存）
@@ -149,6 +153,8 @@ public class SpringAiLlmClient implements LlmClient {
 
     private ChatResponse doChat(ChatRequest request, AiModelConfig modelConfig) {
         ChatResponse response = new ChatResponse();
+        response.setModelId(modelConfig.getId());
+        response.setProvider(modelConfig.getProvider());
         long start = System.currentTimeMillis();
         try {
             ChatModel chatModel = modelFactory.get(modelConfig);
@@ -203,16 +209,7 @@ public class SpringAiLlmClient implements LlmClient {
 
     @Override
     public Flux<String> stream(ChatRequest request, AiModelConfig modelConfig) {
-        Prompt prompt = buildPrompt(request, modelConfig);
-        String body = toOpenAiStreamBody(prompt);
-        if (body == null) {
-            // 含图片等 media：原生通路仅支持纯文本，回退 Spring AI 流（无 reasoning，行为同现状）
-            return springAiStreamFrames(prompt, modelConfig);
-        }
-        String url = chatCompletionsUrl(modelConfig.getApiEndpoint());
-        return streamClient
-                .stream(new OpenAiCompatStreamClient.StreamRequest(url, modelConfig.getApiKey(), body,
-                        streamHeadersTimeout()))
+        return streamFrames(request, modelConfig)
                 .mapNotNull(frame -> switch (frame.type()) {
                     case REASONING -> frame.text() == null || frame.text().isEmpty() ? null : reasoningFrame(frame.text());
                     case CONTENT -> frame.text() == null || frame.text().isEmpty() ? null : contentFrame(frame.text());
@@ -225,33 +222,46 @@ public class SpringAiLlmClient implements LlmClient {
                 });
     }
 
-    /**
-     * Spring AI 通路（media 回退用）：仅透传正文增量，不解析 reasoning
-     */
-    private Flux<String> springAiStreamFrames(Prompt prompt, AiModelConfig modelConfig) {
-        ChatModel chatModel = modelFactory.get(modelConfig);
-        return chatModel.stream(prompt)
-                .mapNotNull(aiResponse -> {
-                    if (aiResponse.getResult() == null || aiResponse.getResult().getOutput() == null) {
-                        return null;
-                    }
-                    String text = aiResponse.getResult().getOutput().getText();
-                    return text == null || text.isEmpty() ? null : contentFrame(text);
-                })
-                .concatWith(Flux.just(DONE_FRAME))
-                .onErrorResume(e -> {
-                    String friendly = friendlyError(e instanceof Exception ex ? ex : new RuntimeException(e));
-                    log.error("LLM 流式调用失败 [{}]: {}", modelConfig.getModelName(), friendly, e);
-                    return Flux.just(errorFrame(friendly));
-                });
+    @Override
+    public Flux<StreamFrame> streamFrames(ChatRequest request, AiModelConfig modelConfig) {
+        return Flux.defer(() -> {
+            aiModuleConfig.requireEnabled();
+            Prompt prompt = buildPrompt(request, modelConfig);
+            String body = toOpenAiStreamBody(prompt, modelConfig);
+            if (body == null) {
+                return springAiStreamFrames(prompt, modelConfig);
+            }
+            String url = chatCompletionsUrl(modelConfig.getApiEndpoint());
+            return streamClient.stream(new OpenAiCompatStreamClient.StreamRequest(
+                    url, modelConfig.getApiKey(), body, streamHeadersTimeout()));
+        });
     }
 
-    /**
-     * 决策类调用：流式聚合 + decision-timeout 独立收紧 + 失败后备用模型并行竞速（真·首成功即采用）。
-     * 主模型近期失败时跳过直接竞速（全被健康预筛过滤时 fail-open 仍尝试主模型）。
-     * 文本增量实时回调 onDelta（决策节点转发 THOUGHT 事件），思考增量回调 onReasoning
-     * （决策节点转发 REASONING 事件，null 表示不关心），超时/错误返回 success=false。
-     */
+    /** 多模态采用 Spring AI 传输，保留末帧用量和正文事件。 */
+    private Flux<StreamFrame> springAiStreamFrames(Prompt prompt, AiModelConfig modelConfig) {
+        AtomicReference<Usage> usage = new AtomicReference<>();
+        return modelFactory.get(modelConfig).stream(prompt)
+                .mapNotNull(response -> {
+                    if (response.getMetadata() != null && response.getMetadata().getUsage() != null) {
+                        usage.set(response.getMetadata().getUsage());
+                    }
+                    if (response.getResult() == null || response.getResult().getOutput() == null) {
+                        return null;
+                    }
+                    String text = response.getResult().getOutput().getText();
+                    return text == null || text.isEmpty() ? null : StreamFrame.content(text);
+                })
+                .concatWith(Mono.fromSupplier(() -> {
+                    Usage total = usage.get();
+                    return total == null ? StreamFrame.done(null, null)
+                            : StreamFrame.done(asLong(total.getPromptTokens()), asLong(total.getCompletionTokens()));
+                }));
+    }
+
+    private Long asLong(Number value) {
+        return value == null ? null : value.longValue();
+    }
+
     @Override
     public ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
                                         Consumer<String> onReasoning) {
@@ -288,9 +298,12 @@ public class SpringAiLlmClient implements LlmClient {
                                         Consumer<String> onDelta, Consumer<String> onReasoning,
                                         BooleanSupplier abandoned, Duration remaining) {
         ChatResponse response = new ChatResponse();
+        response.setModelId(modelConfig.getId());
+        response.setProvider(modelConfig.getProvider());
         long start = System.currentTimeMillis();
         response.setModelName(modelConfig.getModelName());
         try {
+            aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
             long timeout = aiModuleConfig.getClient().getDecisionTimeout() == null
                     ? 45000L : aiModuleConfig.getClient().getDecisionTimeout();
@@ -298,7 +311,7 @@ public class SpringAiLlmClient implements LlmClient {
                 timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
             }
 
-            String body = toOpenAiStreamBody(prompt);
+            String body = toOpenAiStreamBody(prompt, modelConfig);
             if (body != null) {
                 completeDecisionNative(modelConfig, body, timeout, onDelta, onReasoning, response);
             } else {
@@ -315,9 +328,10 @@ public class SpringAiLlmClient implements LlmClient {
                     || message.contains("timeout");
             log.error("LLM 决策调用失败 [{}] timeout={}: {}", modelConfig.getModelName(), timeout, friendly);
             response.setSuccess(false);
+            response.setErrorCode(timeout ? "TIMEOUT" : "UPSTREAM_FAILURE");
             response.setErrorMessage(timeout
                     ? "决策模型响应超时（" + (aiModuleConfig.getClient().getDecisionTimeout() == null
-                            ? 45000 : aiModuleConfig.getClient().getDecisionTimeout()) + "ms），已尝试备用模型"
+                            ? 45000 : aiModuleConfig.getClient().getDecisionTimeout()) + "ms）"
                     : friendly);
             response.setResponseTime(System.currentTimeMillis() - start);
         }
@@ -507,13 +521,15 @@ public class SpringAiLlmClient implements LlmClient {
         messages.add(userMessage(request.getContent(), request.getImages()));
 
         OpenAiChatOptions.Builder options = OpenAiChatOptions.builder().model(modelConfig.getModelCode());
-        if (request.getTemperature() != null) {
-            options.temperature(request.getTemperature());
-        }
-        if (request.getMaxTokens() != null) {
-            options.maxTokens(request.getMaxTokens());
-        }
+        options.temperature(request.getTemperature() == null
+                ? modelFactory.resolveTemperature(modelConfig) : request.getTemperature());
+        options.maxTokens(resolveOutputTokens(request, modelConfig));
         return new Prompt(messages, options.build());
+    }
+
+    @Override
+    public Integer resolveOutputTokens(ChatRequest request, AiModelConfig modelConfig) {
+        return request.getMaxTokens() == null ? modelFactory.resolveMaxTokens(modelConfig) : request.getMaxTokens();
     }
 
     private UserMessage userMessage(String text, List<String> images) {
@@ -590,7 +606,7 @@ public class SpringAiLlmClient implements LlmClient {
      * 将 Prompt 序列化为 chat/completions 请求体；含 media 或未支持消息类型返回 null（调用方回退 Spring AI 通路）。
      * 消息与温度/上限均取自 buildPrompt 产物，保证与旧通路请求语义一致。
      */
-    private String toOpenAiStreamBody(Prompt prompt) {
+    private String toOpenAiStreamBody(Prompt prompt, AiModelConfig modelConfig) {
         List<Map<String, String>> messages = new ArrayList<>();
         for (Message message : prompt.getInstructions()) {
             if (message instanceof org.springframework.ai.chat.messages.UserMessage userMessage
@@ -623,6 +639,9 @@ public class SpringAiLlmClient implements LlmClient {
         body.put("model", modelCodeOf(prompt));
         body.put("messages", messages);
         body.put("stream", true);
+        if (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled())) {
+            body.put("thinking", Map.of("type", "disabled"));
+        }
         body.put("stream_options", Map.of("include_usage", true));
         if (prompt.getOptions() instanceof OpenAiChatOptions options) {
             if (options.getTemperature() != null) {

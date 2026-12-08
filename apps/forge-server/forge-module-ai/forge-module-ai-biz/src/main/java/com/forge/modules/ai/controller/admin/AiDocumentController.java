@@ -53,8 +53,9 @@ public class AiDocumentController {
         return Result.success(response);
     }
 
+    /** 调用模型生成摘要并写回已授权的文档，失败由业务错误返回。 */
     @Operation(summary = "生成文档摘要")
-    @GetMapping("/{id}/summary")
+    @PostMapping("/{id}/summary")
     @PreAuthorize("hasAuthority('ai:document:analyze')")
     @OperationLog(title = "AI文档管理", businessType = OperationLog.BusinessType.OTHER)
     public Result<DocumentResponse> summarizeDocument(@PathVariable Long id) {

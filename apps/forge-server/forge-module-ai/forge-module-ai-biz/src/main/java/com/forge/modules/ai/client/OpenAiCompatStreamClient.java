@@ -496,7 +496,7 @@ public class OpenAiCompatStreamClient {
     }
 
     /**
-     * SSE 行解析：data 行 → 帧；usage 附着到 DONE 帧（上游无 [DONE] 以 EOF 收口）
+     * SSE 行解析：data 行 → 帧；usage 附着到 DONE 帧。省略 [DONE] 时必须收到 finish_reason 或末尾用量帧。
      */
     void readFrames(BufferedReader reader, Consumer<StreamFrame> sink, long deadlineMillis) throws IOException {
         readFrames(reader, sink, deadlineMillis, null);
@@ -512,6 +512,8 @@ public class OpenAiCompatStreamClient {
         Long completionTokens = null;
         String line;
         boolean done = false;
+        boolean finishedChoice = false;
+        boolean usageTail = false;
         long lastDataAt = 0L;
         while (!done && (line = reader.readLine()) != null) {
             if (System.currentTimeMillis() > deadlineMillis) {
@@ -543,13 +545,19 @@ public class OpenAiCompatStreamClient {
                 continue;
             }
 
+            if (node.hasNonNull("error")) {
+                throw new UpstreamStreamException("模型返回流式错误", null);
+            }
             JsonNode usage = node.get("usage");
             if (usage != null && usage.isObject()) {
                 promptTokens = longOrNull(usage, "prompt_tokens");
                 completionTokens = longOrNull(usage, "completion_tokens");
+                usageTail = node.path("choices").isEmpty();
             }
 
-            JsonNode delta = node.path("choices").path(0).path("delta");
+            JsonNode choice = node.path("choices").path(0);
+            finishedChoice |= choice.hasNonNull("finish_reason");
+            JsonNode delta = choice.path("delta");
             if (delta.isMissingNode() || delta.isNull()) {
                 // usage-only 尾块（choices 空数组）或异常帧：只累积 usage
                 continue;
@@ -562,6 +570,9 @@ public class OpenAiCompatStreamClient {
             if (content != null) {
                 sink.accept(StreamFrame.content(content));
             }
+        }
+        if (!done && !finishedChoice && !usageTail) {
+            throw new UpstreamStreamException("模型连接在结束帧前中断", null);
         }
         sink.accept(StreamFrame.done(promptTokens, completionTokens));
     }

@@ -60,7 +60,8 @@
         <vxe-column title="工具白名单（空=全部）" width="230">
           <template #default="{ row }">
             <el-select v-model="row.allowedTools" multiple clearable placeholder="全部工具">
-              <el-option v-for="t in AGENT_TOOLS" :key="t.value" :value="t.value" :label="t.label" />
+              <el-option v-for="tool in toolOptions" :key="tool.code" :value="tool.code"
+                :label="tool.highRisk ? `${tool.code}（需审批）` : tool.code" :title="tool.description" />
             </el-select>
           </template>
         </vxe-column>
@@ -91,7 +92,8 @@ import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { agentTeamApi } from '@/api/ai/agentTeam'
 import type { AgentTeam, TeamMember } from '@/api/ai/agentTeam'
-import { AGENT_TOOLS } from '@/api/ai/agentTeam'
+import { getTeamTools } from '@/api/ai/agentTeam'
+import type { TeamToolOption } from '@/api/ai/agentTeam'
 
 defineOptions({ name: 'TeamForm' })
 
@@ -102,6 +104,7 @@ const dialogVisible = ref(false)
 const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
 const currentId = ref<number>()
+const toolOptions = ref<TeamToolOption[]>([])
 
 const emptyForm = () => ({
   teamCode: '',
@@ -135,7 +138,8 @@ const removeMember = (index: number) => {
   formData.members.splice(index, 1)
 }
 
-const open = (row?: AgentTeam) => {
+const open = async (row?: AgentTeam) => {
+  toolOptions.value = await getTeamTools()
   Object.assign(formData, emptyForm())
   if (row) {
     currentId.value = row.id

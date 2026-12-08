@@ -214,7 +214,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
                     "tokensOut", last != null ? nullToZero(last.getOutputTokens()) : 0,
                     "durationMs", System.currentTimeMillis() - start,
-                    "modelId", model.getId()));
+                    "modelId", last != null && last.getModelId() != null ? last.getModelId() : model.getId()));
             decision.remove("__raw");
 
             if ("final".equals(decision.get("action"))) {
@@ -422,7 +422,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             return objectMapper.readValue(member.getAllowedTools(), new TypeReference<List<String>>() {
             });
         } catch (Exception e) {
-            return List.of();
+            throw new BusinessException("团队工具白名单配置无效");
         }
     }
 
@@ -787,7 +787,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         decision.put("__raw", response.getContent());
         decision.put("__seq", seq);
         decision.put("__durationMs", durationMs);
-        decision.put("__modelId", model.getId());
+        decision.put("__modelId", response.getModelId() == null ? model.getId() : response.getModelId());
         return decision;
     }
 

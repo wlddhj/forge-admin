@@ -8,7 +8,6 @@ import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.request.CreateConversationRequest;
 import com.forge.modules.ai.dto.request.GenerateTitleRequest;
-import com.forge.modules.ai.dto.request.SaveAiMessageRequest;
 import com.forge.modules.ai.dto.request.UpdateTitleRequest;
 import com.forge.modules.ai.dto.response.ConversationResponse;
 import com.forge.modules.ai.dto.response.MessageResponse;
@@ -26,6 +25,8 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.concurrent.atomic.AtomicBoolean;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 
 /**
  * AI对话控制器
@@ -117,8 +118,8 @@ public class AiChatController {
     @PreAuthorize("hasAuthority('ai:chat:create')")
     public SseEmitter sendMessageStream(
             @Valid @RequestBody ChatRequest request) {
-        // 在同步线程中保存用户消息（需要 Security Context）
-        aiChatService.prepareStreamChat(request);
+        // 在同步线程绑定会话和持久化本轮消息，再订阅上游。
+        var response = aiChatService.chatStream(request);
 
         // SseEmitter 手工桥：unbounded 订阅逐帧 send。MVC ReactiveTypeHandler 的 request(1)
         // 消费与 Flux.create 组合存在唤醒丢失（攒帧），publishOn 修复又会在高频帧流引入
@@ -126,9 +127,14 @@ public class AiChatController {
         SseEmitter emitter =
                 new SseEmitter(0L);
         AtomicBoolean done = new AtomicBoolean(false);
-        emitter.onTimeout(() -> completeQuietly(emitter, done));
-        aiChatService.getStreamResponse(request)
-                .subscribe(
+        Disposable.Swap subscription = Disposables.swap();
+        emitter.onCompletion(subscription::dispose);
+        emitter.onError(error -> subscription.dispose());
+        emitter.onTimeout(() -> {
+            subscription.dispose();
+            completeQuietly(emitter, done);
+        });
+        subscription.update(response.subscribe(
                         frame -> {
                             try {
                                 emitter.send(frame);
@@ -148,7 +154,7 @@ public class AiChatController {
                             }
                             completeQuietly(emitter, done);
                         },
-                        () -> completeQuietly(emitter, done));
+                        () -> completeQuietly(emitter, done)));
         return emitter;
     }
 
@@ -163,12 +169,4 @@ public class AiChatController {
         }
     }
 
-    @Operation(summary = "保存AI回复消息（含思考内容）")
-    @PostMapping("/message/save-ai")
-    @PreAuthorize("hasAuthority('ai:chat:create')")
-    public Result<Void> saveAiMessage(@RequestParam Long conversationId,
-                                      @Valid @RequestBody SaveAiMessageRequest request) {
-        aiChatService.saveAiMessage(conversationId, request.getContent(), request.getReasoningContent());
-        return Result.success();
-    }
 }

@@ -150,6 +150,7 @@ class SupervisorTeamParallelTest {
         lenient().when(agentConfigMapper.selectById(21L)).thenReturn(agent(21L, "expertA", "专家A"));
         lenient().when(agentConfigMapper.selectById(22L)).thenReturn(agent(22L, "expertB", "专家B"));
         AiModelConfig decisionModel = new AiModelConfig();
+        decisionModel.setModelType("text");
         decisionModel.setId(10L);
         decisionModel.setModelName("决策模型");
         decisionModel.setModelCode("glm-4.6");

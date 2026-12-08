@@ -2,6 +2,7 @@ package com.forge.modules.ai.controller.admin;
 
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.dto.team.TeamResponse;
 import com.forge.modules.ai.dto.team.TeamSaveRequest;
 import com.forge.modules.ai.service.AiAgentTeamService;
@@ -24,6 +25,20 @@ import java.util.List;
 public class AiAgentTeamController {
 
     private final AiAgentTeamService teamService;
+    private final ToolRegistry tools;
+
+    /** 返回团队可配置的通用工具。 */
+    @GetMapping("/tools")
+    @PreAuthorize("hasAuthority('ai:team:query')")
+    public Result<List<ToolItem>> tools() {
+        return Result.success(tools.conversationTools().stream()
+                .map(tool -> new ToolItem(tool.name(), tool.description(), tool.highRisk())).toList());
+    }
+
+    /** 团队工具选择项，编码用于保存配置，风险用于提示审批。 */
+    public record ToolItem(String code, String description, boolean highRisk) {
+    }
+
 
     @Operation(summary = "团队列表（含成员聚合）")
     @GetMapping("/list")

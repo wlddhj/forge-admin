@@ -1,5 +1,6 @@
 package com.forge.modules.ai.config;
 
+import com.forge.common.exception.BusinessException;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
@@ -26,6 +27,13 @@ public class AiModuleConfig {
      * 是否启用AI模块
      */
     private Boolean enabled = true;
+
+    /** 模块停用时阻止所有上游模型请求，包括 Agent 绑定模型和手动健康探测。 */
+    public void requireEnabled() {
+        if (!Boolean.TRUE.equals(enabled)) {
+            throw new BusinessException("AI 模型调用已停用");
+        }
+    }
 
     /**
      * LLM 客户端配置类（调用上游 OpenAI 兼容端点）

@@ -54,7 +54,11 @@ public class AiModelConfig {
 
     private Integer isDefault;
 
+    /** 管理员启停状态。0 停用，1 启用。 */
     private Integer status;
+
+    /** 最近健康探测结果。0 未探测，1 正常，2 异常。 */
+    private Integer healthStatus;
 
     private String remark;
 

@@ -27,6 +27,15 @@ public class ChatResponse {
      */
     private String modelName;
 
+    /** 实际完成本次响应的模型配置 ID。 */
+    private Long modelId;
+
+    /** 实际响应的模型提供商。 */
+    private String provider;
+
+    /** 可供调用方区分的错误类型，例如 TIMEOUT 或 UPSTREAM_FAILURE。 */
+    private String errorCode;
+
     /**
      * 输入token数
      */

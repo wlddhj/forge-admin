@@ -2,7 +2,7 @@
 
 > 适用范围：`apps/forge-server/forge-module-ai`（后端）与 `apps/forge-web/src/views/ai`（前端管理页）。
 >
-> AI 能力全部在 Java 端实现（基于 Spring AI 2.0.2 + LangGraph4j 1.9，无独立 AI 服务进程），四个 provider（deepseek/qwen/glm/ernie）统一走 OpenAI 兼容协议直连上游；模型传输层为官方 OpenAI Java SDK（OkHttp），超时/重试按 `ai.client.*` 配置传入；流式链路由原生 `OpenAiCompatStreamClient`（JDK HttpClient）承载，负责透传思考模型的 `reasoning_content` 增量。
+> AI 能力全部在 Java 端实现（基于 Spring AI 2.0.2 + LangGraph4j 1.9，无独立 AI 服务进程），四个 provider（deepseek/qwen/glm/ernie）统一走 OpenAI 兼容协议直连上游；同步和多模态传输使用 OpenAI Java SDK。纯文本流由 `OpenAiCompatStreamClient` 传输，保留 `reasoning_content` 和末帧用量。
 
 ## 目录
 
@@ -29,7 +29,7 @@
 | 文档解析 | 上传 pdf/docx/txt，基于 Apache Tika 提取文本内容 |
 | 文档摘要 | 调用 LLM 生成 brief / detailed / bullet 三种风格摘要 |
 | 模型配置管理 | `ai_model_config` 表为唯一配置源（端点/密钥/温度/maxTokens），页面可增删改、启停、切换默认模型、探测可用性 |
-| 用量统计 | `ai_api_usage` 表按用户/模型/日维度记录请求量、token 消耗与费用 |
+| 用量统计 | `ai_api_usage` 表按租户、用户、模型和日期汇总请求量及 token |
 | Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
@@ -89,13 +89,13 @@ Controller → AiModelResolver.resolve(request)   # 解析出 AiModelConfig
            → 上游 OpenAI 兼容端点（/chat/completions）
 ```
 
-### 2.3 模型解析回退（AiModelResolver）
+### 2.3 模型选择与业务接入
 
-请求未显式指定可用模型时逐级回退：
+显式指定模型 ID、名称或编码时，模型必须已启用且匹配所需能力。省略模型时，按管理端默认模型、`ai.models.default-model`、ID 最小的启用兼容模型依次选择。文本生成和图文理解目前走聊天协议。健康探测结果单独展示，管理员控制启停。
 
-1. `request.modelId` 精确匹配（须 `status=1`）
-2. `request.modelName`（或配置的默认模型编码）按 `modelName`/`modelCode` 匹配启用模型
-3. 默认模型（`isDefault=1` 且启用）→ 任一启用模型 → 无可用模型返回 `null`
+业务模块仅依赖 `forge-module-ai-api`。文本生成和结构化决策使用 `AiTextRuntime.generate(AiTextRequest)`，含业务工具的运行使用 `AgentRuntime.run(AgentRunRequest)`。工作流审批和路由是文本调用示例，回调诊断是带授权工具的示例。
+
+调用方准备已授权发送的数据，提供场景编码、模型、总时限及可选 JSON 对象约束。业务文本接口按明确指定的备用模型顺序尝试，返回实际模型、用量和终态。服务端以请求 ID、租户、来源和模型记录尝试日志，工作流继续校验输出字段并执行自身降级。
 
 ### 2.4 模型实例缓存与重建（OpenAiChatModelFactory）
 
@@ -103,17 +103,11 @@ Controller → AiModelResolver.resolve(request)   # 解析出 AiModelConfig
 - 调用 `get(config)` 时指纹一致直接复用，指纹变化自动重建；配置更新后调用 `evict(modelConfigId)` 主动失效
 - 因此**修改 `ai_model_config` 后无需重启应用**，模型实例按需重建
 
-### 2.5 流式对话分工（重要）
+### 2.5 流式对话
 
-```
-POST /admin-api/ai/chat/message/stream   # 只发 SSE 流，不落库 AI 回复
-     │  （服务端先在同步线程 prepareStreamChat 保存用户消息，需要 Security Context）
-     ▼
-前端接收 SSE 帧：{"reasoning":"…"} 思考增量（思考模型才有）→ {"content":"…"} 正文增量 → [DONE] 结束（{"error":true,"message":"…"} 异常）
-     │
-     ▼
-POST /admin-api/ai/chat/message/save-ai  # 前端收完后保存 AI 回复（reasoning 一并入库）
-```
+`POST /admin-api/ai/chat/message/stream` 在请求线程校验会话并保存用户消息，预留本轮回复。服务端发送消息 ID、思考增量和正文增量。回复与用量保存后发送 `[DONE]`，上游报错或断开时记录失败状态。浏览器收到 `[DONE]` 后重新读取会话，切换会话期间仍按原消息的会话 ID 保存。
+
+同步和流式对话共用会话历史构建逻辑。历史按消息 ID 选取最近的 20 条已完成消息，按上下文预算裁剪后再按正序发送。
 
 ### 2.6 Agent 编排架构（LangGraph4j）
 
@@ -230,7 +224,6 @@ var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前
 | DELETE | `/ai/chat/conversation/{id}` | `ai:chat:delete` | 删除对话 |
 | POST | `/ai/chat/message` | `ai:chat:create` | 发送消息（非流式） |
 | POST | `/ai/chat/message/stream` | `ai:chat:create` | 发送消息（SSE 流式，`text/event-stream`） |
-| POST | `/ai/chat/message/save-ai` | `ai:chat:create` | 保存 AI 回复消息 |
 
 ### 4.2 模型配置（AiModelController，11 个）
 
@@ -255,7 +248,7 @@ var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前
 | POST | `/ai/document/upload` | `ai:document:upload` | 上传文档（multipart，pdf/docx/txt） |
 | GET | `/ai/document/list` | `ai:document:query` | 文档列表（分页） |
 | GET | `/ai/document/{id}` | `ai:document:query` | 文档详情（含解析内容） |
-| GET | `/ai/document/{id}/summary` | `ai:document:analyze` | 生成文档摘要 |
+| POST | `/ai/document/{id}/summary` | `ai:document:analyze` | 生成文档摘要 |
 | DELETE | `/ai/document/{id}` | `ai:document:delete` | 删除文档 |
 
 ### 4.4 Agent 编排（AiAgentController / AiAgentJobController）
@@ -270,7 +263,7 @@ var result = agentRuntime.run(new AgentRunRequest("sample-review", "核对当前
 | GET | `/ai/agent/run/{id}/steps` | `ai:agent:query` | 运行步骤明细（团队步骤含专家标识） |
 | GET | `/ai/agent/conversations` | `ai:agent:query` | Agent 会话列表（按会话分组） |
 | DELETE | `/ai/agent/conversation/{id}` | `ai:chat:delete` | 删除 Agent 会话 |
-| GET | `/ai/agent/todo/list` | `ai:agent:query` | 人工待办分页 |
+| GET | `/ai/agent/todo/list` | `ai:agent:approve` 或 `ai:agent:reject` | 人工待办分页 |
 | POST | `/ai/agent/todo/{id}/approve` | `ai:agent:approve` | 待办通过（恢复执行） |
 | POST | `/ai/agent/todo/{id}/reject` | `ai:agent:reject` | 待办驳回 |
 | POST | `/ai/agent/data-lifecycle/clean` | `ai:agent:data-clean` | 手动清理运行数据 |
@@ -345,7 +338,11 @@ ai:
 2. 如需设为默认：`PUT /ai/model/{id}/default`
 3. 用「刷新状态」（`POST /ai/model/{id}/refresh`）做健康探测（`max_tokens=1` 试调），确认可用
 
-### 7.3 修改配置的生效方式
+### 7.3 数据库升级
+
+全新安装使用 `sql/init-ai.sql`。存量库按版本执行增量脚本。此次升级须先确认 `ai_api_usage.tenant_id` 已存在，再执行 `V2026120801__ai_usage_tenant_key.sql` 与 `V2026120802__ai_model_health.sql`。旧状态 2 的模型迁移为停用且连接异常，平台管理员可探测后手动启用。旧租户用量已经合并的计数保留在原记录。
+
+### 7.4 修改配置的生效方式
 
 `ai_model_config` 变更后模型实例按**配置指纹**自动失效重建（见 2.4），也可调 `POST /ai/model/refresh` 主动刷新缓存，**无需重启应用**。
 
@@ -353,8 +350,10 @@ ai:
 
 ## 8. 安全注意事项
 
-- **apiKey 明文存储**：当前 `ai_model_config.api_key` 未加 `@EncryptField`，且 `/ai/model/list`、`/ai/model/{id}` 直接返回实体（含明文 key）。权限码 `ai:model:query`/`ai:model:config` 仅应授予管理员；后续迭代建议对齐 screen 模块做法（列表接口排除敏感字段 + `@EncryptField` 加密存储）
-- **流式接口无 OperationLog**：`/message/stream` 为 Flux 响应不加操作日志，用户消息落库由 `prepareStreamChat` 完成
+- 模型密钥由 MyBatis 类型处理器加密保存，模型管理接口只返回掩码。多租户部署下，模型、Agent 配置和 SQL 白名单的写入由平台管理员授权。
+- 文档详情、列表和检索根据当前用户授权范围读取。无用户身份的定时任务无法通过通用文档工具检索私有文档。
+- 流式接口在服务端记录本轮消息和终态，浏览器断开时终止订阅。审批中的检查点由清理任务保留至运行终态。
+
 - 权限码清单：`ai:chat:{create|query|edit|delete}`、`ai:model:{query|add|config|switch|delete}`、`ai:document:{upload|query|analyze|delete}`
 
 ---
@@ -381,7 +380,7 @@ ai:
 
 ```bash
 # 在 apps/forge-server 目录下
-mvn test -pl forge-module-ai/forge-module-ai-biz    # 运行 AI 模块全部测试
+mvn test -pl forge-module-ai/forge-module-ai-biz -am -Dmaven.test.skip=false
 ```
 
 | 测试类 | 覆盖 |

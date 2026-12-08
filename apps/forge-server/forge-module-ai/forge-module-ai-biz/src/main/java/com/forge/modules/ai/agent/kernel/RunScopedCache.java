@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.kernel;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.enums.AiModelTypes;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 
@@ -38,12 +39,16 @@ public class RunScopedCache {
         if (id == null) {
             return null;
         }
-        return models.computeIfAbsent(id, modelConfigMapper::selectById);
+        return models.computeIfAbsent(id, key -> {
+            AiModelConfig config = modelConfigMapper.selectById(key);
+            return config != null && Integer.valueOf(1).equals(config.getStatus())
+                    && AiModelTypes.supportsChat(config.getModelType()) ? config : null;
+        });
     }
 
     /** 按模型类型取首个启用模型（modelType=..., status=1，按 id 升序） */
     public AiModelConfig modelByType(String modelType) {
-        if (modelType == null || modelType.isBlank()) {
+        if (!AiModelTypes.supportsChat(modelType)) {
             return null;
         }
         return modelsByType.computeIfAbsent(modelType, type -> modelConfigMapper.selectList(

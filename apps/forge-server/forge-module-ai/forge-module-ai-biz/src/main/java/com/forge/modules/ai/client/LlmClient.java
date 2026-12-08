@@ -24,6 +24,12 @@ public interface LlmClient {
      */
     Flux<String> stream(ChatRequest request, AiModelConfig modelConfig);
 
+    /** 返回可持久化的流事件。结束帧携带上游提供的用量，传输失败作为异常终止。 */
+    Flux<StreamFrame> streamFrames(ChatRequest request, AiModelConfig modelConfig);
+
+    /** 解析本次调用的输出 token 上限，供会话构建输入预算。 */
+    Integer resolveOutputTokens(ChatRequest request, AiModelConfig modelConfig);
+
     /**
      * 决策类调用：流式聚合为完整响应（独立收紧的 decision-timeout），文本增量经 onDelta 回调
      * （决策节点用于推送 THOUGHT 事件），思考增量经 onReasoning 回调（推送 REASONING 事件，可传 null）；

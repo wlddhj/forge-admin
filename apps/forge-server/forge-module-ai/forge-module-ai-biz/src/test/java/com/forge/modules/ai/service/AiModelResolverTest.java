@@ -39,6 +39,7 @@ class AiModelResolverTest {
         config.setModelName(name);
         config.setModelCode(code);
         config.setStatus(1);
+        config.setModelType("text");
         config.setIsDefault(isDefault);
         return config;
     }
@@ -54,16 +55,15 @@ class AiModelResolverTest {
     }
 
     @Test
-    void modelId对应模型禁用时回退() {
+    void 显式选择的模型已禁用时返回空() {
         AiModelConfig disabled = model(2L, "GLM", "glm-4-flash", 0);
         disabled.setStatus(0);
         when(mapper.selectById(2L)).thenReturn(disabled);
-        lenient().when(mapper.selectOne(any())).thenReturn(defaultModel);
 
         ChatRequest request = new ChatRequest();
         request.setModelId(2L);
 
-        assertThat(resolver.resolve(request).getId()).isEqualTo(1L);
+        assertThat(resolver.resolve(request)).isNull();
     }
 
     @Test
@@ -79,7 +79,6 @@ class AiModelResolverTest {
     @Test
     void 无任何可用模型返回null() {
         when(mapper.selectOne(any())).thenReturn(null);
-        when(mapper.selectList(any())).thenReturn(Collections.emptyList());
 
         ChatRequest request = new ChatRequest();
 
@@ -89,8 +88,7 @@ class AiModelResolverTest {
     @Test
     void 无默认模型时取任一启用模型() {
         AiModelConfig fallback = model(9L, "Qwen", "qwen-plus", 0);
-        when(mapper.selectOne(any())).thenReturn(null, fallback);
-        when(mapper.selectList(any())).thenReturn(List.of(fallback));
+        when(mapper.selectOne(any())).thenReturn(null, null, fallback);
 
         AiModelConfig resolved = resolver.resolveDefault();
 

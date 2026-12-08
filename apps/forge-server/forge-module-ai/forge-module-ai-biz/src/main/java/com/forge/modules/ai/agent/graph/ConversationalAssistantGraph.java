@@ -162,7 +162,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
                     "tokensOut", last != null ? nullToZero(last.getOutputTokens()) : 0,
                     "durationMs", System.currentTimeMillis() - start,
-                    "modelId", model.getId()));
+                    "modelId", last != null && last.getModelId() != null ? last.getModelId() : model.getId()));
             decision.remove("__raw");
             return Map.of(
                     AgentGraphState.DECISION, decision,

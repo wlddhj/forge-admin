@@ -10,6 +10,8 @@ export interface SSECallbacks {
   onReasoning?: (text: string) => void
   onError?: (error: Error) => void
   onDone?: () => void
+  /** 持久化流必须收到 DONE 帧才算完成。 */
+  requireDoneFrame?: boolean
 }
 
 // SSE 客户端类
@@ -23,7 +25,8 @@ export class SSEClient {
    * @param callbacks 事件回调
    */
   async connectPost(url: string, data: any, callbacks: SSECallbacks): Promise<void> {
-    this.abortController = new AbortController()
+    const controller = new AbortController()
+    this.abortController = controller
     const userStore = useUserStore()
 
     try {
@@ -32,10 +35,11 @@ export class SSEClient {
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${userStore.token}`,
-          'Accept': 'text/event-stream'
+          'Accept': 'text/event-stream',
+          ...(userStore.tenantId == null ? {} : { 'X-Tenant-Id': String(userStore.tenantId) })
         },
         body: JSON.stringify(data),
-        signal: this.abortController.signal
+        signal: controller.signal
       })
 
       if (!response.ok) {
@@ -55,6 +59,10 @@ export class SSEClient {
         const { done, value } = await reader.read()
 
         if (done) {
+          if (callbacks.requireDoneFrame) {
+            callbacks.onError?.(new Error('回复连接已中断'))
+            return
+          }
           callbacks.onDone?.()
           break
         }
@@ -71,6 +79,7 @@ export class SSEClient {
             if (dataStr) {
               if (dataStr === '[DONE]') {
                 callbacks.onDone?.()
+                await reader.cancel()
                 return
               }
               // 思考帧分发：{"reasoning":"…"} → onReasoning，其余维持 onMessage（向后兼容）
@@ -86,11 +95,14 @@ export class SSEClient {
       }
     } catch (error: any) {
       if (error.name === 'AbortError') {
-        // 用户主动取消，不视为错误
-        callbacks.onDone?.()
+        // 等待 DONE 的请求取消后不触发成功回调。
+        if (!callbacks.requireDoneFrame) callbacks.onDone?.()
       } else {
         callbacks.onError?.(error)
       }
+    } finally {
+      controller.abort()
+      if (this.abortController === controller) this.abortController = null
     }
   }
 

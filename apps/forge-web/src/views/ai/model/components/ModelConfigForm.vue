@@ -13,7 +13,7 @@
       <el-form-item label="模型类型" prop="modelType">
         <el-select v-model="formData.modelType" placeholder="请选择模型类型" style="width: 100%">
           <el-option
-            v-for="item in dictData"
+            v-for="item in supportedTypes"
             :key="item.dictValue"
             :label="item.dictLabel"
             :value="item.dictValue"
@@ -50,10 +50,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
-import { addModel, configModel } from '@/api/ai/model'
+import { AI_SUPPORTED_MODEL_TYPES, addModel, configModel } from '@/api/ai/model'
 import type { AddModelRequest, ModelConfigRequest, ModelConfigResponse } from '@/api/ai/model'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -61,6 +61,7 @@ import { useDict } from '@/composables/useDict'
 defineOptions({ name: 'ModelConfigForm' })
 
 const { dictData } = useDict(DICT_TYPE.AI_MODEL_TYPE)
+const supportedTypes = computed(() => dictData.value.filter(option => AI_SUPPORTED_MODEL_TYPES.includes(String(option.dictValue))))
 
 const dialogVisible = ref(false)
 const dialogTitle = ref('')

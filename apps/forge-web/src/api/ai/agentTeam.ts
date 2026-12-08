@@ -56,11 +56,16 @@ export const agentTeamApi = {
 export const getAgentTeams = (status?: number) => agentTeamApi.list(status).then(res => res.data)
 export const getAgentTeam = (id: number) => agentTeamApi.get(id).then(res => res.data)
 
-/** 工具常量（与后端 ToolRegistry 注册名对齐） */
-export const AGENT_TOOLS = [
-  { value: 'sql_query', label: 'SQL 查询（高危）' },
-  { value: 'http_fetch', label: 'HTTP 抓取' }
-]
+/** 团队可配置工具，编码与服务端目录一致。 */
+export interface TeamToolOption {
+  code: string
+  description: string
+  highRisk: boolean
+}
+
+/** 从当前运行目录读取已经启用的团队工具。 */
+export const getTeamTools = () =>
+  request.get<TeamToolOption[]>('/ai/team/tools').then(response => response.data)
 
 /** 成员可选项（从启用的 Agent 配置生成） */
 export const memberAgentOptions = (configs: AgentConfig[]) =>

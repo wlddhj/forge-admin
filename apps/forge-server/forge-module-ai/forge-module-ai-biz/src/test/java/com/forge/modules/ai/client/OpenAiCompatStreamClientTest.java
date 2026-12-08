@@ -62,6 +62,14 @@ class OpenAiCompatStreamClientTest {
     }
 
     @Test
+    @DisplayName("未收到结束信号的 EOF 是断流")
+    void 断流不产生完成帧() {
+        org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> read("""
+                data: {"choices":[{"delta":{"content":"部分内容"}}]}
+                """));
+    }
+
+    @Test
     @DisplayName("空增量不发帧；非思考模型无 reasoning 则只有 content")
     void 空增量与无reasoning不发帧() {
         String sse = """

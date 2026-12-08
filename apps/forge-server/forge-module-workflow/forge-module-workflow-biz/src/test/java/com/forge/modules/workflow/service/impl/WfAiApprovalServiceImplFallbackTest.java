@@ -1,8 +1,7 @@
 package com.forge.modules.workflow.service.impl;
 
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import tools.jackson.databind.ObjectMapper;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.workflow.dto.ai.AiApprovalConfig;
 import com.forge.modules.workflow.dto.ai.AiApprovalResult;
 import com.forge.modules.workflow.dto.ai.AiApprovalResult.AiStatus;
@@ -19,7 +18,7 @@ import static org.mockito.Mockito.mock;
 class WfAiApprovalServiceImplFallbackTest {
 
     private final WfAiApprovalServiceImpl service =
-            new WfAiApprovalServiceImpl(mock(LlmClient.class), mock(AiModelResolver.class), new ObjectMapper());
+            new WfAiApprovalServiceImpl(mock(AiTextRuntime.class), new ObjectMapper());
 
     private AiApprovalConfig config(String fallbackStrategy) {
         AiApprovalConfig config = new AiApprovalConfig();

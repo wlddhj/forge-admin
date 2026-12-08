@@ -1,5 +1,6 @@
 package com.forge.modules.ai.service;
 
+import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -27,6 +28,7 @@ public class DocumentSummarizer {
     private static final double TEMPERATURE = 0.5;
 
     private final LlmClient llmClient;
+    private final AiUsageRecorder usageRecorder;
 
     /**
      * 生成摘要；失败时返回 status=2 + errorMessage
@@ -46,13 +48,24 @@ public class DocumentSummarizer {
         request.setMaxTokens((maxLength == null ? 500 : maxLength) * 2);
 
         ChatResponse chatResponse = llmClient.chat(request, modelConfig);
-        if (chatResponse != null && Boolean.TRUE.equals(chatResponse.getSuccess())) {
+        if (chatResponse != null && modelConfig.getId() != null) {
+            Long userId = UserContext.getCurrentUserId();
+            usageRecorder.record(userId == null ? 0L : userId,
+                    chatResponse.getModelId() == null ? modelConfig.getId() : chatResponse.getModelId(),
+                    Boolean.TRUE.equals(chatResponse.getSuccess()),
+                    chatResponse.getInputTokens() == null ? 0 : chatResponse.getInputTokens(),
+                    chatResponse.getOutputTokens() == null ? 0 : chatResponse.getOutputTokens(),
+                    chatResponse.getResponseTime() == null ? 0 : chatResponse.getResponseTime().intValue());
+        }
+        if (chatResponse != null && Boolean.TRUE.equals(chatResponse.getSuccess())
+                && chatResponse.getContent() != null && !chatResponse.getContent().isBlank()) {
             response.setStatus(1);
             response.setSummary(chatResponse.getContent());
-            response.setModelName(modelConfig.getModelName());
+            response.setModelName(chatResponse.getModelName() == null ? modelConfig.getModelName() : chatResponse.getModelName());
         } else {
             response.setStatus(2);
-            response.setErrorMessage(chatResponse != null ? chatResponse.getErrorMessage() : "摘要生成失败");
+            response.setErrorMessage(chatResponse != null && chatResponse.getErrorMessage() != null
+                    ? chatResponse.getErrorMessage() : "摘要生成失败");
         }
         return response;
     }

@@ -17,6 +17,21 @@
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
 
+-- 平台共享的 SQL 工具表白名单。由平台按需授权表。
+CREATE TABLE IF NOT EXISTS `ai_sql_whitelist` (
+  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `table_name` varchar(64) NOT NULL COMMENT '表名(小写)',
+  `table_comment` varchar(255) DEFAULT NULL COMMENT '表注释(展示给Agent)',
+  `enabled` tinyint NOT NULL DEFAULT 1 COMMENT '状态(0:禁用 1:启用)',
+  `remark` varchar(255) DEFAULT NULL COMMENT '备注',
+  `create_by` bigint DEFAULT NULL COMMENT '创建者',
+  `update_by` bigint DEFAULT NULL COMMENT '更新者',
+  `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+  `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_ai_sql_whitelist_table` (`table_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI Agent SQL工具表白名单';
+
 
 -- ========================================
 -- 1. AI模型配置表（与 AiModelConfig entity 一致）
@@ -32,11 +47,13 @@ CREATE TABLE `ai_model_config` (
   `api_key` varchar(255) DEFAULT NULL COMMENT 'API密钥(加密存储)',
   `max_tokens` int DEFAULT 4096 COMMENT '最大Token数',
   `temperature` decimal(3,2) DEFAULT 0.7 COMMENT '温度参数',
+  `thinking_disabled` tinyint NOT NULL DEFAULT 0 COMMENT '关闭思考模式(0:默认 1:关闭)',
   `context_window` int DEFAULT 8192 COMMENT '上下文窗口大小',
   `input_price` decimal(10,6) DEFAULT 0 COMMENT '输入价格(元/千Token)',
   `output_price` decimal(10,6) DEFAULT 0 COMMENT '输出价格(元/千Token)',
   `is_default` tinyint DEFAULT 0 COMMENT '是否默认模型(0:否 1:是)',
   `status` tinyint DEFAULT 1 COMMENT '状态(0:禁用 1:启用)',
+  `health_status` tinyint NOT NULL DEFAULT 0 COMMENT '健康探测(0:未探测 1:正常 2:异常)',
   `remark` varchar(255) DEFAULT NULL COMMENT '备注',
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
@@ -151,7 +168,7 @@ CREATE TABLE `ai_api_usage` (
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_user_model_date` (`user_id`, `model_id`, `usage_date`),
+  UNIQUE KEY `uk_tenant_user_model_date` (`tenant_id`, `user_id`, `model_id`, `usage_date`),
   KEY `idx_user_id` (`user_id`),
   KEY `idx_model_id` (`model_id`),
   KEY `idx_usage_date` (`usage_date`)
@@ -480,15 +497,26 @@ CREATE TABLE IF NOT EXISTS `ai_agent_team_member` (
   KEY `idx_agent_id` (`agent_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI Agent团队成员表';
 
--- Agent 任务菜单（挂 AI 管理 300）
+-- SQL 白名单菜单使用 340-344，Agent 任务使用 346-349，与增量安装口径一致。
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(341, 'Agent任务', 300, '/ai/agent/job', '/views/ai/agent/job/index', NULL, 'AlarmClock', 7, 1, 'ai:agent:job:list', 1, 1, 0, 0),
-(342, '任务查询', 341, '', '', NULL, '', 1, 2, 'ai:agent:query',    1, 1, 0, 0),
-(343, '任务配置', 341, '', '', NULL, '', 2, 2, 'ai:agent:job:config', 1, 1, 0, 0),
-(344, '立即执行', 341, '', '', NULL, '', 3, 2, 'ai:agent:job:run',   1, 1, 0, 0);
+(340, 'SQL白名单', 300, '/ai/sql-whitelist', '/views/ai/sql-whitelist/index', NULL, 'Lock', 7, 1, 'ai:sql-whitelist:list', 1, 1, 0, 0),
+(341, '白名单查询', 340, '', '', NULL, '', 1, 2, 'ai:sql-whitelist:query', 1, 1, 0, 0),
+(342, '白名单新增', 340, '', '', NULL, '', 2, 2, 'ai:sql-whitelist:add', 1, 1, 0, 0),
+(343, '白名单编辑', 340, '', '', NULL, '', 3, 2, 'ai:sql-whitelist:edit', 1, 1, 0, 0),
+(344, '白名单删除', 340, '', '', NULL, '', 4, 2, 'ai:sql-whitelist:remove', 1, 1, 0, 0);
 
 INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
-(1, 341), (1, 342), (1, 343), (1, 344);
+(1, 340), (1, 341), (1, 342), (1, 343), (1, 344);
+
+-- Agent 任务菜单（挂 AI 管理 300）
+INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
+(346, 'Agent任务', 300, '/ai/agent/job', '/views/ai/agent/job/index', NULL, 'AlarmClock', 7, 1, 'ai:agent:job:list', 1, 1, 0, 0),
+(347, '任务查询', 346, '', '', NULL, '', 1, 2, 'ai:agent:query',    1, 1, 0, 0),
+(348, '任务配置', 346, '', '', NULL, '', 2, 2, 'ai:agent:job:config', 1, 1, 0, 0),
+(349, '立即执行', 346, '', '', NULL, '', 3, 2, 'ai:agent:job:run',   1, 1, 0, 0);
+
+INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
+(1, 346), (1, 347), (1, 348), (1, 349);
 
 -- Agent 团队菜单（挂 AI 管理 300，页面 2551 + 按钮 2552-2555）
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES

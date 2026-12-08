@@ -91,6 +91,7 @@ public class OpenAiChatModelFactory {
      * 获取（或构建）模型实例；配置指纹变化时重建（原子 compute 比对）
      */
     public OpenAiChatModel get(AiModelConfig config) {
+        aiModuleConfig.requireEnabled();
         String fingerprint = fingerprint(config);
         CachedModel cached = cache.asMap().compute(config.getId(), (id, existing) ->
                 existing != null && existing.fingerprint().equals(fingerprint)
@@ -144,14 +145,14 @@ public class OpenAiChatModelFactory {
                 .build();
     }
 
-    private Double resolveTemperature(AiModelConfig config) {
+    Double resolveTemperature(AiModelConfig config) {
         if (config.getTemperature() != null) {
             return config.getTemperature().doubleValue();
         }
         return aiModuleConfig.getModels().getDefaultTemperature();
     }
 
-    private Integer resolveMaxTokens(AiModelConfig config) {
+    Integer resolveMaxTokens(AiModelConfig config) {
         if (config.getMaxTokens() != null) {
             return config.getMaxTokens();
         }

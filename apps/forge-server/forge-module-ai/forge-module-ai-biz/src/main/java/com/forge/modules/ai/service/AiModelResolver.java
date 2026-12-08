@@ -9,10 +9,9 @@ import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
 
 /**
- * 模型解析器：modelId → modelName/modelCode → 默认模型 逐级回退
+ * 模型解析器。显式配置必须匹配启用状态和所需能力，省略时使用已配置的默认策略。
  */
 @Component
 @RequiredArgsConstructor
@@ -25,46 +24,50 @@ public class AiModelResolver {
      * 解析请求对应的模型配置；无任何可用模型时返回 null
      */
     public AiModelConfig resolve(ChatRequest request) {
+        if (!Boolean.TRUE.equals(aiModuleConfig.getEnabled())) {
+            return null;
+        }
+        String requiredType = request.getImages() == null || request.getImages().isEmpty()
+                ? AiModelTypes.TEXT : AiModelTypes.MULTIMODAL;
         if (request.getModelId() != null) {
-            AiModelConfig config = modelConfigMapper.selectById(request.getModelId());
-            if (config != null && config.getStatus() == 1) {
-                return config;
-            }
+            AiModelConfig bound = modelConfigMapper.selectById(request.getModelId());
+            return bound != null && Integer.valueOf(1).equals(bound.getStatus())
+                    && requiredType.equals(bound.getModelType()) ? bound : null;
         }
-
-        String modelKey = request.getModelName() != null ? request.getModelName()
-                : aiModuleConfig.getModels().getDefaultModel();
-        if (modelKey != null) {
-            AiModelConfig byName = modelConfigMapper.selectOne(new LambdaQueryWrapper<AiModelConfig>()
-                    .and(w -> w.eq(AiModelConfig::getModelName, modelKey)
-                            .or()
-                            .eq(AiModelConfig::getModelCode, modelKey))
-                    .eq(AiModelConfig::getStatus, 1)
-                    .last("LIMIT 1"));
-            if (byName != null) {
-                return byName;
-            }
+        if (request.getModelName() != null && !request.getModelName().isBlank()) {
+            return resolveKey(request.getModelName(), requiredType);
         }
-
-        return resolveDefault();
+        return resolveDefault(requiredType);
     }
 
-    /**
-     * 默认模型（isDefault=1），否则任一启用模型；仅限文本生成类型（对话/文档场景）
-     */
+    /** 使用管理员选择的默认文本模型，兼容未设置管理端默认模型的部署。 */
     public AiModelConfig resolveDefault() {
-        AiModelConfig defaultConfig = modelConfigMapper.selectOne(new LambdaQueryWrapper<AiModelConfig>()
-                .eq(AiModelConfig::getIsDefault, 1)
-                .eq(AiModelConfig::getStatus, 1)
-                .eq(AiModelConfig::getModelType, AiModelTypes.TEXT)
-                .last("LIMIT 1"));
-        if (defaultConfig != null) {
-            return defaultConfig;
+        return Boolean.TRUE.equals(aiModuleConfig.getEnabled()) ? resolveDefault(AiModelTypes.TEXT) : null;
+    }
+
+    private AiModelConfig resolveDefault(String requiredType) {
+        AiModelConfig selected = modelConfigMapper.selectOne(enabled(requiredType)
+                .eq(AiModelConfig::getIsDefault, 1).orderByAsc(AiModelConfig::getId).last("LIMIT 1"));
+        if (selected != null) {
+            return selected;
         }
-        List<AiModelConfig> enabled = modelConfigMapper.selectList(new LambdaQueryWrapper<AiModelConfig>()
+        String defaultKey = aiModuleConfig.getModels().getDefaultModel();
+        if (defaultKey != null && !defaultKey.isBlank()) {
+            selected = resolveKey(defaultKey, requiredType);
+        }
+        return selected != null ? selected : modelConfigMapper.selectOne(enabled(requiredType)
+                .orderByAsc(AiModelConfig::getId).last("LIMIT 1"));
+    }
+
+    private AiModelConfig resolveKey(String key, String requiredType) {
+        return modelConfigMapper.selectOne(enabled(requiredType)
+                .and(where -> where.eq(AiModelConfig::getModelName, key).or().eq(AiModelConfig::getModelCode, key))
+                .orderByAsc(AiModelConfig::getId).last("LIMIT 1"));
+    }
+
+    private LambdaQueryWrapper<AiModelConfig> enabled(String type) {
+        return new LambdaQueryWrapper<AiModelConfig>()
                 .eq(AiModelConfig::getStatus, 1)
-                .eq(AiModelConfig::getModelType, AiModelTypes.TEXT)
-                .last("LIMIT 1"));
-        return enabled.isEmpty() ? null : enabled.get(0);
+                .eq(AiModelConfig::getModelType, type);
     }
 }

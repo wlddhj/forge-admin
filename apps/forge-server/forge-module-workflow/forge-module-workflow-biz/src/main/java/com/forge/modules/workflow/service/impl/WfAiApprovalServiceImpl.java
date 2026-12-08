@@ -1,12 +1,10 @@
 package com.forge.modules.workflow.service.impl;
 
+import com.forge.modules.ai.api.model.AiTextRequest;
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import cn.hutool.core.util.StrUtil;
 import tools.jackson.databind.ObjectMapper;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.dto.request.ChatRequest;
-import com.forge.modules.ai.dto.response.ChatResponse;
-import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.workflow.dto.ai.AiApprovalConfig;
 import com.forge.modules.workflow.dto.ai.AiApprovalResult;
 import com.forge.modules.workflow.dto.ai.AiApprovalResult.Decision;
@@ -16,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.*;
 
 /**
@@ -28,8 +27,7 @@ import java.util.*;
 @RequiredArgsConstructor
 public class WfAiApprovalServiceImpl implements WfAiApprovalService {
 
-    private final LlmClient llmClient;
-    private final AiModelResolver modelResolver;
+    private final AiTextRuntime aiTextRuntime;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -44,30 +42,17 @@ public class WfAiApprovalServiceImpl implements WfAiApprovalService {
             // 1. 构建审批提示词
             String prompt = buildApprovalPrompt(config, taskName, variables);
 
-            // 2. 调用AI服务
-            ChatRequest chatRequest = new ChatRequest();
-            chatRequest.setModelName(config.getModelName());
-            chatRequest.setContent(prompt);
-            chatRequest.setTemperature(0.3); // 较低温度确保稳定输出
-
-            // 构建系统消息
-            ChatRequest.MessageItem systemMsg = new ChatRequest.MessageItem();
-            systemMsg.setRole("system");
-            systemMsg.setContent(buildSystemPrompt());
-            chatRequest.setMessages(List.of(systemMsg));
-
-            // 3. 执行AI调用
-            AiModelConfig modelConfig = modelResolver.resolve(chatRequest);
-            // 决策入口：自带 decision-timeout 与备用模型竞速（旧 chat() 无超时，外层 future 超时后底层调用仍白烧）
-            ChatResponse chatResponse = modelConfig != null
-                    ? llmClient.chatForDecision(chatRequest, modelConfig, null, null) : null;
-
-            // 4. 解析AI响应
-            if (chatResponse != null && Boolean.TRUE.equals(chatResponse.getSuccess())) {
-                result.setRawResponse(chatResponse.getContent());
-                parseAiDecision(result, chatResponse.getContent(), config);
+            // 底座负责时限和 JSON 格式，审批结果的置信度和降级由工作流决定。
+            int timeoutSeconds = config.getTimeoutSeconds() == null ? 30 : config.getTimeoutSeconds();
+            AiTextResult response = aiTextRuntime.generate(new AiTextRequest("workflow.approval",
+                    config.getModelName(), buildSystemPrompt(), prompt, 0.3,
+                    Duration.ofSeconds(Math.clamp(timeoutSeconds, 1, 120)), true, List.of()));
+            if (response.status() == AiTextResult.Status.SUCCESS) {
+                result.setRawResponse(response.content());
+                parseAiDecision(result, response.content(), config);
             } else {
-                result.setStatus(AiStatus.ERROR);
+                result.setReasoning(response.errorMessage());
+                result.setStatus(response.status() == AiTextResult.Status.TIMEOUT ? AiStatus.TIMEOUT : AiStatus.ERROR);
                 result.setDecision(Decision.MANUAL);
                 applyFallback(result, config);
             }

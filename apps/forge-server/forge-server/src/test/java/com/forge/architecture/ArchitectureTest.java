@@ -1,5 +1,7 @@
 package com.forge.architecture;
 
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
@@ -7,6 +9,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.springframework.web.bind.annotation.RestController;
 
 import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.equivalentTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
@@ -90,15 +93,15 @@ class ArchitectureTest {
                     .should().dependOnClassesThat().resideInAnyPackage(
                             "com.forge.modules.workflow..", "com.forge.modules.ai..");
 
-    /** workflow→ai 仅允许 AI 审批与 AI 路由两处显式妥协，防止耦合面扩大 */
+    /** 工作流只经 AI 公共契约调用模型和 Agent。 */
     @ArchTest
-    static final ArchRule workflow_ai_coupling_is_limited_to_approval_adapter =
+    static final ArchRule workflow_uses_public_ai_api =
             noClasses().that().resideInAPackage("com.forge.modules.workflow..")
-                    .and().doNotHaveFullyQualifiedName("com.forge.modules.workflow.service.impl.WfAiApprovalServiceImpl")
-                    .and().doNotHaveFullyQualifiedName("com.forge.modules.workflow.service.impl.WfAiRoutingServiceImpl")
-                    .should().dependOnClassesThat().resideInAPackage("com.forge.modules.ai..")
-                    .because("workflow-biz pom 注释『AI 审批需要调用 AI 服务，暂时依赖 biz 层』（存量：AI 审批 + AI 路由各一处）；"
-                            + "新增耦合应下沉至 ai-api 而非直依赖 ai-biz，下沉重构完成后删除本白名单收紧规则");
+                    .should().dependOnClassesThat(resideInAPackage("com.forge.modules.ai..")
+                            .and(not(resideInAPackage("com.forge.modules.ai.api..")))
+                            .and(not(equivalentTo(AgentTool.class)))
+                            .and(not(equivalentTo(ToolExecutionContext.class))))
+                    .because("业务模块通过 forge-module-ai-api 调用 AI 能力");
 
     // ========== 三、框架层纯净性 ==========
 

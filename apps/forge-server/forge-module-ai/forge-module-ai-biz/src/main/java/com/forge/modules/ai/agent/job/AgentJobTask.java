@@ -54,22 +54,21 @@ public class AgentJobTask implements JobHandler {
         }
         Long tenantId = job.getTenantId();
         Long previousTenantId = TenantContextHolder.getTenantId();
+        boolean previousIgnore = TenantContextHolder.isIgnore();
+        if (tenantId == null) {
+            throw new BusinessException("Agent 任务未绑定租户");
+        }
         try {
-            if (tenantId != null) {
-                TenantContextHolder.setTenantId(tenantId);
-            }
+            // Quartz 可跨租户定位任务。团队查询、运行和用量写入必须回到任务租户。
+            TenantContextHolder.setTenantId(tenantId);
+            TenantContextHolder.setIgnore(false);
             AiAgentRun run = doRun(job, triggerType);
             job.setLastRunId(run.getId());
             agentJobMapper.updateById(job);
             return run;
         } finally {
-            if (tenantId != null) {
-                if (previousTenantId != null) {
-                    TenantContextHolder.setTenantId(previousTenantId);
-                } else {
-                    TenantContextHolder.clear();
-                }
-            }
+            TenantContextHolder.setTenantId(previousTenantId);
+            TenantContextHolder.setIgnore(previousIgnore);
         }
     }
 

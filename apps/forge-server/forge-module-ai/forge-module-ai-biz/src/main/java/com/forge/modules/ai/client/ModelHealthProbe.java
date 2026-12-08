@@ -1,6 +1,7 @@
 package com.forge.modules.ai.client;
 
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.enums.AiModelTypes;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -26,6 +27,9 @@ public class ModelHealthProbe {
      * 探测模型配置是否可用（密钥为空/端点无效/超时/401 均判不可用）
      */
     public boolean probe(AiModelConfig config) {
+        if (!AiModelTypes.supportsChat(config.getModelType())) {
+            return false;
+        }
         if (!StringUtils.hasText(config.getApiEndpoint()) || !StringUtils.hasText(config.getApiKey())) {
             log.info("模型 {} 未配置端点或密钥，判定不可用", config.getModelName());
             return false;

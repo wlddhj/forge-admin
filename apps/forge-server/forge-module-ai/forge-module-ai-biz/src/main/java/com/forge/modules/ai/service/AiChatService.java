@@ -51,38 +51,12 @@ public interface AiChatService {
      */
     void deleteConversation(Long conversationId);
 
-    /**
-     * 发送消息
-     */
+    /** 运行一轮同步会话。用户输入和回复由服务端保存。 */
     MessageResponse sendMessage(ChatRequest request);
 
-    /**
-     * 发送聊天消息（旧接口）
-     */
-    ChatResponse chat(ChatRequest request);
-
-    /**
-     * 流式聊天（返回SSE数据流）
-     */
+    /** 在请求线程校验会话并预留消息。流在同一条消息上记录完成、取消和失败结果。 */
     Flux<String> chatStream(ChatRequest request);
 
-    /**
-     * 准备流式聊天（同步保存用户消息）
-     */
-    void prepareStreamChat(ChatRequest request);
-
-    /**
-     * 获取流式响应（纯 Flux，不需要 Security Context）
-     */
-    Flux<String> getStreamResponse(ChatRequest request);
-
-    /**
-     * 保存 AI 回复消息（含思考内容，思考模型 reasoning_content 可为空）
-     */
-    void saveAiMessage(Long conversationId, String content, String reasoningContent);
-
-    /**
-     * 获取对话列表（旧接口）
-     */
+    /** 获取会话列表。 */
     List<ConversationResponse> getConversationList();
 }

@@ -1,5 +1,7 @@
 package com.forge.modules.ai.service;
 
+import tools.jackson.databind.ObjectMapper;
+import org.springframework.transaction.support.TransactionOperations;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -11,7 +13,6 @@ import com.forge.modules.ai.entity.AiConversation;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiMessageMapper;
-import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.impl.AiChatServiceImpl;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
@@ -50,7 +51,7 @@ class AiChatGenerateTitleTest {
     @Mock
     private AiMessageMapper messageMapper;
     @Mock
-    private AiModelConfigMapper modelConfigMapper;
+    private TransactionOperations transactions;
     @Mock
     private AiUsageRecorder usageRecorder;
 
@@ -70,7 +71,7 @@ class AiChatGenerateTitleTest {
     @BeforeEach
     void setUp() {
         chatService = new AiChatServiceImpl(llmClient, modelResolver, conversationMapper,
-                messageMapper, modelConfigMapper, usageRecorder);
+                messageMapper, usageRecorder, transactions, new ObjectMapper());
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(1L);
         // 乐观锁条件更新缺省命中 1 行（个别用例覆写为 0 模拟并发输家）

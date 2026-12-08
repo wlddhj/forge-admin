@@ -1,6 +1,7 @@
 package com.forge.modules.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
@@ -24,6 +25,7 @@ import com.forge.modules.system.service.SysAttachmentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -61,13 +63,16 @@ public class AiDocumentServiceImpl implements AiDocumentService {
             wrapper.eq(AiDocument::getStatus, request.getStatus());
         }
 
-        Long queryUserId = request.getUserId();
-        if (queryUserId == null && !SecurityHelper.isAdmin()) {
-            queryUserId = SecurityHelper.getCurrentUserId();
+        // 列表与详情采用相同的归属口径。普通用户提交的筛选值不得扩大查询范围。
+        boolean administrator = SecurityHelper.isAdmin();
+        Long queryUserId = administrator ? request.getUserId() : SecurityHelper.getCurrentUserId();
+        if (!administrator && queryUserId == null) {
+            throw new BusinessException(403, "缺少文档查询身份");
         }
-        if (queryUserId != null) {
-            wrapper.eq(AiDocument::getUserId, queryUserId);
-        }
+        wrapper.eq(queryUserId != null, AiDocument::getUserId, queryUserId);
+        wrapper.select(AiDocument::getId, AiDocument::getAttachmentId, AiDocument::getFileName,
+                AiDocument::getStatus, AiDocument::getErrorMessage, AiDocument::getCreateTime,
+                AiDocument::getUpdateTime);
 
         wrapper.orderByDesc(AiDocument::getCreateTime);
 
@@ -141,25 +146,24 @@ public class AiDocumentServiceImpl implements AiDocumentService {
     }
 
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public DocumentResponse generateSummary(Long documentId) {
         AiDocument document = requireOwnedDocument(documentId);
         if (document.getContent() == null || document.getContent().isEmpty()) {
-            throw new RuntimeException("文档内容为空，无法生成摘要");
+            throw new BusinessException("文档内容为空，无法生成摘要");
         }
 
         AiModelConfig defaultModel = modelService.getDefaultModel();
         if (defaultModel == null) {
-            throw new RuntimeException("请先配置默认AI模型");
+            throw new BusinessException("请先配置默认AI模型");
         }
 
         DocumentResponse response = documentSummarizer.summarize(document.getContent(), "brief", 500, defaultModel);
 
-        if (response.getStatus() != null && response.getStatus() == 1) {
-            document.setSummary(response.getSummary());
-            document.setModelName(defaultModel.getModelCode());
-            documentMapper.updateById(document);
+        if (!Integer.valueOf(1).equals(response.getStatus())) {
+            throw new BusinessException(response.getErrorMessage());
         }
+        saveSummary(document, response);
 
         SysAttachment attachment = document.getAttachmentId() != null
             ? attachmentService.getById(document.getAttachmentId()) : null;
@@ -167,8 +171,9 @@ public class AiDocumentServiceImpl implements AiDocumentService {
     }
 
     @Override
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public DocumentResponse summarize(DocumentSummaryRequest request) {
+        AiDocument document = request.getDocumentId() == null ? null : requireOwnedDocument(request.getDocumentId());
         ChatRequest resolveRequest = new ChatRequest();
         resolveRequest.setModelName(request.getModelName());
         AiModelConfig modelConfig = modelResolver.resolve(resolveRequest);
@@ -182,14 +187,8 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         DocumentResponse response = documentSummarizer.summarize(
                 request.getText(), request.getStyle(), request.getMaxLength(), modelConfig);
 
-        if (response.getStatus() != null && response.getStatus() == 1) {
-            if (request.getDocumentId() != null) {
-                // 指定文档回写摘要须归属正确（不存在/他人文档一律 404）
-                AiDocument document = requireOwnedDocument(request.getDocumentId());
-                document.setSummary(response.getSummary());
-                document.setModelName(modelConfig.getModelName());
-                documentMapper.updateById(document);
-            }
+        if (document != null && Integer.valueOf(1).equals(response.getStatus())) {
+            saveSummary(document, response);
         }
 
         return response;
@@ -230,6 +229,20 @@ public class AiDocumentServiceImpl implements AiDocumentService {
             throw new BusinessException(404, "文档不存在");
         }
         return document;
+    }
+
+    /** 模型调用结束后只更新摘要列。条件更新防止覆盖运行期间更新过的正文。 */
+    private void saveSummary(AiDocument document, DocumentResponse response) {
+        int updated = documentMapper.update(null, new LambdaUpdateWrapper<AiDocument>()
+                .eq(AiDocument::getId, document.getId())
+                .eq(document.getUpdateTime() != null, AiDocument::getUpdateTime, document.getUpdateTime())
+                .set(AiDocument::getSummary, response.getSummary())
+                .set(AiDocument::getModelName, response.getModelName()));
+        if (updated == 0) {
+            throw new BusinessException("文档已更新，请重新生成摘要");
+        }
+        document.setSummary(response.getSummary());
+        document.setModelName(response.getModelName());
     }
 
     private void applyParseResult(AiDocument document, byte[] bytes) {

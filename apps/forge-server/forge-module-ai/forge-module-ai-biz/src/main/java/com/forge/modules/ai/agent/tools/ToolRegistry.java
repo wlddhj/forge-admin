@@ -6,9 +6,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -17,8 +17,6 @@ import java.util.stream.Collectors;
  */
 @Component
 public class ToolRegistry {
-
-    private static final Set<String> LEGACY_TOOLS = Set.of("sql_query", "http_fetch", "document_search");
 
     private final Map<String, AgentTool> tools;
     private final AiMetrics aiMetrics;
@@ -38,8 +36,14 @@ public class ToolRegistry {
 
     /** 保留旧对话、团队、定时和恢复入口原有的通用工具集合。 */
     public ToolRegistry legacyRun() {
-        return new ToolRegistry(tools.values().stream().filter(tool -> LEGACY_TOOLS.contains(tool.name())).toList(),
+        return new ToolRegistry(conversationTools(),
                 aiMetrics);
+    }
+
+    /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */
+    public List<AgentTool> conversationTools() {
+        return tools.values().stream().filter(AgentTool::availableInConversation)
+                .sorted(Comparator.comparing(AgentTool::name)).toList();
     }
 
     /** 用任务实例提供独立的工具目录，运行期间沿用底座指标。 */

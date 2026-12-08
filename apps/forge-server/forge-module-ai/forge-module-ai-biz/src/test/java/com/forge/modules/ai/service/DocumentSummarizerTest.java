@@ -29,7 +29,7 @@ class DocumentSummarizerTest {
 
     @BeforeEach
     void setUp() {
-        summarizer = new DocumentSummarizer(llmClient);
+        summarizer = new DocumentSummarizer(llmClient, org.mockito.Mockito.mock(AiUsageRecorder.class));
         modelConfig = new AiModelConfig();
         modelConfig.setModelName("DeepSeek Chat");
         modelConfig.setTemperature(new BigDecimal("0.7"));

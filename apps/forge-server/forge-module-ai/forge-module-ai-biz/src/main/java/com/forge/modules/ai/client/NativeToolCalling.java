@@ -93,6 +93,8 @@ public class NativeToolCalling {
         long start = System.currentTimeMillis();
         ChatResponse response = new ChatResponse();
         response.setModelName(model.getModelName());
+        response.setModelId(model.getId());
+        response.setProvider(model.getProvider());
         try {
             ChatModel chatModel = modelFactory.get(model);
             List<ToolCallback> callbacks = new ArrayList<>();

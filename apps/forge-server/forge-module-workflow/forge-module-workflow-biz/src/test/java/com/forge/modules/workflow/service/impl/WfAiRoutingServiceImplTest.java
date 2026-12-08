@@ -1,13 +1,11 @@
 package com.forge.modules.workflow.service.impl;
 
+import com.forge.modules.ai.api.model.AiTextRequest;
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.aizuda.bpm.engine.model.ConditionNode;
 import com.aizuda.bpm.engine.model.NodeModel;
 import tools.jackson.databind.ObjectMapper;
-import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.dto.request.ChatRequest;
-import com.forge.modules.ai.dto.response.ChatResponse;
-import com.forge.modules.ai.entity.AiModelConfig;
-import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.workflow.dto.ai.AiRoutingConfig;
 import com.forge.modules.workflow.entity.WfAiRouteRecord;
 import com.forge.modules.workflow.mapper.WfAiRouteRecordMapper;
@@ -30,8 +28,7 @@ import static org.mockito.Mockito.*;
  */
 class WfAiRoutingServiceImplTest {
 
-    private LlmClient llmClient;
-    private AiModelResolver modelResolver;
+    private AiTextRuntime aiTextRuntime;
     private WfAiRouteRecordMapper routeRecordMapper;
     private WfAiRoutingServiceImpl service;
 
@@ -39,15 +36,9 @@ class WfAiRoutingServiceImplTest {
 
     @BeforeEach
     void setUp() {
-        llmClient = mock(LlmClient.class);
-        modelResolver = mock(AiModelResolver.class);
+        aiTextRuntime = mock(AiTextRuntime.class);
         routeRecordMapper = mock(WfAiRouteRecordMapper.class);
-        service = new WfAiRoutingServiceImpl(llmClient, modelResolver, objectMapper, routeRecordMapper,
-                java.util.concurrent.Executors.newSingleThreadExecutor());
-
-        AiModelConfig modelConfig = new AiModelConfig();
-        modelConfig.setProvider("deepseek");
-        when(modelResolver.resolve(any())).thenReturn(modelConfig);
+        service = new WfAiRoutingServiceImpl(aiTextRuntime, objectMapper, routeRecordMapper);
     }
 
     private NodeModel gatewayNode(Object routingConfig) {
@@ -72,11 +63,8 @@ class WfAiRoutingServiceImplTest {
     }
 
     private void stubLlm(String content) {
-        ChatResponse response = new ChatResponse();
-        response.setSuccess(true);
-        response.setContent(content);
-        response.setModelName("test-model");
-        when(llmClient.chatForDecision(any(ChatRequest.class), any(AiModelConfig.class), any(), any())).thenReturn(response);
+        when(aiTextRuntime.generate(any())).thenReturn(new AiTextResult(AiTextResult.Status.SUCCESS,
+                content, 1L, "test-model", "deepseek", 10, 5, null));
     }
 
     @Test
@@ -203,10 +191,8 @@ class WfAiRoutingServiceImplTest {
     @Test
     @DisplayName("LLM 调用失败：success=false → ERROR 降级不抛异常")
     void decide_llmFailureFallsBack() {
-        ChatResponse response = new ChatResponse();
-        response.setSuccess(false);
-        response.setErrorMessage("上游不可用");
-        when(llmClient.chatForDecision(any(ChatRequest.class), any(AiModelConfig.class), any(), any())).thenReturn(response);
+        when(aiTextRuntime.generate(any())).thenReturn(new AiTextResult(AiTextResult.Status.UPSTREAM_FAILURE,
+                null, 1L, "test-model", "deepseek", null, null, "上游不可用"));
 
         RoutingDecision decision = assertDoesNotThrow(() ->
                 service.decide(gatewayNode(new HashMap<>()), candidates(), false, 100L, Map.of()));
@@ -238,20 +224,21 @@ class WfAiRoutingServiceImplTest {
 
         assertEquals("FALLBACK", decision.getStatus());
         verify(routeRecordMapper, times(1)).insert(any(WfAiRouteRecord.class));
-        verifyNoInteractions(llmClient);
+        verifyNoInteractions(aiTextRuntime);
     }
 
     @Test
     @DisplayName("无可用模型配置：ERROR 降级且不调 LLM")
     void decide_noModelConfigFallsBack() {
-        when(modelResolver.resolve(any())).thenReturn(null);
+        when(aiTextRuntime.generate(any())).thenReturn(new AiTextResult(AiTextResult.Status.NO_MODEL,
+                null, null, null, null, null, null, "未找到可用的AI模型配置"));
 
         RoutingDecision decision = service.decide(gatewayNode(new HashMap<>()), candidates(), false, 100L, Map.of());
 
         assertEquals("ERROR", decision.getStatus());
         assertTrue(decision.getMatchedNodeKeys().isEmpty());
         assertTrue(decision.getReasoning().contains("未找到可用的AI模型配置"));
-        verifyNoInteractions(llmClient);
+        verify(aiTextRuntime).generate(any());
     }
 
     @Test
@@ -276,15 +263,15 @@ class WfAiRoutingServiceImplTest {
         service.decide(gatewayNode(cfg), candidates(), false, 100L,
                 Map.of("amount", 50000, "password", "should-not-appear"));
 
-        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
-        verify(llmClient).chatForDecision(captor.capture(), any(), any(), any());
-        ChatRequest request = captor.getValue();
-        assertTrue(request.getContent().contains("金额大于1万走大额审批"));
-        assertTrue(request.getContent().contains("flk_branch_a"));
-        assertTrue(request.getContent().contains("大额审批"));
-        assertTrue(request.getContent().contains("amount: 50000"));
-        assertFalse(request.getContent().contains("should-not-appear"));
-        assertEquals(1, request.getMessages().size());
-        assertTrue(request.getMessages().get(0).getContent().contains("JSON"));
+        ArgumentCaptor<AiTextRequest> captor = ArgumentCaptor.forClass(AiTextRequest.class);
+        verify(aiTextRuntime).generate(captor.capture());
+        AiTextRequest request = captor.getValue();
+        assertTrue(request.input().contains("金额大于1万走大额审批"));
+        assertTrue(request.input().contains("flk_branch_a"));
+        assertTrue(request.input().contains("大额审批"));
+        assertTrue(request.input().contains("amount: 50000"));
+        assertFalse(request.input().contains("should-not-appear"));
+        assertEquals("workflow.routing", request.source());
+        assertTrue(request.systemPrompt().contains("JSON"));
     }
 }

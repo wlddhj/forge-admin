@@ -39,8 +39,20 @@ public class HttpFetchTool implements AgentTool {
     }
 
     @Override
+    public boolean availableInConversation() {
+        return properties.getAllowedHosts() != null && !properties.getAllowedHosts().isEmpty();
+    }
+
+    @Override
+    public Map<String, Object> inputSchema() {
+        return Map.of("type", "object", "required", List.of("url"), "properties", Map.of(
+                "url", Map.of("type", "string", "description", parameterSpec().get("url")),
+                "method", Map.of("type", "string", "enum", List.of("GET", "HEAD"))));
+    }
+
+    @Override
     public Map<String, String> parameterSpec() {
-        return Map.of("url", "目标 URL（http/https）", "method", "HTTP 方法，默认 GET");
+        return Map.of("url", "目标 URL（http/https）", "method", "读取方法 GET 或 HEAD，默认 GET");
     }
 
     @Override
@@ -66,6 +78,9 @@ public class HttpFetchTool implements AgentTool {
         }
 
         String method = String.valueOf(args.getOrDefault("method", "GET")).toUpperCase();
+        if (!"GET".equals(method) && !"HEAD".equals(method)) {
+            throw new BusinessException("HTTP 工具仅允许 GET 或 HEAD");
+        }
         RestClient client = client();
         int maxBytes = Math.max(1, properties.getHttpMaxResponseBytes());
         CappedRead capped = client.method(HttpMethod.valueOf(method))

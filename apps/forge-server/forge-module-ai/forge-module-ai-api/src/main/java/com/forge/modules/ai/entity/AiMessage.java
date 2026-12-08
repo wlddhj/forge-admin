@@ -43,6 +43,7 @@ public class AiMessage {
 
     private String metadata;
 
+    /** 0 失败或断流，1 完成，2 等待上游终态。 */
     private Integer status;
 
     private String errorMsg;

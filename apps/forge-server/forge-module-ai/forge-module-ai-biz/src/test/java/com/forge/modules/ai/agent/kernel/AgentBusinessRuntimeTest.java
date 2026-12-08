@@ -103,6 +103,8 @@ class AgentBusinessRuntimeTest {
                 mock(TableSchemaInspector.class), mock(TableColumnSchemaCache.class), new PromptBudgeter(properties),
                 nativeTools, workers, workers, new ToolParallelExecutor(workers, workers, mapper), new AiModuleConfig());
         var models = mock(AiModelConfigMapper.class);
+        model.setModelType("text");
+        model.setStatus(1);
         model.setId(9L);
         model.setModelName("test");
         when(models.selectList(any())).thenReturn(List.of(model));
