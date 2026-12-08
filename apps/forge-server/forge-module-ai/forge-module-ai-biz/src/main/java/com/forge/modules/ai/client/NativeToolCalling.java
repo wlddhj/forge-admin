@@ -129,8 +129,11 @@ public class NativeToolCalling {
             MessageAggregator aggregator = new MessageAggregator();
             org.springframework.ai.chat.model.ChatResponse aiResponse = aggregator.aggregate( // FQN-OK
                             chatModel.stream(prompt).doOnNext(chunk -> {
-                                String delta = chunk.getResult() == null || chunk.getResult().getOutput() == null
-                                        ? null : chunk.getResult().getOutput().getText();
+                                var output = chunk.getResult() == null ? null : chunk.getResult().getOutput();
+                                String delta = output == null ? null : output.getText();
+                                if (output != null && (output.hasToolCalls() || delta != null && !delta.isEmpty())) {
+                                    response.markFirstDelta();
+                                }
                                 if (delta != null && !delta.isEmpty()) {
                                     content.append(delta);
                                     if (onDelta != null) {

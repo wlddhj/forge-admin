@@ -1,5 +1,6 @@
 package com.forge.modules.ai.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 
 /**
@@ -50,6 +51,17 @@ public class ChatResponse {
      * 响应时间（毫秒）
      */
     private Long responseTime;
+
+    /** 原生流首次返回正文或工具片段的单调时钟位置，仅供同进程的决策节点计时。 */
+    @JsonIgnore
+    private transient Long firstDeltaNanos;
+
+    /** 同一订阅的流事件顺序抵达，排除空帧和仅含用量的结束帧。 */
+    public void markFirstDelta() {
+        if (firstDeltaNanos == null) {
+            firstDeltaNanos = System.nanoTime();
+        }
+    }
 
     /**
      * 是否成功

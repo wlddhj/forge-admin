@@ -58,6 +58,9 @@ public class AgentGraphContext {
     /** 类型化业务调用没有可用工具时，模型直接输出业务结果，由运行时校验。 */
     private boolean directResult;
 
+    /** 当前是用户与内置通用助手的对话，可直接回答能力说明。 */
+    private boolean assistantChat;
+
     /** 业务运行与上游调用共用的单调时钟截止点，旧运行保持各自时限。 */
     private long deadlineNanos;
 

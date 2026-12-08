@@ -3,8 +3,10 @@ package com.forge.modules.ai.agent.kernel;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentRunResult;
@@ -154,8 +156,10 @@ public class AgentGraphRunner {
             return execute(run, agentConfig, GraphInput.args(state), emitter, null, null, business);
         } catch (Exception e) {
             if (business != null) {
-                log.warn("业务 Agent 运行失败 runId={} errorType={}", run.getId(), e.getClass().getSimpleName());
-                return finishRun(run, AiAgentRun.STATUS_FAILED, businessFailureMessage(e));
+                String reason = businessFailureMessage(e);
+                log.warn("Agent 运行失败 runId={} agentCode={} status=FAILED reason={} errorType={}",
+                        run.getId(), agentConfig.getAgentCode(), reason, e.getClass().getSimpleName());
+                return finishRun(run, AiAgentRun.STATUS_FAILED, reason);
             }
             log.error("Agent 运行失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
@@ -295,15 +299,24 @@ public class AgentGraphRunner {
     private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                Consumer<AgentEvents.AgentEvent> sseEmitter,
                                AiAgentTeam team, List<AiAgentTeamMember> teamMembers, BusinessRun business) {
+        long started = System.nanoTime();
+        log.info("Agent 编排开始 runId={} agentCode={} graph={} trigger={} maxSteps={} timeoutSeconds={}",
+                run.getId(), agentConfig.getAgentCode(), agentConfig.getGraphKey(), run.getTriggerType(),
+                agentConfig.getMaxSteps(), agentConfig.getTimeoutSeconds());
         StepRecorder stepRecorder = new StepRecorder(run.getId(),
                 run.getUserId() == null ? 0L : run.getUserId(),
                 runStepMapper, objectMapper, agentProperties.getStepBatchSize(), usageRecorder);
         // 团队图检查点按间隔节流（中断/终态 flush 兜底）；单 Agent 图逐节点落库
         MysqlCheckpointSaver saver = new MysqlCheckpointSaver(checkpointMapper, run.getId(),
                 team != null ? Math.max(1, agentProperties.getCheckpointIntervalTeam()) : 1, false);
+        String status = AiAgentRun.STATUS_FAILED;
         try {
-            return doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, stepRecorder, saver, business);
+            AiAgentRun result = doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, stepRecorder, saver, business);
+            status = result.getStatus();
+            return result;
         } finally {
+            log.info("Agent 编排结束 runId={} agentCode={} status={} durationMs={}", run.getId(),
+                    agentConfig.getAgentCode(), status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
             // 任何退出路径（成功/中断/异常）保证恢复点与缓冲步骤落库（released 后 no-op）
             RunnableConfig config = RunnableConfig.builder().threadId("run-" + run.getId()).build();
             if (business == null) {
@@ -321,7 +334,9 @@ public class AgentGraphRunner {
                                  Consumer<AgentEvents.AgentEvent> sseEmitter,
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
                                  StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business) {
+        ToolRegistry activeTools = business == null ? toolRegistry.legacyRun(ToolExecutionContext.of(run.getUserId())) : business.tools;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
+            logStep(run.getId(), event, activeTools);
             if (business == null) {
                 sseEmitter.accept(event);
                 stepRecorder.record(event);
@@ -339,9 +354,17 @@ public class AgentGraphRunner {
         };
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
+        boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
+                && run.getUserId() != null && run.getUserId() > 0
+                && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getAgentCode())
+                && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getGraphKey());
         AgentGraphContext ctx = new AgentGraphContext(
-                agentConfig, resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse),
-                business == null ? toolRegistry.legacyRun() : business.tools, emitter, new AtomicInteger());
+                agentConfig, resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat),
+                activeTools, emitter, new AtomicInteger());
+        ctx.setAssistantChat(assistantChat);
+        ctx.getNodeModels().forEach((node, model) ->
+                log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={}",
+                        run.getId(), node, model.getId(), model.getModelCode(), Integer.valueOf(1).equals(model.getThinkingDisabled())));
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
@@ -364,7 +387,8 @@ public class AgentGraphRunner {
         int maxSteps = agentConfig.getMaxSteps() == null ? 8 : agentConfig.getMaxSteps();
         // 外层团队图每轮 = supervisor + expert_pool 两节点；专家子图独立编译（各自 maxSteps*3 上限）
         int recursionLimit;
-        if (business != null) {
+        if (business != null || assistantChat) {
+            // 图还要经过起点、图片检查、总结与终点，低步数配置也应能完成最后一次工具后的回答。
             recursionLimit = maxSteps * 3 + 5;
         } else if (team != null) {
             recursionLimit = maxSteps * 3 + 10;
@@ -468,13 +492,29 @@ public class AgentGraphRunner {
         return finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
     }
 
+    /** 仅打印节点和工具的生命周期元数据。事件中的模型增量、提示词、工具参数和结果可能包含业务数据。 */
+    private void logStep(long runId, AgentEvents.AgentEvent event, ToolRegistry activeTools) {
+        var data = event.payload() == null ? Map.of() : event.payload();
+        switch (event.type()) {
+            case STEP_START -> log.info("Agent 节点开始 runId={} seq={} node={} model={}",
+                    runId, data.get("seq"), event.node(), data.get("model"));
+            case STEP_END -> log.info("Agent 节点结束 runId={} seq={} node={} status={} modelId={} durationMs={} firstDeltaMs={} tokensIn={} tokensOut={}",
+                    runId, data.get("seq"), event.node(), data.get("status"), data.get("modelId"),
+                    data.get("durationMs"), data.get("firstDeltaMs"), data.get("tokensIn"), data.get("tokensOut"));
+            case TOOL_CALL, TOOL_RESULT -> log.info("Agent 工具调用 runId={} seq={} node={} tool={} event={} status={} durationMs={}",
+                    runId, data.get("seq"), event.node(), activeTools.isAllowed(event.name(), null) ? event.name() : "UNKNOWN",
+                    event.type(), data.get("status"), data.get("durationMs"));
+            default -> { }
+        }
+    }
+
     /** 业务审计仅输出运行元数据和工具声明可持久化的摘要。 */
     private AgentEvents.AgentEvent businessAuditEvent(AgentEvents.AgentEvent event) {
         if (event.type() == AgentEvents.Type.THOUGHT || event.type() == AgentEvents.Type.REASONING) {
             return null;
         }
         Map<String, Object> safe = new LinkedHashMap<>();
-        for (String key : List.of("seq", "status", "durationMs", "modelId", "tokensIn", "tokensOut", "calls", "runId")) {
+        for (String key : List.of("seq", "status", "durationMs", "firstDeltaMs", "modelId", "tokensIn", "tokensOut", "calls", "runId")) {
             if (event.payload().containsKey(key)) {
                 safe.put(key, event.payload().get(key));
             }
@@ -698,7 +738,7 @@ public class AgentGraphRunner {
      * 解析 model_bindings：{"节点":{"modelId":1}|{"modelType":"text"}}（经 run 级缓存取模型）
      */
     private Map<String, AiModelConfig> resolveNodeModels(AiAgentConfig agentConfig, RunScopedCache runCache,
-                                                        boolean preferFastResponse) {
+                                                        boolean preferFastResponse, boolean assistantChat) {
         Map<String, AiModelConfig> nodeModels = new HashMap<>();
         if (agentConfig.getModelBindings() == null || agentConfig.getModelBindings().isBlank()) {
             return nodeModels;
@@ -715,7 +755,13 @@ public class AgentGraphRunner {
                     model = runCache.modelByType(binding.get("modelType").asText());
                 }
                 if (model != null) {
-                    nodeModels.put(node, preferFastResponse ? modelResolver.forFastResponse(model) : model);
+                    boolean fastDecision = assistantChat && ConversationalAssistantGraph.NODE_DECISION.equals(node)
+                            && binding.path("fastResponse").asBoolean(true);
+                    if (fastDecision) {
+                        // 总结节点缺省时原本继承决策模型，保留其原始设置，仅决策节点使用快速模式。
+                        nodeModels.putIfAbsent(ConversationalAssistantGraph.NODE_SUMMARY, model);
+                    }
+                    nodeModels.put(node, preferFastResponse || fastDecision ? modelResolver.forFastResponse(model) : model);
                 }
             });
         } catch (Exception e) {

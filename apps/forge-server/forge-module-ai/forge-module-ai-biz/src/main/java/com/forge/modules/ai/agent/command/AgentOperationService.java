@@ -12,13 +12,17 @@ import com.forge.modules.ai.mapper.AiAgentOperationMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 
 /** 将已校验的业务提议冻结为一项待办。审批结果与持久化执行任务共用事务。 */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class AgentOperationService {
     private final AiAgentOperationMapper operations;
@@ -84,5 +88,14 @@ public class AgentOperationService {
                 .set(AiAgentRun::getErrorMsg, error == null || error.length() <= 500 ? error : error.substring(0, 500))
                 .set(AiAgentRun::getEndTime, terminal ? LocalDateTime.now() : null));
         if (count != 1) { throw new BusinessException(409, "运行状态已变化"); }
+        // 待办、命令和业务写入都提交后再打印状态，事务回滚不会留下已审批或已执行的成功日志。
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    log.info("Agent 审批命令状态变更 runId={} fromStatus={} status={}", runId, before, after);
+                }
+            });
+        }
     }
 }

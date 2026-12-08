@@ -20,6 +20,9 @@ public interface AgentTool {
     /** 提供给模型的能力描述。 */
     String description();
 
+    /** 展示给会话用户的能力说明，应说明可访问的数据范围。 */
+    default String capabilityDescription() { return description(); }
+
     /**
      * 参数说明（注入决策节点提示词），键为参数名、值为说明文案
      */
@@ -29,6 +32,9 @@ public interface AgentTool {
     default boolean availableInConversation() {
         return false;
     }
+
+    /** 已开放的通用工具可按服务端绑定的发起人进一步限制可见性；数据归属仍由工具执行时校验。 */
+    default boolean availableToCaller(ToolExecutionContext context) { return true; }
 
     /** 原生工具调用的 JSON Schema。旧工具可沿用参数说明，复杂工具可声明数组和必填项。 */
     default Map<String, Object> inputSchema() {

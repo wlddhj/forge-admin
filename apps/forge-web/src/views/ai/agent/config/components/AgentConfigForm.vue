@@ -29,6 +29,7 @@
       <el-form-item v-else label="模型绑定">
         <el-input v-model="formData.modelBindings" type="textarea" :rows="4"
           placeholder="JSON：{&quot;decision&quot;:{&quot;modelType&quot;:&quot;text&quot;},&quot;multimodal&quot;:{&quot;modelType&quot;:&quot;multimodal&quot;},&quot;summary&quot;:{&quot;modelType&quot;:&quot;text&quot;}}，modelId 优先" />
+        <small v-if="isAssistantChat">工具决策默认使用快速模式。设置 decision.fastResponse 为 false 可沿用模型的思考设置。</small>
       </el-form-item>
       <el-form-item label="步数上限">
         <el-input-number v-model="formData.maxSteps" :min="1" :max="50" />
@@ -59,6 +60,7 @@ const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
 const currentId = ref<number>()
 const isBusiness = ref(false)
+const isAssistantChat = ref(false)
 const decisionModelId = ref<number>()
 const modelOptions = ref<ModelConfigResponse[]>([])
 
@@ -82,6 +84,7 @@ const formRules: FormRules = {
 const open = (row: AgentConfig) => {
   currentId.value = row.id
   isBusiness.value = row.executionMode === 'BUSINESS'
+  isAssistantChat.value = !isBusiness.value && row.agentCode === 'conversational-assistant' && row.graphKey === 'conversational-assistant'
   if (isBusiness.value) {
     try {
       decisionModelId.value = JSON.parse(row.modelBindings || '{}')?.decision?.modelId

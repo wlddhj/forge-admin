@@ -42,6 +42,9 @@ public class SqlQueryTool implements AgentTool {
     }
 
     @Override
+    public String capabilityDescription() { return "查询和统计当前租户在白名单内的业务数据"; }
+
+    @Override
     public Effect effect() { return Effect.READ; }
 
     @Override

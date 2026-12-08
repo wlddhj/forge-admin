@@ -14,7 +14,8 @@
           <span class="step-title">{{ item.title }}</span>
           <el-tag v-if="item.status" :type="item.tagType" size="small">{{ item.statusLabel }}</el-tag>
           <el-tag v-if="item.cacheHit" type="success" size="small" effect="plain">缓存命中</el-tag>
-          <span v-if="item.duration" class="step-duration">{{ item.duration }}ms</span>
+          <span v-if="item.firstDeltaMs != null" class="step-duration">首个片段 {{ item.firstDeltaMs }}ms</span>
+          <span v-if="item.duration != null" class="step-duration">总计 {{ item.duration }}ms</span>
         </div>
         <div v-if="item.detail" class="step-detail" :class="{ thought: item.thought }">{{ item.detail }}</div>
       </el-timeline-item>
@@ -36,12 +37,16 @@ interface TimelineItem {
   statusLabel?: string
   detail?: string
   duration?: number
+  /** 模型流首次返回可用片段的耗时，旧记录和本地步骤没有此值。 */
+  firstDeltaMs?: number
   tagType: 'primary' | 'success' | 'warning' | 'danger' | 'info'
   icon: string
   running: boolean
   timestamp: string
   /** 思考流条目(THOUGHT 聚合,STEP_END 归档) */
   thought?: boolean
+  /** 正文和思考可能使用不同标题，按所属节点归档。 */
+  node?: string | null
   /** 图片缓存命中标注 */
   cacheHit?: boolean
 }
@@ -77,7 +82,7 @@ const steps = computed<TimelineItem[]>(() => {
     } else if (frame.event === 'THOUGHT' || frame.event === 'REASONING') {
       // 决策思考流(THOUGHT=正文决策增量,REASONING=模型思考增量):同标题连续增量聚合为一个条目,2000 字符封顶防洪泛
       const title = nodeTitle(frame)
-      const existing = [...items].reverse().find(i => i.thought && i.running && i.title === title)
+      const existing = [...items].reverse().find(i => i.thought && i.running && i.node === frame.node && i.title === title)
       const delta = String(d.delta ?? '')
       if (existing) {
         existing.detail = ((existing.detail || '') + delta).slice(0, 2000)
@@ -91,13 +96,14 @@ const steps = computed<TimelineItem[]>(() => {
           icon: 'Loading',
           running: true,
           timestamp: '',
-          thought: true
+          thought: true,
+          node: frame.node
         })
       }
     } else if (frame.event === 'STEP_END') {
       const title = nodeTitle(frame)
       // 先归档同节点的思考流条目(避免被下方运行条目匹配误吞)
-      items.filter(i => i.thought && i.running && i.title === title).forEach(i => {
+      items.filter(i => i.thought && i.running && (frame.node ? i.node === frame.node : i.title === title)).forEach(i => {
         i.running = false
         i.status = 'DONE'
         i.statusLabel = '思考完成'
@@ -111,6 +117,7 @@ const steps = computed<TimelineItem[]>(() => {
         lastStart.tagType = d.status === 'FAILED' ? 'danger' : d.status === 'SKIPPED' ? 'info' : 'success'
         lastStart.icon = d.status === 'FAILED' ? 'CircleCloseFilled' : 'CircleCheckFilled'
         lastStart.duration = d.durationMs
+        lastStart.firstDeltaMs = d.firstDeltaMs
         if (d.cacheHit) lastStart.cacheHit = true
         if (d.output) lastStart.detail = String(d.output).slice(0, 200)
       } else {
@@ -120,6 +127,7 @@ const steps = computed<TimelineItem[]>(() => {
           statusLabel: d.status === 'SKIPPED' ? '跳过' : '完成',
           detail: d.output ? String(d.output).slice(0, 200) : undefined,
           duration: d.durationMs,
+          firstDeltaMs: d.firstDeltaMs,
           tagType: d.status === 'FAILED' ? 'danger' : 'success',
           icon: 'CircleCheckFilled',
           running: false,

@@ -38,7 +38,7 @@ public class AiAgentConfig {
 
     private String userPromptTemplate;
 
-    /** JSON：{"节点名":{"modelId":1}|{"modelType":"text"}} */
+    /** 按节点指定 modelId 或 modelType。内置通用助手的 decision.fastResponse 默认为 true，false 沿用所选模型的思考设置。 */
     private String modelBindings;
 
     /** 执行模式，现有对话、团队和调度配置默认使用 LEGACY。 */

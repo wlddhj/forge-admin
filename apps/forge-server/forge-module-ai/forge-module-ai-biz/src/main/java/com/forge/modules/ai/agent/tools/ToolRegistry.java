@@ -36,8 +36,12 @@ public class ToolRegistry {
 
     /** 保留旧对话、团队、定时和恢复入口原有的通用工具集合。 */
     public ToolRegistry legacyRun() {
-        return new ToolRegistry(conversationTools(),
-                aiMetrics);
+        return legacyRun(ToolExecutionContext.UNRESTRICTED);
+    }
+
+    /** 固定当前发起人的工具集合，能力说明、模型工具定义与执行路由共同使用这份目录。 */
+    public ToolRegistry legacyRun(ToolExecutionContext caller) {
+        return new ToolRegistry(conversationTools().stream().filter(tool -> tool.availableToCaller(caller)).toList(), aiMetrics);
     }
 
     /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */

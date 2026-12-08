@@ -20,6 +20,7 @@ import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,6 +33,7 @@ import java.util.function.Consumer;
 
 /** 解析全局配置和本次工具授权，将业务运行交给通用编排图。 */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class AgentRuntimeImpl implements AgentRuntime {
 
@@ -75,6 +77,9 @@ public class AgentRuntimeImpl implements AgentRuntime {
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));
             } catch (RuntimeException invalid) {
+                // Jackson 异常消息可能包含原始模型回答，仅记录目标类型和错误分类。
+                log.warn("Agent 结果校验失败 runId={} agentCode={} resultType={} errorType={}", run.getId(),
+                        spec.code(), definition.resultType().getSimpleName(), invalid.getClass().getSimpleName());
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
             // 已校验的结果只有在实际创建待办后才进入待审批状态。

@@ -39,6 +39,9 @@ public class HttpFetchTool implements AgentTool {
     }
 
     @Override
+    public String capabilityDescription() { return "读取允许访问的域名下的网页文本"; }
+
+    @Override
     public Effect effect() { return Effect.READ; }
 
     @Override

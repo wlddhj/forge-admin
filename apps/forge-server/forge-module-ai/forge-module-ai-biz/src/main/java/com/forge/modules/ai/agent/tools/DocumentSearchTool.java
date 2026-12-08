@@ -44,6 +44,9 @@ public class DocumentSearchTool implements AgentTool {
     }
 
     @Override
+    public String capabilityDescription() { return "按关键词检索你已上传并完成解析的文档"; }
+
+    @Override
     public Effect effect() { return Effect.READ; }
 
     @Override

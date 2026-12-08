@@ -122,7 +122,7 @@ class SupervisorTeamParallelTest {
                 AiAgentCheckpoint.class);
         checkpointMapper = inMemoryCheckpointMapper();
         toolRegistry = org.mockito.Mockito.spy(new ToolRegistry(List.of(new EchoTool(), new RiskTool())));
-        lenient().doReturn(toolRegistry).when(toolRegistry).legacyRun();
+        lenient().doReturn(toolRegistry).when(toolRegistry).legacyRun(any());
         expertDecides.put("A", new AtomicInteger());
         expertDecides.put("B", new AtomicInteger());
 

@@ -7,6 +7,7 @@ import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphDefinition;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
+import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.dto.request.ChatRequest;
@@ -20,11 +21,16 @@ import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * 内置对话 Agent 编排图：图片理解 → 工具决策(循环) → [高危确认] → 工具并行执行 → 总结回答
@@ -40,6 +46,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     public static final String NODE_APPROVAL = "approval";
     public static final String NODE_TOOLS = "tools";
     public static final String NODE_SUMMARY = "summary";
+
+    /** 只匹配独立的能力询问，带业务任务的复合问题继续交给模型。 */
+    private static final Pattern CAPABILITY_QUESTION = Pattern.compile(
+            "(?:请问[，,\\s]*)?(?:你(?:能|可以)做(?:些)?什么|你(?:有|支持)哪些(?:功能|工具)|你能帮我做什么)[？?。！!]*");
 
     /** 工具组并行执行等待上限（分钟）：兜底防外部工具悬挂导致 run 永久 RUNNING */
     private static final long TOOL_WAIT_MINUTES = 5;
@@ -144,37 +154,64 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
     private AsyncNodeAction<AgentGraphState> decisionNode(AgentGraphContext ctx) {
         return AsyncNodeAction.node_async(state -> {
+            int steps = state.value(AgentGraphState.STEPS).map(v -> (Integer) v).orElse(0);
+            if (ctx.isAssistantChat() && steps == 0 && state.<List<?>>value(AgentGraphState.IMAGES).orElse(List.of()).isEmpty()
+                    && CAPABILITY_QUESTION.matcher(state.<String>value(AgentGraphState.INPUT).orElse("").strip()).matches()) {
+                // 使用本次会话实际开放的工具，不查询表结构，也不把帮助请求计入模型用量。
+                int seq = ctx.nextSeq();
+                long start = System.nanoTime();
+                ctx.emit(AgentEvents.Type.STEP_START, NODE_DECISION, "能力说明", Map.of("seq", seq));
+                StringBuilder help = new StringBuilder("我可以回答问题、帮你整理文字。");
+                var tools = ctx.getToolRegistry().all().stream().sorted(Comparator.comparing(AgentTool::name)).toList();
+                if (!tools.isEmpty()) {
+                    help.append("\n\n当前会话还可以：");
+                    tools.forEach(tool -> help.append("\n- ").append(tool.capabilityDescription())
+                            .append(tool.highRisk() ? "（需人工确认）" : ""));
+                }
+                ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, "能力说明", Map.of(
+                        "seq", seq, "status", "SUCCESS", "durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
+                        "output", "已读取当前会话的工具目录"));
+                return Map.of(AgentGraphState.DECISION, Map.of("action", "final", "answer", help.toString()),
+                        AgentGraphState.STEPS, 1);
+            }
             AiModelConfig model = ctx.getNodeModels().get(NODE_DECISION);
             if (model == null) {
                 throw new BusinessException("决策节点未绑定模型");
             }
             int seq = ctx.nextSeq();
-            int steps = state.value(AgentGraphState.STEPS).map(v -> (Integer) v).orElse(0);
             String name = ctx.isDirectResult() ? "生成业务结果" : "工具决策";
             ctx.emit(AgentEvents.Type.STEP_START, NODE_DECISION, name, Map.of(
                     "seq", seq, "model", model.getModelName(), "step", steps + 1));
-            long start = System.currentTimeMillis();
+            long start = System.nanoTime();
+            AtomicLong firstDelta = new AtomicLong(Long.MAX_VALUE);
 
             Map<String, Object> decision;
             try {
-                decision = decide(ctx, state, model, 0);
+                decision = decide(ctx, state, model, 0, firstDelta);
             } catch (RuntimeException e) {
                 // 失败的模型步骤也要留下耗时和模型编号，业务输入及上游异常正文不进入审计。
                 if (ctx.getInvocationScope() != null) {
                     ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, name, Map.of(
                             "seq", seq, "status", "FAILED", "modelId", model.getId(),
-                            "durationMs", System.currentTimeMillis() - start));
+                            "durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)));
                 }
                 throw e;
             }
             ChatResponse last = (ChatResponse) decision.remove("__response");
-            ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, name, Map.of(
+            Map<String, Object> details = new LinkedHashMap<>(Map.of(
                     "seq", seq, "status", "SUCCESS",
                     "output", decisionJsonParser.truncate(String.valueOf(decision.get("__raw"))),
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
                     "tokensOut", last != null ? nullToZero(last.getOutputTokens()) : 0,
-                    "durationMs", System.currentTimeMillis() - start,
+                    "durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
                     "modelId", last != null && last.getModelId() != null ? last.getModelId() : model.getId()));
+            if (last != null && last.getFirstDeltaNanos() != null) {
+                firstDelta.accumulateAndGet(last.getFirstDeltaNanos(), Math::min);
+            }
+            if (firstDelta.get() != Long.MAX_VALUE) {
+                details.put("firstDeltaMs", TimeUnit.NANOSECONDS.toMillis(firstDelta.get() - start));
+            }
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, name, details);
             decision.remove("__raw");
             return Map.of(
                     AgentGraphState.DECISION, decision,
@@ -187,12 +224,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
      * 端点不支持或调用失败且仍有预算时回退 JSON 协议。
      */
     private Map<String, Object> decide(AgentGraphContext ctx, AgentGraphState state,
-                                       AiModelConfig model, int retry) {
+                                       AiModelConfig model, int retry, AtomicLong firstDelta) {
         ChatResponse response = null;
-        java.util.function.Consumer<String> onDelta =
-                delta -> ctx.emit(AgentEvents.Type.THOUGHT, NODE_DECISION, "工具决策", Map.of("delta", delta));
-        java.util.function.Consumer<String> onReasoning =
-                reasoning -> ctx.emit(AgentEvents.Type.REASONING, NODE_DECISION, "决策思考", Map.of("delta", reasoning));
+        Consumer<String> onDelta = decisionDelta(ctx, AgentEvents.Type.THOUGHT, firstDelta);
+        Consumer<String> onReasoning = decisionDelta(ctx, AgentEvents.Type.REASONING, firstDelta);
         if (ctx.isDirectResult()) {
             // 业务审批只消费校验后的完整结果，无须逐帧回传正文和思考过程。
             response = callDecisionModel(ctx, buildDirectResultRequest(ctx, state), model, null, null);
@@ -259,6 +294,17 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         decision.put("__response", response);
         decision.put("__raw", response.getContent());
         return decision;
+    }
+
+    /** 记录整轮最早的可见片段，切换协议或模型时保留此前的等待时间。 */
+    private Consumer<String> decisionDelta(AgentGraphContext ctx, AgentEvents.Type type, AtomicLong firstDelta) {
+        return delta -> {
+            if (delta != null && !delta.isEmpty()) {
+                firstDelta.compareAndSet(Long.MAX_VALUE, System.nanoTime());
+                String name = type == AgentEvents.Type.REASONING ? "决策思考" : "工具决策";
+                ctx.emit(type, NODE_DECISION, name, Map.of("delta", delta));
+            }
+        };
     }
 
     /** 直接生成、JSON 回退和格式重试共享业务截止时间。模型侧提前超时也按超时终止运行。 */

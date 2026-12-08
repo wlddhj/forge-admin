@@ -6,12 +6,14 @@ import com.forge.framework.localcache.LocalCaches;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.DecisionJsonParser;
 import com.forge.modules.ai.agent.graph.MultimodalSupport;
 import com.forge.modules.ai.agent.graph.PromptBudgeter;
 import com.forge.modules.ai.agent.graph.ToolParallelExecutor;
 import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
@@ -36,20 +38,26 @@ import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiConversationMapper;
+import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.AiModelResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -112,7 +120,13 @@ class AgentBusinessRuntimeTest {
         var legacyTool = new SampleTool("sql_query", scope -> {
             throw new AssertionError("业务运行不得执行通用 SQL 工具");
         });
-        runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool)),
+        var documents = new DocumentSearchTool(mock(AiDocumentMapper.class), properties);
+        var restricted = mock(AgentTool.class);
+        when(restricted.name()).thenReturn("restricted_lookup");
+        when(restricted.capabilityDescription()).thenReturn("专属检索");
+        when(restricted.availableInConversation()).thenReturn(true);
+        when(restricted.availableToCaller(ToolExecutionContext.of(9L))).thenReturn(true);
+        runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool, documents, restricted)),
                 properties, null, configs, runs, steps, todos, checkpoints, models,
                 mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
                 mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()));
@@ -126,7 +140,8 @@ class AgentBusinessRuntimeTest {
     }
 
     @Test
-    void executesTwoToolsAndRecordsOnlySafeAuditData() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void executesTwoToolsAndRecordsOnlySafeAuditData(CapturedOutput console) {
         seedPersistence();
         var stateTool = new SampleTool("read_state", scope -> new AgentToolOutput(
                 Map.of("records", List.of()), PRIVATE_VALUE, "未发现记录"));
@@ -163,8 +178,12 @@ class AgentBusinessRuntimeTest {
         verify(steps, atLeastOnce()).insert(step.capture());
         var audit = step.getAllValues().stream().map(AiAgentRunStep::getStepOutput).toList().toString();
         assertTrue(audit.contains("已有两项配置"));
+        assertTrue(console.getAll().contains("Agent 编排开始 runId=47 agentCode=" + CODE));
+        assertTrue(console.getAll().contains("tool=read_state event=TOOL_RESULT"));
+        assertTrue(console.getAll().contains("Agent 编排结束 runId=47 agentCode=" + CODE + " status=SUCCEEDED"));
         for (String privateData : List.of("private-answer", PRIVATE_INPUT, PRIVATE_VALUE, "matchingCount")) {
             assertFalse(audit.contains(privateData));
+            assertFalse(console.getAll().contains(privateData));
         }
         verifyNoInteractions(checkpoints, todos);
     }
@@ -295,6 +314,80 @@ class AgentBusinessRuntimeTest {
         assertEquals(403, assertThrows(BusinessException.class, () -> runner.runStream(
                 businessConfig(), null, SCOPE.userId(), "CONVERSATION", "test", List.of(), event -> {})).getCode());
         verifyNoInteractions(runs);
+    }
+
+    @Test
+    void builtInAssistantAnswersStandaloneCapabilityQuestionFromItsToolRegistry() {
+        seedPersistence();
+        var config = chatAssistant();
+        var events = new ArrayList<AgentEvents.AgentEvent>();
+        var run = runner.runStream(config, null, 8L, "CONVERSATION", "请问，你能做什么？", List.of(), events::add);
+
+        assertEquals("SUCCEEDED", run.getStatus());
+        assertTrue(run.getFinalAnswer().contains("你已上传"));
+        assertFalse(run.getFinalAnswer().contains("读取当前记录的证据"));
+        assertFalse(run.getFinalAnswer().contains("专属检索"));
+        assertTrue(runner.runStream(config, null, 9L, "CONVERSATION", "你有哪些工具？", List.of(),
+                event -> {}).getFinalAnswer().contains("专属检索"));
+        assertTrue(events.stream().anyMatch(e -> "能力说明".equals(e.name())));
+        verifyNoInteractions(llm, nativeTools);
+    }
+
+    @Test
+    void firstDecisionDeltaIncludesTimeSpentBeforeProtocolFallback() {
+        seedPersistence();
+        when(nativeTools.enabled(model)).thenReturn(true);
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any())).thenAnswer(call -> {
+            Thread.sleep(25);
+            throw new NativeToolCalling.ToolsUnsupportedException("端点不支持工具", null);
+        });
+        when(llm.chatForDecision(any(), eq(model), any(), any())).thenAnswer(call -> {
+            call.<Consumer<String>>getArgument(2).accept("首个正文片段");
+            return response("{\"action\":\"final\",\"answer\":\"完成\"}");
+        });
+        var events = new ArrayList<AgentEvents.AgentEvent>();
+        var run = runner.runStream(chatAssistant(), null, 8L, "CONVERSATION", "解释采购订单", List.of(), events::add);
+        assertEquals("SUCCEEDED", run.getStatus());
+        Map<String, Object> timing = events.stream().filter(event -> event.type() == AgentEvents.Type.STEP_END
+                && "decision".equals(event.node())).findFirst().orElseThrow().payload();
+        long first = (long) timing.get("firstDeltaMs");
+        assertTrue(first >= 25 && first <= (long) timing.get("durationMs"));
+    }
+
+    @Test
+    void mixedRequestCallsToolAndDecisionSpeedCanBeOverridden() {
+        seedPersistence();
+        var config = chatAssistant();
+        model.setProvider("glm");
+        model.setModelCode("GLM-4.7-FlashX");
+        model.setThinkingDisabled(0);
+        var modes = new ArrayList<Integer>();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(call -> {
+            modes.add(call.<AiModelConfig>getArgument(1).getThinkingDisabled());
+            return modes.size() == 1 ? response("""
+                    {"action":"tool","calls":[{"tool":"document_search","args":{"keyword":"文具"}}]}
+                    """) : response("{\"action\":\"final\",\"answer\":\"完成\"}");
+        });
+        var events = new ArrayList<AgentEvents.AgentEvent>();
+        var run = runner.runStream(config, null, 8L, "CONVERSATION", "你能做什么？请检索文具文档", List.of(), events::add);
+        assertEquals("SUCCEEDED", run.getStatus());
+        assertTrue(events.stream().anyMatch(e -> e.type() == AgentEvents.Type.TOOL_RESULT && "document_search".equals(e.name())
+                && "SUCCESS".equals(e.payload().get("status"))));
+
+        config.setModelBindings("{\"decision\":{\"modelType\":\"text\",\"fastResponse\":false}}");
+        runner.runStream(config, null, 8L, "CONVERSATION", "什么是订单", List.of(), event -> {});
+        config.setAgentCode("other-agent");
+        config.setModelBindings("{\"decision\":{\"modelType\":\"text\"}}");
+        runner.runStream(config, null, 8L, "CONVERSATION", "你能做什么", List.of(), event -> {});
+        assertEquals(List.of(1, 1, 0, 0), modes);
+        assertEquals(0, model.getThinkingDisabled());
+    }
+
+    private static AiAgentConfig chatAssistant() {
+        var config = businessConfig();
+        config.setAgentCode(ConversationalAssistantGraph.GRAPH_KEY);
+        config.setExecutionMode(AiAgentConfig.MODE_LEGACY);
+        return config;
     }
 
     @Test
