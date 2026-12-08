@@ -28,6 +28,11 @@
             <groupId>com.forge</groupId>
             <artifactId>forge-module-system-biz</artifactId>
         </dependency>
+        <!-- 合同模块声明 Agent 能力，仅依赖公共契约。 -->
+        <dependency>
+            <groupId>com.forge</groupId>
+            <artifactId>forge-module-ai-api</artifactId>
+        </dependency>
         <!-- 工作流门面：WfProcessInstanceService / WfProcessDefinitionService / WorkflowInstanceEvent -->
         <dependency>
             <groupId>com.forge</groupId>

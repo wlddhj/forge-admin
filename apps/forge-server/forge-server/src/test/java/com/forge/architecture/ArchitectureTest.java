@@ -77,7 +77,7 @@ class ArchitectureTest {
     static final ArchRule ai_should_not_depend_on_sibling_modules =
             noClasses().that().resideInAPackage("com.forge.modules.ai..")
                     .should().dependOnClassesThat().resideInAnyPackage(
-                            "com.forge.modules.workflow..", "com.forge.modules.screen..");
+                            "com.forge.modules.workflow..", "com.forge.modules.contract..", "com.forge.modules.screen..");
 
     /** 实例诊断的领域适配器归属工作流模块。 */
     @ArchTest
@@ -94,8 +94,8 @@ class ArchitectureTest {
 
     /** 工作流只经 AI 公共契约调用模型和 Agent。 */
     @ArchTest
-    static final ArchRule workflow_uses_public_ai_api =
-            noClasses().that().resideInAPackage("com.forge.modules.workflow..")
+    static final ArchRule businesses_use_public_ai_api =
+            noClasses().that().resideInAnyPackage("com.forge.modules.workflow..", "com.forge.modules.contract..")
                     .should().dependOnClassesThat(resideInAPackage("com.forge.modules.ai..")
                             .and(not(resideInAPackage("com.forge.modules.ai.api..")))
                             .and(not(equivalentTo(AgentTool.class)))

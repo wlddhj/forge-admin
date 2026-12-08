@@ -24,6 +24,12 @@ export const contractApi = {
   update: (data: { id: string; title: string; contractNo?: string; remark?: string; fieldValues?: Record<string, unknown> }) =>
     request.put('/contract/contract', data),
 
+  /** 提交草稿标题建议，后台生成的提议需由合同创建人确认。 */
+  proposeTitle: (id: string) =>
+    request.post<{ runId: string; status: 'WAITING_APPROVAL' | 'INVALID_OUTPUT' | 'FAILED' }>(
+      `/contract/contract/${id}/title-proposal`, undefined, { timeout: 45000 }
+    ).then(res => res.data),
+
   /** 修改备注（任意状态可改，含审批中/已定稿） */
   updateRemark: (id: string, remark: string) =>
     request.put(`/contract/contract/${id}/remark`, { remark }),

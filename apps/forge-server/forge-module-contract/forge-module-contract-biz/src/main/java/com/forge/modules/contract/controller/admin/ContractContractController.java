@@ -2,22 +2,26 @@ package com.forge.modules.contract.controller.admin;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.response.PageResult;
-import jakarta.validation.constraints.NotNull;
 import com.forge.common.response.Result;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.framework.web.utils.ExcelUtils;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.entity.CtContract;
+import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.service.ContractService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
-
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,8 +34,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 合同管理
@@ -45,6 +49,21 @@ import java.util.List;
 public class ContractContractController {
 
     private final ContractService contractService;
+    private final ContractTitleAgent titleAgent;
+    private final AgentRuntime agentRuntime;
+
+    /** 为当前草稿生成标题建议。模型、调用方均不能指定审批人或直接修改合同。 */
+    @Operation(summary = "生成合同草稿标题建议并交创建人确认")
+    @PostMapping("/{id}/title-proposal")
+    @PreAuthorize("hasAuthority('contract:contract:update')")
+    @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)
+    public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id) {
+        var spec = titleAgent.spec();
+        var scope = new ToolExecutionContext(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(),
+                spec.source(), spec.resourceType(), id.toString());
+        var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
+        return Result.success(new ContractDtos.TitleProposalResponse(outcome.runId(), outcome.status().name()));
+    }
 
     @Operation(summary = "分页查询合同")
     @GetMapping("/list")

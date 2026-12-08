@@ -38,6 +38,7 @@
           <el-button v-permission="'contract:contract:create'" type="primary" @click="openForm(null)">
             <el-icon><Plus /></el-icon>新建合同
           </el-button>
+          <el-button @click="router.push('/my/agent-todos')">我的 Agent 待办</el-button>
           <el-button v-permission="'contract:contract:export'" @click="handleExport">
             <el-icon><Download /></el-icon>导出清单
           </el-button>
@@ -85,7 +86,7 @@
         <vxe-column title="创建时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createTime) }}</template>
         </vxe-column>
-        <vxe-column title="操作" width="260" fixed="right">
+        <vxe-column title="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'contract:contract:list'" type="primary" link size="small"
               @click="openDetail(row)">
@@ -94,6 +95,10 @@
             <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:update'"
               type="primary" link size="small" @click="openForm(row)">
               {{ row.status === 0 ? '编辑' : '重新编辑' }}
+            </el-button>
+            <el-button v-if="row.status === 0" v-permission="'contract:contract:update'"
+              type="primary" link size="small" :loading="generating.has(row.id)" @click="proposeTitle(row)">
+              AI 标题建议
             </el-button>
             <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:submit'"
               type="success" link size="small" @click="submit(row)">
@@ -129,6 +134,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -145,6 +151,25 @@ import ContractDetail from './components/ContractDetail.vue'
 import PrintDialog from './components/PrintDialog.vue'
 
 defineOptions({ name: 'ContractContract' })
+
+const router = useRouter()
+const generating = reactive(new Set<string>())
+
+/** 请求草稿建议，审批与标题写入由后端分别处理。 */
+const proposeTitle = async (row: ContractItem) => {
+  if (generating.has(row.id)) return
+  generating.add(row.id)
+  try {
+    const run = await contractApi.proposeTitle(row.id)
+    if (run.status === 'WAITING_APPROVAL') {
+      ElMessage.success(`建议已提交，合同创建人可在「我的 Agent 待办」确认。运行 #${run.runId}`)
+    } else {
+      ElMessage.warning(`生成建议失败，请查看运行 #${run.runId}`)
+    }
+  } finally {
+    generating.delete(row.id)
+  }
+}
 
 const { dictData: statusOptions } = useDict(DICT_TYPE.CONTRACT_STATUS)
 

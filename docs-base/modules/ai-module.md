@@ -177,6 +177,15 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 3. 在 `execute(operationId, command, scope, approverId)` 中复核当前业务权限与资源状态，再执行本地写入。后台节点按租户领取命令，具有稳定的 `operationId`。业务写入、执行完成标记和运行终态须使用同一数据源和事务。暂时性失败回滚后退避重试，累计五次失败后终止。领域拒绝或命令版本不匹配直接终止。服务重启后扫描已批准的命令继续执行。
 4. 同事务保证适用于本地数据库。接入远程副作用时，业务模块需要提供能按操作 ID 去重的外部接收端及事务消息投递。
 
+合同模块的 `ContractTitleAgent` 是写操作示例。编辑人在草稿行点击「AI 标题建议」，模型只接收原标题。合同模块指定创建人为审批人，并冻结原值、建议值和草稿版本。批准后重新检查草稿版本、当前创建人和发起人的编辑权限。
+
+```java
+// id 已经通过业务入口鉴权，用户和租户取自服务端上下文。
+var spec = titleAgent.spec();
+var scope = new ToolExecutionContext(userId, tenantId, spec.source(), spec.resourceType(), id.toString());
+var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
+```
+
 已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。历史通用对话待办仍沿用原权限和图检查点恢复机制。
 
 ---

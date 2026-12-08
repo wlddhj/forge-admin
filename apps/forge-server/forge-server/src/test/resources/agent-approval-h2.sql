@@ -1,4 +1,6 @@
--- 流程诊断 Agent 集成测试使用的运行配置、记录和步骤表。
+-- 合同 Agent 集成测试使用的内存表，列名和默认值与初始化 SQL 对齐。
+
+CREATE ALIAS JSON_CONTAINS FOR "com.forge.integration.BusinessAgentIntegrationTest.containsId";
 
 CREATE TABLE ai_agent_config (
     id bigint NOT NULL AUTO_INCREMENT,
@@ -67,5 +69,66 @@ CREATE TABLE ai_agent_run_step (
     create_by bigint DEFAULT NULL,
     update_by varchar(50) DEFAULT NULL,
     create_time datetime DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE ai_agent_todo (
+    id bigint NOT NULL AUTO_INCREMENT,
+    run_id bigint NOT NULL,
+    title varchar(200) NOT NULL,
+    content VARCHAR,
+    status varchar(20) NOT NULL DEFAULT 'PENDING',
+    approver_ids VARCHAR DEFAULT NULL,
+    handler_id bigint DEFAULT NULL,
+    handler_name varchar(50) DEFAULT NULL,
+    handle_comment varchar(500) DEFAULT NULL,
+    handle_time datetime DEFAULT NULL,
+    tenant_id bigint NOT NULL DEFAULT 1,
+    create_by bigint DEFAULT NULL,
+    update_by varchar(50) DEFAULT NULL,
+    create_time datetime DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint DEFAULT 0,
+    PRIMARY KEY (id)
+);
+
+-- 所有新测试任务初始即到期，避免 H2 秒级时间取整使同步恢复断言依赖当前毫秒。
+CREATE TABLE ai_agent_operation (
+    run_id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    agent_code VARCHAR(50) NOT NULL,
+    command_version INT NOT NULL,
+    resource_type VARCHAR(80) NOT NULL,
+    resource_id VARCHAR(128) NOT NULL,
+    source VARCHAR(80) NOT NULL,
+    requester_id BIGINT NOT NULL,
+    approver_id BIGINT DEFAULT NULL,
+    command_json VARCHAR NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    next_attempt DATETIME NOT NULL DEFAULT '2000-01-01 00:00:00',
+    PRIMARY KEY (run_id),
+    CONSTRAINT fk_ai_operation_run FOREIGN KEY (run_id) REFERENCES ai_agent_run(id) ON DELETE CASCADE
+);
+
+CREATE TABLE ct_contract (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    contract_no VARCHAR(64) DEFAULT NULL,
+    title VARCHAR(200) NOT NULL,
+    template_id BIGINT NOT NULL,
+    template_version_id BIGINT NOT NULL,
+    field_values_json VARCHAR ,
+    status TINYINT NOT NULL DEFAULT 0,
+    rendered_html VARCHAR ,
+    pdf_attachment_id BIGINT DEFAULT NULL,
+    process_instance_id BIGINT DEFAULT NULL,
+    process_no VARCHAR(64) DEFAULT NULL,
+    remark VARCHAR(500) DEFAULT NULL,
+    create_by BIGINT DEFAULT NULL,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_by BIGINT DEFAULT NULL,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted BIGINT NOT NULL DEFAULT 0,
+    tenant_id BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (id)
 );
