@@ -378,6 +378,7 @@ public class AgentGraphRunner {
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
+            ctx.setJsonObjectOutput(ctx.isDirectResult() && business.request.jsonObjectOutput());
             ctx.setDeadlineNanos(business.deadlineNanos);
             ctx.setToolsPerStep(agentConfig.getToolsPerStep());
             ctx.setObservationConsumer(business.observations::add);

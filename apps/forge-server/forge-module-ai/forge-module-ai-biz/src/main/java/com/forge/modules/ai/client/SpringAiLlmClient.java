@@ -235,7 +235,7 @@ public class SpringAiLlmClient implements LlmClient {
         return Flux.defer(() -> {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
-            String body = toOpenAiBody(prompt, modelConfig, true);
+            String body = toOpenAiBody(prompt, modelConfig, true, false);
             if (body == null) {
                 return springAiStreamFrames(prompt, modelConfig);
             }
@@ -322,7 +322,7 @@ public class SpringAiLlmClient implements LlmClient {
             // 只消费完整结果的快速业务调用使用连接池，一次取回正文和用量。
             boolean wholeResult = remaining != null && onDelta == null && onReasoning == null
                     && (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled()) || modelConfig.getReasoningEffort() != null);
-            String body = toOpenAiBody(prompt, modelConfig, !wholeResult);
+            String body = toOpenAiBody(prompt, modelConfig, !wholeResult, request.isJsonObjectOutput());
             if (body != null && wholeResult) {
                 completeText(modelConfig, body, Duration.ofMillis(timeout), response);
             } else if (body != null) {
@@ -647,7 +647,7 @@ public class SpringAiLlmClient implements LlmClient {
      * 将 Prompt 序列化为 chat/completions 请求体；含 media 或未支持消息类型返回 null（调用方回退 Spring AI 通路）。
      * 消息与温度/上限均取自 buildPrompt 产物，保证与旧通路请求语义一致。
      */
-    private String toOpenAiBody(Prompt prompt, AiModelConfig modelConfig, boolean stream) {
+    private String toOpenAiBody(Prompt prompt, AiModelConfig modelConfig, boolean stream, boolean jsonObjectOutput) {
         List<Map<String, String>> messages = new ArrayList<>();
         for (Message message : prompt.getInstructions()) {
             if (message instanceof org.springframework.ai.chat.messages.UserMessage userMessage
@@ -681,6 +681,10 @@ public class SpringAiLlmClient implements LlmClient {
         body.put("messages", messages);
         body.put("stream", stream);
         body.putAll(OpenAiChatModelFactory.reasoningOptions(modelConfig));
+        // GLM 文本端点支持 JSON 对象模式。类型和业务校验仍由调用方执行。
+        if (jsonObjectOutput && "glm".equalsIgnoreCase(modelConfig.getProvider()) && "text".equalsIgnoreCase(modelConfig.getModelType())) {
+            body.put("response_format", Map.of("type", "json_object"));
+        }
         if (stream) {
             body.put("stream_options", Map.of("include_usage", true));
         }

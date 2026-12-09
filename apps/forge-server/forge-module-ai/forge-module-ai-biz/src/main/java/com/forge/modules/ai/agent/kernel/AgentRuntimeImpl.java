@@ -62,7 +62,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.definition()))) {
             throw new BusinessException("工具未在业务 Agent 中声明");
         }
-        var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools());
+        var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools(), prepared.jsonObjectOutput());
         validateInputAndTools(request);
         AgentBusinessSettings.validateBudget(config);
         // 管理员可以更改任务说明，代码声明的结果格式始终随本次请求传给模型。

@@ -1,5 +1,6 @@
 import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
+import { createSSE, parseSSEData } from '@/utils/sse'
 import type { FieldDef, PaperMarginCode, PaperOrientationCode, PaperSizeCode, TemplateBrief, TemplateDraftPreview, TemplateForm, TemplateItem, TemplateVersionItem } from '@/types/contract'
 
 /** 仅 SUCCEEDED 状态附带可编辑预览，runId 用于定位生成记录。 */
@@ -7,6 +8,43 @@ interface TemplateAiDraftResult {
   runId: string
   status: 'SUCCEEDED' | 'INVALID_OUTPUT' | 'FAILED'
   draft?: TemplateDraftPreview | null
+}
+
+/** 分章起草的章数可选 4 至 10，按当前模板或新模板分类发起。 */
+type LongDraftRequest = { chapterCount: number; requirements: string } & ({ templateId: string } | { categoryId: string })
+
+/** 已完成章数用于显示进度，完整预览只随 SUCCEEDED 终态返回。 */
+export interface TemplateLongDraftEvent {
+  stage: 'OUTLINE' | 'CHAPTER' | 'MERGE' | 'SUCCEEDED' | 'FAILED'
+  completedChapters: number
+  totalChapters: number
+  message?: string | null
+  draft?: TemplateDraftPreview | null
+  runId?: string | null
+}
+
+/** 订阅长稿进度。收到终态和结束帧才交付结果，关闭编辑器时可取消连接。 */
+const generateLongDraft = (data: LongDraftRequest, onProgress: (event: TemplateLongDraftEvent) => void) => {
+  const client = createSSE()
+  const { chapterCount, requirements } = data
+  const templatePath = 'templateId' in data ? `/${data.templateId}` : ''
+  const body = { chapterCount, requirements, ...('categoryId' in data ? { categoryId: data.categoryId } : {}) }
+  let terminal: TemplateLongDraftEvent | undefined
+  let completed = false
+  const result = client.connectPost(`/contract/template${templatePath}/long-draft/stream`, body, {
+    requireDoneFrame: true,
+    onDone: () => { completed = true },
+    onMessage: payload => {
+      const event = parseSSEData<TemplateLongDraftEvent>(payload)
+      if (!event) return
+      if (event.stage === 'SUCCEEDED' || event.stage === 'FAILED') terminal = event
+      else onProgress(event)
+    }
+  }).then(() => {
+    if (!completed || !terminal) throw new Error('长稿起草连接已中断')
+    return terminal
+  })
+  return { result, cancel: () => client.abort() }
 }
 
 /**
@@ -34,6 +72,8 @@ export const templateApi = {
   /** 为现有模板生成正文预览，服务端从模板读取分类，提交预览不会保存版本。 */
   generateEditorDraft: (templateId: string, data: { requirements: string }) =>
     request.post<TemplateAiDraftResult>(`/contract/template/${templateId}/draft-preview`, data, { timeout: 65000 }).then(res => res.data),
+
+  generateLongDraft,
 
   /** 在用户确认后一起保存草稿模板和首版，返回新模板 ID。 */
   createWithVersion: (data: { template: TemplateForm; version: { contentHtml: string; fieldDefs: FieldDef[]; changeLog?: string } }) =>

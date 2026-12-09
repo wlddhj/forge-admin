@@ -145,6 +145,23 @@ class SpringAiLlmClientDecisionTest {
         assertThat(response.getOutputTokens()).isEqualTo(5);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"glm", "qwen"})
+    void 类型化结果仅向支持的文本模型请求原生JSON对象(String provider) {
+        primary.setProvider(provider);
+        var request = request();
+        request.setJsonObjectOutput(true);
+        when(streamClient.stream(any(OpenAiCompatStreamClient.StreamRequest.class))).thenReturn(Flux.just(
+                StreamFrame.content("{\"answer\":\"正文\"}"), StreamFrame.done(null, null)));
+
+        assertThat(client.chatForDecision(request, primary, null, null).getSuccess()).isTrue();
+
+        var wire = ArgumentCaptor.forClass(OpenAiCompatStreamClient.StreamRequest.class);
+        verify(streamClient).stream(wire.capture());
+        var body = new ObjectMapper().readTree(wire.getValue().body());
+        assertThat(body.path("response_format").path("type").asString("")).isEqualTo("glm".equals(provider) ? "json_object" : "");
+    }
+
     @Test
     void 思考增量经onReasoning回调且不计入正文() {
         primary.setReasoningEffort("low");

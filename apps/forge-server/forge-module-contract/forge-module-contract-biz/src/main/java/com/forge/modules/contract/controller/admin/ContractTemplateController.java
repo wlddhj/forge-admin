@@ -9,12 +9,16 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
+import com.forge.modules.contract.framework.ai.ContractLongDraftService;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.service.ContractTemplateService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 合同模板管理
@@ -40,6 +45,7 @@ public class ContractTemplateController {
     private final ContractTemplateService templateService;
     private final ContractTemplateDraftAgent draftAgent;
     private final AgentRuntime agentRuntime;
+    private final ContractLongDraftService longDraftService;
 
     @Operation(summary = "分页查询模板")
     @GetMapping("/list")
@@ -75,8 +81,7 @@ public class ContractTemplateController {
     @PostMapping("/draft-preview")
     @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
     public Result<TemplateDtos.AiDraftResponse> draftPreview(@Valid @RequestBody TemplateDtos.AiDraftRequest request) {
-        String categoryName = templateService.getDraftCategoryName(request.categoryId());
-        return generateDraft(request.categoryId(), categoryName, null, request.requirements());
+        return generateDraft(newDraftBrief(request.categoryId(), request.requirements()));
     }
 
     /** 按当前租户内的模板和分类生成正文预览，模板和版本由用户在编辑器另行保存。 */
@@ -85,22 +90,51 @@ public class ContractTemplateController {
     @PreAuthorize("hasAuthority('contract:template:version')")
     public Result<TemplateDtos.AiDraftResponse> editorDraftPreview(@PathVariable Long id,
             @Valid @RequestBody TemplateDtos.AiEditorDraftRequest request) {
+        return generateDraft(editorDraftBrief(id, request.requirements()));
+    }
+
+    /** 在启用的叶子分类下分章生成新模板。SSE 仅回传进度和完整预览，由用户另行保存。 */
+    @Operation(summary = "分章生成合同模板初稿")
+    @PostMapping(value = "/long-draft/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    public ResponseEntity<SseEmitter> longDraftPreview(@Valid @RequestBody TemplateDtos.AiLongDraftRequest request) {
+        return streamDraft(newDraftBrief(request.categoryId(), request.requirements()), request.chapterCount());
+    }
+
+    /** 为当前租户的现有模板分章生成正文，完整预览应用后仍使用原有版本保存接口。 */
+    @Operation(summary = "为现有合同模板分章起草正文")
+    @PostMapping(value = "/{id}/long-draft/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    public ResponseEntity<SseEmitter> editorLongDraftPreview(@PathVariable Long id,
+            @Valid @RequestBody TemplateDtos.AiEditorLongDraftRequest request) {
+        return streamDraft(editorDraftBrief(id, request.requirements()), request.chapterCount());
+    }
+
+    private ContractTemplateDraftAgent.Brief newDraftBrief(Long categoryId, String requirements) {
+        return new ContractTemplateDraftAgent.Brief(categoryId, templateService.getDraftCategoryName(categoryId), requirements, null);
+    }
+
+    private ContractTemplateDraftAgent.Brief editorDraftBrief(Long id, String requirements) {
         var template = templateService.getTemplate(id);
         // 已绑定的分类仍可用于起草已有模板，例如分类停用后维护存量模板版本。
         if (template.getCategoryName() == null) {
             throw new BusinessException(404, "合同分类不存在");
         }
-        return generateDraft(template.getCategoryId(), template.getCategoryName(), template.getName(), request.requirements());
+        return new ContractTemplateDraftAgent.Brief(template.getCategoryId(), template.getCategoryName(), requirements, template.getName());
     }
 
     /** 分类由调用方按入口解析，预览调用独立于模板写入事务。 */
-    private Result<TemplateDtos.AiDraftResponse> generateDraft(Long categoryId, String categoryName, String templateName,
-                                                               String requirements) {
-        var scope = draftAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), categoryId.toString());
-        var outcome = agentRuntime.run(draftAgent, scope,
-                new ContractTemplateDraftAgent.Brief(categoryId, categoryName, requirements, templateName));
+    private Result<TemplateDtos.AiDraftResponse> generateDraft(ContractTemplateDraftAgent.Brief brief) {
+        var scope = draftAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), Long.toString(brief.categoryId()));
+        var outcome = agentRuntime.run(draftAgent, scope, brief);
         var preview = outcome.value() == null ? null : outcome.value().toPreview();
         return Result.success(new TemplateDtos.AiDraftResponse(outcome.runId(), outcome.status().name(), preview));
+    }
+
+    /** 关闭代理缓冲，确保目录和章节进度逐帧送达。 */
+    private ResponseEntity<SseEmitter> streamDraft(ContractTemplateDraftAgent.Brief brief, int chapterCount) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
+                .body(longDraftService.stream(brief, chapterCount));
     }
 
     /** 用户在编辑器确认后创建草稿和首版，返回草稿模板 ID。 */

@@ -4,6 +4,8 @@ import com.forge.modules.contract.entity.CtTemplate;
 import com.forge.modules.contract.entity.CtTemplateVersion;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -62,11 +64,26 @@ public class TemplateDtos {
     public record AiEditorDraftRequest(
             @NotBlank(message = "请填写起草需求") @Size(max = 1500, message = "起草需求最长 1500 字") String requirements) {}
 
+    /** 在选定分类中按 4 至 10 章起草，起草需求最长 1500 字。 */
+    public record AiLongDraftRequest(
+            @NotNull(message = "合同分类不能为空") Long categoryId,
+            @NotBlank(message = "请填写起草需求") @Size(max = 1500, message = "起草需求最长 1500 字") String requirements,
+            @NotNull(message = "请填写章节数") @Min(4) @Max(10) Integer chapterCount) {}
+
+    /** 在现有模板中按 4 至 10 章起草，分类由服务端读取，起草需求最长 1500 字。 */
+    public record AiEditorLongDraftRequest(
+            @NotBlank(message = "请填写起草需求") @Size(max = 1500, message = "起草需求最长 1500 字") String requirements,
+            @NotNull(message = "请填写章节数") @Min(4) @Max(10) Integer chapterCount) {}
+
     /** 可直接载入合同模板编辑器的名称、正文和变量定义。 */
     public record DraftPreview(String name, String contentHtml, List<FieldDef> fieldDefs) {}
 
     /** 生成状态和审计运行 ID。仅在通过验收时返回 draft。 */
     public record AiDraftResponse(Long runId, String status, DraftPreview draft) {}
+
+    /** 分章起草的进度或终态消息。全部章节合并后才返回 draft，失败时可附对应的 Agent 运行 ID。 */
+    public record AiLongDraftEvent(String stage, int completedChapters, int totalChapters, String message,
+                                   DraftPreview draft, Long runId) {}
 
     /** 用户确认后的模板及首版内容，模板与首版须一起保存。 */
     public record CreateWithVersionRequest(

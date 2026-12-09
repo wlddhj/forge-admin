@@ -58,6 +58,9 @@ public class AgentGraphContext {
     /** 类型化业务调用没有可用工具时，模型直接输出业务结果，由运行时校验。 */
     private boolean directResult;
 
+    /** 仅由业务定义为直接输出对象的节点启用。 */
+    private boolean jsonObjectOutput;
+
     /** 当前是用户与内置通用助手的对话，可直接回答能力说明。 */
     private boolean assistantChat;
 

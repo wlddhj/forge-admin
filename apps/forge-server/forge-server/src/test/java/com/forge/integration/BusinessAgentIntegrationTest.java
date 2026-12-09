@@ -57,6 +57,7 @@ import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.entity.CtContract;
 import com.forge.modules.contract.entity.CtTemplate;
+import com.forge.modules.contract.framework.ai.ContractLongDraftService;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
@@ -70,6 +71,7 @@ import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
+import org.jsoup.Jsoup;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -78,24 +80,29 @@ import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -112,6 +119,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 合同入口、真实编排、租户 SQL、待办事务及重启恢复串测。用确定性模型响应验证业务写入边界。 */
 public class BusinessAgentIntegrationTest {
@@ -202,7 +213,9 @@ public class BusinessAgentIntegrationTest {
         var runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
-        templates = new ContractTemplateController(templateService, templateDraft, runtime);
+        var longDraft = new ContractLongDraftService(runtime, templateDraft,
+                work -> Thread.ofVirtual().name("contract-draft-test").start(work));
+        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft);
         jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
                 CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
@@ -426,6 +439,80 @@ public class BusinessAgentIntegrationTest {
         assertEquals(newId, templates.getInfo(id).getData().getCurrentVersionId());
         assertEquals(2, templates.getVersion(newId).getData().getVersionNo());
         assertTrue(templates.getVersion(originalId).getData().getContentHtml().contains("已有模板正文"));
+    }
+
+    /** 通过实际 SSE 入口验证多轮模型编排、顺序合并、租户上下文和人工版本保存。 */
+    @Test
+    void longEditorDraftStreamsProgressAndMergesAllChaptersWithSharedVariables() throws Exception {
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("通用采购模板");
+        template.setCategoryId(CATEGORY);
+        long id = templates.create(template).getData();
+        var calls = new AtomicInteger();
+        var titles = List.of("标的", "交付", "价款", "违约责任");
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            ChatRequest input = call.getArgument(0);
+            assertTrue(input.isJsonObjectOutput());
+            String prompt = input.getContent();
+            int index = calls.getAndIncrement();
+            if (index == 0) {
+                assertTrue(prompt.contains("恰好含 4 章"));
+                return response(Map.of("$schema", "https://json-schema.org/draft/2020-12/schema", "name", "物资采购合同", "fields", List.of(
+                        Map.of("key", "price", "label", "合同总价", "type", "NUMBER", "required", true)),
+                        "sections", titles.stream().map(title -> Map.of("heading", title,
+                                "paragraphs", List.of("规划" + title, "核对本章范围"))).toList()));
+            }
+            int chapter = index < 3 ? index : index - 1;
+            assertTrue(prompt.contains("本轮只写第 " + chapter + " 章正文"));
+            assertTrue(prompt.contains("规划交付；核对本章范围"));
+            assertTrue(prompt.contains("price 合同总价 NUMBER 必填"));
+            if (chapter > 1) assertTrue(prompt.contains("place 交付地点 TEXT 必填"));
+            if (index == 2) return response("不是合法的 JSON");
+            if (index == 3) assertTrue(prompt.contains("本轮是重试"));
+            var sections = new ArrayList<Map<String, Object>>();
+            for (int i = 1; i <= 4; i++) {
+                sections.add(Map.of("heading", "条款 " + chapter + "." + i,
+                        "paragraphs", List.of("按照双方约定履行，金额 {{price}}，交付至 {{place}}。")));
+            }
+            return response(Map.of("name", "物资采购合同", "sections", sections, "fields", List.of(
+                    Map.of("key", "price", "label", "其他名称", "type", "TEXT", "required", false),
+                    Map.of("key", "place", "label", "交付地点", "type", "TEXT", "required", true))));
+        });
+
+        var mvc = MockMvcBuilders.standaloneSetup(templates).build();
+        var stream = mvc.perform(post("/contract/template/{id}/long-draft/stream", id)
+                        .contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_EVENT_STREAM)
+                        .content("""
+                                {"requirements":"起草分章的办公物资采购合同","chapterCount":4}
+                                """))
+                .andExpect(request().asyncStarted()).andReturn();
+        stream.getAsyncResult(10_000);
+        String body = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString(StandardCharsets.UTF_8);
+        var data = body.lines().filter(line -> line.startsWith("data:")).map(line -> line.substring(5).strip()).toList();
+        assertEquals("[DONE]", data.getLast());
+        var events = data.subList(0, data.size() - 1).stream().map(json::readTree).toList();
+        assertEquals(List.of("OUTLINE", "CHAPTER", "CHAPTER", "CHAPTER", "CHAPTER", "CHAPTER", "MERGE", "SUCCEEDED"),
+                events.stream().map(event -> event.path("stage").asString()).toList());
+        assertEquals(6, calls.get());
+        assertTrue(events.get(3).path("message").asString().contains("重新生成"));
+        var draft = json.treeToValue(events.getLast().path("draft"), TemplateDtos.DraftPreview.class);
+        var html = Jsoup.parseBodyFragment(draft.contentHtml());
+        assertEquals(List.of("第 1 章 标的", "第 2 章 交付", "第 3 章 价款", "第 4 章 违约责任", "合同签署"),
+                html.select("h2").eachText());
+        assertEquals(16, html.select("h3").size());
+        assertEquals(16, html.select("[data-field=price]").size());
+        assertEquals(1, html.select("table").size());
+        assertEquals("合同总价", draft.fieldDefs().getFirst().getLabel());
+        assertEquals("number", draft.fieldDefs().getFirst().getType());
+        assertNull(templates.getInfo(id).getData().getCurrentVersionId());
+
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml(draft.contentHtml());
+        version.setFieldDefs(draft.fieldDefs());
+        var saved = templates.saveVersion(id, version).getData();
+        assertEquals(saved, templates.getInfo(id).getData().getCurrentVersionId());
+        assertTrue(templates.getVersion(saved).getData().getContentHtml().contains("第 4 章 违约责任"));
     }
 
     private void approve(AiAgentTodo todo) {

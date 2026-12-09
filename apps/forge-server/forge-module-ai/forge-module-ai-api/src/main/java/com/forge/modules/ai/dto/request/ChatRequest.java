@@ -1,5 +1,6 @@
 package com.forge.modules.ai.dto.request;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
@@ -45,6 +46,10 @@ public class ChatRequest {
      * 最大输出token数
      */
     private Integer maxTokens;
+
+    /** 服务端类型化调用的原生 JSON 偏好，提供方支持时才生效。 */
+    @JsonIgnore
+    private boolean jsonObjectOutput;
 
     /**
      * 关联的文档ID列表（可选）

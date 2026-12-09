@@ -1,5 +1,6 @@
 package com.forge.modules.contract.framework.ai;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
@@ -10,7 +11,7 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +28,8 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
     private static final Pattern FIELD_KEY = Pattern.compile("[a-zA-Z0-9_]{1,64}");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\h*(" + FIELD_KEY.pattern() + ")\\h*}}");
     private static final int MAX_FIELDS = 30;
+    private static final int MAX_SECTIONS_PER_CHAPTER = 6;
+    private static final int OUTLINE_CONTEXT_CHARS = 240;
     private static final String PLACEHOLDER_INSTRUCTIONS = """
             变量用在条款段落中，格式为 {{party_a}}，模板名称 name 写固定文本。
             fields 只列条款实际用到的变量，每个 key 只列一次，key 使用 ASCII 字母、数字或下划线。
@@ -41,10 +44,41 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
             type 只能为 TEXT、TEXTAREA、NUMBER、DATE。key 用 ASCII 字母、数字或下划线。
             """, List.of(), 1, 1, 55);
 
-    /** 服务端已核对分类的生成请求。templateName 为空表示未保存的新模板。 */
-    public record Brief(long categoryId, String categoryName, String requirements, String templateName) {}
+    /** 服务端已核对分类的生成请求。未保存的模板名称为空，phase 为空时沿用单次起草。 */
+    public record Brief(long categoryId, String categoryName, String requirements, String templateName, Phase phase) {
+        public Brief(long categoryId, String categoryName, String requirements, String templateName) {
+            this(categoryId, categoryName, requirements, templateName, null);
+        }
+
+        /** 保留原始需求与授权范围，切换本轮模型任务。 */
+        Brief withPhase(Phase next) { return new Brief(categoryId, categoryName, requirements, templateName, next); }
+
+        /** 单轮输出未通过检查时提醒模型按结果结构重新生成。 */
+        Brief forRetry() {
+            return new Brief(categoryId, categoryName, requirements
+                    + "\n本轮是重试。请只返回符合 Schema 的 JSON 对象，使用规定的键、数组和数据类型，禁止额外字段。", templateName, phase);
+        }
+    }
+
+    /** 长稿中的单轮模型任务，共享合同起草 Agent 的管理配置和审计。 */
+    public sealed interface Phase permits Outline, Chapter {}
+
+    /** 规划指定数量的章节，每章只需一段简短提纲。 */
+    public record Outline(int chapterCount) implements Phase {}
+
+    /** index 从 0 开始。已确定的目录和公共变量作为当前章节的只读上下文。 */
+    public record Chapter(int index, String name, List<Section> outline, List<Variable> variables) implements Phase {
+        public Chapter {
+            outline = List.copyOf(outline);
+            variables = List.copyOf(variables);
+        }
+    }
+
+    /** 已验收的一章正文，使用目录中的章节名称，保留模型生成的子条款。 */
+    record ChapterText(String heading, List<Section> sections) {}
 
     /** 模型产出的纯文本内容。验收确认占位符可解析，预览以内容引用生成有效字段。 */
+    @JsonIgnoreProperties("$schema") // 部分模型会回显 Schema 元信息，其余未知业务字段依然拒绝。
     public record Draft(String name, List<Section> sections, List<Variable> fields) {
         public Draft {
             name = singleLine(name, 100);
@@ -57,26 +91,52 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
 
         /** 把已验收的结构渲染为可编辑的正文、变量芯片和签署区，普通内容始终按文本转义。 */
         public TemplateDtos.DraftPreview toPreview() {
+            return new Preview(name, fields).addSections(sections, "h2").finish();
+        }
+    }
+
+    /** 合并已经验收的章节，沿用快速起草的正文渲染和统一的签署区。 */
+    static TemplateDtos.DraftPreview renderChapters(String name, List<ChapterText> chapters, Collection<Variable> fields) {
+        var preview = new Preview(name, fields);
+        for (int i = 0; i < chapters.size(); i++) {
+            var chapter = chapters.get(i);
+            preview.body.appendElement("h2").text("第 " + (i + 1) + " 章 " + chapter.heading());
+            preview.addSections(chapter.sections(), "h3");
+        }
+        return preview.finish();
+    }
+
+    /** 按实际引用和首次出现顺序输出变量定义，复用于两种篇幅的预览。 */
+    private static final class Preview {
+        private final String name;
+        private final Element body;
+        private final Map<String, Variable> definitions = new LinkedHashMap<>();
+        private final Map<String, Variable> used = new LinkedHashMap<>();
+
+        private Preview(String name, Collection<Variable> fields) {
+            this.name = name;
             var doc = Jsoup.parseBodyFragment("");
             doc.outputSettings().prettyPrint(false);
-            Element body = doc.body();
+            body = doc.body();
             body.appendElement("h1").text(name);
-            var definitions = new HashMap<String, Variable>();
             fields.forEach(field -> definitions.putIfAbsent(field.key(), field));
-            // 以正文中的实际引用为准，按首次出现记录变量，未引用的定义不会进入编辑器。
-            var used = new LinkedHashMap<String, Variable>();
-            for (Section section : sections) {
-                renderText(body.appendElement("h2"), section.heading(), definitions, used);
-                for (String paragraph : section.paragraphs()) {
-                    renderText(body.appendElement("p"), paragraph, definitions, used);
-                }
+        }
+
+        private Preview addSections(List<Section> sections, String headingTag) {
+            for (var section : sections) {
+                renderText(body.appendElement(headingTag), section.heading());
+                section.paragraphs().forEach(paragraph -> renderText(body.appendElement("p"), paragraph));
             }
+            return this;
+        }
+
+        private TemplateDtos.DraftPreview finish() {
             appendSigningArea(body);
             return new TemplateDtos.DraftPreview(name, body.html(), used.values().stream().map(Variable::toFieldDef).toList());
         }
 
         /** 补齐只有占位符的字段，用原标识作为名称，并要求后续填写，避免信息缺失。 */
-        private static void renderText(Element element, String text, Map<String, Variable> definitions, Map<String, Variable> used) {
+        private void renderText(Element element, String text) {
             var matcher = PLACEHOLDER.matcher(text);
             int offset = 0;
             while (matcher.find()) {
@@ -160,14 +220,57 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
         // 实际起草指令随本次调用附上，已存的管理端提示词也能使用同一签署版式。
         String templateContext = brief.templateName() == null ? "" : "\n当前模板名称：" + brief.templateName();
-        return new Input(PLACEHOLDER_INSTRUCTIONS + "签字、盖章和日期的填写区由系统在末尾排版。正文保留签署方式与生效约定。\n"
-                + "合同分类：" + brief.categoryName() + templateContext + "\n起草需求：\n" + brief.requirements().strip(), List.of());
+        return new Input(phaseInstructions(brief.phase()) + "合同分类：" + brief.categoryName() + templateContext
+                + "\n起草需求：\n" + brief.requirements().strip(), List.of(), brief.phase() != null);
+    }
+
+    private static String phaseInstructions(Phase phase) {
+        String signing = "签字、盖章和日期的填写区由系统在全文末尾添加。保留签署方式与生效约定。\n";
+        return switch (phase) {
+            case null -> PLACEHOLDER_INSTRUCTIONS + signing;
+            case Outline outline -> signing + """
+                    当前只规划目录，不写条款正文。name 是全文名称，sections 必须恰好含 %d 章。
+                    各章 heading 互不重复，不加编号或变量。每章 paragraphs 仅写一段不超过 120 字的范围和要点，
+                    把用户要求的内容分配到对应章，避免重复。fields 预先定义跨章节共用的变量及类型，供后续各章复用。
+                    """.formatted(outline.chapterCount());
+            case Chapter chapter -> chapterInstructions(chapter, signing);
+        };
+    }
+
+    private static String chapterInstructions(Chapter chapter, String signing) {
+        var prompt = new StringBuilder(signing).append(PLACEHOLDER_INSTRUCTIONS).append("""
+                当前只撰写指定章节的正文，其他章节仅供参考。name 填全文名称。sections 建议写 2 至 4 个条款，最多 6 个。
+                每条最多 5 段，每段最多 600 字。请写清履行条件、流程、期限和责任，按需求展开，勿为凑字数重复。
+                正文尽量写 600 至 1200 字。相同含义的变量必须沿用已有 key 和定义，不虚构尚未给出的数值。
+                顶层只输出 name、sections、fields。sections 每项只输出 heading（标题字符串）和 paragraphs（正文字符串数组）。
+                fields 每项只输出 key、label、type、required，无新增变量定义时填空数组 []。交叉引用使用目录标题。
+                """);
+        prompt.append("全文名称：").append(chapter.name()).append("\n目录：\n");
+        for (int i = 0; i < chapter.outline().size(); i++) {
+            var section = chapter.outline().get(i);
+            // 目录可包含多个要点。限制各章摘要长度，为正文生成留出上下文预算。
+            String notes = String.join("；", section.paragraphs());
+            int end = notes.offsetByCodePoints(0, Math.min(OUTLINE_CONTEXT_CHARS, notes.codePointCount(0, notes.length())));
+            prompt.append(i + 1).append(". ").append(section.heading()).append("：").append(notes, 0, end).append('\n');
+        }
+        prompt.append("本轮只写第 ").append(chapter.index() + 1).append(" 章正文。\n已有变量：\n");
+        for (var variable : chapter.variables()) {
+            prompt.append(variable.key()).append(' ').append(variable.label()).append(' ')
+                    .append(variable.type()).append(variable.required() ? " 必填\n" : " 选填\n");
+        }
+        return prompt.toString();
     }
 
     @Override
     public Completion verifyResult(Brief brief, Draft result, List<ToolObservation> observations) {
         if (hasBraces(result.name())) {
             return Completion.reject("模板名称包含占位符，名称必须是固定文本");
+        }
+        if (brief.phase() instanceof Outline outline) {
+            return verifyOutline(outline, result);
+        }
+        if (brief.phase() instanceof Chapter && result.sections().size() > MAX_SECTIONS_PER_CHAPTER) {
+            return Completion.reject("本章条款数量超过 " + MAX_SECTIONS_PER_CHAPTER + " 条");
         }
         Set<String> used = new HashSet<>();
         for (Section section : result.sections()) {
@@ -182,6 +285,29 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
         return used.size() <= MAX_FIELDS ? Completion.accept("已生成待编辑的合同模板初稿，并校验变量引用")
                 : Completion.reject("合同模板引用的变量不能超过 30 个");
+    }
+
+    private static Completion verifyOutline(Outline outline, Draft result) {
+        Set<String> titles = new HashSet<>();
+        if (result.sections().size() != outline.chapterCount()) {
+            return Completion.reject("目录章节数与要求不一致");
+        }
+        for (var section : result.sections()) {
+            if (!titles.add(section.heading()) || hasBraces(section.heading()) || "合同签署".equals(section.heading())) {
+                return Completion.reject("目录包含重复或无法使用的章节标题");
+            }
+        }
+        return Completion.accept("已生成合同章节目录");
+    }
+
+    /** 只从已验收的条款读取变量键，供分章起草合并前校验数量与复用已有定义。 */
+    static Set<String> referencedKeys(Draft draft) {
+        Set<String> used = new HashSet<>();
+        for (var section : draft.sections()) {
+            collectPlaceholders(section.heading(), used);
+            section.paragraphs().forEach(paragraph -> collectPlaceholders(paragraph, used));
+        }
+        return used;
     }
 
     /** 验收仅拒绝无法解释的占位符，变量定义在渲染预览时按正文引用补齐。 */

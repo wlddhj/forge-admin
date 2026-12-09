@@ -27,6 +27,16 @@
           class="category-picker"
         />
       </el-form-item>
+      <el-form-item label="起草方式">
+        <el-radio-group v-model="form.mode">
+          <el-radio-button value="quick">快速起草</el-radio-button>
+          <el-radio-button value="long">分章起草</el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item v-if="form.mode === 'long'" label="章节数" prop="chapterCount">
+        <el-input-number v-model="form.chapterCount" :min="4" :max="10" :step="1" step-strictly />
+        <span class="chapter-hint">分章起草通常需要几分钟</span>
+      </el-form-item>
       <el-form-item label="起草需求" prop="requirements">
         <el-input
           v-model="form.requirements"
@@ -38,6 +48,10 @@
         />
       </el-form-item>
     </el-form>
+    <div v-if="longDraftProgress" class="chapter-progress" role="status" aria-live="polite">
+      <p>{{ longDraftProgress.message }}</p>
+      <el-progress :percentage="Math.round(longDraftProgress.completedChapters * 100 / longDraftProgress.totalChapters)" />
+    </div>
     <template #footer>
       <el-button @click="visible = false">取消</el-button>
       <template v-if="preview">
@@ -55,7 +69,7 @@
 import { onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { categoryApi } from '@/api/contract/category'
-import { templateApi } from '@/api/contract/template'
+import { templateApi, type TemplateLongDraftEvent } from '@/api/contract/template'
 import type { CategoryNode, EditableTemplateDraft, TemplateDraftPreview, TemplateItem } from '@/types/contract'
 
 defineOptions({ name: 'TemplateAiDraftDialog' })
@@ -70,17 +84,20 @@ const emit = defineEmits<{
   draftReady: [draft: EditableTemplateDraft]
   applyDraft: [draft: TemplateDraftPreview]
 }>()
-const form = reactive({ categoryId: '', requirements: '' })
+const form = reactive({ categoryId: '', requirements: '', mode: 'quick', chapterCount: 6 })
 const formRef = ref<FormInstance>()
 const categories = ref<CategoryNode[]>([])
 const loadingCategories = ref(false)
 const generating = ref(false)
 const preview = ref<TemplateDraftPreview | null>(null)
+const longDraftProgress = ref<TemplateLongDraftEvent | null>(null)
 let opening = 0
+let cancelLongDraft: (() => void) | undefined
 
 const rules: FormRules = {
   categoryId: [{ required: true, message: '请选择合同分类', trigger: 'change' }],
-  requirements: [{ required: true, whitespace: true, message: '请填写起草需求', trigger: 'blur' }]
+  requirements: [{ required: true, whitespace: true, message: '请填写起草需求', trigger: 'blur' }],
+  chapterCount: [{ required: true, type: 'integer', min: 4, max: 10, message: '章节数须为 4 至 10 的整数', trigger: 'change' }]
 }
 
 const selectableTree = (nodes: CategoryNode[]): CategoryNode[] => nodes.map(node => ({
@@ -91,10 +108,14 @@ const selectableTree = (nodes: CategoryNode[]): CategoryNode[] => nodes.map(node
 
 watch(visible, async (open) => {
   const session = ++opening
-  if (!open) return
+  if (!open) {
+    cancelLongDraft?.()
+    return
+  }
   const target = props.editorTarget
-  Object.assign(form, { categoryId: target && 'categoryId' in target ? target.categoryId : '', requirements: '' })
+  Object.assign(form, { categoryId: target && 'categoryId' in target ? target.categoryId : '', requirements: '', mode: 'quick', chapterCount: 6 })
   preview.value = null
+  longDraftProgress.value = null
   generating.value = false
   categories.value = []
   loadingCategories.value = false
@@ -108,7 +129,19 @@ watch(visible, async (open) => {
   }
 }, { immediate: true })
 
-onBeforeUnmount(() => { opening++ })
+onBeforeUnmount(() => {
+  opening++
+  cancelLongDraft?.()
+})
+
+const showPreview = (draft: TemplateDraftPreview, categoryId: string) => {
+  if (props.editorTarget) {
+    preview.value = draft
+  } else {
+    visible.value = false
+    emit('draftReady', { ...draft, categoryId })
+  }
+}
 
 const generate = async () => {
   if (!formRef.value || generating.value) return
@@ -119,6 +152,10 @@ const generate = async () => {
   const requirements = form.requirements.trim()
   generating.value = true
   try {
+    if (form.mode === 'long') {
+      await generateLongDraft(session, requirements)
+      return
+    }
     const result = target && 'id' in target
       ? await templateApi.generateEditorDraft(target.id, { requirements })
       : await templateApi.generateDraft({ categoryId, requirements })
@@ -129,14 +166,37 @@ const generate = async () => {
       ElMessage.warning(result.runId ? `${message}（运行 #${result.runId}）` : message)
       return
     }
-    if (target) {
-      preview.value = result.draft
-      return
-    }
-    visible.value = false
-    emit('draftReady', { ...result.draft, categoryId })
+    showPreview(result.draft, categoryId)
   } finally {
     if (session === opening) generating.value = false
+  }
+}
+
+/** 仅接收本轮弹窗的进度和完整预览，关闭弹窗后忽略迟到事件。 */
+const generateLongDraft = async (session: number, requirements: string) => {
+  const target = props.editorTarget
+  const { categoryId, chapterCount } = form
+  const source = target && 'id' in target ? { templateId: target.id } : { categoryId }
+  const isCurrent = () => visible.value && session === opening
+  longDraftProgress.value = { stage: 'OUTLINE', completedChapters: 0, totalChapters: chapterCount, message: '正在规划合同目录' }
+  const job = templateApi.generateLongDraft({ ...source, chapterCount, requirements }, event => {
+    if (isCurrent()) longDraftProgress.value = event
+  })
+  cancelLongDraft = job.cancel
+  try {
+    const result = await job.result
+    if (!isCurrent()) return
+    if (result.stage === 'SUCCEEDED' && result.draft) {
+      showPreview(result.draft, categoryId)
+    } else {
+      const message = result.message || '分章起草失败，请重试'
+      ElMessage.warning(result.runId ? `${message}（运行 #${result.runId}）` : message)
+    }
+  } catch {
+    if (isCurrent()) ElMessage.warning('分章起草连接已中断，请重试')
+  } finally {
+    if (cancelLongDraft === job.cancel) cancelLongDraft = undefined
+    if (isCurrent()) longDraftProgress.value = null
   }
 }
 
@@ -153,6 +213,13 @@ const applyPreview = () => {
 }
 .template-category {
   margin-left: 8px;
+}
+.chapter-hint {
+  margin-left: 10px;
+  color: var(--el-text-color-secondary);
+}
+.chapter-progress p {
+  margin: 0 0 6px;
 }
 .draft-preview {
   max-height: 55vh;

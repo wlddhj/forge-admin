@@ -356,6 +356,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         request.setMessages(List.of(system));
         request.setContent(userInput(ctx, state));
         request.setTemperature(0.1);
+        request.setJsonObjectOutput(ctx.isJsonObjectOutput());
         return request;
     }
 

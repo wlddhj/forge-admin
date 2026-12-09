@@ -71,8 +71,10 @@ public interface AgentDefinition<I, R> {
         }
     }
 
-    /** 每次调用的文本和工具快照。 */
-    record Input(String prompt, List<AgentTool> tools) {
+    /** 每次调用的文本和工具快照。直接生成对象时可向支持的模型请求原生 JSON 格式。 */
+    record Input(String prompt, List<AgentTool> tools, boolean jsonObjectOutput) {
+        public Input(String prompt, List<AgentTool> tools) { this(prompt, tools, false); }
+
         public Input {
             tools = List.copyOf(tools);
         }
