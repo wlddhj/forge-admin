@@ -24,6 +24,9 @@ public class ContractDtos {
     /** 标题建议的运行编号及状态。SUCCEEDED 表示标题无需修改，WAITING_APPROVAL 表示有变更待确认。 */
     public record TitleProposalResponse(Long runId, String status) {}
 
+    /** 用户可补充用于拟题的项目、采购标的或服务名称。留空时由服务端提取主题。 */
+    public record TitleProposalRequest(@Size(max = 60, message = "业务主题最长 60 字") String topic) {}
+
     /** 新建合同草稿（锁定模板当前版本） */
     @Data
     public static class CreateRequest {

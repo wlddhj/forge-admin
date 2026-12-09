@@ -5,9 +5,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
+import com.forge.modules.contract.dto.FieldDef;
+import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.entity.CtContract;
 import com.forge.modules.contract.mapper.CtContractMapper;
+import com.forge.modules.contract.service.ContractTemplateService;
 import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.service.SysUserService;
 import lombok.RequiredArgsConstructor;
@@ -18,27 +22,29 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-/** 草稿标题建议。模型只接收原始标题，合同创建人确认后才可更改同一份草稿。 */
+/** 按草稿的业务主题和合同类型拟题。批准后只修改同一份草稿的标题。 */
 @Component
 @RequiredArgsConstructor
 public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draft, ContractTitleAgent.Title, ContractTitleAgent.Rename> {
     private static final Spec SPEC = new Spec("contract-draft-title", "合同草稿标题建议", "contract.draft.title",
-            "contract", "润色用户提供的合同标题，保留原意，不补充主体或金额。最终答案仅输出 JSON 对象，字段 title 为新标题。",
+            "contract", "为合同草稿拟定简洁、便于检索的正式标题，依据已确认的业务主题和合同类型。",
             List.of(), 1, 1, 30);
     private static final String EDIT = "contract:contract:update";
     private final CtContractMapper contracts;
     private final SysUserService users;
+    private final ContractTemplateService templates;
     private static final JsonMapper SNAPSHOTS = JsonMapper.builder()
             .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .build();
 
-    /** 服务端读取的输入快照，版本摘要只在本地使用。 */
-    public record Draft(long id, String title, long owner, String revision) {}
+    /** 服务端读取的草稿与命名事实。合同 ID、创建人和版本摘要只在本地使用。 */
+    public record Draft(long id, String title, long owner, String revision, ContractTitleContext context) {}
     /** 模型唯一可提议的字段。 */
     public record Title(String title) {
         public Title {
@@ -53,14 +59,23 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
 
     @Override public Spec spec() { return SPEC; }
     @Override public Class<Title> resultType() { return Title.class; }
-    /** 单行标题润色可直接生成，节省交互请求的模型等待时间。 */
+    /** 单行标题可直接生成，节省交互请求的模型等待时间。 */
     @Override public boolean preferFastResponse() { return true; }
     @Override public Class<Rename> commandType() { return Rename.class; }
     @Override public int commandVersion() { return 1; }
 
-    /** 只允许对当前租户中可编辑且有创建人的草稿发起提议。 */
-    public Draft load(long id) {
-        return snapshot(contracts.selectById(id));
+    /** 只允许对当前租户中可编辑且有创建人的草稿发起提议。用户补充的主题优先。 */
+    public Draft load(long id, String suppliedTopic) {
+        var contract = requireDraft(contracts.selectById(id));
+        var context = titleContext(contract);
+        if (suppliedTopic != null && !suppliedTopic.isBlank()) {
+            String topic = ContractTitleContext.cleanTopic(suppliedTopic);
+            if (topic.isEmpty()) {
+                throw new BusinessException(400, "请输入有效的项目、采购标的或服务名称");
+            }
+            context = new ContractTitleContext(topic, context.contractType());
+        }
+        return new Draft(contract.getId(), contract.getTitle(), contract.getCreateBy(), revision(contract), context);
     }
 
     @Override
@@ -68,16 +83,29 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
         if (!Long.toString(input.id()).equals(scope.resourceId())) {
             throw new BusinessException(403, "合同与授权资源不符");
         }
-        return new Input(input.title(), List.of());
+        var facts = input.context();
+        // 当前运行发送命名事实，已保存的旧提示词也能获得同样的主题和分类。
+        return new Input("""
+                根据下面的业务事实重新拟定合同标题，优先采用“业务主题＋合同类型”。
+                旧标题太泛时可使用推荐组合，原标题已经准确明了时可以原样返回。
+                保留原标题中明确的年度，以及能区分合同的已有项目或批次信息。缺失的信息留空处理，避免虚构主体、金额、日期、年份或项目。
+                返回单行正式标题，正文只输出包含 title 的 JSON 对象。
+                """ + SNAPSHOTS.writeValueAsString(Map.of("原标题", input.title(), "业务主题", facts.topic(),
+                "合同类型", facts.contractType(), "推荐组合", facts.suggestedTitle(input.title()))), List.of());
+    }
+
+    @Override
+    public Completion verifyResult(Draft input, Title result, List<ToolObservation> observations) {
+        return input.context().supports(input.title(), result.title()) ? Completion.accept(null) : Completion.reject();
     }
 
     @Override
     public Optional<Proposal<Rename>> propose(Draft input, Title result, ToolExecutionContext scope) {
-        if (!load(input.id()).equals(input)) {
+        var current = requireDraft(contracts.selectById(input.id()));
+        if (!revision(current).equals(input.revision())) {
             throw new BusinessException(409, "合同草稿已变化，请重新生成建议");
         }
-        // 建议标题已在构造时去除首尾空白，按相同规则比较原标题。
-        if (input.title().strip().equals(result.title())) {
+        if (ContractTitleContext.sameTitle(input.title(), result.title())) {
             return Optional.empty();
         }
         return Optional.of(new Proposal<>(new Rename(input.title(), result.title(), input.revision(), input.owner()),
@@ -88,10 +116,10 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     public String execute(long operationId, Rename command, ToolExecutionContext scope, long approverId) {
         long id = Long.parseLong(scope.resourceId());
         // 命令行锁由底座持有；合同锁保证版本比较和修改之间不能插入另一次编辑或提交流程。
-        var current = snapshot(contracts.selectOne(new LambdaQueryWrapper<CtContract>()
+        var current = requireDraft(contracts.selectOne(new LambdaQueryWrapper<CtContract>()
                 .eq(CtContract::getId, id).last("FOR UPDATE")));
-        if (current.owner() != approverId || current.owner() != command.owner()
-                || !current.revision().equals(command.revision()) || !current.title().equals(command.previous())) {
+        if (current.getCreateBy() != approverId || current.getCreateBy() != command.owner()
+                || !revision(current).equals(command.revision()) || !current.getTitle().equals(command.previous())) {
             throw new BusinessException(409, "合同或审批人已变化，请重新生成建议");
         }
         var requester = users.getById(scope.userId());
@@ -100,7 +128,7 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
                 || !users.getUserPermissionCodes(requester).contains(EDIT)) {
             throw new BusinessException(403, "发起人编辑权限或创建人资格已失效");
         }
-        if (!current.title().equals(command.title())) {
+        if (!current.getTitle().equals(command.title())) {
             int updated = contracts.update(null, new LambdaUpdateWrapper<CtContract>()
                     .eq(CtContract::getId, id).eq(CtContract::getStatus, CtContract.STATUS_DRAFT)
                     .set(CtContract::getTitle, command.title()).set(CtContract::getUpdateBy, approverId));
@@ -120,13 +148,36 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
                 && (user.getLockTime() == null || !user.getLockTime().isAfter(LocalDateTime.now()));
     }
 
-    private Draft snapshot(CtContract contract) {
+    private CtContract requireDraft(CtContract contract) {
         if (contract == null || !Integer.valueOf(CtContract.STATUS_DRAFT).equals(contract.getStatus())
                 || contract.getCreateBy() == null) {
             throw new BusinessException(409, "需要有创建人的有效合同草稿");
         }
+        return contract;
+    }
+
+    private String revision(CtContract contract) {
         // 覆盖同一秒内的合同内容编辑，避免仅靠 DATETIME 秒级精度判断版本。
-        String revision = DigestUtil.sha256Hex(SNAPSHOTS.writeValueAsBytes(contract));
-        return new Draft(contract.getId(), contract.getTitle(), contract.getCreateBy(), revision);
+        return DigestUtil.sha256Hex(SNAPSHOTS.writeValueAsBytes(contract));
+    }
+
+    /** 只按合同锁定的版本识别可用于拟题的字段。旧数据缺少关联时降级到可用的命名事实。 */
+    private ContractTitleContext titleContext(CtContract contract) {
+        TemplateDtos.TemplateResponse template = null;
+        TemplateDtos.VersionResponse version = null;
+        try {
+            template = templates.getTemplate(contract.getTemplateId());
+            if (contract.getTemplateVersionId() != null) {
+                version = templates.getVersion(contract.getTemplateVersionId());
+            }
+        } catch (BusinessException missing) {
+            if (!Integer.valueOf(404).equals(missing.getCode())) {
+                throw missing;
+            }
+        }
+        List<FieldDef> definitions = version != null && Objects.equals(version.getTemplateId(), contract.getTemplateId())
+                ? version.getFieldDefs() : List.of();
+        return ContractTitleContext.from(contract.getTitle(), template == null ? null : template.getCategoryName(),
+                template == null ? null : template.getName(), definitions, contract.getFieldValues());
     }
 }

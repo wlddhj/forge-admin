@@ -190,7 +190,7 @@ public class BusinessAgentIntegrationTest {
         var templateService = transactional(new ContractTemplateServiceImpl(session.getMapper(CtTemplateMapper.class),
                 session.getMapper(CtTemplateVersionMapper.class), contracts, session.getMapper(CtCategoryMapper.class),
                 null, json, attachments));
-        agent = spy(new ContractTitleAgent(contracts, users));
+        agent = spy(new ContractTitleAgent(contracts, users, templateService));
         var beans = new StaticListableBeanFactory();
         diagnosis = new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class));
         var templateDraft = new ContractTemplateDraftAgent();
@@ -291,7 +291,7 @@ public class BusinessAgentIntegrationTest {
     private ContractDtos.TitleProposalResponse propose(String answer) {
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class)))
                 .thenReturn(response(answer));
-        return controller.proposeTitle(contractId).getData();
+        return controller.proposeTitle(contractId, null).getData();
     }
 
     private AiAgentTodo pending() {
@@ -462,7 +462,7 @@ public class BusinessAgentIntegrationTest {
         var model = ArgumentCaptor.forClass(AiModelConfig.class);
         verify(llm).chatForDecision(prompt.capture(), model.capture(), any(), any(), any(Duration.class));
         assertEquals(1, model.getValue().getThinkingDisabled());
-        assertEquals("原合同", prompt.getValue().getContent());
+        assertTrue(prompt.getValue().getContent().contains("\"原标题\":\"原合同\""));
         var instructions = prompt.getValue().getMessages().getFirst();
         assertEquals("system", instructions.getRole());
         assertTrue(instructions.getContent().contains("JSON Schema"));
@@ -472,7 +472,7 @@ public class BusinessAgentIntegrationTest {
 
     @Test
     void unchangedTitleCompletesWithoutCommandOrTodo() {
-        for (String original : List.of("原合同", "　原合同 ")) {
+        for (String original : List.of("原合同", "　原合同 ", "《原合同》")) {
             jdbc.update("UPDATE ct_contract SET title = ? WHERE id = ?", original, contractId);
             var result = propose("{\"title\":\"原合同\"}");
 
@@ -488,13 +488,63 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
+    void titleUsesTheLockedTemplateSubjectAndRejectsUnsupportedFacts() {
+        jdbc.update("INSERT INTO ct_template (id, name, category_id, current_version_id, tenant_id) VALUES (1, ?, ?, 2, ?)",
+                "办公物资采购合同模板", CATEGORY, TENANT);
+        jdbc.update("INSERT INTO ct_template_version (id, template_id, version_no, field_defs_json, tenant_id) VALUES (1, 1, 1, ?, ?)", """
+                [{"key":"party_a","label":"甲方名称","type":"text"},{"key":"budget","label":"合同金额","type":"number"},
+                 {"key":"custom_scope","label":"采购标的","type":"text"},{"key":"legacy_note","label":"备注","type":"text"}]
+                """, TENANT);
+        jdbc.update("INSERT INTO ct_template_version (id, template_id, version_no, field_defs_json, tenant_id) VALUES (2, 1, 2, ?, ?)",
+                "[{\"key\":\"legacy_note\",\"label\":\"项目名称\",\"type\":\"text\"}]", TENANT);
+        jdbc.update("UPDATE ct_contract SET title = ?, field_values_json = ? WHERE id = ?", "采购草稿", """
+                {"party_a":"保密主体名称","budget":8675309,"custom_scope":"三楼会议室桌椅采购","legacy_note":"未锁定版本的字段"}
+                """, contractId);
+
+        for (String unsupported : List.of("三楼会议室桌椅销售合同", "办公设备采购合同", "2027年三楼会议室桌椅采购合同",
+                "独家三楼会议室桌椅采购合同")) {
+            var result = propose(json.writeValueAsString(Map.of("title", unsupported)));
+            assertEquals("INVALID_OUTPUT", result.status());
+            assertNull(operations.selectById(result.runId()));
+            assertEquals(0L, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
+        }
+        var accepted = propose("{\"title\":\"三楼会议室桌椅采购合同\"}");
+        assertEquals("WAITING_APPROVAL", accepted.status());
+        var prompt = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llm, times(5)).chatForDecision(prompt.capture(), any(), any(), any(), any(Duration.class));
+        for (var request : prompt.getAllValues()) {
+            assertTrue(request.getContent().contains("\"业务主题\":\"三楼会议室桌椅采购\""));
+            assertTrue(request.getContent().contains("\"推荐组合\":\"三楼会议室桌椅采购合同\""));
+            assertTrue(request.getContent().contains("\"合同类型\":\"采购合同\""));
+            assertTrue(List.of("保密主体名称", "8675309", "未锁定版本的字段").stream().noneMatch(request.getContent()::contains));
+        }
+        assertEquals("采购草稿", title());
+
+        jdbc.update("UPDATE ct_contract SET title = ? WHERE id = ?", "2026年度采购草稿", contractId);
+        assertEquals("INVALID_OUTPUT", propose("{\"title\":\"三楼会议室桌椅采购合同\"}").status());
+        var annual = propose("{\"title\":\"2026年度三楼会议室桌椅采购合同\"}");
+        assertEquals("WAITING_APPROVAL", annual.status());
+    }
+
+    @Test
+    void titleUsesTheBusinessTopicSuppliedByTheUser() {
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class)))
+                .thenReturn(response("{\"title\":\"机房改造服务合同\"}"));
+        var result = controller.proposeTitle(contractId, new ContractDtos.TitleProposalRequest("  机房改造  ")).getData();
+        assertEquals("WAITING_APPROVAL", result.status());
+        var prompt = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llm).chatForDecision(prompt.capture(), any(), any(), any(), any(Duration.class));
+        assertTrue(prompt.getValue().getContent().contains("\"业务主题\":\"机房改造\""));
+    }
+
+    @Test
     void matchingSuggestionForStaleDraftCannotReportSuccess() {
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
             jdbc.update("UPDATE ct_contract SET title = ? WHERE id = ?", "人工修订", contractId);
             return response("{\"title\":\"原合同\"}");
         });
 
-        var result = controller.proposeTitle(contractId).getData();
+        var result = controller.proposeTitle(contractId, null).getData();
         assertEquals("FAILED", result.status());
         assertNull(operations.selectById(result.runId()));
         assertEquals(0, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
@@ -508,7 +558,7 @@ public class BusinessAgentIntegrationTest {
         timeout.setErrorCode("TIMEOUT");
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(timeout);
 
-        var result = controller.proposeTitle(contractId).getData();
+        var result = controller.proposeTitle(contractId, null).getData();
         assertEquals("FAILED", result.status());
         assertEquals("Agent 运行超时", runs.selectById(result.runId()).getErrorMsg());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id = ? "

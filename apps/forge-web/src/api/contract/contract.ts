@@ -25,10 +25,10 @@ export const contractApi = {
   update: (data: { id: string; title: string; contractNo?: string; remark?: string; fieldValues?: Record<string, unknown> }) =>
     request.put('/contract/contract', data),
 
-  /** 生成草稿标题建议。标题相同返回 SUCCEEDED，有变更时返回 WAITING_APPROVAL。 */
-  proposeTitle: (id: string) =>
+  /** 生成草稿标题建议。可补充不超过 60 字的业务主题，有实质变更时创建待办。 */
+  proposeTitle: (id: string, topic?: string) =>
     request.post<{ runId: string; status: 'SUCCEEDED' | 'WAITING_APPROVAL' | 'INVALID_OUTPUT' | 'FAILED' }>(
-      `/contract/contract/${id}/title-proposal`, undefined, { timeout: 45000 }
+      `/contract/contract/${id}/title-proposal`, topic ? { topic } : undefined, { timeout: 45000 }
     ).then(res => res.data),
 
   /** 修改备注（任意状态可改，含审批中/已定稿） */

@@ -51,14 +51,15 @@ public class ContractContractController {
     private final ContractTitleAgent titleAgent;
     private final AgentRuntime agentRuntime;
 
-    /** 为当前草稿生成标题建议，标题有变化时提交给合同创建人确认。 */
+    /** 为当前草稿生成标题建议，可补充业务主题。有实质变化时提交给合同创建人确认。 */
     @Operation(summary = "生成合同草稿标题建议，有变更时提交审批")
     @PostMapping("/{id}/title-proposal")
     @PreAuthorize("hasAuthority('contract:contract:update')")
     @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)
-    public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id) {
+    public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id,
+            @Valid @RequestBody(required = false) ContractDtos.TitleProposalRequest request) {
         var scope = titleAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), id.toString());
-        var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
+        var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id, request == null ? null : request.topic()));
         return Result.success(new ContractDtos.TitleProposalResponse(outcome.runId(), outcome.status().name()));
     }
 

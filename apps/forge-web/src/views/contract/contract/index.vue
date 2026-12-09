@@ -155,16 +155,23 @@ defineOptions({ name: 'ContractContract' })
 const router = useRouter()
 const generating = reactive(new Set<string>())
 
-/** 按后端结果提示标题无需修改、已提交审批或生成失败。 */
+/** 用草稿现有主题生成建议，允许用户先补充项目或标的。取消输入时结束本次发起。 */
 const proposeTitle = async (row: ContractItem) => {
   if (generating.has(row.id)) return
   generating.add(row.id)
   try {
-    const run = await contractApi.proposeTitle(row.id)
+    const subject = await ElMessageBox.prompt('可补充项目、采购标的或服务名称。留空时使用草稿中的信息。', 'AI 标题建议', {
+      confirmButtonText: '生成建议',
+      cancelButtonText: '取消',
+      inputPlaceholder: '例如：三楼会议室桌椅采购',
+      inputValidator: value => (value?.trim().length ?? 0) <= 60 || '业务主题最长 60 字'
+    }).catch(() => null)
+    if (!subject) return
+    const run = await contractApi.proposeTitle(row.id, subject.value?.trim())
     if (run.status === 'WAITING_APPROVAL') {
       ElMessage.success(`建议已提交，合同创建人可在「我的 Agent 待办」确认。运行 #${run.runId}`)
     } else if (run.status === 'SUCCEEDED') {
-      ElMessage.info('建议标题与原标题一致，无需修改')
+      ElMessage.info('没有需要提交的标题变更')
     } else if (run.status === 'INVALID_OUTPUT') {
       ElMessage.warning(`模型返回的标题未通过校验，本次未生成审批待办。运行 #${run.runId}`)
     } else {
