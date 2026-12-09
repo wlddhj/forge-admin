@@ -47,7 +47,7 @@ public class ContractLongDraftService {
 
     /** 使用独立的长稿工作池，Agent 每轮继续沿用其现有模型和预算。 */
     public ContractLongDraftService(AgentRuntime runtime, ContractTemplateDraftAgent agent,
-                                    @Qualifier("contractDraftExecutor") Executor executor) {
+                                    @Qualifier("agentTaskExecutor") Executor executor) {
         this.runtime = runtime;
         this.agent = agent;
         this.executor = executor;

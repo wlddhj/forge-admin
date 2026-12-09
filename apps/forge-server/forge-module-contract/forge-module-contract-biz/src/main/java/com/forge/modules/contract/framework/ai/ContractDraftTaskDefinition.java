@@ -1,0 +1,66 @@
+package com.forge.modules.contract.framework.ai;
+
+import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
+import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
+import com.forge.modules.contract.dto.TemplateDtos.DraftPreview;
+import com.forge.modules.contract.framework.ai.ContractDraftTaskDefinition.Input;
+import com.forge.modules.contract.framework.ai.ContractLongDraftService.Checkpoint;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import java.util.Set;
+
+/** 合同任务只定义起草输入、章节检查点、权限和编辑器所需的结果。 */
+@Component
+@RequiredArgsConstructor
+public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, Checkpoint, DraftPreview> {
+    public static final String CODE = "contract-template-long-draft";
+    private static final String NEW_SCOPE = "new";
+    private static final String TEMPLATE_PREFIX = "template:";
+
+    private final ContractLongDraftService longDraft;
+    private final ContractTemplateDraftAgent agent;
+
+    /** 持久化起草需求和当时的模板上下文。字段同时由旧任务迁移脚本生成。 */
+    public record Input(Long categoryId, String categoryName, String requirements, String templateName, int chapterCount) {}
+
+    @Override public String code() { return CODE; }
+    @Override public Class<Input> inputType() { return Input.class; }
+    @Override public Class<Checkpoint> checkpointType() { return Checkpoint.class; }
+    @Override public Class<DraftPreview> resultType() { return DraftPreview.class; }
+
+    @Override
+    public Set<String> permissions(String scope) {
+        if (NEW_SCOPE.equals(scope)) return Set.of("contract:template:create", "contract:template:version");
+        if (!scope.matches("template:[1-9][0-9]{0,18}")) throw new BusinessException(404, "合同起草范围不存在");
+        return Set.of("contract:template:version");
+    }
+
+    @Override
+    public String activeGroup(String scope, String subject) {
+        return NEW_SCOPE.equals(scope) ? subject : "template";
+    }
+
+    @Override
+    public DraftPreview execute(Input input, Context<Checkpoint> context) {
+        var brief = new ContractTemplateDraftAgent.Brief(input.categoryId(), input.categoryName(), input.requirements(), input.templateName());
+        var scope = agent.spec().scope(context.userId(), context.tenantId(), input.categoryId().toString());
+        try {
+            return longDraft.generate(brief, input.chapterCount(), scope, context.checkpoint(),
+                    progress -> context.progress(progress.message()), saved -> context.save(saved.chapters().size(), saved));
+        } catch (ContractLongDraftService.IncompleteDraft failed) {
+            throw new AgentTaskFailure(failed.getMessage(), failed.runId());
+        }
+    }
+
+    /** 空模板 ID 对应模板管理列表中的新模板任务。 */
+    public static String scope(Long templateId) {
+        return templateId == null ? NEW_SCOPE : TEMPLATE_PREFIX + templateId;
+    }
+
+    /** 将任务范围还原成兼容的模板 ID。 */
+    public static Long templateId(String scope) {
+        return NEW_SCOPE.equals(scope) ? null : Long.valueOf(scope.substring(TEMPLATE_PREFIX.length()));
+    }
+}

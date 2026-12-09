@@ -201,29 +201,29 @@ CREATE TABLE sys_attachment (
     file_url VARCHAR(500)
 );
 
--- 合同后台任务保持与生产一致的租约、检查点和运行中任务唯一约束。
-CREATE TABLE ct_template_draft_task (
-    id BIGINT NOT NULL AUTO_INCREMENT,
-    tenant_id BIGINT NOT NULL DEFAULT 1,
-    user_id BIGINT NOT NULL,
-    template_id BIGINT DEFAULT NULL,
-    category_id BIGINT NOT NULL,
-    category_name VARCHAR(100) NOT NULL,
-    template_name VARCHAR(100) DEFAULT NULL,
-    requirements VARCHAR(1500) NOT NULL,
-    chapter_count INT NOT NULL,
-    completed_chapters INT NOT NULL DEFAULT 0,
-    status VARCHAR(16) NOT NULL DEFAULT 'QUEUED',
-    message VARCHAR(255) DEFAULT NULL,
-    run_id BIGINT DEFAULT NULL,
-    active_key VARCHAR(32) DEFAULT NULL,
-    lease_token VARCHAR(36) DEFAULT NULL,
-    lease_expire_time DATETIME DEFAULT NULL,
-    checkpoint_json MEDIUMTEXT,
-    draft_json MEDIUMTEXT,
-    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    deleted TINYINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (id),
-    UNIQUE KEY uk_active_draft (tenant_id, user_id, active_key)
+-- 共用任务的 H2 表与生产保持相同的状态、租约和活跃分组唯一键。
+CREATE TABLE IF NOT EXISTS `ai_agent_task` (
+    `id`                BIGINT       NOT NULL AUTO_INCREMENT,
+    `tenant_id`         BIGINT       NOT NULL DEFAULT 1,
+    `user_id`           BIGINT       NOT NULL,
+    `task_type`         VARCHAR(80)  NOT NULL,
+    `scope_key`         VARCHAR(80)  NOT NULL,
+    `subject_key`       VARCHAR(80)  NOT NULL,
+    `title`             VARCHAR(100) NOT NULL,
+    `status`            VARCHAR(16)  NOT NULL DEFAULT 'QUEUED',
+    `completed_count`   INT          NOT NULL DEFAULT 0,
+    `total_count`       INT          NOT NULL,
+    `message`           VARCHAR(255) DEFAULT NULL,
+    `run_id`            BIGINT       DEFAULT NULL,
+    `active_key`        VARCHAR(80)  DEFAULT NULL,
+    `lease_token`       VARCHAR(36)  DEFAULT NULL,
+    `lease_expire_time` DATETIME     DEFAULT NULL,
+    `input_json`        MEDIUMTEXT   NOT NULL,
+    `checkpoint_json`   MEDIUMTEXT,
+    `result_json`       MEDIUMTEXT,
+    `create_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `deleted`           TINYINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_agent_task_active` (`tenant_id`, `user_id`, `task_type`, `scope_key`, `active_key`)
 );

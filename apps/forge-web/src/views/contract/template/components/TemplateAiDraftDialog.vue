@@ -16,7 +16,8 @@
       <div class="draft-preview" v-html="preview.contentHtml" />
       <p class="draft-preview-hint">应用会替换编辑区内的正文和变量。编辑完成后请手动保存。</p>
     </template>
-    <TemplateDraftTaskList v-else-if="tab === 'tasks' && visible" :scope="taskScope" @preview="showPreview" />
+    <AgentTaskList v-else-if="tab === 'tasks' && visible" :query="taskQuery" unit="章" result-label="预览初稿"
+      :load-result="loadTaskResult" @result="showTaskPreview" />
     <el-form v-else-if="tab === 'form'" ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="generating">
       <el-form-item v-if="editorTarget" label="当前模板">
         {{ editorTarget.name }}
@@ -75,10 +76,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
+import { agentTaskApi, type AgentTask, type AgentTaskQuery } from '@/api/ai/agentTask'
 import { categoryApi } from '@/api/contract/category'
-import { templateApi, type TemplateDraftTaskScope } from '@/api/contract/template'
+import { templateApi } from '@/api/contract/template'
+import AgentTaskList from '@/components/ai/AgentTaskList.vue'
 import type { CategoryNode, EditableTemplateDraft, TemplateDraftPreview, TemplateItem } from '@/types/contract'
-import TemplateDraftTaskList from './TemplateDraftTaskList.vue'
 
 defineOptions({ name: 'TemplateAiDraftDialog' })
 
@@ -99,11 +101,15 @@ const loadingCategories = ref(false)
 const generating = ref(false)
 const preview = ref<TemplateDraftPreview | null>(null)
 const tab = ref<'form' | 'tasks'>('form')
-const taskScope = computed<TemplateDraftTaskScope>(() => {
+const taskQuery = computed<AgentTaskQuery>(() => {
   const target = props.editorTarget
-  if (!target) return {}
-  return 'id' in target ? { templateId: target.id } : { categoryId: target.categoryId }
+  return {
+    type: 'contract-template-long-draft',
+    scope: target && 'id' in target ? `template:${target.id}` : 'new',
+    subject: target && 'categoryId' in target ? target.categoryId : undefined
+  }
 })
+const loadTaskResult = agentTaskApi.result<TemplateDraftPreview>
 let opening = 0
 
 const rules: FormRules = {
@@ -147,6 +153,9 @@ const showPreview = (draft: TemplateDraftPreview, categoryId: string) => {
     emit('draftReady', { ...draft, categoryId })
   }
 }
+
+/** 共用任务接口的对象键是提交时的合同分类 ID。 */
+const showTaskPreview = (draft: TemplateDraftPreview, task: AgentTask) => showPreview(draft, task.subject)
 
 const generate = async () => {
   if (!formRef.value || generating.value) return

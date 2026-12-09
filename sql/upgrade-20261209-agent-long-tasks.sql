@@ -1,4 +1,5 @@
--- 创建共用 Agent 后台任务表，可重复执行。
+-- 创建共享 Agent 后台任务表，并复制旧合同起草任务。执行前停止旧版服务的写入和调度。
+-- 保留原任务 ID、检查点和结果。旧表仍在原处，重复执行不会覆盖已经迁入的任务。
 CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     `id`                BIGINT       NOT NULL AUTO_INCREMENT COMMENT '任务ID',
     `tenant_id`         BIGINT       NOT NULL DEFAULT 1 COMMENT '任务所在租户',
@@ -26,3 +27,29 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     KEY `idx_agent_task_owner` (`tenant_id`, `user_id`, `task_type`, `scope_key`, `id`),
     KEY `idx_agent_task_ready` (`status`, `lease_expire_time`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent 后台任务';
+
+-- 新库可能没有旧表。运行中的旧任务重新排队，由新调度器以原检查点继续。
+SET @agent_task_copy_sql = IF(
+    EXISTS (SELECT 1 FROM information_schema.tables
+            WHERE table_schema = DATABASE() AND table_name = 'ct_template_draft_task'),
+    'INSERT INTO ai_agent_task
+    (id, tenant_id, user_id, task_type, scope_key, subject_key, title, status, completed_count, total_count,
+     message, run_id, active_key, input_json, checkpoint_json, result_json, create_time, update_time, deleted)
+SELECT legacy.id, legacy.tenant_id, legacy.user_id, ''contract-template-long-draft'',
+       IF(legacy.template_id IS NULL, ''new'', CONCAT(''template:'', legacy.template_id)),
+       CAST(legacy.category_id AS CHAR), COALESCE(legacy.template_name, legacy.category_name),
+       IF(legacy.status = ''RUNNING'', ''QUEUED'', legacy.status), legacy.completed_chapters, legacy.chapter_count,
+       IF(legacy.status = ''RUNNING'', ''等待从已保存进度继续'', legacy.message), legacy.run_id,
+       CASE WHEN legacy.status IN (''QUEUED'', ''RUNNING'')
+            THEN IF(legacy.template_id IS NULL, CAST(legacy.category_id AS CHAR), ''template'') END,
+       JSON_OBJECT(''categoryId'', legacy.category_id, ''categoryName'', legacy.category_name, ''templateName'', legacy.template_name,
+                   ''requirements'', legacy.requirements, ''chapterCount'', legacy.chapter_count),
+       legacy.checkpoint_json, legacy.draft_json, legacy.create_time, legacy.update_time, legacy.deleted
+FROM ct_template_draft_task legacy
+LEFT JOIN ai_agent_task existing ON existing.id = legacy.id AND existing.task_type = ''contract-template-long-draft''
+WHERE legacy.deleted = 0 AND existing.id IS NULL',
+    'SELECT 1'
+);
+PREPARE agent_task_copy FROM @agent_task_copy_sql;
+EXECUTE agent_task_copy;
+DEALLOCATE PREPARE agent_task_copy;

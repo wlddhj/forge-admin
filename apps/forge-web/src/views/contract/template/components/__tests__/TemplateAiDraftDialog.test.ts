@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TemplateDraftTask } from '@/api/contract/template'
+import type { AgentTask } from '@/api/ai/agentTask'
 import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
 
 const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, retryLongDraftTask, getLongDraftPreview, treeAll } = vi.hoisted(() => ({
@@ -8,15 +8,18 @@ const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTa
   listLongDraftTasks: vi.fn(), retryLongDraftTask: vi.fn(), getLongDraftPreview: vi.fn(), treeAll: vi.fn()
 }))
 vi.mock('@/api/contract/template', () => ({ templateApi: {
-  generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, retryLongDraftTask, getLongDraftPreview
+  generateDraft, generateEditorDraft, submitLongDraftTask
+} }))
+vi.mock('@/api/ai/agentTask', () => ({ agentTaskApi: {
+  list: listLongDraftTasks, retry: retryLongDraftTask, result: getLongDraftPreview
 } }))
 vi.mock('@/api/contract/category', () => ({ categoryApi: { treeAll } }))
 
 const draft = { name: '采购合同', contentHtml: '<h1>采购合同</h1>', fieldDefs: [] }
 const success = { status: 'SUCCEEDED', runId: '10', draft }
-const task: TemplateDraftTask = {
-  id: '10', templateId: '32', categoryId: '17', name: '采购合同', status: 'RUNNING',
-  completedChapters: 2, chapterCount: 8, message: '正在起草第 3 章', createTime: 1796787452959
+const task: AgentTask = {
+  id: '10', type: 'contract-template-long-draft', scope: 'template:32', subject: '17', title: '采购合同', status: 'RUNNING',
+  completed: 2, total: 8, message: '正在起草第 3 章', createTime: 1796787452959
 }
 
 const openDialog = async (editorTarget?: InstanceType<typeof TemplateAiDraftDialog>['$props']['editorTarget']) => {
@@ -130,7 +133,7 @@ describe('TemplateAiDraftDialog', () => {
   it('关闭后重开任务页可以查看完成的初稿，确认后才回填', async () => {
     submitLongDraftTask.mockResolvedValue(task)
     listLongDraftTasks.mockResolvedValueOnce([task]).mockResolvedValueOnce([
-      { ...task, status: 'SUCCEEDED', completedChapters: 8, message: '初稿已生成，可以预览' }
+      { ...task, status: 'SUCCEEDED', completed: 8, message: '初稿已生成，可以预览' }
     ])
     getLongDraftPreview.mockResolvedValue(draft)
     const wrapper = await openDialog({ id: '32', name: '当前模板' })
@@ -140,9 +143,9 @@ describe('TemplateAiDraftDialog', () => {
     await button('提交后台任务').trigger('click')
     await flushPromises()
     expect(submitLongDraftTask).toHaveBeenCalledWith({ templateId: '32', chapterCount: 8, requirements: '起草办公用品采购合同' })
-    expect(listLongDraftTasks).toHaveBeenCalledWith({ templateId: '32' }, expect.any(AbortSignal))
+    expect(listLongDraftTasks).toHaveBeenCalledWith({ type: 'contract-template-long-draft', scope: 'template:32' }, expect.any(AbortSignal))
     expect(wrapper.get('[role="status"]').text()).toContain('正在起草第 3 章')
-    expect(wrapper.get('.draft-task-item').text()).toContain('25%')
+    expect(wrapper.get('.agent-task-item').text()).toContain('25%')
     expect(wrapper.find('.draft-preview').exists()).toBe(false)
 
     await wrapper.setProps({ modelValue: false })
@@ -165,9 +168,9 @@ describe('TemplateAiDraftDialog', () => {
   it('从失败任务重试保留进度，并忽略返回较晚的失败状态', async () => {
     const failed = { ...task, status: 'FAILED' as const, message: '第 3 章生成失败', runId: '19' }
     const queued = { ...task, status: 'QUEUED' as const, message: '等待从第 3 章继续起草' }
-    let finishStaleQuery!: (tasks: TemplateDraftTask[]) => void
+    let finishStaleQuery!: (tasks: AgentTask[]) => void
     listLongDraftTasks.mockResolvedValueOnce([failed])
-      .mockReturnValueOnce(new Promise<TemplateDraftTask[]>(resolve => { finishStaleQuery = resolve }))
+      .mockReturnValueOnce(new Promise<AgentTask[]>(resolve => { finishStaleQuery = resolve }))
       .mockResolvedValueOnce([queued])
     retryLongDraftTask.mockResolvedValue(queued)
 
@@ -184,20 +187,20 @@ describe('TemplateAiDraftDialog', () => {
     finishStaleQuery([failed])
     await flushPromises()
 
-    expect(retryLongDraftTask).toHaveBeenCalledWith({ id: '10', templateId: '32' })
+    expect(retryLongDraftTask).toHaveBeenCalledWith('10')
     expect(submitLongDraftTask).not.toHaveBeenCalled()
     expect(listLongDraftTasks.mock.calls[1][1].aborted).toBe(true)
     expect(wrapper.get('[role="status"]').text()).toContain('等待从第 3 章继续起草')
-    expect(wrapper.get('.draft-task-item').text()).toContain('25%')
+    expect(wrapper.get('.agent-task-item').text()).toContain('25%')
     expect(button('重试')).toBeUndefined()
     wrapper.unmount()
   })
 
   it('关闭弹窗只中断进度查询，已完成的分类任务可以进入新模板编辑器', async () => {
-    let finish!: (tasks: TemplateDraftTask[]) => void
-    const completed = { ...task, templateId: null, status: 'SUCCEEDED' as const, completedChapters: 8 }
-    submitLongDraftTask.mockResolvedValue({ ...task, templateId: null })
-    listLongDraftTasks.mockReturnValueOnce(new Promise<TemplateDraftTask[]>(resolve => { finish = resolve }))
+    let finish!: (tasks: AgentTask[]) => void
+    const completed = { ...task, scope: 'new', status: 'SUCCEEDED' as const, completed: 8 }
+    submitLongDraftTask.mockResolvedValue({ ...task, scope: 'new' })
+    listLongDraftTasks.mockReturnValueOnce(new Promise<AgentTask[]>(resolve => { finish = resolve }))
       .mockResolvedValueOnce([completed])
     getLongDraftPreview.mockResolvedValue(draft)
     const wrapper = await openDialog()

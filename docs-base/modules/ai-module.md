@@ -196,7 +196,9 @@ var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
 2. 根据 `Context.checkpoint()` 选择下一项工作。开始一项耗时工作前调用 `progress` 续租，每完成一项用 `save` 一次保存验收结果和进度。同一阶段须在 90 秒的租约内完成。执行线程按发起人的当前账户、角色和权限进入任务租户。
 3. 后台队列、并发领取、上下文、失败状态和原任务重试由 `ai_agent_task` 统一处理。前端复用 `AgentTaskList`，从 `/ai/agent/task/list` 读进度，从 `/{id}/result` 查完整结果，用 `POST /{id}/retry` 重新排队。所有操作校验租户、任务归属和业务权限。
 
-存量数据库执行 `sql/upgrade-20261209-agent-long-tasks.sql` 建立共用任务表。全新数据库由 `sql/init-ai.sql` 建表。
+`ContractDraftTaskDefinition` 负责按目录继续生成合同章节，结果交给编辑器预览和手动保存。
+
+已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，曾在运行的任务会重新排队，已迁入的记录在重复执行时保留进度。全新数据库由 `sql/init-ai.sql` 建立共用表。
 
 ---
 

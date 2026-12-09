@@ -27,6 +27,8 @@ import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
+import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.agent.task.AgentTaskService;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -35,6 +37,7 @@ import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.controller.admin.AiAgentTaskController;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -44,6 +47,7 @@ import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentOperationMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
+import com.forge.modules.ai.mapper.AiAgentTaskMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.AgentToolCatalogService;
@@ -57,20 +61,22 @@ import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.entity.CtContract;
 import com.forge.modules.contract.entity.CtTemplate;
+import com.forge.modules.contract.framework.ai.ContractDraftTaskDefinition;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
 import com.forge.modules.contract.mapper.CtContractMapper;
-import com.forge.modules.contract.mapper.CtTemplateDraftTaskMapper;
 import com.forge.modules.contract.mapper.CtTemplateMapper;
 import com.forge.modules.contract.mapper.CtTemplateVersionMapper;
 import com.forge.modules.contract.service.ContractDraftTaskService;
 import com.forge.modules.contract.service.impl.ContractTemplateServiceImpl;
+import com.forge.modules.system.dto.user.CachedUserAuth;
 import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysAttachmentMapper;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysUserService;
+import com.forge.modules.system.service.UserAuthCacheService;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import org.jsoup.Jsoup;
@@ -154,7 +160,9 @@ public class BusinessAgentIntegrationTest {
     private AgentOperationService commands;
     private ContractContractController controller;
     private ContractTemplateController templates;
-    private ContractDraftTaskService draftTasks;
+    private AgentTaskService tasks;
+    private AiAgentTaskController sharedTasks;
+    private final UserAuthCacheService workerAuth = mock(UserAuthCacheService.class);
     private final Queue<Runnable> pendingDraftWork = new ConcurrentLinkedQueue<>();
     private AiAgentRunService inbox;
     private AiModelConfig decisionModel;
@@ -175,7 +183,7 @@ public class BusinessAgentIntegrationTest {
 
     @BeforeEach
     void prepare() throws Exception {
-        login(REQUESTER, TENANT);
+        loginDraftOwner();
         var ds = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql")).execute(ds);
@@ -190,7 +198,7 @@ public class BusinessAgentIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
-                new ClassPathResource("mapper/contract/CtTemplateDraftTaskMapper.xml"));
+                new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
@@ -223,9 +231,14 @@ public class BusinessAgentIntegrationTest {
         controller = new ContractContractController(null, agent, runtime);
         var longDraft = new ContractLongDraftService(runtime, templateDraft,
                 work -> Thread.ofVirtual().name("contract-draft-test").start(work));
-        draftTasks = transactional(new ContractDraftTaskService(session.getMapper(CtTemplateDraftTaskMapper.class),
-                longDraft, templateDraft, tenants, json, pendingDraftWork::add));
+        var contractTask = new ContractDraftTaskDefinition(longDraft, templateDraft);
+        tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask),
+                new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
+        sharedTasks = new AiAgentTaskController(tasks);
+        var draftTasks = new ContractDraftTaskService(tasks, contractTask);
         templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks);
+        when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
+                .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version")).build());
         jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
                 CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
@@ -290,6 +303,10 @@ public class BusinessAgentIntegrationTest {
         user.setUsername("测试用户");
         UserContext.set(user);
         SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("account", null, permissions));
+    }
+
+    private void loginDraftOwner() {
+        login(REQUESTER, TENANT, "contract:template:create", "contract:template:version");
     }
 
     @AfterEach
@@ -548,7 +565,7 @@ public class BusinessAgentIntegrationTest {
                 new ContractTemplateDraftAgent.Section("已完成的条款", List.of("采购金额为 {{price}}。"))), List.of());
         var checkpoint = new ContractLongDraftService.Checkpoint(outline, List.of(firstChapter));
         jdbc.update("""
-                UPDATE ct_template_draft_task SET status = 'RUNNING', completed_chapters = 1, checkpoint_json = ?,
+                UPDATE ai_agent_task SET status = 'RUNNING', completed_count = 1, checkpoint_json = ?,
                     lease_token = 'expired-lease', lease_expire_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP) WHERE id = ?
                 """, json.writeValueAsString(checkpoint), submitted.id());
         assertEquals(1, templates.listEditorLongDraftTasks(templateId).getData().getFirst().completedChapters());
@@ -563,8 +580,8 @@ public class BusinessAgentIntegrationTest {
                     Map.of("heading", "第 " + chapter + " 章条款", "paragraphs", List.of("按照 {{price}} 履行。")))));
         });
         // 两次调度可能拿到同一定位符。只有一个执行者能领取过期任务。
-        draftTasks.dispatch();
-        draftTasks.dispatch();
+        tasks.dispatch();
+        tasks.dispatch();
         try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
             worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
             worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
@@ -579,12 +596,12 @@ public class BusinessAgentIntegrationTest {
         assertEquals(5, Jsoup.parseBodyFragment(preview.contentHtml()).select("h2").size());
         assertEquals(1, preview.fieldDefs().size());
 
-        login(OWNER, TENANT);
+        login(OWNER, TENANT, "contract:template:version");
         assertTrue(templates.listEditorLongDraftTasks(templateId).getData().isEmpty());
         assertEquals(404, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
         login(REQUESTER, TENANT + 1);
         assertEquals(404, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
-        login(REQUESTER, TENANT);
+        loginDraftOwner();
         assertFalse(submitted.id().equals(templates.submitEditorLongDraft(templateId, request).getData().id()));
     }
 
@@ -618,7 +635,7 @@ public class BusinessAgentIntegrationTest {
         });
 
         try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
-            draftTasks.dispatch();
+            tasks.dispatch();
             worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
             var failed = templates.listEditorLongDraftTasks(templateId).getData().getFirst();
             assertEquals("FAILED", failed.status());
@@ -633,21 +650,21 @@ public class BusinessAgentIntegrationTest {
             login(REQUESTER, TENANT + 1);
             assertEquals(404, assertThrows(BusinessException.class,
                     () -> templates.retryEditorLongDraftTask(templateId, submitted.id())).getCode());
-            login(REQUESTER, TENANT);
+            loginDraftOwner();
 
-            var mvc = MockMvcBuilders.standaloneSetup(templates).build();
-            mvc.perform(post("/contract/template/{id}/long-draft/tasks/{taskId}/retry", templateId, submitted.id()))
+            var mvc = MockMvcBuilders.standaloneSetup(sharedTasks).build();
+            mvc.perform(post("/ai/agent/task/{id}/retry", submitted.id()))
                     .andExpect(status().isOk());
             var queued = templates.retryEditorLongDraftTask(templateId, submitted.id()).getData();
             assertEquals(submitted.id(), queued.id());
             assertEquals("QUEUED", queued.status());
             assertEquals(1, queued.completedChapters());
-            assertTrue(queued.message().contains("第 2 章"));
+            assertTrue(queued.message().contains("已完成 1 项"));
             assertNull(queued.runId());
             assertEquals(4, calls.get());
             assertEquals(submitted.id(), templates.submitEditorLongDraft(templateId, request).getData().id());
 
-            draftTasks.dispatch();
+            tasks.dispatch();
             worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
         }
         assertEquals(7, calls.get());
@@ -667,7 +684,7 @@ public class BusinessAgentIntegrationTest {
     void legacyDraftTaskRestartsOnlyWhenNoOtherDraftIsActive() {
         var request = new TemplateDtos.AiLongDraftRequest(CATEGORY, "起草物资采购合同", 4);
         var oldTask = templates.submitLongDraft(request).getData();
-        jdbc.update("UPDATE ct_template_draft_task SET status = 'FAILED', completed_chapters = 2, active_key = NULL WHERE id = ?",
+        jdbc.update("UPDATE ai_agent_task SET status = 'FAILED', completed_count = 2, active_key = NULL WHERE id = ?",
                 oldTask.id());
         var active = templates.submitLongDraft(request).getData();
         assertEquals(409, assertThrows(BusinessException.class, () -> templates.retryLongDraftTask(oldTask.id())).getCode());
@@ -676,12 +693,12 @@ public class BusinessAgentIntegrationTest {
         assertEquals("FAILED", failed.status());
         assertEquals(2, failed.completedChapters());
 
-        jdbc.update("UPDATE ct_template_draft_task SET status = 'FAILED', active_key = NULL WHERE id = ?", active.id());
+        jdbc.update("UPDATE ai_agent_task SET status = 'FAILED', active_key = NULL WHERE id = ?", active.id());
         var queued = templates.retryLongDraftTask(oldTask.id()).getData();
         assertEquals(oldTask.id(), queued.id());
         assertEquals("QUEUED", queued.status());
         assertEquals(0, queued.completedChapters());
-        assertTrue(queued.message().contains("从目录重新起草"));
+        assertTrue(queued.message().contains("从头重试"));
         verifyNoInteractions(llm);
     }
 
