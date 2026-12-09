@@ -85,6 +85,11 @@ public class TemplateDtos {
     public record AiLongDraftEvent(String stage, int completedChapters, int totalChapters, String message,
                                    DraftPreview draft, Long runId) {}
 
+    /** 分章任务列表项。模板 ID 为空表示新模板，createTime 由管理端接口序列化为毫秒时间戳。 */
+    public record AiDraftTaskResponse(Long id, Long templateId, Long categoryId, String name, String status,
+                                      int completedChapters, int chapterCount, String message, Long runId,
+                                      LocalDateTime createTime) {}
+
     /** 用户确认后的模板及首版内容，模板与首版须一起保存。 */
     public record CreateWithVersionRequest(
             @NotNull(message = "模板信息不能为空") @Valid CreateRequest template,

@@ -200,3 +200,30 @@ CREATE TABLE sys_attachment (
     biz_id BIGINT,
     file_url VARCHAR(500)
 );
+
+-- 合同后台任务保持与生产一致的租约、检查点和运行中任务唯一约束。
+CREATE TABLE ct_template_draft_task (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    tenant_id BIGINT NOT NULL DEFAULT 1,
+    user_id BIGINT NOT NULL,
+    template_id BIGINT DEFAULT NULL,
+    category_id BIGINT NOT NULL,
+    category_name VARCHAR(100) NOT NULL,
+    template_name VARCHAR(100) DEFAULT NULL,
+    requirements VARCHAR(1500) NOT NULL,
+    chapter_count INT NOT NULL,
+    completed_chapters INT NOT NULL DEFAULT 0,
+    status VARCHAR(16) NOT NULL DEFAULT 'QUEUED',
+    message VARCHAR(255) DEFAULT NULL,
+    run_id BIGINT DEFAULT NULL,
+    active_key VARCHAR(32) DEFAULT NULL,
+    lease_token VARCHAR(36) DEFAULT NULL,
+    lease_expire_time DATETIME DEFAULT NULL,
+    checkpoint_json MEDIUMTEXT,
+    draft_json MEDIUMTEXT,
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted TINYINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_active_draft (tenant_id, user_id, active_key)
+);

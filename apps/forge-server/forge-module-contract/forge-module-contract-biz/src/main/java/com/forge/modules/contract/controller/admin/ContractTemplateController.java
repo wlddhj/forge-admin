@@ -11,6 +11,7 @@ import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
+import com.forge.modules.contract.service.ContractDraftTaskService;
 import com.forge.modules.contract.service.ContractTemplateService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -31,6 +32,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.List;
+
 /**
  * 合同模板管理
  *
@@ -46,6 +49,7 @@ public class ContractTemplateController {
     private final ContractTemplateDraftAgent draftAgent;
     private final AgentRuntime agentRuntime;
     private final ContractLongDraftService longDraftService;
+    private final ContractDraftTaskService draftTasks;
 
     @Operation(summary = "分页查询模板")
     @GetMapping("/list")
@@ -108,6 +112,51 @@ public class ContractTemplateController {
     public ResponseEntity<SseEmitter> editorLongDraftPreview(@PathVariable Long id,
             @Valid @RequestBody TemplateDtos.AiEditorLongDraftRequest request) {
         return streamDraft(editorDraftBrief(id, request.requirements()), request.chapterCount());
+    }
+
+    /** 提交起草新模板的后台任务，任务与当前 HTTP 请求独立。 */
+    @Operation(summary = "提交新模板分章起草任务")
+    @PostMapping("/long-draft/tasks")
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    @OperationLog(title = "合同模板分章起草", businessType = OperationLog.BusinessType.INSERT,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<TemplateDtos.AiDraftTaskResponse> submitLongDraft(@Valid @RequestBody TemplateDtos.AiLongDraftRequest request) {
+        return Result.success(draftTasks.submit(newDraftBrief(request.categoryId(), request.requirements()), request.chapterCount(), null));
+    }
+
+    /** 提交现有模板的后台任务，生成完成后由用户在该模板编辑器保存版本。 */
+    @Operation(summary = "提交现有模板分章起草任务")
+    @PostMapping("/{id}/long-draft/tasks")
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    @OperationLog(title = "合同模板分章起草", businessType = OperationLog.BusinessType.INSERT,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<TemplateDtos.AiDraftTaskResponse> submitEditorLongDraft(@PathVariable Long id,
+            @Valid @RequestBody TemplateDtos.AiEditorLongDraftRequest request) {
+        return Result.success(draftTasks.submit(editorDraftBrief(id, request.requirements()), request.chapterCount(), id));
+    }
+
+    /** 查看本人起草新模板的任务，可按分类筛选。 */
+    @Operation(summary = "查询新模板分章起草任务")
+    @GetMapping("/long-draft/tasks")
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    public Result<List<TemplateDtos.AiDraftTaskResponse>> listLongDraftTasks(@RequestParam(required = false) Long categoryId) {
+        return Result.success(draftTasks.list(null, categoryId));
+    }
+
+    /** 查看本人在指定现有模板上的起草进度和结果状态。 */
+    @Operation(summary = "查询现有模板分章起草任务")
+    @GetMapping("/{id}/long-draft/tasks")
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    public Result<List<TemplateDtos.AiDraftTaskResponse>> listEditorLongDraftTasks(@PathVariable Long id) {
+        return Result.success(draftTasks.list(id, null));
+    }
+
+    /** 获取本人已完成任务的可编辑预览，读取预览不产生模板或版本。 */
+    @Operation(summary = "预览已完成的合同起草任务")
+    @GetMapping("/long-draft/tasks/{taskId}/preview")
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    public ResponseEntity<Result<TemplateDtos.DraftPreview>> previewLongDraftTask(@PathVariable Long taskId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Result.success(draftTasks.preview(taskId)));
     }
 
     private ContractTemplateDraftAgent.Brief newDraftBrief(Long categoryId, String requirements) {

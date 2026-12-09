@@ -62,8 +62,10 @@ import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
 import com.forge.modules.contract.mapper.CtContractMapper;
+import com.forge.modules.contract.mapper.CtTemplateDraftTaskMapper;
 import com.forge.modules.contract.mapper.CtTemplateMapper;
 import com.forge.modules.contract.mapper.CtTemplateVersionMapper;
+import com.forge.modules.contract.service.ContractDraftTaskService;
 import com.forge.modules.contract.service.impl.ContractTemplateServiceImpl;
 import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysAttachmentMapper;
@@ -98,10 +100,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -149,6 +154,8 @@ public class BusinessAgentIntegrationTest {
     private AgentOperationService commands;
     private ContractContractController controller;
     private ContractTemplateController templates;
+    private ContractDraftTaskService draftTasks;
+    private final Queue<Runnable> pendingDraftWork = new ConcurrentLinkedQueue<>();
     private AiAgentRunService inbox;
     private AiModelConfig decisionModel;
     private long contractId;
@@ -182,7 +189,8 @@ public class BusinessAgentIntegrationTest {
         factory.setDataSource(ds);
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
+                new ClassPathResource("mapper/contract/CtTemplateDraftTaskMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
@@ -215,7 +223,9 @@ public class BusinessAgentIntegrationTest {
         controller = new ContractContractController(null, agent, runtime);
         var longDraft = new ContractLongDraftService(runtime, templateDraft,
                 work -> Thread.ofVirtual().name("contract-draft-test").start(work));
-        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft);
+        draftTasks = transactional(new ContractDraftTaskService(session.getMapper(CtTemplateDraftTaskMapper.class),
+                longDraft, templateDraft, tenants, json, pendingDraftWork::add));
+        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks);
         jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
                 CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
@@ -513,6 +523,69 @@ public class BusinessAgentIntegrationTest {
         var saved = templates.saveVersion(id, version).getData();
         assertEquals(saved, templates.getInfo(id).getData().getCurrentVersionId());
         assertTrue(templates.getVersion(saved).getData().getContentHtml().contains("第 4 章 违约责任"));
+    }
+
+    /** 后台任务独立于提交请求。接手过期租约时保留已验收章节，结果仅供发起人读取和手动保存。 */
+    @Test
+    void draftTaskRecoversSavedChaptersAndOnlyOwnerCanPreview() throws Exception {
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("后台起草采购模板");
+        template.setCategoryId(CATEGORY);
+        Long templateId = templates.create(template).getData();
+        var request = new TemplateDtos.AiEditorLongDraftRequest("起草分章采购模板", 4);
+        var submitted = templates.submitEditorLongDraft(templateId, request).getData();
+        assertEquals("QUEUED", submitted.status());
+        assertEquals(submitted.id(), templates.submitEditorLongDraft(templateId, request).getData().id());
+        assertEquals(List.of(submitted.id()), templates.listEditorLongDraftTasks(templateId).getData().stream()
+                .map(TemplateDtos.AiDraftTaskResponse::id).toList());
+        assertEquals(409, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
+        verifyNoInteractions(llm);
+
+        var sharedPrice = new ContractTemplateDraftAgent.Variable("price", "采购金额", ContractTemplateDraftAgent.VariableType.NUMBER, true);
+        var outline = new ContractTemplateDraftAgent.Draft("物资采购合同", List.of("标的", "交付", "结算", "违约责任").stream()
+                .map(title -> new ContractTemplateDraftAgent.Section(title, List.of("规划" + title))).toList(), List.of(sharedPrice));
+        var firstChapter = new ContractTemplateDraftAgent.Draft("物资采购合同", List.of(
+                new ContractTemplateDraftAgent.Section("已完成的条款", List.of("采购金额为 {{price}}。"))), List.of());
+        var checkpoint = new ContractLongDraftService.Checkpoint(outline, List.of(firstChapter));
+        jdbc.update("""
+                UPDATE ct_template_draft_task SET status = 'RUNNING', completed_chapters = 1, checkpoint_json = ?,
+                    lease_token = 'expired-lease', lease_expire_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP) WHERE id = ?
+                """, json.writeValueAsString(checkpoint), submitted.id());
+        assertEquals(1, templates.listEditorLongDraftTasks(templateId).getData().getFirst().completedChapters());
+
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            int chapter = calls.incrementAndGet() + 1;
+            ChatRequest modelRequest = call.getArgument(0);
+            assertTrue(modelRequest.getContent().contains("本轮只写第 " + chapter + " 章正文"));
+            assertTrue(modelRequest.getContent().contains("price 采购金额 NUMBER 必填"));
+            return response(Map.of("name", "物资采购合同", "fields", List.of(), "sections", List.of(
+                    Map.of("heading", "第 " + chapter + " 章条款", "paragraphs", List.of("按照 {{price}} 履行。")))));
+        });
+        // 两次调度可能拿到同一定位符。只有一个执行者能领取过期任务。
+        draftTasks.dispatch();
+        draftTasks.dispatch();
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(3, calls.get());
+        var finished = templates.listEditorLongDraftTasks(templateId).getData().getFirst();
+        assertEquals("SUCCEEDED", finished.status());
+        assertEquals(4, finished.completedChapters());
+        assertNull(templates.getInfo(templateId).getData().getCurrentVersionId());
+        var preview = templates.previewLongDraftTask(submitted.id()).getBody().getData();
+        assertTrue(preview.contentHtml().contains("已完成的条款"));
+        assertEquals(5, Jsoup.parseBodyFragment(preview.contentHtml()).select("h2").size());
+        assertEquals(1, preview.fieldDefs().size());
+
+        login(OWNER, TENANT);
+        assertTrue(templates.listEditorLongDraftTasks(templateId).getData().isEmpty());
+        assertEquals(404, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
+        login(REQUESTER, TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
+        login(REQUESTER, TENANT);
+        assertFalse(submitted.id().equals(templates.submitEditorLongDraft(templateId, request).getData().id()));
     }
 
     private void approve(AiAgentTodo todo) {

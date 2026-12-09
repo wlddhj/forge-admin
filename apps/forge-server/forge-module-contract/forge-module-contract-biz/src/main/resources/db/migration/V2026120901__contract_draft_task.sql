@@ -1,0 +1,28 @@
+-- 持久化分章起草进度、检查点与待人工保存的长稿。可重复执行，仅创建任务表。
+CREATE TABLE IF NOT EXISTS `ct_template_draft_task` (
+    `id`                 BIGINT        NOT NULL AUTO_INCREMENT COMMENT '任务ID',
+    `tenant_id`          BIGINT        NOT NULL DEFAULT 1 COMMENT '租户ID',
+    `user_id`            BIGINT        NOT NULL COMMENT '发起人ID',
+    `template_id`        BIGINT        DEFAULT NULL COMMENT '已有模板ID，空值表示新模板',
+    `category_id`        BIGINT        NOT NULL COMMENT '提交时的合同分类ID',
+    `category_name`      VARCHAR(100)  NOT NULL COMMENT '提交时的合同分类名称',
+    `template_name`      VARCHAR(100)  DEFAULT NULL COMMENT '提交时的已有模板名称',
+    `requirements`       VARCHAR(1500) NOT NULL COMMENT '起草需求',
+    `chapter_count`      INT           NOT NULL COMMENT '计划生成的章节数',
+    `completed_chapters` INT           NOT NULL DEFAULT 0 COMMENT '已验收并保存检查点的章节数',
+    `status`             VARCHAR(16)   NOT NULL DEFAULT 'QUEUED' COMMENT '状态：QUEUED、RUNNING、SUCCEEDED、FAILED',
+    `message`            VARCHAR(255)  DEFAULT NULL COMMENT '当前阶段或终态提示',
+    `run_id`             BIGINT        DEFAULT NULL COMMENT '失败时的 AI 单轮运行ID',
+    `active_key`         VARCHAR(32)   DEFAULT NULL COMMENT '进行中任务的模板或分类范围，终态置空',
+    `lease_token`        VARCHAR(36)   DEFAULT NULL COMMENT '当前执行者的租约令牌',
+    `lease_expire_time`  DATETIME      DEFAULT NULL COMMENT '其他执行者可接手的时间',
+    `checkpoint_json`   MEDIUMTEXT                 COMMENT '已验收的目录及连续章节',
+    `draft_json`        MEDIUMTEXT                 COMMENT '合并后的可编辑预览',
+    `create_time`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`       DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`           TINYINT       NOT NULL DEFAULT 0 COMMENT '逻辑删除标记',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_active_draft` (`tenant_id`, `user_id`, `active_key`),
+    KEY `idx_draft_owner` (`tenant_id`, `user_id`, `template_id`, `id`),
+    KEY `idx_draft_ready` (`status`, `lease_expire_time`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='合同模板分章起草任务';

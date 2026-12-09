@@ -1,21 +1,29 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { TemplateLongDraftEvent } from '@/api/contract/template'
+import type { TemplateDraftTask } from '@/api/contract/template'
 import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
 
-const { generateDraft, generateEditorDraft, generateLongDraft, treeAll } = vi.hoisted(() => ({
-  generateDraft: vi.fn(), generateEditorDraft: vi.fn(), generateLongDraft: vi.fn(), treeAll: vi.fn()
+const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, getLongDraftPreview, treeAll } = vi.hoisted(() => ({
+  generateDraft: vi.fn(), generateEditorDraft: vi.fn(), submitLongDraftTask: vi.fn(),
+  listLongDraftTasks: vi.fn(), getLongDraftPreview: vi.fn(), treeAll: vi.fn()
 }))
-vi.mock('@/api/contract/template', () => ({ templateApi: { generateDraft, generateEditorDraft, generateLongDraft } }))
+vi.mock('@/api/contract/template', () => ({ templateApi: {
+  generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, getLongDraftPreview
+} }))
 vi.mock('@/api/contract/category', () => ({ categoryApi: { treeAll } }))
 
 const draft = { name: '采购合同', contentHtml: '<h1>采购合同</h1>', fieldDefs: [] }
 const success = { status: 'SUCCEEDED', runId: '10', draft }
+const task: TemplateDraftTask = {
+  id: '10', templateId: '32', categoryId: '17', name: '采购合同', status: 'RUNNING',
+  completedChapters: 2, chapterCount: 8, message: '正在起草第 3 章', createTime: 1796787452959
+}
 
 const openDialog = async (editorTarget?: InstanceType<typeof TemplateAiDraftDialog>['$props']['editorTarget']) => {
   const wrapper = mount(TemplateAiDraftDialog, {
     props: { modelValue: false, editorTarget },
     global: {
+      directives: { loading: () => {} },
       stubs: {
         ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
         ElForm: { template: '<form><slot /></form>', methods: { validate: () => Promise.resolve(true) } },
@@ -25,6 +33,8 @@ const openDialog = async (editorTarget?: InstanceType<typeof TemplateAiDraftDial
         ElInputNumber: { props: ['modelValue'], template: '<input type="number" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.valueAsNumber)" />' },
         ElRadioGroup: { template: '<button class="select-long" @click="$emit(\'update:modelValue\', \'long\')">分章起草</button>' },
         ElProgress: { props: ['percentage'], template: '<span>{{ percentage }}%</span>' },
+        ElButtonGroup: { template: '<div><slot /></div>' },
+        ElEmpty: true, ElAlert: true,
         ElButton: { template: '<button><slot /></button>' },
         ElTag: { template: '<span><slot /></span>' }
       }
@@ -42,7 +52,9 @@ describe('TemplateAiDraftDialog', () => {
   beforeEach(() => {
     generateDraft.mockReset()
     generateEditorDraft.mockReset()
-    generateLongDraft.mockReset()
+    submitLongDraftTask.mockReset()
+    listLongDraftTasks.mockReset()
+    getLongDraftPreview.mockReset()
     treeAll.mockReset().mockResolvedValue([{ id: '17', categoryName: '采购合同', leaf: true, status: 1 }])
   })
 
@@ -114,25 +126,34 @@ describe('TemplateAiDraftDialog', () => {
     wrapper.unmount()
   })
 
-  it('编辑已有模板时显示分章进度，完整初稿须确认后回填', async () => {
-    let finish!: (event: TemplateLongDraftEvent) => void
-    const response = new Promise<TemplateLongDraftEvent>(resolve => { finish = resolve })
-    generateLongDraft.mockImplementation((_data, progress: (event: TemplateLongDraftEvent) => void) => {
-      progress({ stage: 'CHAPTER', completedChapters: 2, totalChapters: 8, message: '正在起草第 3 章' })
-      return { result: response, cancel: vi.fn() }
-    })
+  it('关闭后重开任务页可以查看完成的初稿，确认后才回填', async () => {
+    submitLongDraftTask.mockResolvedValue(task)
+    listLongDraftTasks.mockResolvedValueOnce([task]).mockResolvedValueOnce([
+      { ...task, status: 'SUCCEEDED', completedChapters: 8, message: '初稿已生成，可以预览' }
+    ])
+    getLongDraftPreview.mockResolvedValue(draft)
     const wrapper = await openDialog({ id: '32', name: '当前模板' })
     const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
     await wrapper.get('.select-long').trigger('click')
     await wrapper.get('input[type="number"]').setValue('8')
-    await button('生成初稿').trigger('click')
+    await button('提交后台任务').trigger('click')
     await flushPromises()
-    expect(generateLongDraft).toHaveBeenCalledWith({ templateId: '32', chapterCount: 8, requirements: '起草办公用品采购合同' }, expect.any(Function))
-    expect(wrapper.get('[role="status"]').text()).toContain('正在起草第 3 章25%')
+    expect(submitLongDraftTask).toHaveBeenCalledWith({ templateId: '32', chapterCount: 8, requirements: '起草办公用品采购合同' })
+    expect(listLongDraftTasks).toHaveBeenCalledWith({ templateId: '32' }, expect.any(AbortSignal))
+    expect(wrapper.get('[role="status"]').text()).toContain('正在起草第 3 章')
+    expect(wrapper.get('.draft-task-item').text()).toContain('25%')
     expect(wrapper.find('.draft-preview').exists()).toBe(false)
 
-    finish({ stage: 'SUCCEEDED', completedChapters: 8, totalChapters: 8, draft })
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true })
     await flushPromises()
+    expect(listLongDraftTasks).toHaveBeenCalledTimes(2)
+    expect(submitLongDraftTask).toHaveBeenCalledOnce()
+    expect(wrapper.get('[role="status"]').text()).toContain('初稿已生成')
+    expect(wrapper.find('.draft-preview').exists()).toBe(false)
+    await button('预览初稿').trigger('click')
+    await flushPromises()
+    expect(getLongDraftPreview).toHaveBeenCalledWith('10', expect.any(AbortSignal))
     expect(wrapper.get('.draft-preview h1').text()).toBe('采购合同')
     expect(wrapper.emitted('applyDraft')).toBeUndefined()
     await button('应用到编辑器').trigger('click')
@@ -140,21 +161,29 @@ describe('TemplateAiDraftDialog', () => {
     wrapper.unmount()
   })
 
-  it('关闭起草弹窗时取消分章连接，忽略之后返回的长稿', async () => {
-    let finish!: (event: TemplateLongDraftEvent) => void
-    const cancel = vi.fn()
-    generateLongDraft.mockReturnValue({ result: new Promise<TemplateLongDraftEvent>(resolve => { finish = resolve }), cancel })
+  it('关闭弹窗只中断进度查询，已完成的分类任务可以进入新模板编辑器', async () => {
+    let finish!: (tasks: TemplateDraftTask[]) => void
+    const completed = { ...task, templateId: null, status: 'SUCCEEDED' as const, completedChapters: 8 }
+    submitLongDraftTask.mockResolvedValue({ ...task, templateId: null })
+    listLongDraftTasks.mockReturnValueOnce(new Promise<TemplateDraftTask[]>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([completed])
+    getLongDraftPreview.mockResolvedValue(draft)
     const wrapper = await openDialog()
     await wrapper.get('.select-long').trigger('click')
-    await wrapper.findAll('button').find(button => button.text() === '生成初稿')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '提交后台任务')!.trigger('click')
     await flushPromises()
-    expect(generateLongDraft).toHaveBeenCalledWith({ categoryId: '17', chapterCount: 6, requirements: '起草办公用品采购合同' }, expect.any(Function))
+    expect(submitLongDraftTask).toHaveBeenCalledWith({ categoryId: '17', chapterCount: 6, requirements: '起草办公用品采购合同' })
 
     await wrapper.setProps({ modelValue: false })
-    expect(cancel).toHaveBeenCalledOnce()
-    finish({ stage: 'SUCCEEDED', completedChapters: 6, totalChapters: 6, draft })
+    expect(listLongDraftTasks.mock.calls[0][1].aborted).toBe(true)
+    finish([completed])
     await flushPromises()
     expect(wrapper.emitted('draftReady')).toBeUndefined()
+    await wrapper.setProps({ modelValue: true })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '预览初稿')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('draftReady')).toEqual([[{ ...draft, categoryId: '17' }]])
     wrapper.unmount()
   })
 })

@@ -89,7 +89,7 @@ public class ContractLongDraftService {
                 var preview = generate(brief, chapterCount, scope, send);
                 send.accept(new AiLongDraftEvent("SUCCEEDED", chapterCount, chapterCount, null, preview, null));
             } catch (IncompleteDraft failure) {
-                send.accept(new AiLongDraftEvent("FAILED", failure.completed, chapterCount, failure.getMessage(), null, failure.runId));
+                send.accept(new AiLongDraftEvent("FAILED", failure.completed(), chapterCount, failure.getMessage(), null, failure.runId()));
             } catch (CancellationException disconnected) {
                 throw disconnected;
             } catch (RuntimeException failure) {
@@ -117,16 +117,35 @@ public class ContractLongDraftService {
 
     /** 目录固定标题和次序。逐章收集已使用的字段定义，先出现的定义优先复用。 */
     DraftPreview generate(Brief brief, int chapterCount, ToolExecutionContext scope, Consumer<AiLongDraftEvent> progress) {
-        var outline = generatePhase(brief.withPhase(new Outline(chapterCount)), scope, progress,
-                "OUTLINE", 0, chapterCount, "正在规划合同目录", "合同目录生成失败");
+        return generate(brief, chapterCount, scope, null, progress, checkpoint -> {});
+    }
+
+    /** 继续已落库的长稿。每次模型调用前发出进度，每轮校验成功后提交新的检查点。 */
+    public DraftPreview generate(Brief brief, int chapterCount, ToolExecutionContext scope, Checkpoint saved,
+                                 Consumer<AiLongDraftEvent> progress, Consumer<Checkpoint> checkpoint) {
+        Draft outline;
+        var completed = new ArrayList<Draft>();
+        if (saved == null) {
+            outline = generatePhase(brief.withPhase(new Outline(chapterCount)), scope, progress,
+                    "OUTLINE", 0, chapterCount, "正在规划合同目录", "合同目录生成失败");
+            checkpoint.accept(new Checkpoint(outline, completed));
+        } else {
+            outline = saved.outline();
+            completed.addAll(saved.chapters());
+            if (outline.sections().size() != chapterCount || completed.size() > chapterCount) {
+                throw new IllegalStateException("合同起草检查点与任务不匹配");
+            }
+        }
         var definitions = new LinkedHashMap<String, Variable>();
         outline.fields().forEach(field -> definitions.putIfAbsent(field.key(), field));
         var usedKeys = new HashSet<String>();
         var chapters = new ArrayList<ChapterText>();
         for (var section : outline.sections()) {
             int index = chapters.size();
-            var phase = new Chapter(index, outline.name(), outline.sections(), variableContext(definitions.values()));
-            var chapter = generatePhase(brief.withPhase(phase), scope, progress, "CHAPTER", index, chapterCount,
+            boolean resumed = index < completed.size();
+            Draft chapter = resumed ? completed.get(index) : generatePhase(
+                    brief.withPhase(new Chapter(index, outline.name(), outline.sections(), variableContext(definitions.values()))),
+                    scope, progress, "CHAPTER", index, chapterCount,
                     "正在起草第 " + (index + 1) + " 章 · " + section.heading(), "第 " + (index + 1) + " 章生成失败");
             Set<String> references = ContractTemplateDraftAgent.referencedKeys(chapter);
             usedKeys.addAll(references);
@@ -137,6 +156,10 @@ public class ContractLongDraftService {
                 if (references.contains(field.key())) definitions.putIfAbsent(field.key(), field);
             }
             chapters.add(new ChapterText(section.heading(), chapter.sections()));
+            if (!resumed) {
+                completed.add(chapter);
+                checkpoint.accept(new Checkpoint(outline, completed));
+            }
         }
         progress.accept(new AiLongDraftEvent("MERGE", chapterCount, chapterCount, "正在合并完整初稿", null, null));
         return ContractTemplateDraftAgent.renderChapters(outline.name(), chapters, definitions.values());
@@ -169,8 +192,15 @@ public class ContractLongDraftService {
         return outcome.value();
     }
 
+    /** 已验收的目录和连续完成的章节。第一份检查点可以只有目录。 */
+    public record Checkpoint(Draft outline, List<Draft> chapters) {
+        public Checkpoint {
+            chapters = List.copyOf(chapters);
+        }
+    }
+
     /** 记录可以安全公开的失败阶段和单轮运行 ID。 */
-    private static final class IncompleteDraft extends RuntimeException {
+    public static final class IncompleteDraft extends RuntimeException {
         private final int completed;
         private final Long runId;
 
@@ -179,5 +209,11 @@ public class ContractLongDraftService {
             this.completed = completed;
             this.runId = runId;
         }
+
+        /** 失败前已完成验收的章节数。 */
+        public int completed() { return completed; }
+
+        /** 可供管理员定位的模型运行 ID，非模型拒绝时可以为空。 */
+        public Long runId() { return runId; }
     }
 }
