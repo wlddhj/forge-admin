@@ -4,6 +4,8 @@
 >
 > AI 能力全部在 Java 端实现（基于 Spring AI 2.0.2 + LangGraph4j 1.9，无独立 AI 服务进程），四个 provider（deepseek/qwen/glm/ernie）统一走 OpenAI 兼容协议直连上游；同步和多模态传输使用 OpenAI Java SDK。纯文本流由 `OpenAiCompatStreamClient` 传输，保留 `reasoning_content` 和末帧用量。
 
+新增业务 Agent、后台长任务或对话编排的实现步骤和代码示例见 [Agent 开发指南](../development/agent-development-guide.md)。
+
 ## 目录
 
 - [1. 模块概述](#1-模块概述)
@@ -155,6 +157,8 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 - 护栏三层：团队 `max_rounds`（主管轮次）→ 成员 `max_steps`（专家内循环）→ recursionLimit 按成员步数动态估算
 
 对话和团队可使用 `sql_query`（需人工确认）、`http_fetch` 和 `document_search`。进入「AI 管理 → Agent 管理 → 工具目录」可查看工具所属模块、参数、审批要求及关联 Agent。Agent 每行的「工具 → 查看」显示该配置的工具范围与来源。
+
+新增工具的参数声明、注册和授权示例见 [业务只读取证工具](../development/agent-development-guide.md#31-增加只读取证工具) 和 [通用对话 Tool](../development/agent-development-guide.md#42-定义通用对话-tool)。
 
 团队成员可继承当前开放的通用工具、禁用全部工具，或只允许所选工具。编排使用同一策略生成模型工具清单、校验执行并处理审批恢复。遇到损坏的存量配置，编辑页会提示重新选择策略。
 

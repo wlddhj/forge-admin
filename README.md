@@ -936,6 +936,7 @@ mysql -u root -p forge_admin < sql/init-screen.sql
 | [docs-base/guide/data-permission-guide.md](docs-base/guide/data-permission-guide.md) | 数据权限(部门级 / 本人级)使用说明 |
 | [docs-base/development/database-design-specification.md](docs-base/development/database-design-specification.md) | 数据库设计规范(字段命名、索引、关联关系) |
 | [docs-base/development/module-development.md](docs-base/development/module-development.md) | 新建业务模块的开发向导(端到端流程) |
+| [docs-base/development/agent-development-guide.md](docs-base/development/agent-development-guide.md) | Agent 开发指南（只读接入、取证工具、审批写入、后台任务和对话编排） |
 | [docs-base/development/backend-development-specification.md](docs-base/development/backend-development-specification.md) | 后端开发规范(模块结构、分层模板、横切关注点) |
 | [docs-base/development/frontend-development-specification.md](docs-base/development/frontend-development-specification.md) | 前端开发规范(API、页面模板、vxe-table、弹窗/抽屉) |
 | [docs-base/development/field-translation-guide.md](docs-base/development/field-translation-guide.md) | 字段翻译与字典渲染（easy-trans 基础表翻译、DictLabelUtils 后端字典组装、前端 useDict 三链路分工） |

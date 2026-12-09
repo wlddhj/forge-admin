@@ -1,0 +1,174 @@
+# Agent 开发指南
+
+在业务页面新增 AI 摘要、证据诊断或审批建议时，在所属业务模块注册定义，复用 AI 模块的模型选择、运行记录和结果校验。需要在「AI 对话」中开放助手，或让团队、定时任务使用它时，走通用对话配置入口。
+
+## 1. 选择接入方式
+
+| 需求 | 接入入口 | 仓库示例 |
+| --- | --- | --- |
+| 根据已授权的业务数据生成摘要或建议 | `AgentDefinition<I, R>` + `AgentRuntime.runOn` | [流程实例进度摘要](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowProgressAgent.java) |
+| 运行中查询当前资源的证据 | 在 `AgentDefinition` 中绑定 `TypedReadTool` | [流程终态回调诊断](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowDiagnosisAgentAdapter.java) |
+| 根据模型建议生成待办，审批通过后修改业务数据 | `ApprovedAgent<I, R, C>` | [合同标题建议](../../apps/forge-server/forge-module-contract/forge-module-contract-biz/src/main/java/com/forge/modules/contract/framework/ai/ContractTitleAgent.java) |
+| 批量或分阶段执行，保存进度并支持重试 | `AgentTaskDefinition<I, C, R>` + `AgentTaskRuntime.submit` | [流程批量诊断](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowBatchDiagnosisTask.java)、[合同分章起草](../../apps/forge-server/forge-module-contract/forge-module-contract-biz/src/main/java/com/forge/modules/contract/framework/ai/ContractDraftTaskDefinition.java) |
+| 在 AI 对话、Agent 团队或定时任务中使用 | `ai_agent_config` 的 `LEGACY` 配置，按 `graph_key` 选择编排图 | [内置对话助手配置](../../sql/init-ai.sql)、[Agent 编排架构](../modules/ai-module.md#26-agent-编排架构langgraph4j) |
+
+单次文本生成或结构化决策也可以直接使用 `AiTextRuntime.generate`。流程 AI 审批和路由采用这个入口。[模型选择与业务接入](../modules/ai-module.md#23-模型选择与业务接入)
+
+## 2. 开发只读业务 Agent
+
+### 2.1 引入公共契约并注册定义
+
+在所属 `forge-module-<业务>-biz` 的 `pom.xml` 中引入 `forge-module-ai-api`。实现类可放在业务模块的 `framework/ai` 包下，使用 `@Component` 注册为 Spring Bean。应用启动时，`AgentCatalog` 按 `Spec.code` 补齐缺失的 `BUSINESS` 配置，保留管理员已设置的模型、提示词、预算和启停状态。[工作流模块 POM](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/pom.xml) · [AgentCatalog](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/kernel/AgentCatalog.java)
+
+`Spec` 中的编码应全局唯一并在部署间保持稳定。`source` 标识服务端调用来源，`resourceType` 标识业务对象类型，两者由定义固定。`prompt` 提供首次安装的任务指导，最后三个参数依次是决策轮数、每轮工具数和总时限（秒）的上限。流程进度摘要的声明如下。
+
+```java
+private static final Spec SPEC = new Spec(
+        "workflow-instance-progress", "流程实例进度摘要", "workflow.instance.progress",
+        "workflow-instance", "用一句话概括当前流程进度。", List.of(), 1, 1, 15);
+```
+
+### 2.2 构造输入并验收输出
+
+1. **定义 DTO。** `I` 表示已经授权的输入，`R` 表示可对业务接口公开的类型化结果。流程进度摘要的 `Facts` 只包含实际阶段和当前节点，`Summary` 在 record 构造器中校验阶段必填、摘要非空且不超过 100 字符。`resultType()` 返回 `Summary.class`，运行时据此生成 JSON Schema 并解析模型答案。
+2. **准备本轮输入。** `prepare` 将所需字段组装成 `Input`，同时返回本次授权的工具。纯生成场景用 `List.of()`，可通过 `jsonObjectOutput` 请求模型原生 JSON 输出。把随代码发布的规则放在 `requiredInstructions()` 或 `Input.phase` 中，阶段还可设定超时及输出 token 上限。任务指导和业务输入分别来自管理配置与本轮授权数据。
+3. **核验业务结论。** `verifyResult` 在结构校验后执行。流程进度摘要比较结果与真实阶段。依据工具证据生成的结论还要核对引用和规则。验收函数保持只读，返回的历史摘要和拒绝说明只含可公开内容。[WorkflowProgressAgent](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowProgressAgent.java) · [AgentDefinition](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/AgentDefinition.java)
+
+```java
+@Override
+public Input prepare(Facts facts, ToolExecutionContext scope) {
+    return new Input("当前阶段：" + facts.stage() + "\n当前节点：" + Objects.toString(facts.currentNode(), "未知"),
+            List.of(), true, SUMMARY);
+}
+
+@Override
+public Completion verifyResult(Facts facts, Summary reply, List<ToolObservation> observations) {
+    return facts.stage() == reply.stage()
+            ? Completion.accept(null)
+            : Completion.reject("模型判断与流程实际状态不符");
+}
+```
+
+### 2.3 从业务接口调用
+
+入口使用业务权限码，回调按当前身份和租户复核目标资源后再加载输入。`runOn` 从服务端上下文绑定用户和租户，业务代码负责资源归属、角色和状态限制。流程实例接口要求 `workflow:instance:query`，`load(id)` 还要求工作流管理员或平台管理员，并在当前租户加载实例。模型调用应位于写事务之外。[WfProcessInstanceController](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/controller/admin/WfProcessInstanceController.java) · [后端开发规范](./backend-development-specification.md)
+
+```java
+return Result.success(runtime.runOn(progressAgent, id, () -> progressAgent.load(id)).view());
+```
+
+HTTP 响应使用 `AgentOutcome.view()` 返回运行 ID、状态、已验收的值和安全失败信息。`INVALID_OUTPUT` 表示结构或业务验收失败，`FAILED` 表示执行失败。需要规则降级时，业务代码可在进程内复用 `observations()` 中已取得的证据。[AgentOutcome](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/AgentOutcome.java)
+
+### 2.4 配置模型并试跑
+
+1. 启动已应用 AI 数据库迁移的后端。在「AI 管理 → Agent 管理」中按 `agentCode` 找到新配置，检查启用状态。多租户部署由具备 `ai:agent:config` 的平台管理员编辑全局配置。
+2. 在「模型管理」启用可用的文本模型，再在 Agent 配置中选择决策模型或跟随默认文本模型。按需修改任务指导和预算。运行时按代码声明、管理配置和阶段限制收紧预算。[模型配置指南](../modules/ai-module.md#7-模型配置指南)
+3. 调用业务入口。流程进度摘要可在流程实例详情生成，也可调用 `POST /admin-api/workflow/instance/{id}/progress-summary`。通过 `runId` 到「运行历史」查看终态、步骤、阶段和失败分类。`BUSINESS` 配置的运行入口是所属业务接口。
+
+## 3. 按需扩展业务 Agent
+
+### 3.1 增加只读取证工具
+
+业务 Tool 使用 `TypedReadTool<P, V>`，其中 `P` 是模型参数，`V` 是业务验收使用的证据类型。定义包含工具编码、目录标题、所属模块和用途说明。编码在工具目录内保持唯一，同一个定义可由多个 Agent 复用。编码长度为 1 至 64，只能使用英文字母、数字、下划线和连字符。用途说明要写明模型何时调用以及会取得什么数据。[AgentToolDefinition](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/AgentToolDefinition.java)
+
+1. **声明参数。** 使用 record 生成模型和工具目录共用的参数 Schema，使用构造器校验取值范围。无参工具使用 `TypedReadTool.NoArguments`，模型传 `{}`。有参工具在 `TypedReadTool` 构造器传入参数类型，例如 `PageArgument.class`，在 `bindOnce` 的查询函数中读取 `args.size()`。测试中的 `{"size": 2}` 有效，缺少 `size`、小数、越界值和额外字段会在查询前拒绝。[参数校验示例](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/test/java/com/forge/modules/ai/agent/kernel/AgentBusinessRuntimeTest.java)
+2. **声明能力并按次绑定。** 把 `definition()` 加入 `Spec.tools`。`prepare` 根据本次任务实际需要，用 `bindOnce(scope, query)` 绑定工具并放入 `Input.tools`。查询依赖业务入口授权的资源，模型参数只控制资源范围内的筛选。每个绑定最多执行一次查询，非法参数在进入查询前拒绝，不消耗这一次额度。[TypedReadTool](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/TypedReadTool.java)
+3. **返回并验收证据。** `Output<V>` 的 `modelData` 只含模型需要的字段，`evidence` 供 `verifyResult` 通过 `tool.evidence(observation)` 取回，`summary` 是运行历史可展示的非空摘要。把模型引用的编号和结论与本次真实证据核对。[WorkflowDiagnosisAgentAdapter](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowDiagnosisAgentAdapter.java)
+
+下面取流程终态诊断中的单个工具作为示例。`EvidenceAccess` 封装业务入口为当前流程实例授权的查询。在 `Spec.tools` 传入 `List.of(TERMINAL_DELIVERIES.definition())`，再按次绑定。
+
+```java
+private static final TypedReadTool<NoArguments, Evidence> TERMINAL_DELIVERIES = new TypedReadTool<>(
+        Tool.TERMINAL_DELIVERIES.name(), "终态投递记录", "workflow",
+        "查询当前实例的终态投递、状态和证据编号", NoArguments.class, Evidence.class);
+
+@Override
+public Input prepare(EvidenceAccess access, ToolExecutionContext scope) {
+    var tool = TERMINAL_DELIVERIES.bindOnce(scope, args -> {
+        Evidence evidence = access.read().apply(Tool.TERMINAL_DELIVERIES);
+        return new TypedReadTool.Output<>(evidence.modelData(), evidence, evidence.summary());
+    });
+    return new Input("核对当前实例的终态投递。", List.of(tool));
+}
+```
+
+需要限制单次查询结果数量时，可用下面的 record 声明参数。
+
+```java
+/** 单次查询的记录数，取值为 1 至 5。 */
+private record PageArgument(int size) {
+    private PageArgument {
+        if (size < 1 || size > 5) {
+            throw new IllegalArgumentException("只允许查询 1 至 5 项");
+        }
+    }
+}
+```
+
+### 3.2 增加审批后的业务写入
+
+1. 实现 `ApprovedAgent<I, R, C>`。模型输出建议 `R`，`propose` 使用已验收的结果复核当前资源，生成待审批的 `Proposal<C>`。命令 `C` 冻结必要字段与资源版本，`commandVersion()` 标识命令格式，候选人由业务代码确定。无需变更时返回 `Optional.empty()`。
+2. `WAITING_APPROVAL` 表示提议已生成。候选人从「我的 Agent 待办」办理，批准后底座按租户领取命令。`execute` 根据 `scope`、命令和审批人复核当前业务权限及资源版本，在本地事务中执行并验证写入，返回安全的完成摘要。
+3. 按稳定的 `operationId` 处理重复投递。远程副作用通过事务消息投递，并由接收端按 `operationId` 去重。覆盖审批驳回、权限撤销、草稿版本变化、重复办理和执行回滚。[ContractTitleAgent](../../apps/forge-server/forge-module-contract/forge-module-contract-biz/src/main/java/com/forge/modules/contract/framework/ai/ContractTitleAgent.java) · [业务审批执行机制](../modules/ai-module.md#27-接入业务-agent)
+
+### 3.3 增加可重试的后台长任务
+
+1. 注册 `AgentTaskDefinition<I, C, R>` Bean，声明稳定任务编码以及可序列化的输入、检查点和结果类型。用 `permissions(scope)` 和 `authorize(scope)` 声明范围权限。提交入口先校验目标资源，再用 `AgentTaskRuntime.submit` 提交冻结后的 `Submission`，包含范围、对象键、标题和预计工作项数。
+2. 固定工作项的顺序，按项执行时复用 `SequentialAgentTask.run`。自定义阶段在外部调用前用 `Context.progress` 标记开始，验收通过后再用 `Context.save` 保存检查点。后台以发起人的当前权限执行，每次取用目标资源时继续做业务校验。
+3. 为外部调用设置超时并响应中断。变更快照结构时，使用 `checkpointVersion()` 和 `restoreCheckpoint(...)` 处理存量检查点。管理端复用 `AgentTaskList.vue` 查看进度、读取结果和重试。验收时覆盖重复提交、权限撤销和从最近检查点恢复。[AgentTaskDefinition](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/task/AgentTaskDefinition.java) · [长任务恢复机制](../modules/ai-module.md#28-接入后台长任务)
+
+## 4. 新增通用对话 Agent 或编排图
+
+### 4.1 配置对话 Agent 和编排图
+
+1. 提示词、模型绑定或步数不同的助手可复用 `conversational-assistant` 图。新增 `ai_agent_config` 种子记录，使用稳定的 `agent_code`、`execution_mode = 'LEGACY'` 和对应 `graph_key`。参照内置助手填写提示词、`{input}` 模板和节点模型绑定。同步提供存量库迁移和全新库初始化数据。[内置助手配置](../../sql/init-ai.sql) · [数据库迁移规范](./backend-development-specification.md#5-数据库迁移)
+2. 节点或路由需要变化时，在 AI 模块的 `agent/graph` 下实现 `AgentGraphDefinition` 并注册为 Spring Bean。`graphKey()` 返回唯一键，`build(ctx)` 声明 `StateGraph<AgentGraphState>` 的起点、节点、路由和终点。新配置的 `graph_key` 与该键一致。节点通过 `AgentGraphContext` 获取当前身份、工具目录和剩余预算，按需发布步骤和正文事件。最终节点将正文写入 `AgentGraphState.FINAL_ANSWER`，供 `AgentGraphRunner` 保存。涉及人工确认时，验证通过和驳回的分支、服务重启后的恢复以及重复调用处理。[ConversationalAssistantGraph](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/graph/ConversationalAssistantGraph.java) · [审批恢复机制](../modules/ai-module.md#29-对话和团队工具审批恢复)
+3. 部署后进入「AI 对话」，切到 Agent 模式并选择已启用的配置。团队和定时任务复用各自的管理入口。团队成员的配置提供角色提示词、模型和工具范围，执行流程由 `SupervisorTeamGraph` 调度。[AI 模块前端页面](../modules/ai-module.md#3-前端页面)
+
+### 4.2 定义通用对话 Tool
+
+1. **注册 Tool。** 实现 `AgentTool` 并使用 `@Component` 注册。`definition()` 返回 `Scope.CONVERSATION` 和 `Effect.READ` 的 `AgentToolDefinition`，`ToolRegistry` 在启动时自动收集。使用 `objectSchema` 声明属性与必填字段。文档检索工具将 `keyword` 设为必填，`limit` 可省略。[AgentTool](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/agent/tools/AgentTool.java) · [ToolRegistry](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/tools/ToolRegistry.java)
+2. **校验执行。** 实现接口要求的单参 `execute(args)`。需要资源权限的工具还要覆写 `execute(args, context)`，根据服务端绑定的身份和租户校验资源。显式 Schema 的通用工具接收原始参数 Map，执行方法负责检查必填、类型和范围，或应用有意设置的默认值。文档检索通过 `availableToCaller` 要求有效用户身份，在执行时再次检查并按发起人筛选文档，仅返回有限的摘要和片段。需要部署开关时可覆写 `availableInConversation()`。[DocumentSearchTool](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/tools/DocumentSearchTool.java)
+3. **配置可见范围。** 通用对话使用当前运行可用的工具目录。Agent 团队按成员选择「继承可用工具」「禁用所有工具」或「仅允许所选工具」。只读工具如需人工确认，在定义中设置 `requiresApproval = true`，内置对话和团队编排会在执行前暂停。业务数据变更沿用 [审批写入流程](#32-增加审批后的业务写入)。
+
+```java
+private static final AgentToolDefinition DEFINITION = new AgentToolDefinition(
+        "document_search", "文档检索", "ai", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, false,
+        "按关键词检索你已上传并完成解析的文档，匹配文件名、摘要和正文并返回相关片段。",
+        AgentToolDefinition.objectSchema(Map.of(
+                "keyword", Map.of("type", "string", "description", "检索关键词"),
+                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 10, "default", 5)), "keyword"));
+
+@Override
+public AgentToolDefinition definition() { return DEFINITION; }
+
+@Override
+public boolean availableToCaller(ToolExecutionContext context) {
+    return context != null && context.hasUser();
+}
+
+@Override
+public Object execute(Map<String, Object> args) {
+    return execute(args, ToolExecutionContext.UNRESTRICTED);
+}
+```
+
+这里的 `UNRESTRICTED` 表示无用户身份，文档检索的双参入口会拒绝该调用。
+
+部署后，在「AI 管理 → Agent 管理 → 工具目录」核对编码、参数 Schema 和审批要求。用已授权账号从实际入口触发查询，在「运行历史」检查工具调用和结果。通用工具还应测试无用户身份、越权数据和团队禁用工具的场景。
+
+## 5. 验证与自查
+
+在仓库根目录运行已有 Agent 回归测试。常规用例使用测试模型替身。开发通用 Tool 时可在测试列表加入 `DocumentSearchToolTest,TeamToolPolicyTest`，涉及工具审批恢复时加入 `AgentApprovalRecoveryIntegrationTest`。
+
+```bash
+mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
+  -Dtest=AgentBusinessRuntimeTest,BusinessAgentIntegrationTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+- [ ] 登录用户通过实际页面或接口触发运行，结果、运行 ID 和运行历史中的终态一致。
+- [ ] 无业务权限、资源归属不符或跨租户时，在模型调用前拒绝。工具执行和后台恢复遵守相同的资源范围。
+- [ ] 超时、非法 JSON 和业务验收失败有明确状态。模型投影、对外响应和历史摘要仅包含各自所需的数据。
+- [ ] 涉及审批或长任务时，覆盖权限变化、重试及保存后的恢复，核对业务状态和运行状态。
+- [ ] 已补齐公共接口与关键逻辑注释，并按改动范围执行 `pnpm run check:backend` 和 `pnpm run check:frontend`。[后端开发规范](./backend-development-specification.md) · [前端开发规范](./frontend-development-specification.md)
