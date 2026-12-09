@@ -78,9 +78,10 @@ public class AgentRuntimeImpl implements AgentRuntime {
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));
             } catch (RuntimeException invalid) {
-                // Jackson 异常消息可能包含原始模型回答，仅记录目标类型和错误分类。
-                log.warn("Agent 结果校验失败 runId={} agentCode={} resultType={} errorType={}", run.getId(),
-                        spec.code(), definition.resultType().getSimpleName(), invalid.getClass().getSimpleName());
+                // 异常原文可能包含合同等业务内容，只记录结构元数据。
+                log.warn("Agent 结果校验失败 runId={} agentCode={} resultType={} errorType={} details={}", run.getId(),
+                        spec.code(), definition.resultType().getSimpleName(), invalid.getClass().getSimpleName(),
+                        AgentJson.mismatchDetails(invalid, definition.resultType()));
                 run.setErrorMsg("模型输出结构校验失败");
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }

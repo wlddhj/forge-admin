@@ -1,6 +1,9 @@
 package com.forge.modules.contract.framework.ai;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
@@ -10,6 +13,8 @@ import com.forge.modules.contract.dto.TemplateDtos;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.annotation.JsonDeserialize;
+import tools.jackson.databind.annotation.JsonPOJOBuilder;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -78,7 +83,7 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
     record ChapterText(String heading, List<Section> sections) {}
 
     /** 模型产出的纯文本内容。验收确认占位符可解析，预览以内容引用生成有效字段。 */
-    @JsonIgnoreProperties("$schema") // 部分模型会回显 Schema 元信息，其余未知业务字段依然拒绝。
+    @JsonDeserialize(builder = Draft.Builder.class)
     public record Draft(String name, List<Section> sections, List<Variable> fields) {
         public Draft {
             name = singleLine(name, 100);
@@ -92,6 +97,36 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         /** 把已验收的结构渲染为可编辑的正文、变量芯片和签署区，普通内容始终按文本转义。 */
         public TemplateDtos.DraftPreview toPreview() {
             return new Preview(name, fields).addSections(sections, "h2").finish();
+        }
+
+        /** 模型未列出变量定义时视为空列表，预览仍按正文引用补齐变量。 */
+        @JsonIgnoreProperties("$schema")
+        @JsonPOJOBuilder(withPrefix = "")
+        public static final class Builder {
+            private String name;
+            private List<Section> sections;
+            private List<Variable> fields = List.of();
+
+            public Builder name(String name) {
+                this.name = name;
+                return this;
+            }
+
+            public Builder sections(List<Section> sections) {
+                this.sections = sections;
+                return this;
+            }
+
+            @JsonSetter(nulls = Nulls.AS_EMPTY)
+            public Builder fields(List<Variable> fields) {
+                this.fields = fields;
+                return this;
+            }
+
+            /** 统一走草稿构造器，名称和条款仍必须有效。 */
+            public Draft build() {
+                return new Draft(name, sections, fields);
+            }
         }
     }
 
@@ -173,8 +208,9 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
     }
 
-    /** 一个条款的标题与顺序排列的段落。 */
-    public record Section(String heading, List<String> paragraphs) {
+    /** 一个条款的标题与顺序排列的段落。模型返回单个段落字符串时视为一段。 */
+    public record Section(String heading,
+                          @JsonFormat(with = JsonFormat.Feature.ACCEPT_SINGLE_VALUE_AS_ARRAY) List<String> paragraphs) {
         public Section {
             heading = singleLine(heading, 100);
             paragraphs = List.copyOf(paragraphs);
