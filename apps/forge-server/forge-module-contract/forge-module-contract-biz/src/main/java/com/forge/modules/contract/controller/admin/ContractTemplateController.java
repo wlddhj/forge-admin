@@ -1,10 +1,15 @@
 package com.forge.modules.contract.controller.admin;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.forge.common.exception.BusinessException;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
+import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.service.ContractTemplateService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -33,6 +38,8 @@ import org.springframework.web.bind.annotation.RestController;
 public class ContractTemplateController {
 
     private final ContractTemplateService templateService;
+    private final ContractTemplateDraftAgent draftAgent;
+    private final AgentRuntime agentRuntime;
 
     @Operation(summary = "分页查询模板")
     @GetMapping("/list")
@@ -61,6 +68,48 @@ public class ContractTemplateController {
     @OperationLog(title = "合同模板管理", businessType = OperationLog.BusinessType.INSERT)
     public Result<Long> create(@Valid @RequestBody TemplateDtos.CreateRequest request) {
         return Result.success(templateService.createTemplate(request));
+    }
+
+    /** 为当前用户授权的分类生成编辑器预览。返回运行状态，模板内容由用户另行保存。 */
+    @Operation(summary = "生成合同模板初稿预览")
+    @PostMapping("/draft-preview")
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    public Result<TemplateDtos.AiDraftResponse> draftPreview(@Valid @RequestBody TemplateDtos.AiDraftRequest request) {
+        String categoryName = templateService.getDraftCategoryName(request.categoryId());
+        return generateDraft(request.categoryId(), categoryName, null, request.requirements());
+    }
+
+    /** 按当前租户内的模板和分类生成正文预览，模板和版本由用户在编辑器另行保存。 */
+    @Operation(summary = "为现有合同模板起草正文预览")
+    @PostMapping("/{id}/draft-preview")
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    public Result<TemplateDtos.AiDraftResponse> editorDraftPreview(@PathVariable Long id,
+            @Valid @RequestBody TemplateDtos.AiEditorDraftRequest request) {
+        var template = templateService.getTemplate(id);
+        // 已绑定的分类仍可用于起草已有模板，例如分类停用后维护存量模板版本。
+        if (template.getCategoryName() == null) {
+            throw new BusinessException(404, "合同分类不存在");
+        }
+        return generateDraft(template.getCategoryId(), template.getCategoryName(), template.getName(), request.requirements());
+    }
+
+    /** 分类由调用方按入口解析，预览调用独立于模板写入事务。 */
+    private Result<TemplateDtos.AiDraftResponse> generateDraft(Long categoryId, String categoryName, String templateName,
+                                                               String requirements) {
+        var scope = draftAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), categoryId.toString());
+        var outcome = agentRuntime.run(draftAgent, scope,
+                new ContractTemplateDraftAgent.Brief(categoryId, categoryName, requirements, templateName));
+        var preview = outcome.value() == null ? null : outcome.value().toPreview();
+        return Result.success(new TemplateDtos.AiDraftResponse(outcome.runId(), outcome.status().name(), preview));
+    }
+
+    /** 用户在编辑器确认后创建草稿和首版，返回草稿模板 ID。 */
+    @Operation(summary = "保存合同模板草稿及首版")
+    @PostMapping("/with-version")
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    @OperationLog(title = "合同模板草稿", businessType = OperationLog.BusinessType.INSERT)
+    public Result<Long> createWithVersion(@Valid @RequestBody TemplateDtos.CreateWithVersionRequest request) {
+        return Result.success(templateService.createTemplateWithVersion(request));
     }
 
     @Operation(summary = "修改模板基础信息")

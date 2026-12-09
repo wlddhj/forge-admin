@@ -1,11 +1,13 @@
 <template>
   <el-drawer
     v-model="visible"
-    :title="`编辑模板：${templateName}`"
+    :title="initialDraft ? '编辑 AI 模板草稿' : `编辑模板：${template?.name ?? ''}`"
     class="contract-editor-drawer"
     size="94%"
     destroy-on-close
     :close-on-click-modal="false"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
     @opened="initEditor"
   >
     <div class="editor-layout">
@@ -13,6 +15,10 @@
       <div class="editor-main">
         <!-- 工具栏：图标+语义文字混合，分组完整、单行横滚 -->
         <div class="editor-toolbar">
+          <el-button v-if="aiDraftTarget" size="small" type="primary" plain :disabled="!editor || saving"
+            @click="aiDraftVisible = true">
+            AI 起草
+          </el-button>
           <div class="toolbar-group">
             <el-tooltip content="撤销" placement="bottom">
               <el-button size="small" class="tb-icon" @click="editor?.chain().focus().undo().run()">
@@ -259,24 +265,29 @@ H3
         <!-- 保存版本 -->
         <el-card shadow="never" class="side-card save-card">
           <template #header>
-            <div class="side-header">保存版本</div>
+            <div class="side-header">{{ initialDraft ? '保存草稿' : '保存版本' }}</div>
           </template>
+          <el-form-item v-if="initialDraft" label="模板名称">
+            <el-input v-model="draftName" maxlength="100" placeholder="请输入模板名称" />
+          </el-form-item>
           <el-input v-model="changeLog" placeholder="版本变更说明（选填）" maxlength="500" size="small" />
           <div class="save-actions">
-            <el-button class="save-btn" @click="visible = false">取消</el-button>
+            <el-button class="save-btn" :disabled="saving" @click="visible = false">取消</el-button>
             <el-button class="save-btn" type="primary" :loading="saving" :disabled="!editor" @click="save">
-              保存为新版本
+              {{ initialDraft ? '保存为草稿' : '保存为新版本' }}
             </el-button>
           </div>
         </el-card>
       </div>
     </div>
+    <TemplateAiDraftDialog v-if="visible && aiDraftTarget" v-model="aiDraftVisible" :editor-target="aiDraftTarget"
+      @apply-draft="applyAiDraft" />
   </el-drawer>
 </template>
 
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
@@ -288,21 +299,39 @@ import { FontSize } from '@tiptap/extension-font-size'
 import { ElMessage } from 'element-plus'
 import { templateApi } from '@/api/contract/template'
 import { uploadAttachment } from '@/api/system'
+import { hasAllPermissions } from '@/directives/permission'
 import { isValidFieldKey, VariableNode } from '../extensions/variable'
-import type { FieldDef, PaperMarginCode, PaperOrientationCode, PaperSizeCode, TemplateItem } from '@/types/contract'
+import type { EditableTemplateDraft, FieldDef, PaperMarginCode, PaperOrientationCode, PaperSizeCode, TemplateDraftPreview, TemplateItem } from '@/types/contract'
+import TemplateAiDraftDialog from './TemplateAiDraftDialog.vue'
 
 defineOptions({ name: 'TemplateEditor' })
 
 const props = defineProps<{
   template: TemplateItem | null
+  /** 已生成但还未持久化的模板，与现有模板编辑互斥。 */
+  initialDraft?: EditableTemplateDraft | null
 }>()
+/** 人工保存模板或版本成功后通知父页面刷新。 */
 const emit = defineEmits<{ saved: [] }>()
 
 const visible = defineModel<boolean>({ default: false })
 
 const editor = shallowRef<Editor | null>(null)
-const templateName = computed(() => props.template?.name ?? '')
+const draftName = ref('')
 const saving = ref(false)
+const aiDraftVisible = ref(false)
+// 已保存模板沿用内容版本权限，未保存草稿仍要求新建和版本权限。
+const aiDraftTarget = computed(() => {
+  if (!hasAllPermissions(['contract:template:version'])) return null
+  if (props.template) {
+    const { id, name, categoryName } = props.template
+    return { id, name, categoryName }
+  }
+  if (props.initialDraft && hasAllPermissions(['contract:template:create'])) {
+    return { categoryId: props.initialDraft.categoryId, name: draftName.value || props.initialDraft.name }
+  }
+  return null
+})
 const changeLog = ref('')
 const newVarKey = ref('')
 const newVarLabel = ref('')
@@ -443,23 +472,37 @@ const nextTickBoundWatch = () => {
 
 const initEditor = async () => {
   const t = props.template
-  if (t) {
-    paper.paperSize = t.paperSize ?? 'A4'
-    paper.paperOrientation = t.paperOrientation ?? 'PORTRAIT'
-    paper.marginPreset = t.marginPreset ?? 'NORMAL'
-    paper.customWidthMm = t.customWidthMm ?? undefined
-    paper.customHeightMm = t.customHeightMm ?? undefined
+  const draft = props.initialDraft
+  paper.paperSize = t?.paperSize ?? 'A4'
+  paper.paperOrientation = t?.paperOrientation ?? 'PORTRAIT'
+  paper.marginPreset = t?.marginPreset ?? 'NORMAL'
+  paper.customWidthMm = t?.customWidthMm ?? undefined
+  paper.customHeightMm = t?.customHeightMm ?? undefined
+  if (draft) {
+    draftName.value = draft.name
+    loadEditor(draft.contentHtml, draft.fieldDefs)
+    return
   }
-  if (!t || !t.currentVersionId) {
-    // 无历史版本：空编辑器
-    buildEditor('')
-    syncDefsFromContent()
+  if (!t?.currentVersionId) {
+    loadEditor('', [])
     return
   }
   const version = await templateApi.getVersion(t.currentVersionId)
-  buildEditor(version.contentHtml ?? '')
-  fieldDefs.value = (version.fieldDefs ?? []).map(d => ({ ...d, optionsText: (d.options ?? []).join(',') }))
+  if (visible.value && !props.initialDraft && props.template?.id === t.id) {
+    loadEditor(version.contentHtml ?? '', version.fieldDefs ?? [])
+  }
+}
+
+const loadEditor = (content: string, definitions: FieldDef[]) => {
+  buildEditor(content)
+  fieldDefs.value = definitions.map(d => ({ ...d, optionsText: (d.options ?? []).join(',') }))
   syncDefsFromContent()
+}
+
+/** 预览确认后成对替换正文与变量，名称、纸张和持久化仍由编辑器原有流程处理。 */
+const applyAiDraft = (draft: TemplateDraftPreview) => {
+  if (!visible.value || !editor.value || saving.value) return
+  loadEditor(draft.contentHtml, draft.fieldDefs)
 }
 
 const buildEditor = (content: string) => {
@@ -491,20 +534,19 @@ const buildEditor = (content: string) => {
 const syncDefsFromContent = () => {
   const ed = editor.value
   if (!ed) return
-  const chips: Array<{ fieldKey: string; label: string }> = []
+  const chips = new Map<string, string>()
   ed.state.doc.descendants(node => {
-    if (node.type.name === 'variable' && node.attrs.fieldKey) {
-      chips.push({ fieldKey: node.attrs.fieldKey, label: node.attrs.label || node.attrs.fieldKey })
+    const key = node.attrs.fieldKey
+    // 正文可以重复引用同一变量，右侧配置按首次出现的位置保留一份。
+    if (node.type.name === 'variable' && key && !chips.has(key)) {
+      chips.set(key, node.attrs.label || key)
     }
     return true
   })
-  contentKeys.value = new Set(chips.map(c => c.fieldKey))
+  contentKeys.value = new Set(chips.keys())
   const byKey = new Map(fieldDefs.value.map(d => [d.key, d]))
-  fieldDefs.value = chips.map(chip => {
-    const existing = byKey.get(chip.fieldKey)
-    if (existing) return existing
-    return { key: chip.fieldKey, label: chip.label, type: 'text' as const, required: false, optionsText: '' }
-  })
+  fieldDefs.value = Array.from(chips, ([key, label]) =>
+    byKey.get(key) ?? { key, label, type: 'text', required: false, optionsText: '' })
 }
 
 const addVariable = () => {
@@ -532,21 +574,29 @@ const triggerImageUpload = () => imageInputRef.value?.click()
 const handleImageUpload = async (event: Event) => {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (!file) return
+  const currentEditor = editor.value
+  if (!file || !currentEditor) return
   if (file.size > 5 * 1024 * 1024) {
     ElMessage.warning('图片不超过 5MB')
     input.value = ''
     return
   }
   const attachment = await uploadAttachment(file, 'contract_template')
-  editor.value?.chain().focus().setImage({ src: attachment.fileUrl }).run()
+  // 起草回填可能在上传期间替换整个文档，图片只插回发起上传的编辑器。
+  if (editor.value === currentEditor) currentEditor.chain().focus().setImage({ src: attachment.fileUrl }).run()
   input.value = ''
 }
 
 const save = async () => {
   const ed = editor.value
   const t = props.template
-  if (!ed || !t) return
+  const draft = props.initialDraft
+  const name = draftName.value.trim()
+  if (!ed || (!t && !draft) || saving.value) return
+  if (draft && !name) {
+    ElMessage.warning('请填写模板名称')
+    return
+  }
   if (!ed.getText().trim()) {
     ElMessage.warning('模板内容为空')
     return
@@ -555,25 +605,21 @@ const save = async () => {
     ElMessage.warning('变量字段属性与正文芯片不一致，保存前请先补全右侧面板')
     return
   }
-  saving.value = true
-  try {
-    // 纸张设置有变更：先落模板元数据（随本次保存一并生效）
-    if (paperDirty.value && t) {
-      if (paper.paperSize === 'CUSTOM' && (!paper.customWidthMm || !paper.customHeightMm)) {
-        ElMessage.warning('自定义纸张须填写宽高（mm）')
-        saving.value = false
-        return
-      }
-      await templateApi.updatePaper({
-        id: t.id,
-        paperSize: paper.paperSize,
-        customWidthMm: paper.paperSize === 'CUSTOM' ? paper.customWidthMm : undefined,
-        customHeightMm: paper.paperSize === 'CUSTOM' ? paper.customHeightMm : undefined,
-        paperOrientation: paper.paperOrientation,
-        marginPreset: paper.marginPreset
-      })
-    }
-    const defs: FieldDef[] = fieldDefs.value.map(d => ({
+  const custom = paper.paperSize === 'CUSTOM'
+  if (custom && (!paper.customWidthMm || !paper.customHeightMm)) {
+    ElMessage.warning('自定义纸张须填写宽高（mm）')
+    return
+  }
+  const paperSettings = {
+    paperSize: paper.paperSize,
+    customWidthMm: custom ? paper.customWidthMm : undefined,
+    customHeightMm: custom ? paper.customHeightMm : undefined,
+    paperOrientation: paper.paperOrientation,
+    marginPreset: paper.marginPreset
+  }
+  const version = {
+    contentHtml: ed.getHTML(),
+    fieldDefs: fieldDefs.value.map((d): FieldDef => ({
       key: d.key,
       label: d.label,
       type: d.type,
@@ -581,13 +627,19 @@ const save = async () => {
       options: d.type === 'select' && d.optionsText
         ? d.optionsText.split(/[,，]/).map(s => s.trim()).filter(Boolean)
         : undefined
-    }))
-    await templateApi.saveVersion(t.id, {
-      contentHtml: ed.getHTML(),
-      fieldDefs: defs,
-      changeLog: changeLog.value || undefined
-    })
-    ElMessage.success('已保存为新版本')
+    })),
+    changeLog: changeLog.value || undefined
+  }
+  saving.value = true
+  try {
+    if (draft) {
+      await templateApi.createWithVersion({ template: { name, categoryId: draft.categoryId, ...paperSettings }, version })
+      ElMessage.success('模板已保存为草稿')
+    } else if (t) {
+      if (paperDirty.value) await templateApi.updatePaper({ id: t.id, ...paperSettings })
+      await templateApi.saveVersion(t.id, version)
+      ElMessage.success('已保存为新版本')
+    }
     visible.value = false
     emit('saved')
   } finally {
@@ -597,6 +649,7 @@ const save = async () => {
 
 watch(visible, open => {
   if (!open) {
+    aiDraftVisible.value = false
     editor.value?.destroy()
     editor.value = null
     contentObserver?.disconnect()

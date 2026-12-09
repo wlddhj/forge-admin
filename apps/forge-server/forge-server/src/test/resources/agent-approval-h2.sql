@@ -132,3 +132,71 @@ CREATE TABLE ct_contract (
     tenant_id BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (id)
 );
+
+-- 合同模板生成与首版保存使用现有表结构，H2 中保留字段长度和唯一约束。
+
+CREATE TABLE ct_category (
+    id            BIGINT       NOT NULL AUTO_INCREMENT,
+    category_name VARCHAR(100) NOT NULL,
+    category_code VARCHAR(100) NOT NULL,
+    parent_id     BIGINT       NOT NULL DEFAULT 0,
+    sort_order    INT          NOT NULL DEFAULT 0,
+    status        TINYINT      NOT NULL DEFAULT 1,
+    remark        VARCHAR(255) DEFAULT NULL,
+    create_by     BIGINT       DEFAULT NULL,
+    create_time   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_by     BIGINT       DEFAULT NULL,
+    update_time   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted       BIGINT       NOT NULL DEFAULT 0,
+    tenant_id     BIGINT       NOT NULL DEFAULT 1,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_tenant_code (tenant_id, category_code, deleted)
+);
+
+CREATE TABLE ct_template (
+    id                 BIGINT       NOT NULL AUTO_INCREMENT,
+    category_id        BIGINT       NOT NULL,
+    name               VARCHAR(100) NOT NULL,
+    current_version_id BIGINT       DEFAULT NULL,
+    status             TINYINT      NOT NULL DEFAULT 0,
+    paper_size         VARCHAR(16)  NOT NULL DEFAULT 'A4',
+    paper_orientation  VARCHAR(9)   NOT NULL DEFAULT 'PORTRAIT',
+    margin_preset      VARCHAR(8)   NOT NULL DEFAULT 'NORMAL',
+    custom_width_mm    DECIMAL(6,1) DEFAULT NULL,
+    custom_height_mm   DECIMAL(6,1) DEFAULT NULL,
+    remark             VARCHAR(500) DEFAULT NULL,
+    create_by          BIGINT       DEFAULT NULL,
+    create_time        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_by          BIGINT       DEFAULT NULL,
+    update_time        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted            BIGINT       NOT NULL DEFAULT 0,
+    tenant_id          BIGINT       NOT NULL DEFAULT 1,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_tenant_name (tenant_id, name, deleted)
+);
+
+CREATE TABLE ct_template_version (
+    id              BIGINT      NOT NULL AUTO_INCREMENT,
+    template_id     BIGINT      NOT NULL,
+    version_no      INT         NOT NULL DEFAULT 1,
+    content_html    MEDIUMTEXT,
+    field_defs_json MEDIUMTEXT,
+    change_log      VARCHAR(500) DEFAULT NULL,
+    create_by       BIGINT      DEFAULT NULL,
+    create_time     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_by       BIGINT      DEFAULT NULL,
+    update_time     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted         BIGINT      NOT NULL DEFAULT 0,
+    tenant_id       BIGINT      NOT NULL DEFAULT 1,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_template_ver (template_id, version_no, deleted)
+);
+
+-- 模板保存会按租户更新已有图片附件的业务绑定。
+CREATE TABLE sys_attachment (
+    id BIGINT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    biz_type VARCHAR(50),
+    biz_id BIGINT,
+    file_url VARCHAR(500)
+);

@@ -20,6 +20,12 @@ public interface ContractTemplateService {
     /** 新建模板（基础信息，状态=草稿） */
     Long createTemplate(TemplateDtos.CreateRequest request);
 
+    /** 返回当前租户启用叶子分类的名称，无效分类抛出 BusinessException。 */
+    String getDraftCategoryName(Long categoryId);
+
+    /** 人工保存已编辑的模板草稿与首版。任何一步失败均回滚，成功时返回模板 ID。 */
+    Long createTemplateWithVersion(TemplateDtos.CreateWithVersionRequest request);
+
     /** 修改模板基础信息 */
     void updateTemplate(TemplateDtos.UpdateRequest request);
 

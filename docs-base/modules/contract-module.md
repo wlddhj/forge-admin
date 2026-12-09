@@ -75,6 +75,8 @@ forge-module-contract-biz                     ← 业务实现
 | POST / PUT | `/`、`/paper`、`/status` | 新建；修改基础信息；仅更新纸张配置（编辑器内调纸张/方向/边距）；启停 |
 | GET | `/{id}`、`/{id}/versions`、`/version/{versionId}` | 详情；版本分页；版本详情（含内容与字段定义） |
 | POST | `/{id}/version` | 保存新版本（编辑器保存） |
+| POST | `/draft-preview`、`/with-version` | AI 生成可编辑初稿，以及人工保存草稿模板和首版。两者均要求创建和版本权限 |
+| POST | `/{id}/draft-preview` | 按现有模板所属分类生成正文预览，需要模板版本权限 |
 | PUT | `/version/{versionId}/field-defs`、`/version/{versionId}/set-current` | 修正字段定义（被引用版本禁改）；回滚为当前版本 |
 | DELETE | `/{id}` | 删除模板（有合同引用禁删） |
 
@@ -112,6 +114,8 @@ forge-module-contract-biz                     ← 业务实现
 - **水印三态**：审批中预览/打印 = 『审批中』+日期平铺水印；定稿后预览 = 定稿章水印；编辑表单临时预览（未提交）同样盖章。实时预览与定稿水印口径一致。
 - **编号**：手填则租户内查重；留空定稿自动生成（`ContractNoGenerator`），定稿沿用不覆盖。
 - **版本引用**：合同锁定提交时的模板版本，后续模板改版不影响存量合同渲染。
+- **AI 起草模板**：在「合同模板 → AI 起草」选择启用的叶子分类并填写需求。Agent 生成条款与变量，合同末尾自动加入甲乙双方的签字、盖章和签署日期区域，校验后在现有编辑器中预览。用户可以调整名称、正文、变量和纸张，点击「保存为草稿」后才一起写入模板和首版。启用沿用模板列表操作。模型、提示词和超时在「AI 管理 → Agent 管理 → 合同模板起草」维护。
+- **编辑器内 AI 起草**：在模板正文编辑器的工具栏点「AI 起草」，沿用当前模板的合同分类。生成后先预览，确认「应用到编辑器」时同时替换正文和变量，保留模板名称和纸张。现有模板由用户点击「保存为新版本」后更新当前版本，原有历史版本仍可查阅。
 - **附件绑定**：模板图片保存时按内容自动绑定/解绑 bizId；模板被合同引用时其图片附件拒删（引用校验五方之一）。
 - **备注**：走独立端点 `PUT /{id}/remark`，不进合同编辑表单校验链，任意状态可改。
 
@@ -127,6 +131,7 @@ sql/upgrade-20261116-contract-orientation.sql     # paper_orientation 列
 sql/upgrade-20261116-contract-margin.sql          # margin_preset 列
 sql/upgrade-20261117-contract-category.sql        # ct_category 树表 + 字典迁移 + 菜单 326-330，旧分类字典停用
 sql/upgrade-20261117-contract-remark.sql          # remark 列
+sql/upgrade-20261208-contract-orientation-width.sql   # 支持完整的 LANDSCAPE 横向值
 ```
 
 - 项目未启用 Flyway 自动迁移（模块内 `db/migration/` 目录仅作结构演进留档），**升级 SQL 一律手工执行**。

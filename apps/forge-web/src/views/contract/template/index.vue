@@ -32,6 +32,7 @@
           <el-button v-permission="'contract:template:create'" type="primary" @click="formRef?.open()">
             <el-icon><Plus /></el-icon>新建模板
           </el-button>
+          <el-button v-if="canDraftTemplate" @click="draftDialogVisible = true">AI 起草</el-button>
         </template>
         <template #tools>
           <vxe-button circle icon="vxe-icon-repeat" @click="handleReset" />
@@ -123,8 +124,9 @@
 
     <!-- 基础信息表单 -->
     <TemplateForm ref="formRef" @success="getList" />
+    <TemplateAiDraftDialog v-model="draftDialogVisible" @draft-ready="openDraftEditor" />
     <!-- 内容编辑器 -->
-    <TemplateEditor v-model="editorVisible" :template="editingTemplate" @saved="onEditorSaved" />
+    <TemplateEditor v-model="editorVisible" :template="editingTemplate" :initial-draft="editingDraft" @saved="onEditorSaved" />
     <!-- 版本历史 -->
     <VersionList v-model="versionVisible" :template="editingTemplate" @changed="getList" />
     </div>
@@ -138,11 +140,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
+import { hasAllPermissions } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import CategoryAsideTree from '@/views/contract/components/CategoryAsideTree.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import { templateApi } from '@/api/contract/template'
-import type { PaperSizeCode, TagType, TemplateItem } from '@/types/contract'
+import type { EditableTemplateDraft, PaperSizeCode, TagType, TemplateItem } from '@/types/contract'
+import TemplateAiDraftDialog from './components/TemplateAiDraftDialog.vue'
 import TemplateForm from './components/TemplateForm.vue'
 import TemplateEditor from './components/TemplateEditor.vue'
 import VersionList from './components/VersionList.vue'
@@ -211,9 +215,21 @@ const formRef = ref<InstanceType<typeof TemplateForm> | null>(null)
 const editorVisible = ref(false)
 const versionVisible = ref(false)
 const editingTemplate = ref<TemplateItem | null>(null)
+const editingDraft = ref<EditableTemplateDraft | null>(null)
+const draftDialogVisible = ref(false)
+const canDraftTemplate = computed(() =>
+  hasAllPermissions(['contract:category:list', 'contract:template:create', 'contract:template:version']))
 
 const openEditor = (row: TemplateItem) => {
+  editingDraft.value = null
   editingTemplate.value = row
+  editorVisible.value = true
+}
+
+/** 初稿先进入编辑器，列表在人工保存成功后刷新。 */
+const openDraftEditor = (draft: EditableTemplateDraft) => {
+  editingTemplate.value = null
+  editingDraft.value = draft
   editorVisible.value = true
 }
 

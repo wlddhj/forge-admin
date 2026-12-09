@@ -18,7 +18,7 @@ import java.time.LocalDateTime;
 @TableName("ct_template")
 public class CtTemplate {
 
-    /** 状态：草稿（未保存过内容版本） */
+    /** 状态：草稿，启用前可以保存内容版本。 */
     public static final int STATUS_DRAFT = 0;
     /** 状态：启用（可被合同引用） */
     public static final int STATUS_ENABLED = 1;

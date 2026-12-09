@@ -97,6 +97,18 @@ export interface TemplateForm {
   remark?: string
 }
 
+/** Agent 验收后的模板内容，可直接载入富文本编辑器。 */
+export interface TemplateDraftPreview {
+  name: string
+  contentHtml: string
+  fieldDefs: FieldDef[]
+}
+
+/** 待人工保存的草稿，使用生成时选择的合同分类。 */
+export interface EditableTemplateDraft extends TemplateDraftPreview {
+  categoryId: string
+}
+
 /** 合同记录 */
 export interface ContractItem {
   id: string

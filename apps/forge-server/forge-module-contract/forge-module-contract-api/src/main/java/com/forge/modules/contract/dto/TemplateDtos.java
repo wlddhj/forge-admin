@@ -3,6 +3,7 @@ package com.forge.modules.contract.dto;
 import com.forge.modules.contract.entity.CtTemplate;
 import com.forge.modules.contract.entity.CtTemplateVersion;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -51,6 +52,26 @@ public class TemplateDtos {
         @Size(max = 500, message = "备注最长 500 字")
         private String remark;
     }
+
+    /** 对已授权分类生成预览，需求最长 1500 字。 */
+    public record AiDraftRequest(
+            @NotNull(message = "合同分类不能为空") Long categoryId,
+            @NotBlank(message = "请填写起草需求") @Size(max = 1500, message = "起草需求最长 1500 字") String requirements) {}
+
+    /** 在现有模板中起草正文，分类由服务端按模板读取，起草需求最长 1500 字。 */
+    public record AiEditorDraftRequest(
+            @NotBlank(message = "请填写起草需求") @Size(max = 1500, message = "起草需求最长 1500 字") String requirements) {}
+
+    /** 可直接载入合同模板编辑器的名称、正文和变量定义。 */
+    public record DraftPreview(String name, String contentHtml, List<FieldDef> fieldDefs) {}
+
+    /** 生成状态和审计运行 ID。仅在通过验收时返回 draft。 */
+    public record AiDraftResponse(Long runId, String status, DraftPreview draft) {}
+
+    /** 用户确认后的模板及首版内容，模板与首版须一起保存。 */
+    public record CreateWithVersionRequest(
+            @NotNull(message = "模板信息不能为空") @Valid CreateRequest template,
+            @NotNull(message = "首版内容不能为空") @Valid VersionSaveRequest version) {}
 
     /** 修改模板基础信息 */
     @Data

@@ -102,12 +102,29 @@ public class ContractTemplateServiceImpl implements ContractTemplateService {
         t.setName(request.getName().trim());
         t.setStatus(CtTemplate.STATUS_DRAFT);
         t.setPaperSize(paperOrDefault(request.getPaperSize()));
+        t.setPaperOrientation(PaperOrientation.of(request.getPaperOrientation()).name());
+        t.setMarginPreset(PaperMarginPreset.of(request.getMarginPreset()).name());
         t.setCustomWidthMm(request.getCustomWidthMm());
         t.setCustomHeightMm(request.getCustomHeightMm());
         t.setRemark(request.getRemark());
         t.setCreateBy(SecurityUtils.getCurrentUserId());
         insertGuarded(t);
         return t.getId();
+    }
+
+    @Override
+    public String getDraftCategoryName(Long categoryId) {
+        return requireLeafCategory(categoryId).getCategoryName();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long createTemplateWithVersion(TemplateDtos.CreateWithVersionRequest request) {
+        // 模板、首版和当前版本指针共用事务，版本保存失败时不会留下空草稿。
+        Long templateId = createTemplate(request.template());
+        request.version().setTemplateId(templateId);
+        saveVersion(request.version());
+        return templateId;
     }
 
     @Override

@@ -3,6 +3,7 @@ package com.forge.integration;
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
@@ -51,11 +52,21 @@ import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentConfigServiceImpl;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import com.forge.modules.contract.controller.admin.ContractContractController;
+import com.forge.modules.contract.controller.admin.ContractTemplateController;
 import com.forge.modules.contract.dto.ContractDtos;
+import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.entity.CtContract;
+import com.forge.modules.contract.entity.CtTemplate;
+import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
+import com.forge.modules.contract.mapper.CtCategoryMapper;
 import com.forge.modules.contract.mapper.CtContractMapper;
+import com.forge.modules.contract.mapper.CtTemplateMapper;
+import com.forge.modules.contract.mapper.CtTemplateVersionMapper;
+import com.forge.modules.contract.service.impl.ContractTemplateServiceImpl;
 import com.forge.modules.system.entity.SysUser;
+import com.forge.modules.system.mapper.SysAttachmentMapper;
+import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -87,6 +98,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -106,6 +118,7 @@ public class BusinessAgentIntegrationTest {
     private static final long OWNER = 9007199254740993L;
     private static final long REQUESTER = 71;
     private static final long TENANT = 7;
+    private static final long CATEGORY = 17;
     private final TenantProperties tenants = new TenantProperties();
     private final SysUserService users = mock(SysUserService.class);
     private final LlmClient llm = mock(LlmClient.class);
@@ -124,7 +137,9 @@ public class BusinessAgentIntegrationTest {
     private AgentCatalog catalog;
     private AgentOperationService commands;
     private ContractContractController controller;
+    private ContractTemplateController templates;
     private AiAgentRunService inbox;
+    private AiModelConfig decisionModel;
     private long contractId;
 
     public BusinessAgentIntegrationTest() {
@@ -158,7 +173,8 @@ public class BusinessAgentIntegrationTest {
         factory.setPlugins(plugin);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
-        for (Class<?> type : List.of(CtContractMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
+        for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
+                CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
                 AiAgentTodoMapper.class, AiAgentRunStepMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
@@ -168,10 +184,17 @@ public class BusinessAgentIntegrationTest {
         runs = session.getMapper(AiAgentRunMapper.class);
         configs = session.getMapper(AiAgentConfigMapper.class);
         var steps = session.getMapper(AiAgentRunStepMapper.class);
+        var attachments = mock(SysAttachmentService.class);
+        // 和真实服务一样，每次更新取得新的 Wrapper，避免连续保存累积上次的 SQL 条件。
+        when(attachments.lambdaUpdate()).thenAnswer(call -> new LambdaUpdateChainWrapper<>(session.getMapper(SysAttachmentMapper.class)));
+        var templateService = transactional(new ContractTemplateServiceImpl(session.getMapper(CtTemplateMapper.class),
+                session.getMapper(CtTemplateVersionMapper.class), contracts, session.getMapper(CtCategoryMapper.class),
+                null, json, attachments));
         agent = spy(new ContractTitleAgent(contracts, users));
         var beans = new StaticListableBeanFactory();
         diagnosis = new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class));
-        catalog = new AgentCatalog(List.of(agent, diagnosis), configs, json);
+        var templateDraft = new ContractTemplateDraftAgent();
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
@@ -179,6 +202,9 @@ public class BusinessAgentIntegrationTest {
         var runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
+        templates = new ContractTemplateController(templateService, templateDraft, runtime);
+        jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
+                CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
         when(users.getById(OWNER)).thenReturn(user(OWNER));
         when(users.getUserPermissionCodes(requester)).thenReturn(List.of("contract:contract:update"));
@@ -200,7 +226,8 @@ public class BusinessAgentIntegrationTest {
                 mock(TableColumnSchemaCache.class), new PromptBudgeter(props), nativeTools,
                 Runnable::run, Runnable::run, new ToolParallelExecutor(Runnable::run, Runnable::run, json), module);
         var models = mock(AiModelConfigMapper.class);
-        var model = new AiModelConfig();
+        decisionModel = new AiModelConfig();
+        var model = decisionModel;
         model.setId(9L);
         model.setStatus(1);
         model.setModelType("text");
@@ -281,6 +308,116 @@ public class BusinessAgentIntegrationTest {
     }
 
     private String title() { return contracts.selectById(contractId).getTitle(); }
+
+    @Test
+    void previewsTemplateAndPersistsOnlyManuallyEditedDraft() {
+        decisionModel.setModelCode("GLM-5.3-Flash");
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(response("""
+                {"name":"办公用品采购协议","sections":[{"heading":"采购与交付",
+                  "paragraphs":["甲方为{{party_a}}。","由{{party_a}}验收。<script>文本</script>"]}],
+                  "fields":[{"key":"party_a","label":"甲方名称","type":"TEXT","required":true}]}
+                """));
+        var result = templates.draftPreview(new TemplateDtos.AiDraftRequest(CATEGORY, "起草办公用品采购协议")).getData();
+        assertEquals("SUCCEEDED", result.status());
+        assertEquals("SUCCEEDED", runs.selectById(result.runId()).getStatus());
+        var selected = ArgumentCaptor.forClass(AiModelConfig.class);
+        verify(llm).chatForDecision(any(), selected.capture(), any(), any(), any(Duration.class));
+        assertEquals("low", selected.getValue().getReasoningEffort());
+        assertNull(decisionModel.getReasoningEffort());
+        assertNull(operations.selectById(result.runId()));
+        assertEquals(0L, todos.selectCount(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, result.runId())));
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template", Long.class));
+        var preview = result.draft();
+        assertEquals("办公用品采购协议", preview.name());
+        assertTrue(preview.contentHtml().contains("&lt;script&gt;文本&lt;/script&gt;"));
+        assertEquals(2, preview.contentHtml().split("data-field=\"party_a\"", -1).length - 1);
+        assertEquals("text", preview.fieldDefs().getFirst().getType());
+        assertTrue(preview.contentHtml().endsWith("</tbody></table>"));
+        assertEquals(2, preview.contentHtml().split("盖章处：", -1).length - 1);
+
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("确认后的采购协议");
+        template.setCategoryId(CATEGORY);
+        template.setPaperOrientation("LANDSCAPE");
+        template.setMarginPreset("NARROW");
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml(preview.contentHtml().replace("验收", "复核验收"));
+        var save = new TemplateDtos.CreateWithVersionRequest(template, version);
+        assertThrows(BusinessException.class, () -> templates.createWithVersion(save));
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template", Long.class));
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template_version", Long.class));
+
+        version.setFieldDefs(preview.fieldDefs());
+        var id = templates.createWithVersion(save).getData();
+        var saved = templates.getInfo(id).getData();
+        assertEquals(CtTemplate.STATUS_DRAFT, saved.getStatus());
+        assertEquals("确认后的采购协议", saved.getName());
+        assertEquals("LANDSCAPE", saved.getPaperOrientation());
+        assertEquals("NARROW", saved.getMarginPreset());
+        assertEquals(1, saved.getCurrentVersionNo());
+        var first = templates.getVersion(saved.getCurrentVersionId()).getData();
+        assertTrue(first.getContentHtml().contains("复核验收"));
+        assertEquals(2, first.getContentHtml().split("签署日期：", -1).length - 1);
+        assertEquals(preview.fieldDefs(), first.getFieldDefs());
+    }
+
+    @Test
+    void templateDraftRejectsCrossTenantCategoryAndUnboundVariable() {
+        login(REQUESTER, TENANT + 1);
+        var request = new TemplateDtos.AiDraftRequest(CATEGORY, "起草采购协议");
+        assertEquals(404, assertThrows(BusinessException.class, () -> templates.draftPreview(request)).getCode());
+        verifyNoInteractions(llm);
+        login(REQUESTER, TENANT);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(response("""
+                {"name":"采购协议","sections":[{"heading":"采购","paragraphs":["金额为{{amount}}。"]}],"fields":[]}
+                """));
+        var result = templates.draftPreview(request).getData();
+        assertEquals("INVALID_OUTPUT", result.status());
+        assertNull(result.draft());
+        assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template", Long.class));
+    }
+
+    /** 编辑器起草使用已有模板的分类，用户保存前保留原版本。 */
+    @Test
+    void editorDraftUsesExistingTemplateAndOnlyChangesVersionWhenSaved() {
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("会议室桌椅采购模板");
+        template.setCategoryId(CATEGORY);
+        var id = templates.create(template).getData();
+        var original = new TemplateDtos.VersionSaveRequest();
+        original.setContentHtml("<h1>已有模板正文</h1>");
+        original.setFieldDefs(List.of());
+        var originalId = templates.saveVersion(id, original).getData();
+        var request = new TemplateDtos.AiEditorDraftRequest("补充交付地点");
+
+        login(REQUESTER, TENANT + 1, "contract:template:version");
+        assertEquals(404, assertThrows(BusinessException.class, () -> templates.editorDraftPreview(id, request)).getCode());
+        verifyNoInteractions(llm);
+
+        login(REQUESTER, TENANT, "contract:template:version");
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(response("""
+                {"name":"会议室桌椅采购合同","sections":[{"heading":"交付","paragraphs":["交付地点为{{delivery_place}}。"]}],
+                 "fields":[{"key":"delivery_place","label":"交付地点","type":"TEXT","required":true}]}
+                """));
+        var result = templates.editorDraftPreview(id, request).getData();
+        assertEquals("SUCCEEDED", result.status());
+        var prompt = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llm).chatForDecision(prompt.capture(), any(), any(), any(), any(Duration.class));
+        assertTrue(prompt.getValue().getContent().contains("合同分类：采购合同"));
+        assertTrue(prompt.getValue().getContent().contains("当前模板名称：会议室桌椅采购模板"));
+        assertTrue(prompt.getValue().getContent().contains("补充交付地点"));
+        assertFalse(prompt.getValue().getContent().contains("已有模板正文"));
+        assertEquals(originalId, templates.getInfo(id).getData().getCurrentVersionId());
+        assertEquals(1L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template_version", Long.class));
+
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml(result.draft().contentHtml());
+        version.setFieldDefs(result.draft().fieldDefs());
+        var newId = templates.saveVersion(id, version).getData();
+        assertEquals(newId, templates.getInfo(id).getData().getCurrentVersionId());
+        assertEquals(2, templates.getVersion(newId).getData().getVersionNo());
+        assertTrue(templates.getVersion(originalId).getData().getContentHtml().contains("已有模板正文"));
+    }
 
     private void approve(AiAgentTodo todo) {
         login(OWNER, TENANT);

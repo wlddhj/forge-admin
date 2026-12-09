@@ -1,16 +1,22 @@
 package com.forge.modules.contract.framework.pdf;
 
 import com.forge.modules.contract.enums.PaperSize;
+import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.Draft;
+import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.Section;
 import com.forge.modules.contract.framework.html.ContractHtmlProcessor;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -63,6 +69,28 @@ class ContractPdfRenderTest {
         assertTrue(pdf.length > 10_000, "PDF 应含内嵌字体，体积应显著大于空文档: " + pdf.length);
         assertArrayEquals("%PDF".getBytes(StandardCharsets.US_ASCII),
                 java.util.Arrays.copyOfRange(pdf, 0, 4), "应为 PDF 魔数开头");
+    }
+
+    @Test
+    @Timeout(120)
+    void generatedTemplateRendersSigningAndStampSpaceForBothParties() throws Exception {
+        var draft = new Draft("采购协议", List.of(new Section("生效条件", List.of("双方签署后生效。"))), List.of());
+        var preview = draft.toPreview();
+        String prepared = ContractHtmlProcessor.fillChips(ContractHtmlProcessor.sanitize(preview.contentHtml()), Map.of());
+        byte[] pdf = new OpenHtmlToPdfClient().render(prepared, PaperSize.A4, null, null, null, null);
+
+        try (var doc = Loader.loadPDF(pdf)) {
+            String text = new PDFTextStripper().getText(doc).replaceAll("\\s+", "");
+            assertTrue(text.contains("双方签署后生效。"));
+            assertTrue(text.contains("合同签署"));
+            assertTrue(text.contains("甲方") && text.contains("乙方"));
+            assertEquals(2, text.split("签字", -1).length - 1);
+            assertEquals(2, text.split("盖章处", -1).length - 1);
+            assertEquals(2, text.split("签署日期", -1).length - 1);
+        }
+        float stamp = firstGlyphY(pdf, "盖");
+        float date = firstGlyphY(pdf, "年");
+        assertTrue(stamp > 0 && date - stamp >= 114, "默认 A4 应保留至少 40 mm 的盖章高度");
     }
 
     @Test
