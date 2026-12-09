@@ -1,5 +1,6 @@
 import { request } from '@/utils/request'
 import type { PageResult } from '@/utils/request'
+import type { AgentTask } from '@/api/ai/agentTask'
 import type { ProcessInstance, ProcessInstanceQuery, ProcessStartRequest, ApprovalComment, ApprovalDetail, AiDecisionRecords, BizViewData } from '@/types/workflow'
 
 /** 流程诊断引用的只读投递记录。ID 保持字符串，保留后端长整数精度。 */
@@ -33,6 +34,11 @@ export interface InstanceDiagnosis {
   runId?: string
 }
 
+/** 批量任务的完整结果，按实例提交顺序保留各自的证据和结论。 */
+export interface BatchDiagnosisReport {
+  items: { instance: { id: string; title?: string }; diagnosis: InstanceDiagnosis }[]
+}
+
 export const processInstanceApi = {
   page: (params: ProcessInstanceQuery) =>
     request.get<PageResult<ProcessInstance>>('/workflow/instance/list', { params }).then(res => res.data),
@@ -60,6 +66,9 @@ export const processInstanceApi = {
       silent: true,
       signal
     }).then(res => res.data),
+  /** 提交 1 至 10 个当前可见的实例，进度和结果由 Agent 后台任务接口读取。 */
+  submitBatchDiagnosis: (instanceIds: string[]) =>
+    request.post<AgentTask>('/workflow/instance/diagnosis/batch', { instanceIds }).then(res => res.data),
   urge: (id: string, data?: { comment?: string }) =>
     request.post(`/workflow/instance/${id}/urge`, data || {}),
   copy: (id: string, data: { copyUserIds: number[]; reason?: string }) =>

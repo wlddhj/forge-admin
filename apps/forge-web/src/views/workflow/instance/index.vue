@@ -35,6 +35,14 @@
     <!-- 数据表格 -->
     <el-card shadow="never" class="table-card">
       <vxe-toolbar ref="toolbarRef" custom>
+        <template #buttons>
+          <template v-if="canDiagnose">
+            <el-button type="primary" :disabled="selectedInstanceIds.length === 0" @click="openDiagnosis(selectedInstanceIds)">
+              批量诊断
+            </el-button>
+            <el-button @click="openDiagnosis([])">诊断任务</el-button>
+          </template>
+        </template>
         <template #tools>
           <vxe-button circle icon="vxe-icon-repeat" style="margin-right: 10px" @click="handleReset"></vxe-button>
         </template>
@@ -54,7 +62,10 @@
         stripe
         show-overflow="tooltip"
         show-header-overflow="tooltip"
+        @checkbox-change="updateDiagnosisSelection"
+        @checkbox-all="updateDiagnosisSelection"
       >
+        <vxe-column v-if="canDiagnose" type="checkbox" width="44" />
         <vxe-column type="seq" title="序号" width="60" />
         <vxe-column field="processNo" title="流程编号" width="160" />
         <vxe-column title="流程名称" min-width="160" show-overflow>
@@ -137,6 +148,7 @@
 
     <!-- 流程详情抽屉 -->
     <InstanceDetailDrawer v-model="detailDrawerVisible" :instance-id="detailInstanceId" />
+    <BatchDiagnosisDialog v-if="canDiagnose" v-model="batchDiagnosisVisible" :instance-ids="batchInstanceIds" />
   </div>
 </template>
 
@@ -151,7 +163,9 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { DICT_TYPE } from '@/constants/dict'
 import { useResponsive } from '@/composables/useResponsive'
+import BatchDiagnosisDialog from './components/BatchDiagnosisDialog.vue'
 import InstanceDetailDrawer from './components/InstanceDetailDrawer.vue'
+import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
 
 const { isMobile } = useResponsive()
 
@@ -161,6 +175,20 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const canDiagnose = useInstanceDiagnosisAccess()
+const selectedInstanceIds = ref<string[]>([])
+const batchInstanceIds = ref<string[]>([])
+const batchDiagnosisVisible = ref(false)
+
+const updateDiagnosisSelection = () => {
+  selectedInstanceIds.value = (tableRef.value?.getCheckboxRecords() ?? []).map(row => row.id)
+}
+
+/** 冻结当前选择，另一个入口可独立打开历史任务。 */
+const openDiagnosis = (ids: string[]) => {
+  batchInstanceIds.value = [...ids]
+  batchDiagnosisVisible.value = true
+}
 
 // 序号计算
 const loading = ref(false)
@@ -192,6 +220,8 @@ const getList = async () => {
   loading.value = true
   try {
     const res = await processInstanceApi.page(queryParams)
+    await tableRef.value?.clearCheckboxRow()
+    selectedInstanceIds.value = []
     tableData.value = res.list
     total.value = res.total
   } finally {

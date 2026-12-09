@@ -77,8 +77,17 @@ import com.forge.modules.system.mapper.SysAttachmentMapper;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.UserAuthCacheService;
+import com.forge.modules.workflow.controller.admin.WfBatchDiagnosisController;
+import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
+import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
+import com.forge.modules.workflow.entity.WfCallbackRecord;
+import com.forge.modules.workflow.framework.ai.WorkflowBatchDiagnosisTask;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
+import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
+import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
+import com.forge.modules.workflow.service.WfProcessInstanceService;
+import com.forge.modules.workflow.service.impl.WfProcessDiagnosisServiceImpl;
 import org.jsoup.Jsoup;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -103,6 +112,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -162,6 +172,9 @@ public class BusinessAgentIntegrationTest {
     private ContractTemplateController templates;
     private AgentTaskService tasks;
     private AiAgentTaskController sharedTasks;
+    private WfBatchDiagnosisController workflowBatches;
+    private final WfProcessInstanceService workflowInstances = mock(WfProcessInstanceService.class);
+    private final WfCallbackRecordMapper callbackRecords = mock(WfCallbackRecordMapper.class);
     private final UserAuthCacheService workerAuth = mock(UserAuthCacheService.class);
     private final Queue<Runnable> pendingDraftWork = new ConcurrentLinkedQueue<>();
     private AiAgentRunService inbox;
@@ -202,7 +215,7 @@ public class BusinessAgentIntegrationTest {
         var session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
-                AiAgentTodoMapper.class, AiAgentRunStepMapper.class)) {
+                AiAgentTodoMapper.class, AiAgentRunStepMapper.class, WfCallbackRecordMapper.class, WfBusinessCallbackMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         operations = session.getMapper(AiAgentOperationMapper.class);
@@ -232,13 +245,19 @@ public class BusinessAgentIntegrationTest {
         var longDraft = new ContractLongDraftService(runtime, templateDraft,
                 work -> Thread.ofVirtual().name("contract-draft-test").start(work));
         var contractTask = new ContractDraftTaskDefinition(longDraft, templateDraft);
-        tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask),
+        beans.addBean("workflowAgent", diagnosis);
+        var workflowDiagnosis = new WfProcessDiagnosisServiceImpl(workflowInstances, callbackRecords,
+                mock(WfBusinessCallbackMapper.class), tenants, beans.getBeanProvider(InstanceDiagnosisAgent.class));
+        var workflowTask = new WorkflowBatchDiagnosisTask(workflowInstances, workflowDiagnosis, tenants);
+        tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask),
                 new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
         sharedTasks = new AiAgentTaskController(tasks);
+        workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);
         var draftTasks = new ContractDraftTaskService(tasks, contractTask);
         templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks);
         when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
-                .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version")).build());
+                .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version",
+                        "workflow:instance:query", "workflow:callback:query")).build());
         jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
                 CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
@@ -699,6 +718,97 @@ public class BusinessAgentIntegrationTest {
         assertEquals("QUEUED", queued.status());
         assertEquals(0, queued.completedChapters());
         assertTrue(queued.message().contains("从头重试"));
+        verifyNoInteractions(llm);
+    }
+
+    /** 工作流用同一队列、检查点和重试接口。真实诊断 Agent 的结果跨重试保留。 */
+    @Test
+    void workflowBatchUsesSharedTaskApiAndResumesAfterFirstDiagnosis() throws Exception {
+        login(REQUESTER, TENANT, "workflow:instance:query", "workflow:callback:query");
+        UserContext.get().setAccountType(1);
+        var ended = new ProcessInstanceResponse();
+        ended.setId("42");
+        ended.setInstanceTitle("采购审批");
+        ended.setProcessDefinitionKey("purchase");
+        ended.setEndTime(LocalDateTime.of(2026, 12, 9, 9, 0));
+        var running = new ProcessInstanceResponse();
+        running.setId("43");
+        running.setInstanceTitle("请假审批");
+        when(workflowInstances.getInstanceById("42")).thenReturn(ended);
+        when(workflowInstances.getInstanceById("43")).thenReturn(running)
+                .thenThrow(new IllegalStateException("模拟第二项失败")).thenReturn(running);
+        var delivery = new WfCallbackRecord();
+        delivery.setId(56L);
+        delivery.setCallbackId(8L);
+        delivery.setStatus("FAILED");
+        delivery.setHttpStatus(503);
+        delivery.setCreateTime(ended.getEndTime().plusSeconds(1));
+        when(callbackRecords.selectList(any())).thenReturn(List.of(delivery));
+        var read = response(Map.of("action", "tool", "calls", List.of(Map.of("tool", "TERMINAL_DELIVERIES", "args", Map.of()))));
+        var conclusion = response(Map.of("action", "final", "answer", "{\"focus\":\"DELIVERY_FAILED\",\"evidence\":[\"D1\"]}"));
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(read, conclusion);
+
+        var submitted = workflowBatches.submit(new WfBatchDiagnosisController.Request(List.of(42L, 43L, 42L))).getData();
+        assertEquals(2, submitted.total());
+        assertEquals("QUEUED", submitted.status());
+        assertEquals(409, assertThrows(BusinessException.class, () -> sharedTasks.result(submitted.id())).getCode());
+        verifyNoInteractions(llm);
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            tasks.dispatch();
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+            var failed = sharedTasks.list(WorkflowBatchDiagnosisTask.CODE, WorkflowBatchDiagnosisTask.SCOPE, null)
+                    .getData().getFirst();
+            assertEquals("FAILED", failed.status());
+            assertEquals(1, failed.completed());
+
+            login(REQUESTER, TENANT, "contract:template:version");
+            assertEquals(403, assertThrows(BusinessException.class, () -> sharedTasks.retry(submitted.id())).getCode());
+            login(OWNER, TENANT, "workflow:instance:query", "workflow:callback:query");
+            UserContext.get().setAccountType(1);
+            assertEquals(404, assertThrows(BusinessException.class, () -> sharedTasks.retry(submitted.id())).getCode());
+            login(REQUESTER, TENANT, "workflow:instance:query", "workflow:callback:query");
+            UserContext.get().setAccountType(1);
+
+            var mvc = MockMvcBuilders.standaloneSetup(sharedTasks).build();
+            mvc.perform(post("/ai/agent/task/{id}/retry", submitted.id())).andExpect(status().isOk());
+            var queued = sharedTasks.retry(submitted.id()).getData();
+            assertEquals("QUEUED", queued.status());
+            assertEquals(1, queued.completed());
+            tasks.dispatch();
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+        }
+
+        var report = (WorkflowBatchDiagnosisTask.Report) sharedTasks.result(submitted.id()).getBody().getData();
+        assertEquals(List.of("42", "43"), report.items().stream().map(item -> item.instance().id()).toList());
+        var verified = report.items().getFirst().diagnosis();
+        assertEquals(InstanceDiagnosisResponse.DiagnosisMode.AGENT, verified.diagnosisMode());
+        assertEquals(List.of("56"), verified.citedRecordIds());
+        assertEquals(InstanceDiagnosisResponse.DiagnosisMode.RULE, report.items().getLast().diagnosis().diagnosisMode());
+        verify(llm, times(2)).chatForDecision(any(), any(), any(), any(), any(Duration.class));
+        verify(workflowInstances, times(2)).getInstanceById("42");
+    }
+
+    /** 已排队的任务在权限撤销后不能调用诊断 Agent。 */
+    @Test
+    void workflowBatchRechecksPermissionsWhenItStarts() throws Exception {
+        login(REQUESTER, TENANT, "workflow:instance:query", "workflow:callback:query");
+        UserContext.get().setAccountType(1);
+        var instance = new ProcessInstanceResponse();
+        instance.setId("42");
+        when(workflowInstances.getInstanceById("42")).thenReturn(instance);
+        var queued = workflowBatches.submit(new WfBatchDiagnosisController.Request(List.of(42L))).getData();
+        when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
+                .username("测试用户").accountType(1).permissionCodes(List.of("workflow:instance:query")).build());
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            tasks.dispatch();
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+        }
+        var failed = sharedTasks.list(WorkflowBatchDiagnosisTask.CODE, WorkflowBatchDiagnosisTask.SCOPE, null)
+                .getData().getFirst();
+        assertEquals(queued.id(), failed.id());
+        assertEquals("FAILED", failed.status());
+        assertEquals(0, failed.completed());
+        verify(workflowInstances, times(1)).getInstanceById("42");
         verifyNoInteractions(llm);
     }
 

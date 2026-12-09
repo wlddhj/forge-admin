@@ -393,8 +393,7 @@ import SnapshotCard from '@/views/workflow/components/SnapshotCard.vue'
 import ApprovalTimeline from './components/ApprovalTimeline.vue'
 import InstanceCopyDialog from './components/InstanceCopyDialog.vue'
 import InstanceDiagnosisDialog from './components/InstanceDiagnosisDialog.vue'
-import { hasAllPermissions } from '@/directives/permission'
-import { useUserStore } from '@/stores/user'
+import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -417,14 +416,7 @@ const comments = ref<ApprovalComment[]>([])
 const aiDecisions = ref<AiDecisionRecords | null>(null)
 const diagramDialogVisible = ref(false)
 const diagnosisDialogVisible = ref(false)
-const userStore = useUserStore()
-// 平台超管的账户类型为 2，角色为 SUPER_ADMIN，仍需同时具备两项诊断查询权限。
-const canDiagnose = computed(() => {
-  const user = userStore.userInfo
-  return hasAllPermissions(['workflow:instance:query', 'workflow:callback:query']) &&
-    (user?.accountType === 1 || user?.accountType === 2 ||
-      user?.roles?.some(role => ['admin', 'workflow_admin'].includes(role.toLowerCase())))
-})
+const canDiagnose = useInstanceDiagnosisAccess()
 // 审批进度默认收起
 const timelineExpanded = ref(false)
 
