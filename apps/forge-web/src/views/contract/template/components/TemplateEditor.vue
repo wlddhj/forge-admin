@@ -20,6 +20,13 @@
             AI 起草
           </el-button>
           <div class="toolbar-group">
+            <el-button v-if="template && canReadVersions" size="small" :disabled="!editor || saving"
+              @click="openReview('compare')">
+              版本对比
+            </el-button>
+            <el-button size="small" :disabled="!editor || saving" @click="openReview('check')">模板检查</el-button>
+          </div>
+          <div class="toolbar-group">
             <el-tooltip content="撤销" placement="bottom">
               <el-button size="small" class="tb-icon" @click="editor?.chain().focus().undo().run()">
                 <el-icon><RefreshLeft /></el-icon>
@@ -209,19 +216,19 @@ H3
             <div v-for="row in fieldDefs" :key="row.key" class="def-item">
               <div class="def-item-head">
                 <el-tag size="small" type="info" class="def-key">{{ row.key }}</el-tag>
-                <el-select v-model="row.type" size="small" style="width: 92px">
+                <el-select v-model="row.type" size="small" style="width: 92px" @change="confirmField(row.key)">
                   <el-option label="单行" value="text" />
                   <el-option label="多行" value="textarea" />
                   <el-option label="数字" value="number" />
                   <el-option label="日期" value="date" />
                   <el-option label="下拉" value="select" />
                 </el-select>
-                <el-checkbox v-model="row.required" label="必填" size="small" />
+                <el-checkbox v-model="row.required" label="必填" size="small" @change="confirmField(row.key)" />
               </div>
               <div class="def-item-body">
-                <el-input v-model="row.label" size="small" placeholder="显示名称" />
+                <el-input v-model="row.label" size="small" placeholder="显示名称" @change="confirmField(row.key)" />
                 <el-input v-if="row.type === 'select'" v-model="row.optionsText" size="small"
-                  placeholder="下拉选项，逗号分隔：选项1,选项2" />
+                  placeholder="下拉选项，逗号分隔：选项1,选项2" @change="confirmField(row.key)" />
               </div>
             </div>
           </div>
@@ -282,6 +289,10 @@ H3
     </div>
     <TemplateAiDraftDialog v-if="visible && aiDraftTarget" v-model="aiDraftVisible" :editor-target="aiDraftTarget"
       @apply-draft="applyAiDraft" />
+    <TemplateVersionCompareDialog v-if="visible && template && reviewSnapshot && canReadVersions"
+      v-model="compareVisible" :template="template" :draft="reviewSnapshot" />
+    <TemplateCheckDialog v-if="visible && reviewSnapshot" v-model="checkVisible"
+      :snapshot="reviewSnapshot" :auto-field-keys="autoFieldKeys" />
   </el-drawer>
 </template>
 
@@ -301,8 +312,11 @@ import { templateApi } from '@/api/contract/template'
 import { uploadAttachment } from '@/api/system'
 import { hasAllPermissions } from '@/directives/permission'
 import { isValidFieldKey, VariableNode } from '../extensions/variable'
+import type { TemplateReviewSnapshot } from '../templateReview'
 import type { EditableTemplateDraft, FieldDef, PaperMarginCode, PaperOrientationCode, PaperSizeCode, TemplateDraftPreview, TemplateItem } from '@/types/contract'
 import TemplateAiDraftDialog from './TemplateAiDraftDialog.vue'
+import TemplateCheckDialog from './TemplateCheckDialog.vue'
+import TemplateVersionCompareDialog from './TemplateVersionCompareDialog.vue'
 
 defineOptions({ name: 'TemplateEditor' })
 
@@ -320,9 +334,13 @@ const editor = shallowRef<Editor | null>(null)
 const draftName = ref('')
 const saving = ref(false)
 const aiDraftVisible = ref(false)
+const compareVisible = ref(false)
+const checkVisible = ref(false)
+const reviewSnapshot = shallowRef<TemplateReviewSnapshot | null>(null)
+const canReadVersions = computed(() => hasAllPermissions(['contract:template:version']))
 // 已保存模板沿用内容版本权限，未保存草稿仍要求新建和版本权限。
 const aiDraftTarget = computed(() => {
-  if (!hasAllPermissions(['contract:template:version'])) return null
+  if (!canReadVersions.value) return null
   if (props.template) {
     const { id, name, categoryName } = props.template
     return { id, name, categoryName }
@@ -387,6 +405,8 @@ interface EditableFieldDef extends FieldDef {
   optionsText?: string
 }
 const fieldDefs = ref<EditableFieldDef[]>([])
+/** 编辑器根据正文自动补齐的默认配置，用户修改字段属性后视为已处理。 */
+const autoFieldKeys = ref<string[]>([])
 /** 内容芯片集与字段定义是否失配（保存前提醒） */
 const contentKeys = ref<Set<string>>(new Set())
 const hasDefDiff = computed(() => {
@@ -495,6 +515,7 @@ const initEditor = async () => {
 
 const loadEditor = (content: string, definitions: FieldDef[]) => {
   buildEditor(content)
+  autoFieldKeys.value = []
   fieldDefs.value = definitions.map(d => ({ ...d, optionsText: (d.options ?? []).join(',') }))
   syncDefsFromContent()
 }
@@ -545,8 +566,34 @@ const syncDefsFromContent = () => {
   })
   contentKeys.value = new Set(chips.keys())
   const byKey = new Map(fieldDefs.value.map(d => [d.key, d]))
+  autoFieldKeys.value = [...chips.keys()].filter(key => !byKey.has(key) || autoFieldKeys.value.includes(key))
   fieldDefs.value = Array.from(chips, ([key, label]) =>
     byKey.get(key) ?? { key, label, type: 'text', required: false, optionsText: '' })
+}
+
+const confirmField = (key: string) => {
+  autoFieldKeys.value = autoFieldKeys.value.filter(added => added !== key)
+}
+
+/** 保存和检查共用序列化，比较时保留当前编辑稿中的变量属性和下拉选项。 */
+const editorSnapshot = (ed: Editor): TemplateReviewSnapshot => ({
+  contentHtml: ed.getHTML(),
+  fieldDefs: fieldDefs.value.map(d => ({
+    key: d.key,
+    label: d.label,
+    type: d.type,
+    required: !!d.required,
+    options: d.type === 'select' && d.optionsText
+      ? d.optionsText.split(/[,，]/).map(value => value.trim()).filter(Boolean)
+      : undefined
+  }))
+})
+
+const openReview = (kind: 'compare' | 'check') => {
+  if (!editor.value || saving.value) return
+  reviewSnapshot.value = editorSnapshot(editor.value)
+  if (kind === 'compare') compareVisible.value = true
+  else checkVisible.value = true
 }
 
 const addVariable = () => {
@@ -618,16 +665,7 @@ const save = async () => {
     marginPreset: paper.marginPreset
   }
   const version = {
-    contentHtml: ed.getHTML(),
-    fieldDefs: fieldDefs.value.map((d): FieldDef => ({
-      key: d.key,
-      label: d.label,
-      type: d.type,
-      required: !!d.required,
-      options: d.type === 'select' && d.optionsText
-        ? d.optionsText.split(/[,，]/).map(s => s.trim()).filter(Boolean)
-        : undefined
-    })),
+    ...editorSnapshot(ed),
     changeLog: changeLog.value || undefined
   }
   saving.value = true
@@ -650,6 +688,9 @@ const save = async () => {
 watch(visible, open => {
   if (!open) {
     aiDraftVisible.value = false
+    compareVisible.value = false
+    checkVisible.value = false
+    reviewSnapshot.value = null
     editor.value?.destroy()
     editor.value = null
     contentObserver?.disconnect()
@@ -942,6 +983,21 @@ watch(visible, open => {
   border: 1px solid var(--el-color-primary-light-5);
   font-size: 13px;
   white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .editor-layout {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .editor-main {
+    flex: 0 0 min(60dvh, 520px);
+    min-height: 340px;
+  }
+  .editor-side {
+    width: auto;
+    overflow: visible;
+  }
 }
 </style>
 
