@@ -71,6 +71,11 @@ export const templateApi = {
     request.get<TemplateDraftTask[]>(draftTaskPath(scope), { params: { categoryId: scope.categoryId }, signal, silent: true })
       .then(res => res.data),
 
+  /** 将本人在对应模板范围的失败任务重新排队，保留任务 ID 和已保存的章节。 */
+  retryLongDraftTask: (task: Pick<TemplateDraftTask, 'id' | 'templateId'>) =>
+    request.post<TemplateDraftTask>(`${draftTaskPath({ templateId: task.templateId ?? undefined })}/${task.id}/retry`)
+      .then(res => res.data),
+
   /** 按任务 ID 读取已完成的可编辑初稿，由编辑器继续处理保存。 */
   getLongDraftPreview: (id: string, signal?: AbortSignal) =>
     request.get<TemplateDraftPreview>(`/contract/template/long-draft/tasks/${id}/preview`, { signal }).then(res => res.data),

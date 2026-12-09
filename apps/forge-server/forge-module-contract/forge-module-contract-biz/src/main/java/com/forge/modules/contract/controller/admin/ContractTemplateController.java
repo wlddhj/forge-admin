@@ -151,6 +151,26 @@ public class ContractTemplateController {
         return Result.success(draftTasks.list(id, null));
     }
 
+    /** 将本人的新模板起草任务重新排队，从上次保存的进度继续。 */
+    @Operation(summary = "重试新模板分章起草任务")
+    @PostMapping("/long-draft/tasks/{taskId}/retry")
+    @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
+    @OperationLog(title = "重试合同模板分章起草", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveResponseData = false)
+    public Result<TemplateDtos.AiDraftTaskResponse> retryLongDraftTask(@PathVariable Long taskId) {
+        return Result.success(draftTasks.retry(taskId, null));
+    }
+
+    /** 将本人在指定模板上的起草任务重新排队，保留已完成章节。 */
+    @Operation(summary = "重试现有模板分章起草任务")
+    @PostMapping("/{id}/long-draft/tasks/{taskId}/retry")
+    @PreAuthorize("hasAuthority('contract:template:version')")
+    @OperationLog(title = "重试合同模板分章起草", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveResponseData = false)
+    public Result<TemplateDtos.AiDraftTaskResponse> retryEditorLongDraftTask(@PathVariable Long id, @PathVariable Long taskId) {
+        return Result.success(draftTasks.retry(taskId, id));
+    }
+
     /** 获取本人已完成任务的可编辑预览，读取预览不产生模板或版本。 */
     @Operation(summary = "预览已完成的合同起草任务")
     @GetMapping("/long-draft/tasks/{taskId}/preview")

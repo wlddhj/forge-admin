@@ -78,7 +78,7 @@ public class ContractDraftTaskService {
         task.setStatus(QUEUED);
         task.setMessage("等待开始起草");
         task.setCreateTime(LocalDateTime.now());
-        String activeKey = templateId == null ? "CATEGORY:" + brief.categoryId() : "TEMPLATE:" + templateId;
+        String activeKey = activeKey(task);
         task.setActiveKey(activeKey);
         try {
             tasks.insert(task);
@@ -111,9 +111,50 @@ public class ContractDraftTaskService {
 
     /** 读取发起人已完成的长稿，预览读取不会保存模板版本。 */
     public DraftPreview preview(Long taskId) {
-        var task = requireOwnedTask(taskId);
+        var task = requireOwnedTask(taskId, owned(currentOwner()));
         if (!SUCCEEDED.equals(task.getStatus())) throw new BusinessException(409, "合同初稿尚未生成完成");
         return json.readValue(task.getDraftJson(), DraftPreview.class);
+    }
+
+    /** 重试本人在指定模板上的失败任务。模板 ID 为空时只允许重试新模板任务，原任务 ID 保持不变。 */
+    @Transactional(rollbackFor = Exception.class)
+    public AiDraftTaskResponse retry(Long taskId, Long templateId) {
+        // 锁定归属和状态，同一任务的重复请求只会重新入队一次。
+        var query = owned(currentOwner()).isNull(templateId == null, CtTemplateDraftTask::getTemplateId)
+                .eq(templateId != null, CtTemplateDraftTask::getTemplateId, templateId).last("FOR UPDATE");
+        var task = requireOwnedTask(taskId, query);
+        if (QUEUED.equals(task.getStatus()) || RUNNING.equals(task.getStatus())) return response(task);
+        if (!FAILED.equals(task.getStatus())) throw new BusinessException(409, "只有失败的分章起草任务可以重试");
+
+        int completed = task.getCheckpointJson() == null ? 0 : task.getCompletedChapters();
+        String message = retryMessage(task, completed);
+        var update = new LambdaUpdateWrapper<CtTemplateDraftTask>().eq(CtTemplateDraftTask::getId, taskId)
+                .eq(CtTemplateDraftTask::getStatus, FAILED).set(CtTemplateDraftTask::getStatus, QUEUED)
+                .set(CtTemplateDraftTask::getCompletedChapters, completed).set(CtTemplateDraftTask::getMessage, message)
+                .set(CtTemplateDraftTask::getRunId, null).set(CtTemplateDraftTask::getActiveKey, activeKey(task));
+        try {
+            // 与新建提交共用唯一键，同一模板或分类已有任务时保留原失败任务和检查点。
+            if (tasks.update(null, update) != 1) throw new BusinessException(409, "起草任务状态已更新，请刷新后重试");
+        } catch (DuplicateKeyException duplicate) {
+            throw new BusinessException(409, "同一模板或分类已有起草任务，请等待完成后重试");
+        }
+        task.setStatus(QUEUED);
+        task.setCompletedChapters(completed);
+        task.setMessage(message);
+        task.setRunId(null);
+        return response(task);
+    }
+
+    private static String retryMessage(CtTemplateDraftTask task, int completed) {
+        // 兼容旧版本落库的失败任务。缺少检查点时只能重新生成目录和正文。
+        if (task.getCheckpointJson() == null) {
+            return task.getCompletedChapters() > 0 ? "旧任务的章节内容未保留，等待从目录重新起草" : "等待重新起草目录";
+        }
+        return completed == task.getChapterCount() ? "等待重新合并初稿" : "等待从第 " + (completed + 1) + " 章继续起草";
+    }
+
+    private static String activeKey(CtTemplateDraftTask task) {
+        return task.getTemplateId() == null ? "CATEGORY:" + task.getCategoryId() : "TEMPLATE:" + task.getTemplateId();
     }
 
     /** 调度器领取新任务或失去执行者的任务。触发器本身不等待模型返回。 */
@@ -181,18 +222,19 @@ public class ContractDraftTaskService {
             // 持久化故障保留最近一次检查点，等待租约过期后恢复任务。
             throw unavailable;
         } catch (IncompleteDraft failed) {
-            finish(id, token, FAILED, failed.getMessage() + "，请重新发起起草", failed.completed(), failed.runId(), null);
+            finish(id, token, FAILED, failed.getMessage(), failed.completed(), failed.runId(), null);
         } catch (RuntimeException failed) {
             log.warn("合同起草任务失败 taskId={} errorType={}", id, failed.getClass().getSimpleName());
-            finish(id, token, FAILED, "初稿生成失败，请重新发起起草", task.getCompletedChapters(), null, null);
+            finish(id, token, FAILED, "初稿生成失败", task.getCompletedChapters(), null, null);
         }
     }
 
-    /** 由租约持有者一次写入终态和完整预览，同时释放同范围的并发限制。 */
+    /** 由租约持有者写入终态并释放并发限制，只有合并成功后才清除检查点。 */
     private void finish(Long id, String token, String status, String message, int completed, Long runId, String draft) {
         var update = leased(id, token).set(CtTemplateDraftTask::getStatus, status).set(CtTemplateDraftTask::getMessage, message)
                 .set(CtTemplateDraftTask::getCompletedChapters, completed).set(CtTemplateDraftTask::getRunId, runId)
-                .set(CtTemplateDraftTask::getDraftJson, draft).set(CtTemplateDraftTask::getCheckpointJson, null)
+                .set(CtTemplateDraftTask::getDraftJson, draft)
+                .set(SUCCEEDED.equals(status), CtTemplateDraftTask::getCheckpointJson, null)
                 .set(CtTemplateDraftTask::getActiveKey, null).set(CtTemplateDraftTask::getLeaseToken, null)
                 .set(CtTemplateDraftTask::getLeaseExpireTime, null);
         tasks.update(null, update);
@@ -212,8 +254,8 @@ public class ContractDraftTaskService {
         }
     }
 
-    private CtTemplateDraftTask requireOwnedTask(Long taskId) {
-        var task = tasks.selectOne(owned(currentOwner()).eq(CtTemplateDraftTask::getId, taskId));
+    private CtTemplateDraftTask requireOwnedTask(Long taskId, LambdaQueryWrapper<CtTemplateDraftTask> query) {
+        var task = tasks.selectOne(query.eq(CtTemplateDraftTask::getId, taskId));
         if (task == null) throw new BusinessException(404, "起草任务不存在");
         return task;
     }

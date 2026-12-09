@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TemplateDraftTask } from '@/api/contract/template'
 import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
 
-const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, getLongDraftPreview, treeAll } = vi.hoisted(() => ({
+const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, retryLongDraftTask, getLongDraftPreview, treeAll } = vi.hoisted(() => ({
   generateDraft: vi.fn(), generateEditorDraft: vi.fn(), submitLongDraftTask: vi.fn(),
-  listLongDraftTasks: vi.fn(), getLongDraftPreview: vi.fn(), treeAll: vi.fn()
+  listLongDraftTasks: vi.fn(), retryLongDraftTask: vi.fn(), getLongDraftPreview: vi.fn(), treeAll: vi.fn()
 }))
 vi.mock('@/api/contract/template', () => ({ templateApi: {
-  generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, getLongDraftPreview
+  generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, retryLongDraftTask, getLongDraftPreview
 } }))
 vi.mock('@/api/contract/category', () => ({ categoryApi: { treeAll } }))
 
@@ -54,6 +54,7 @@ describe('TemplateAiDraftDialog', () => {
     generateEditorDraft.mockReset()
     submitLongDraftTask.mockReset()
     listLongDraftTasks.mockReset()
+    retryLongDraftTask.mockReset()
     getLongDraftPreview.mockReset()
     treeAll.mockReset().mockResolvedValue([{ id: '17', categoryName: '采购合同', leaf: true, status: 1 }])
   })
@@ -158,6 +159,37 @@ describe('TemplateAiDraftDialog', () => {
     expect(wrapper.emitted('applyDraft')).toBeUndefined()
     await button('应用到编辑器').trigger('click')
     expect(wrapper.emitted('applyDraft')).toEqual([[draft]])
+    wrapper.unmount()
+  })
+
+  it('从失败任务重试保留进度，并忽略返回较晚的失败状态', async () => {
+    const failed = { ...task, status: 'FAILED' as const, message: '第 3 章生成失败', runId: '19' }
+    const queued = { ...task, status: 'QUEUED' as const, message: '等待从第 3 章继续起草' }
+    let finishStaleQuery!: (tasks: TemplateDraftTask[]) => void
+    listLongDraftTasks.mockResolvedValueOnce([failed])
+      .mockReturnValueOnce(new Promise<TemplateDraftTask[]>(resolve => { finishStaleQuery = resolve }))
+      .mockResolvedValueOnce([queued])
+    retryLongDraftTask.mockResolvedValue(queued)
+
+    const wrapper = await openDialog({ id: '32', name: '当前模板' })
+    const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
+    await button('分章任务').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('2 / 8 章')
+    expect(wrapper.get('[role="status"]').text()).toContain('运行 #19')
+
+    await button('刷新任务').trigger('click')
+    await button('重试').trigger('click')
+    await flushPromises()
+    finishStaleQuery([failed])
+    await flushPromises()
+
+    expect(retryLongDraftTask).toHaveBeenCalledWith({ id: '10', templateId: '32' })
+    expect(submitLongDraftTask).not.toHaveBeenCalled()
+    expect(listLongDraftTasks.mock.calls[1][1].aborted).toBe(true)
+    expect(wrapper.get('[role="status"]').text()).toContain('等待从第 3 章继续起草')
+    expect(wrapper.get('.draft-task-item').text()).toContain('25%')
+    expect(button('重试')).toBeUndefined()
     wrapper.unmount()
   })
 

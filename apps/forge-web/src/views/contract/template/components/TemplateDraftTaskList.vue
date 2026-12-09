@@ -10,14 +10,20 @@
         </div>
         <div class="draft-task-status" role="status">
           <span>{{ task.message }}</span>
-          <span v-if="task.runId">运行 #{{ task.runId }}</span>
-          <span v-else>{{ task.completedChapters }} / {{ task.chapterCount }} 章</span>
+          <span>
+            {{ task.completedChapters }} / {{ task.chapterCount }} 章
+            <template v-if="task.runId"> · 运行 #{{ task.runId }}</template>
+          </span>
         </div>
         <el-progress :percentage="Math.round(task.completedChapters * 100 / task.chapterCount)"
           :status="task.status === 'FAILED' ? 'exception' : task.status === 'SUCCEEDED' ? 'success' : undefined" />
         <el-button v-if="task.status === 'SUCCEEDED'" link type="primary" :loading="previewing === task.id"
           :disabled="previewing !== null" @click="openPreview(task)">
           预览初稿
+        </el-button>
+        <el-button v-else-if="task.status === 'FAILED'" link type="primary" :loading="retrying === task.id"
+          :disabled="retrying !== null" @click="retryTask(task)">
+          重试
         </el-button>
       </li>
     </ul>
@@ -44,9 +50,11 @@ const tasks = ref<TemplateDraftTask[]>([])
 const loading = ref(false)
 const loadError = ref(false)
 const previewing = ref<string | null>(null)
+const retrying = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | undefined
 let listRequest: AbortController | undefined
 let previewRequest: AbortController | undefined
+let retryRequest: Promise<TemplateDraftTask> | undefined
 
 /** 仅在任务页打开且有任务进行时轮询，查询失败后自动重试。 */
 const refresh = async () => {
@@ -79,6 +87,30 @@ const stopQueries = () => {
   previewRequest?.abort()
   listRequest = undefined
   previewRequest = undefined
+  // 关闭弹窗只丢弃重试响应，提交本身继续由服务端处理。
+  retryRequest = undefined
+}
+
+const retryTask = async (task: TemplateDraftTask) => {
+  if (retryRequest) return
+  const request = templateApi.retryLongDraftTask({ id: task.id, templateId: task.templateId })
+  retryRequest = request
+  retrying.value = task.id
+  try {
+    const updated = await request
+    if (retryRequest === request) tasks.value = tasks.value.map(item => item.id === updated.id ? updated : item)
+  } catch {
+    // 请求封装会展示错误。冲突时也刷新列表，让用户看到同范围内当前的任务。
+  } finally {
+    if (retryRequest === request) {
+      retryRequest = undefined
+      retrying.value = null
+      // 丢弃提交前发出的查询，避免旧失败状态覆盖重试响应并停止轮询。
+      listRequest?.abort()
+      listRequest = undefined
+      void refresh()
+    }
+  }
 }
 
 const openPreview = async (task: TemplateDraftTask) => {
@@ -103,6 +135,7 @@ watch(() => [props.scope.templateId, props.scope.categoryId], () => {
   stopQueries()
   tasks.value = []
   previewing.value = null
+  retrying.value = null
   loadError.value = false
   void refresh()
 }, { immediate: true })

@@ -588,6 +588,103 @@ public class BusinessAgentIntegrationTest {
         assertFalse(submitted.id().equals(templates.submitEditorLongDraft(templateId, request).getData().id()));
     }
 
+    /** 第二章失败后保留第一章及其变量，重试原任务只调用剩余章节。 */
+    @Test
+    void failedDraftTaskRetriesFromFirstIncompleteChapter() throws Exception {
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("章节重试采购模板");
+        template.setCategoryId(CATEGORY);
+        Long templateId = templates.create(template).getData();
+        var request = new TemplateDtos.AiEditorLongDraftRequest("起草分章采购模板", 4);
+        var submitted = templates.submitEditorLongDraft(templateId, request).getData();
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            String prompt = ((ChatRequest) call.getArgument(0)).getContent();
+            int step = calls.getAndIncrement();
+            if (step == 0) {
+                assertTrue(prompt.contains("恰好含 4 章"));
+                return response(Map.of("name", "物资采购合同", "fields", List.of(), "sections",
+                        List.of("标的", "交付", "结算", "违约责任").stream().map(title -> Map.of(
+                                "heading", title, "paragraphs", List.of("规划" + title))).toList()));
+            }
+            int chapter = List.of(1, 2, 2, 2, 3, 4).get(step - 1);
+            assertTrue(prompt.contains("本轮只写第 " + chapter + " 章正文"));
+            if (chapter > 1) assertTrue(prompt.contains("price 采购金额 NUMBER 必填"));
+            if (step == 2 || step == 3) return response("不是合法的 JSON");
+            return response(Map.of("name", "物资采购合同", "fields", chapter == 1 ? List.of(
+                    Map.of("key", "price", "label", "采购金额", "type", "NUMBER", "required", true)) : List.of(),
+                    "sections", List.of(Map.of("heading", "第 " + chapter + " 章条款", "paragraphs",
+                            List.of(chapter == 1 ? "保留的第一章正文，金额为 {{price}}。" : "按照 {{price}} 履行。")))));
+        });
+
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            draftTasks.dispatch();
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+            var failed = templates.listEditorLongDraftTasks(templateId).getData().getFirst();
+            assertEquals("FAILED", failed.status());
+            assertEquals(1, failed.completedChapters());
+            assertNotNull(failed.runId());
+            assertEquals(4, calls.get());
+
+            assertEquals(404, assertThrows(BusinessException.class, () -> templates.retryLongDraftTask(submitted.id())).getCode());
+            login(OWNER, TENANT);
+            assertEquals(404, assertThrows(BusinessException.class,
+                    () -> templates.retryEditorLongDraftTask(templateId, submitted.id())).getCode());
+            login(REQUESTER, TENANT + 1);
+            assertEquals(404, assertThrows(BusinessException.class,
+                    () -> templates.retryEditorLongDraftTask(templateId, submitted.id())).getCode());
+            login(REQUESTER, TENANT);
+
+            var mvc = MockMvcBuilders.standaloneSetup(templates).build();
+            mvc.perform(post("/contract/template/{id}/long-draft/tasks/{taskId}/retry", templateId, submitted.id()))
+                    .andExpect(status().isOk());
+            var queued = templates.retryEditorLongDraftTask(templateId, submitted.id()).getData();
+            assertEquals(submitted.id(), queued.id());
+            assertEquals("QUEUED", queued.status());
+            assertEquals(1, queued.completedChapters());
+            assertTrue(queued.message().contains("第 2 章"));
+            assertNull(queued.runId());
+            assertEquals(4, calls.get());
+            assertEquals(submitted.id(), templates.submitEditorLongDraft(templateId, request).getData().id());
+
+            draftTasks.dispatch();
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(7, calls.get());
+        var completed = templates.listEditorLongDraftTasks(templateId).getData().getFirst();
+        assertEquals("SUCCEEDED", completed.status());
+        assertEquals(4, completed.completedChapters());
+        var preview = templates.previewLongDraftTask(submitted.id()).getBody().getData();
+        assertTrue(preview.contentHtml().contains("保留的第一章正文"));
+        assertEquals("采购金额", preview.fieldDefs().getFirst().getLabel());
+        assertNull(templates.getInfo(templateId).getData().getCurrentVersionId());
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> templates.retryEditorLongDraftTask(templateId, submitted.id())).getCode());
+    }
+
+    /** 老任务若已丢失检查点则从零排队，同范围存在活跃任务时保持原失败记录。 */
+    @Test
+    void legacyDraftTaskRestartsOnlyWhenNoOtherDraftIsActive() {
+        var request = new TemplateDtos.AiLongDraftRequest(CATEGORY, "起草物资采购合同", 4);
+        var oldTask = templates.submitLongDraft(request).getData();
+        jdbc.update("UPDATE ct_template_draft_task SET status = 'FAILED', completed_chapters = 2, active_key = NULL WHERE id = ?",
+                oldTask.id());
+        var active = templates.submitLongDraft(request).getData();
+        assertEquals(409, assertThrows(BusinessException.class, () -> templates.retryLongDraftTask(oldTask.id())).getCode());
+        var failed = templates.listLongDraftTasks(CATEGORY).getData().stream().filter(task -> task.id().equals(oldTask.id()))
+                .findFirst().orElseThrow();
+        assertEquals("FAILED", failed.status());
+        assertEquals(2, failed.completedChapters());
+
+        jdbc.update("UPDATE ct_template_draft_task SET status = 'FAILED', active_key = NULL WHERE id = ?", active.id());
+        var queued = templates.retryLongDraftTask(oldTask.id()).getData();
+        assertEquals(oldTask.id(), queued.id());
+        assertEquals("QUEUED", queued.status());
+        assertEquals(0, queued.completedChapters());
+        assertTrue(queued.message().contains("从目录重新起草"));
+        verifyNoInteractions(llm);
+    }
+
     private void approve(AiAgentTodo todo) {
         login(OWNER, TENANT);
         inbox.handleTodo(todo.getId(), true, "同意");
