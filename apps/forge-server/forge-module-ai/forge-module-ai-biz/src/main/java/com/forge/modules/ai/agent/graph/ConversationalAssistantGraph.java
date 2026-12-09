@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -229,7 +230,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         if (ctx.isDirectResult()) {
             // 业务审批只消费校验后的完整结果，无须逐帧回传正文和思考过程。
             response = callDecisionModel(ctx, buildDirectResultRequest(ctx, state), model, null, null);
-        } else if (nativeToolCalling.enabled(model)) {
+        } else if (!ctx.isJsonDecisions() && nativeToolCalling.enabled(model)) {
             var remaining = ctx.remainingBudget();
             try {
                 response = remaining == null
@@ -248,11 +249,12 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             ChatRequest request = new ChatRequest();
             request.setContent(buildDecisionPrompt(ctx, state));
             request.setTemperature(0.1);
+            setBusinessSystemPrompt(ctx, request);
             response = callDecisionModel(ctx, request, model, onDelta, onReasoning);
         }
         ctx.remainingBudget();
         if (!Boolean.TRUE.equals(response.getSuccess())) {
-            throw new BusinessException("决策模型调用失败: " + response.getErrorMessage());
+            throw new BusinessException(502, "决策模型调用失败: " + response.getErrorMessage());
         }
         Map<String, Object> decision;
         if (ctx.isDirectResult()) {
@@ -271,6 +273,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 retryRequest.setContent(buildDecisionPrompt(ctx, state)
                         + "\n\n注意：上一次输出无法解析为合法 JSON（可能被截断或格式错误），请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
+                setBusinessSystemPrompt(ctx, retryRequest);
                 ChatResponse retryResponse = callDecisionModel(ctx, retryRequest, model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
@@ -280,14 +283,17 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                         return retryDecision;
                     }
                 }
+                if (ctx.getInvocationScope() != null && !Boolean.TRUE.equals(retryResponse.getSuccess())) {
+                    throw new BusinessException(502, "决策模型格式重试失败");
+                }
             }
             // 二次仍无法按协议解析：模型输出非空时按自然语言回答原文兜底；空内容判失败（避免假成功）
-            if (response.getContent() == null || response.getContent().isBlank()) {
+            if (ctx.getInvocationScope() == null && (response.getContent() == null || response.getContent().isBlank())) {
                 throw new BusinessException("决策模型返回空内容（上游超时或限流），请重试");
             }
             decision = new LinkedHashMap<>();
             decision.put("action", "final");
-            decision.put("answer", response.getContent());
+            decision.put("answer", Objects.toString(response.getContent(), ""));
         }
         decision.put("__response", response);
         decision.put("__raw", response.getContent());
@@ -323,7 +329,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     /** native 轨提示词：不含 JSON 协议说明与工具清单文本（由 tools API 结构化传递），保留表清单/记忆/历史 */
     private ChatRequest buildNativeRequest(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
-        sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        if (ctx.getInvocationScope() == null) sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
         appendBusinessToolBudget(ctx, sb);
         String tables = ctx.getToolRegistry().isAllowed("sql_query", null) ? promptBudgeter.renderTables(
                 state.value(AgentGraphState.INPUT).map(String::valueOf).orElse(""),
@@ -344,16 +350,14 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         ChatRequest request = new ChatRequest();
         request.setContent(sb.toString());
         request.setTemperature(0.1);
+        setBusinessSystemPrompt(ctx, request);
         return request;
     }
 
     /** 系统消息承载任务与结果 Schema，用户消息仅按业务模板填入本次输入。 */
     private ChatRequest buildDirectResultRequest(AgentGraphContext ctx, AgentGraphState state) {
-        var system = new ChatRequest.MessageItem();
-        system.setRole("system");
-        system.setContent(ctx.getAgentConfig().getSystemPrompt());
         var request = new ChatRequest();
-        request.setMessages(List.of(system));
+        setBusinessSystemPrompt(ctx, request);
         request.setContent(userInput(ctx, state));
         request.setTemperature(0.1);
         request.setJsonObjectOutput(ctx.isJsonObjectOutput());
@@ -363,7 +367,18 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     private String userInput(AgentGraphContext ctx, AgentGraphState state) {
         String input = state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("");
         String template = ctx.getAgentConfig().getUserPromptTemplate();
-        return template == null || template.isBlank() ? input : template.replace("{input}", input);
+        if (template == null || template.isBlank()) return input;
+        if (ctx.getInvocationScope() != null && !template.contains("{input}")) return template + "\n\n" + input;
+        return template.replace("{input}", input);
+    }
+
+    /** 业务规则走系统消息，模型接收的业务事实和工具投影留在用户消息。 */
+    private void setBusinessSystemPrompt(AgentGraphContext ctx, ChatRequest request) {
+        if (ctx.getInvocationScope() == null) return;
+        var system = new ChatRequest.MessageItem();
+        system.setRole("system");
+        system.setContent(ctx.getAgentConfig().getSystemPrompt());
+        request.setMessages(List.of(system));
     }
 
     /** 向两种模型协议提示实际的预算，路由仍按服务端限制执行。 */
@@ -386,7 +401,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
     private String buildDecisionPrompt(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
-        sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        if (ctx.getInvocationScope() == null) sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
         appendBusinessToolBudget(ctx, sb);
         sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools()).append('\n');
         String tables = ctx.getToolRegistry().isAllowed("sql_query", null) ? promptBudgeter.renderTables(

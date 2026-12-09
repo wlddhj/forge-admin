@@ -46,6 +46,12 @@ public class AiAgentRun extends TenantBaseDO {
 
     private String errorMsg;
 
+    /** 结构化业务 Agent 失败分类，旧运行和成功时可以为空。 */
+    private String failureCode;
+
+    /** 本轮阶段、指令版本和预算的 JSON 快照，业务输入与提示词正文不落入该字段。 */
+    private String executionProfile;
+
     private String inputSummary;
 
     /** 对话的最终回答，或业务代码提供的可持久化完成摘要。 */

@@ -32,7 +32,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             new TypedReadTool<>(Tool.CALLBACK_SUBSCRIPTIONS.name(), "终态回调订阅", "workflow",
                     "查询当前流程启用的终态回调订阅", NoArguments.class, Evidence.class));
 
-    private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance", """
+    private static final Phase DIAGNOSIS = new Phase("diagnosis", """
             当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
             先查询终态投递。如果已有失败或成功投递，可据此结束。没有投递记录时，继续核对回调订阅。
             如果投递记录可能属于较早的终态事件，选择 DELIVERY_NEEDS_VERIFICATION。
@@ -41,7 +41,10 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             focus 从 DELIVERY_FAILED、DELIVERY_SUCCEEDED、DELIVERY_NEEDS_VERIFICATION、NO_DELIVERY_RECORD、
             NO_MATCHING_SUBSCRIPTION 中选择。evidence 是最多五个工具返回的编号。
             没有投递记录时 evidence 为空数组。成功投递表示接收端已响应。
-            """, TOOLS.stream().map(TypedReadTool::definition).toList(), 2, 1, 15);
+            """, 35, 1600, DecisionProtocol.JSON);
+    private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance",
+            "基于实际证据说明流程结束后业务未同步的排查结论。",
+            TOOLS.stream().map(TypedReadTool::definition).toList(), 2, 1, 35);
     private final ObjectProvider<AgentRuntime> runtimeProvider;
 
     /** 模型结论，引用最多五条已读取的证据；证据真实性由工作流规则进一步校验。 */
@@ -64,7 +67,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
                     Evidence evidence = access.read().apply(Tool.valueOf(tool.definition().code()));
                     return new TypedReadTool.Output<>(evidence.modelData(), evidence, evidence.summary());
                 })).toList();
-        return new Input("排查当前实例的终态回调投递及订阅。", tools);
+        return new Input("排查当前实例的终态回调投递及订阅。", tools, false, DIAGNOSIS);
     }
 
     @Override

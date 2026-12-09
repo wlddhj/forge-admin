@@ -76,6 +76,9 @@ public class AgentGraphContext {
     /** 该运行每轮可执行的工具数。 */
     private int toolsPerStep = Integer.MAX_VALUE;
 
+    /** 需要稳定的结构化工具和结论协议时，从第一轮开始使用 JSON 决策。 */
+    private boolean jsonDecisions;
+
     /** 成功工具的进程内观察回调，值仅返回给该次业务调用方。 */
     private Consumer<ToolObservation> observationConsumer;
 

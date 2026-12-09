@@ -12,6 +12,8 @@ import com.forge.modules.system.service.SysConfigService;
 import com.google.common.cache.Cache;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.MessageAggregator;
@@ -110,7 +112,15 @@ public class NativeToolCalling {
             if (request.getTemperature() != null) {
                 optionsBuilder.temperature(request.getTemperature());
             }
-            Prompt prompt = new Prompt(List.of(new UserMessage(request.getContent())), optionsBuilder.build());
+            if (model.getMaxTokens() != null) optionsBuilder.maxTokens(model.getMaxTokens());
+            List<Message> messages = new ArrayList<>();
+            if (request.getMessages() != null) {
+                // graph 只为业务运行提供系统消息，保留规则与工具投影的角色边界。
+                request.getMessages().stream().filter(message -> "system".equals(message.getRole()))
+                        .map(message -> new SystemMessage(message.getContent())).forEach(messages::add);
+            }
+            messages.add(new UserMessage(request.getContent()));
+            Prompt prompt = new Prompt(messages, optionsBuilder.build());
 
             Duration timeout = Duration.ofMillis(aiModuleConfig.getClient().getDecisionTimeout() == null
                     ? 45000L : aiModuleConfig.getClient().getDecisionTimeout());

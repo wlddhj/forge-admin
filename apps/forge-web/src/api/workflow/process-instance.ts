@@ -39,6 +39,14 @@ export interface BatchDiagnosisReport {
   items: { instance: { id: string; title?: string }; diagnosis: InstanceDiagnosis }[]
 }
 
+/** 只读摘要调用的终态。只有通过业务验收才包含摘要，运行 ID 保留长整数精度。 */
+export interface InstanceProgressSummary {
+  runId: string
+  status: 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT'
+  value?: { stage: 'ACTIVE' | 'SUSPENDED' | 'ENDED'; text: string } | null
+  failureReason?: string | null
+}
+
 export const processInstanceApi = {
   page: (params: ProcessInstanceQuery) =>
     request.get<PageResult<ProcessInstance>>('/workflow/instance/list', { params }).then(res => res.data),
@@ -63,6 +71,12 @@ export const processInstanceApi = {
   /** 只读排查指定实例的终态回调，把诊断错误交给详情对话框显示。 */
   diagnose: (id: string, signal?: AbortSignal) =>
     request.post<InstanceDiagnosis>(`/workflow/instance/${encodeURIComponent(id)}/diagnosis`, undefined, {
+      silent: true,
+      signal
+    }).then(res => res.data),
+  /** 对当前实例生成只读摘要，取消请求时由弹窗丢弃已失效的结果。 */
+  summarizeProgress: (id: string, signal?: AbortSignal) =>
+    request.post<InstanceProgressSummary>(`/workflow/instance/${encodeURIComponent(id)}/progress-summary`, undefined, {
       silent: true,
       signal
     }).then(res => res.data),

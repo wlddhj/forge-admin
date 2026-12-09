@@ -17,6 +17,13 @@
               <span>实例信息</span>
               <div class="instance-actions">
                 <el-button
+                  v-if="instance && instanceId && canSummarizeProgress"
+                  size="small"
+                  @click="progressDialogVisible = true"
+                >
+                  AI 进度摘要
+                </el-button>
+                <el-button
                   v-if="instanceId && canDiagnose"
                   size="small"
                   @click="diagnosisDialogVisible = true"
@@ -256,6 +263,7 @@
     />
 
     <InstanceDiagnosisDialog v-model="diagnosisDialogVisible" :instance-id="instanceId" />
+    <InstanceProgressSummaryDialog v-model="progressDialogVisible" :instance-id="instanceId" />
 
     <!-- 打印区域（屏幕隐藏，打印时挂到 body 顶层输出：实例信息/申请表单/审批记录） -->
     <div ref="printAreaRef" class="flow-print-area">
@@ -393,7 +401,8 @@ import SnapshotCard from '@/views/workflow/components/SnapshotCard.vue'
 import ApprovalTimeline from './components/ApprovalTimeline.vue'
 import InstanceCopyDialog from './components/InstanceCopyDialog.vue'
 import InstanceDiagnosisDialog from './components/InstanceDiagnosisDialog.vue'
-import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
+import InstanceProgressSummaryDialog from './components/InstanceProgressSummaryDialog.vue'
+import { useInstanceDiagnosisAccess, useInstanceProgressAccess } from './useInstanceDiagnosisAccess'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -417,6 +426,8 @@ const aiDecisions = ref<AiDecisionRecords | null>(null)
 const diagramDialogVisible = ref(false)
 const diagnosisDialogVisible = ref(false)
 const canDiagnose = useInstanceDiagnosisAccess()
+const progressDialogVisible = ref(false)
+const canSummarizeProgress = useInstanceProgressAccess()
 // 审批进度默认收起
 const timelineExpanded = ref(false)
 

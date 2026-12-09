@@ -46,15 +46,29 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
             变量用在条款段落中，格式为 {{party_a}}，模板名称 name 写固定文本。
             fields 只列条款实际用到的变量，每个 key 只列一次，key 使用 ASCII 字母、数字或下划线。
             """;
+    private static final String REQUIRED = PLACEHOLDER_INSTRUCTIONS + """
+            未约定的主体、金额、日期和其他需要逐份填写的值请用变量，避免虚构具体值。
+            签字、盖章和日期的填写区由系统在全文末尾添加。保留签署方式与生效约定。
+            输出 name、sections、fields。条款为纯文本小标题 heading 和正文字符串数组 paragraphs。
+            fields 定义包含 key、label、type、required。type 只能为 TEXT、TEXTAREA、NUMBER、DATE。
+            """;
+    private static final AgentDefinition.Phase PREVIEW = new AgentDefinition.Phase("preview",
+            "生成完整初稿，通常写 4 至 8 个条款，每条 1 至 3 段。", 40, 3500);
+    private static final AgentDefinition.Phase OUTLINE = new AgentDefinition.Phase("outline", """
+            只规划目录，不写条款正文。各章 heading 互不重复，不加编号或变量。
+            每章 paragraphs 仅写一段不超过 120 字的要点。把用户要求分到对应章，避免重复。
+            fields 预先定义跨章节共用的变量及类型，供后续各章复用。
+            """, 30, 1800);
+    private static final AgentDefinition.Phase CHAPTER = new AgentDefinition.Phase("chapter", """
+            只撰写指定章节，其他章节仅供参考。name 填全文名称。
+            sections 建议 2 至 4 条，最多 6 条。每条最多 5 段，每段最多 600 字。
+            章节编号和目录标题由系统添加。heading 写条款小标题，避免复述章标题或自行编号。
+            正文写清履行条件、流程、期限和责任，尽量写 600 至 1200 字，交叉引用使用目录标题。
+            相同含义的变量沿用已有 key。无新增变量定义时 fields 填空数组。
+            """, 45, 3600);
     private static final Spec SPEC = new Spec("contract-template-draft", "合同模板起草", "contract.template.draft",
-            "contract-category", """
-            根据合同分类与用户给出的需求，编写可重复使用的中文合同模板初稿。
-            优先覆盖用户指定的条款。未约定的主体、金额、日期和其他需要逐份填写的值请用变量，避免虚构具体值。
-            输出模板名称 name、条款 sections 和变量 fields。每个条款含 heading 和 paragraphs，均使用纯文本。
-            通常使用 4 至 8 个条款，每条 1 至 3 段。正文用 {{party_a}} 这样的变量占位符，标题只写纯文本。
-            每个正文变量恰好对应一个 fields 定义，可在多处引用同一个变量。定义含 key、label、type、required，
-            type 只能为 TEXT、TEXTAREA、NUMBER、DATE。key 用 ASCII 字母、数字或下划线。
-            """, List.of(), 1, 1, 55);
+            "contract-category", "根据合同分类与用户需求，起草清晰完整、可复用的中文合同模板。",
+            List.of(), 1, 1, 55);
 
     /** 服务端已核对分类的生成请求。未保存的模板名称为空，phase 为空时沿用单次起草。 */
     public record Brief(long categoryId, String categoryName, String requirements, String templateName, Phase phase) {
@@ -263,6 +277,7 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
 
     @Override public Spec spec() { return SPEC; }
     @Override public Class<Draft> resultType() { return Draft.class; }
+    @Override public String requiredInstructions() { return REQUIRED; }
     /** 文本草拟使用单次生成，采用支持的快速模型选项减少等待。 */
     @Override public boolean preferFastResponse() { return true; }
 
@@ -271,34 +286,24 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         if (!Long.toString(brief.categoryId()).equals(scope.resourceId())) {
             throw new BusinessException(403, "合同分类与授权范围不符");
         }
-        // 实际起草指令随本次调用附上，已存的管理端提示词也能使用同一签署版式。
         String templateContext = brief.templateName() == null ? "" : "\n当前模板名称：" + brief.templateName();
-        return new Input(phaseInstructions(brief.phase()) + "合同分类：" + brief.categoryName() + templateContext
-                + "\n起草需求：\n" + brief.requirements().strip(), List.of(), brief.phase() != null);
-    }
-
-    private static String phaseInstructions(Phase phase) {
-        String signing = "签字、盖章和日期的填写区由系统在全文末尾添加。保留签署方式与生效约定。\n";
-        return switch (phase) {
-            case null -> PLACEHOLDER_INSTRUCTIONS + signing;
-            case Outline outline -> signing + """
-                    当前只规划目录，不写条款正文。name 是全文名称，sections 必须恰好含 %d 章。
-                    各章 heading 互不重复，不加编号或变量。每章 paragraphs 仅写一段不超过 120 字的范围和要点，
-                    把用户要求的内容分配到对应章，避免重复。fields 预先定义跨章节共用的变量及类型，供后续各章复用。
-                    """.formatted(outline.chapterCount());
-            case Chapter chapter -> chapterInstructions(chapter, signing);
+        var budget = switch (brief.phase()) {
+            case null -> PREVIEW;
+            case Outline outline -> OUTLINE;
+            case Chapter chapter -> CHAPTER;
         };
+        String phaseFacts = switch (brief.phase()) {
+            case null -> "";
+            case Outline outline -> "本轮规划章数：" + outline.chapterCount() + "\n";
+            case Chapter chapter -> chapterContext(chapter);
+        };
+        return new Input(phaseFacts + "合同分类：" + brief.categoryName() + templateContext
+                + "\n起草需求：\n" + brief.requirements().strip(), List.of(), brief.phase() != null, budget);
     }
 
-    private static String chapterInstructions(Chapter chapter, String signing) {
-        var prompt = new StringBuilder(signing).append(PLACEHOLDER_INSTRUCTIONS).append("""
-                当前只撰写指定章节的正文，其他章节仅供参考。name 填全文名称。sections 建议写 2 至 4 个条款，最多 6 个。
-                章节编号和目录标题由系统添加。每条 heading 写该条款的小标题，避免复述章标题或自行编号。
-                每条最多 5 段，每段最多 600 字。请写清履行条件、流程、期限和责任，按需求展开，勿为凑字数重复。
-                正文尽量写 600 至 1200 字。相同含义的变量必须沿用已有 key 和定义，不虚构尚未给出的数值。
-                顶层只输出 name、sections、fields。sections 每项只输出 heading（标题字符串）和 paragraphs（正文字符串数组）。
-                fields 每项只输出 key、label、type、required，无新增变量定义时填空数组 []。交叉引用使用目录标题。
-                """);
+    /** 目录和变量是本次已验收的上下文，指令与阶段预算使用代码中的固定定义。 */
+    private static String chapterContext(Chapter chapter) {
+        var prompt = new StringBuilder();
         prompt.append("全文名称：").append(chapter.name()).append("\n目录：\n");
         for (int i = 0; i < chapter.outline().size(); i++) {
             var section = chapter.outline().get(i);

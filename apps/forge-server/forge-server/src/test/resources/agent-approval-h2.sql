@@ -37,6 +37,8 @@ CREATE TABLE ai_agent_run (
     status varchar(20) NOT NULL DEFAULT 'RUNNING',
     last_node varchar(100) DEFAULT NULL,
     error_msg varchar(500) DEFAULT NULL,
+    failure_code varchar(32) DEFAULT NULL,
+    execution_profile text,
     input_summary varchar(500) DEFAULT NULL,
     final_answer text,
     start_time datetime DEFAULT CURRENT_TIMESTAMP,

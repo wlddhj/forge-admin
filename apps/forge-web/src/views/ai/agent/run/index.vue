@@ -61,7 +61,7 @@
 <script setup lang="ts">
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentRuns } from '@/api/ai/agent'
@@ -92,16 +92,21 @@ const route = useRoute()
 onMounted(async () => {
   tableRef.value?.connect(toolbarRef.value!)
   await getList()
-  // 支持外部定位：?runId=N 直接打开该运行的步骤明细（Agent 任务页"结果"入口）
-  const runId = Number(route.query.runId)
-  if (runId) {
+  await openLinkedRun()
+})
+
+/** 业务页面使用原始长整型字符串定位运行详情。 */
+const openLinkedRun = async () => {
+  const runId = route.query.runId
+  if (typeof runId === 'string' && /^[1-9]\d*$/.test(runId)) {
     try {
       await drawerRef.value?.open(runId)
     } catch {
       // 运行不存在则忽略
     }
   }
-})
+}
+watch(() => route.query.runId, openLinkedRun, { flush: 'post' })
 
 const getList = async () => {
   loading.value = true

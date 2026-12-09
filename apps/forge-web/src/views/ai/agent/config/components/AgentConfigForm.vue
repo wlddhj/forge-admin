@@ -7,8 +7,9 @@
       <el-form-item label="描述">
         <el-input v-model="formData.description" placeholder="请输入描述" />
       </el-form-item>
-      <el-form-item label="系统提示词">
-        <el-input v-model="formData.systemPrompt" type="textarea" :rows="4" placeholder="决策/总结节点的系统提示词" />
+      <el-form-item :label="isBusiness ? '任务指导' : '系统提示词'">
+        <el-input v-model="formData.systemPrompt" type="textarea" :rows="4"
+          :placeholder="isBusiness ? '填写业务表达、语气或任务偏好' : '决策/总结节点的系统提示词'" />
       </el-form-item>
       <el-form-item label="用户提示词模板">
         <el-input v-model="formData.userPromptTemplate" type="textarea" :rows="2" placeholder="支持 {input} 占位符" />

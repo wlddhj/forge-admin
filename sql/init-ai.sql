@@ -217,6 +217,8 @@ CREATE TABLE IF NOT EXISTS `ai_agent_run` (
   `status` varchar(20) NOT NULL DEFAULT 'RUNNING' COMMENT '状态(RUNNING/WAITING_APPROVAL/SUCCEEDED/FAILED/CANCELLED/INVALID_OUTPUT)',
   `last_node` varchar(100) DEFAULT NULL COMMENT '最后执行节点',
   `error_msg` varchar(500) DEFAULT NULL COMMENT '错误信息',
+  `failure_code` varchar(32) DEFAULT NULL COMMENT '业务 Agent 失败分类',
+  `execution_profile` text COMMENT '本轮阶段、提示版本和预算快照',
   `input_summary` varchar(500) DEFAULT NULL COMMENT '输入摘要',
   `final_answer` text COMMENT '最终回答',
   `start_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '开始时间',

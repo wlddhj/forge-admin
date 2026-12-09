@@ -510,13 +510,16 @@ public class BusinessAgentIntegrationTest {
             String prompt = input.getContent();
             int index = calls.getAndIncrement();
             if (index == 0) {
-                assertTrue(prompt.contains("恰好含 4 章"));
+                assertTrue(prompt.contains("本轮规划章数：4"));
+                assertTrue(input.getMessages().getFirst().getContent().contains("只规划目录"));
+                assertEquals(1800, call.<AiModelConfig>getArgument(1).getMaxTokens());
                 return response(Map.of("$schema", "https://json-schema.org/draft/2020-12/schema", "name", "物资采购合同", "fields", List.of(
                         Map.of("key", "price", "label", "合同总价", "type", "NUMBER", "required", true)),
                         "sections", titles.stream().map(title -> Map.of("heading", title,
                                 "paragraphs", List.of("规划" + title, "核对本章范围"))).toList()));
             }
             int chapter = index < 3 ? index : index - 1;
+            assertEquals(3600, call.<AiModelConfig>getArgument(1).getMaxTokens());
             assertTrue(prompt.contains("本轮只写第 " + chapter + " 章正文"));
             assertTrue(prompt.contains("规划交付；核对本章范围"));
             assertTrue(prompt.contains("price 合同总价 NUMBER 必填"));
@@ -704,12 +707,25 @@ public class BusinessAgentIntegrationTest {
         var result = json.readTree(http.getContentAsString(StandardCharsets.UTF_8)).path("data");
         assertEquals("SUCCEEDED", result.path("status").asText());
         assertEquals("ACTIVE", result.path("value").path("stage").asText());
-        assertTrue(runs.selectById(result.path("runId").asLong()).getId() > 0);
+        var first = runs.selectById(result.path("runId").asLong());
+        var firstProfile = json.readTree(first.getExecutionProfile());
+        assertEquals("progress", firstProfile.path("phase").asText());
+        assertEquals(15, firstProfile.path("timeoutSeconds").asInt());
+        assertEquals(700, firstProfile.path("maxOutputTokens").asInt());
+        assertFalse(first.getExecutionProfile().contains("采购复核"));
+
+        var config = configs.selectById(first.getAgentId());
+        config.setSystemPrompt("验收管理员提示");
+        configs.updateById(config);
 
         var invalid = workflowController.summarizeProgress("42").getData();
         assertEquals("INVALID_OUTPUT", invalid.status().name());
         assertNull(invalid.value());
         assertTrue(invalid.failureReason().contains("实际状态"));
+        assertEquals("BUSINESS_REJECTED", invalid.failureCode().name());
+        var second = json.readTree(runs.selectById(invalid.runId()).getExecutionProfile());
+        assertEquals(firstProfile.path("requiredPromptVersion"), second.path("requiredPromptVersion"));
+        assertFalse(firstProfile.path("adminPromptVersion").equals(second.path("adminPromptVersion")));
     }
 
     /** 第二章失败后保留第一章及其变量，重试原任务只调用剩余章节。 */
@@ -726,7 +742,7 @@ public class BusinessAgentIntegrationTest {
             String prompt = ((ChatRequest) call.getArgument(0)).getContent();
             int step = calls.getAndIncrement();
             if (step == 0) {
-                assertTrue(prompt.contains("恰好含 4 章"));
+                assertTrue(prompt.contains("本轮规划章数：4"));
                 return response(Map.of("name", "物资采购合同", "fields", List.of(), "sections",
                         List.of("标的", "交付", "结算", "违约责任").stream().map(title -> Map.of(
                                 "heading", title, "paragraphs", List.of("规划" + title))).toList()));
@@ -1042,6 +1058,7 @@ public class BusinessAgentIntegrationTest {
         var result = controller.proposeTitle(contractId, null).getData();
         assertEquals("FAILED", result.status());
         assertEquals("Agent 运行超时", runs.selectById(result.runId()).getErrorMsg());
+        assertEquals("MODEL_TIMEOUT", runs.selectById(result.runId()).getFailureCode());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id = ? "
                 + "AND node_name = 'decision' AND status = 'FAILED' AND model_id = 9", Integer.class, result.runId()));
         assertNull(operations.selectById(result.runId()));
@@ -1070,6 +1087,7 @@ public class BusinessAgentIntegrationTest {
         var completed = runs.selectById(success.runId());
         assertEquals("SUCCEEDED", completed.getStatus());
         assertEquals("已核验终态投递结果", completed.getFinalAnswer());
+        assertEquals("JSON", json.readTree(completed.getExecutionProfile()).path("decisionProtocol").asText());
         for (String reason : List.of("模型输出结构校验失败", "模型结论未满足业务完成条件")) {
             var fallback = diagnosis.investigate(scope, access);
             assertNull(fallback.conclusion());
@@ -1077,6 +1095,7 @@ public class BusinessAgentIntegrationTest {
             var rejected = runs.selectById(fallback.runId());
             assertEquals("INVALID_OUTPUT", rejected.getStatus());
             assertEquals(reason, rejected.getErrorMsg());
+            assertEquals(reason.startsWith("模型输出") ? "INVALID_FORMAT" : "BUSINESS_REJECTED", rejected.getFailureCode());
             assertNull(rejected.getFinalAnswer());
         }
         var noEvidence = diagnosis.investigate(scope, access);
@@ -1085,6 +1104,7 @@ public class BusinessAgentIntegrationTest {
         assertEquals("INVALID_OUTPUT", runs.selectById(noEvidence.runId()).getStatus());
         var models = ArgumentCaptor.forClass(AiModelConfig.class);
         verify(llm, times(7)).chatForDecision(any(), models.capture(), any(), any(), any(Duration.class));
+        verifyNoInteractions(nativeTools);
         assertTrue(models.getAllValues().stream().allMatch(model -> model.getThinkingDisabled() == 0));
     }
 

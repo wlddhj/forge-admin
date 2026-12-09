@@ -9,6 +9,8 @@ import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentDefinition.DecisionProtocol;
+import com.forge.modules.ai.api.agent.AgentFailureCode;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentRunResult;
@@ -85,14 +87,16 @@ public class AgentGraphRunner {
         private final ToolRegistry tools;
         private final long deadlineNanos;
         private final boolean preferFastResponse;
+        private final BusinessRunProfile profile;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
         private final BusinessCompletion complete;
 
         private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools,
-                            boolean preferFastResponse, BusinessCompletion complete) {
+                            boolean preferFastResponse, BusinessRunProfile profile, BusinessCompletion complete) {
             this.complete = complete;
             this.preferFastResponse = preferFastResponse;
+            this.profile = profile;
             this.request = request;
             this.tools = tools;
             this.deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -112,21 +116,22 @@ public class AgentGraphRunner {
     /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request,
                                Consumer<AgentRunEvent> observer) {
-        return runBusiness(config, request, observer, false, null);
+        return runBusiness(config, request, observer, false, null, null);
     }
 
     /** 结构校验和业务提议在运行被记为成功之前处理。待审批状态由提议事务写入。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request, Consumer<AgentRunEvent> observer,
-                               boolean preferFastResponse, BusinessCompletion complete) {
+                               boolean preferFastResponse, BusinessRunProfile profile, BusinessCompletion complete) {
         BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()),
-                preferFastResponse, complete);
+                preferFastResponse, profile, complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
                 List.of(), event -> {
                     if (observer != null) {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
                 }, business);
-        return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg());
+        AgentFailureCode failure = run.getFailureCode() == null ? null : AgentFailureCode.valueOf(run.getFailureCode());
+        return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg(), failure);
     }
 
     /**
@@ -154,6 +159,7 @@ public class AgentGraphRunner {
         } else {
             run.setTenantId(business.request.scope().tenantId());
             run.setInputSummary(agentConfig.getAgentName());
+            if (business.profile != null) run.setExecutionProfile(objectMapper.writeValueAsString(business.profile));
         }
         run.setStartTime(LocalDateTime.now());
         runMapper.insert(run);
@@ -168,7 +174,9 @@ public class AgentGraphRunner {
             return execute(run, agentConfig, GraphInput.args(state), emitter, null, null, business);
         } catch (Exception e) {
             if (business != null) {
-                String reason = businessFailureMessage(e);
+                var failure = businessFailureCode(e);
+                String reason = failure.message();
+                run.setFailureCode(failure.name());
                 run.setFinalAnswer(null);
                 log.warn("Agent 运行失败 runId={} agentCode={} status=FAILED reason={} errorType={}",
                         run.getId(), agentConfig.getAgentCode(), reason, e.getClass().getSimpleName());
@@ -392,8 +400,12 @@ public class AgentGraphRunner {
                 && run.getUserId() != null && run.getUserId() > 0
                 && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getAgentCode())
                 && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getGraphKey());
+        var nodeModels = resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat);
+        if (business != null && business.profile != null && business.profile.maxOutputTokens() != null) {
+            nodeModels.replaceAll((node, model) -> modelResolver.withOutputTokenLimit(model, business.profile.maxOutputTokens()));
+        }
         AgentGraphContext ctx = new AgentGraphContext(
-                agentConfig, resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat),
+                agentConfig, nodeModels,
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
@@ -402,6 +414,7 @@ public class AgentGraphRunner {
                         Integer.valueOf(1).equals(model.getThinkingDisabled()), model.getReasoningEffort()));
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
+            ctx.setJsonDecisions(business.profile != null && business.profile.decisionProtocol() == DecisionProtocol.JSON);
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
             ctx.setJsonObjectOutput(ctx.isDirectResult() && business.request.jsonObjectOutput());
             ctx.setDeadlineNanos(business.deadlineNanos);
@@ -478,6 +491,10 @@ public class AgentGraphRunner {
 
         if (business != null) {
             ctx.remainingBudget();
+            if (reachedEnd && business.complete != null && (finalAnswer == null || finalAnswer.isBlank())) {
+                run.setFailureCode(AgentFailureCode.INVALID_FORMAT.name());
+                return finishRun(run, AiAgentRun.STATUS_INVALID_OUTPUT, AgentFailureCode.INVALID_FORMAT.message());
+            }
             if (!reachedEnd || finalAnswer == null || finalAnswer.isBlank()) {
                 throw new BusinessException("业务 Agent 未返回完整结论");
             }
@@ -626,14 +643,15 @@ public class AgentGraphRunner {
         return new AgentEvents.AgentEvent(event.type(), event.node(), event.name(), Map.copyOf(safe));
     }
 
-    /** 图执行可能包装节点异常。审计仅持久化可识别的超时原因，避免写入上游报文或业务输入。 */
-    private String businessFailureMessage(Throwable error) {
+    /** 图执行可能包装节点异常。审计只保留稳定分类，避免写入上游报文或业务输入。 */
+    private AgentFailureCode businessFailureCode(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof BusinessException failure && Integer.valueOf(504).equals(failure.getCode())) {
-                return "Agent 运行超时";
+            if (cause instanceof BusinessException failure) {
+                if (Integer.valueOf(504).equals(failure.getCode())) return AgentFailureCode.MODEL_TIMEOUT;
+                if (Integer.valueOf(502).equals(failure.getCode())) return AgentFailureCode.MODEL_ERROR;
             }
         }
-        return "业务 Agent 未完成运行";
+        return AgentFailureCode.EXECUTION_ERROR;
     }
 
     private boolean containsInterrupt(Throwable error) {

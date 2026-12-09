@@ -45,6 +45,17 @@ public class AiModelResolver {
         return scoped;
     }
 
+    /** 阶段预算只能收紧模型的输出上限，租户共享的模型配置保持独立。 */
+    public AiModelConfig withOutputTokenLimit(AiModelConfig model, int limit) {
+        Integer configured = model.getMaxTokens();
+        if (configured == null || configured < 1) configured = aiModuleConfig.getModels().getDefaultMaxTokens();
+        if (configured != null && configured > 0 && configured <= limit) return model;
+        var scoped = new AiModelConfig();
+        BeanUtils.copyProperties(model, scoped);
+        scoped.setMaxTokens(limit);
+        return scoped;
+    }
+
     /**
      * 解析请求对应的模型配置；无任何可用模型时返回 null
      */

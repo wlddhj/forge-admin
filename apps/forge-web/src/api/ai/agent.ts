@@ -47,6 +47,10 @@ export interface AgentRun {
   status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT' | 'CANCELLED'
   lastNode: string | null
   errorMsg: string | null
+  /** 业务运行的失败分类，旧运行可能省略。 */
+  failureCode?: string | null
+  /** 本轮阶段、提示词指纹和预算 JSON，旧运行可以为空。 */
+  executionProfile?: string | null
   inputSummary: string | null
   finalAnswer: string | null
   startTime: string
@@ -137,10 +141,10 @@ export const agentApi = {
   removeConversation: (id: number) =>
     request.delete(`/ai/agent/conversation/${id}`),
 
-  getSteps: (runId: number) =>
+  getSteps: (runId: number | string) =>
     request.get<AgentRunStep[]>(`/ai/agent/run/${runId}/steps`),
 
-  getRun: (id: number) =>
+  getRun: (id: number | string) =>
     request.get<AgentRun>(`/ai/agent/run/${id}`),
 
   pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
@@ -180,8 +184,10 @@ export interface AgentConversation {
 export const getAgentRuns = (params: { agentId?: number; status?: string; triggerType?: string; conversationId?: number; pageNum: number; pageSize: number }) =>
   agentApi.pageRuns(params).then(res => res.data)
 export const getAgentConversations = () => agentApi.listConversations().then(res => res.data)
-export const getAgentSteps = (runId: number) => agentApi.getSteps(runId).then(res => res.data)
-export const getAgentRun = (id: number) => agentApi.getRun(id).then(res => res.data)
+/** 读取运行步骤，长整数 ID 可使用字符串传入。 */
+export const getAgentSteps = (runId: number | string) => agentApi.getSteps(runId).then(res => res.data)
+/** 读取运行详情，路由中的 ID 保持字符串。 */
+export const getAgentRun = (id: number | string) => agentApi.getRun(id).then(res => res.data)
 export const getAgentTodos = (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
   agentApi.pageTodos(params).then(res => res.data)
 

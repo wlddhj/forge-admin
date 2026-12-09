@@ -6,6 +6,7 @@ import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -16,6 +17,9 @@ public interface AgentDefinition<I, R> {
 
     /** 最终答案的 JSON 类型。record 构造器可校验必填字段、长度和枚举等领域约束。 */
     Class<R> resultType();
+
+    /** 随代码发布的业务约束。管理员的任务提示词可独立调整。 */
+    default String requiredInstructions() { return ""; }
 
     /** 简单生成任务可优先响应速度。适配的模型在本次运行中降低推理开销，默认沿用模型配置。 */
     default boolean preferFastResponse() { return false; }
@@ -72,11 +76,34 @@ public interface AgentDefinition<I, R> {
     }
 
     /** 每次调用的文本和工具快照。直接生成对象时可向支持的模型请求原生 JSON 格式。 */
-    record Input(String prompt, List<AgentTool> tools, boolean jsonObjectOutput) {
+    record Input(String prompt, List<AgentTool> tools, boolean jsonObjectOutput, Phase phase) {
         public Input(String prompt, List<AgentTool> tools) { this(prompt, tools, false); }
+        public Input(String prompt, List<AgentTool> tools, boolean jsonObjectOutput) {
+            this(prompt, tools, jsonObjectOutput, new Phase("default", "", null, null));
+        }
 
         public Input {
             tools = List.copyOf(tools);
+            Objects.requireNonNull(phase);
+        }
+    }
+
+    /** 工具及最终结论的协议。AUTO 沿用模型原生工具能力，JSON 统一使用显式的决策对象。 */
+    enum DecisionProtocol { AUTO, JSON }
+
+    /** 阶段编码、规则和预算。空预算沿用 Agent 或模型设置，协议由业务按验证结果声明。 */
+    record Phase(String code, String instructions, Integer timeoutSeconds, Integer maxOutputTokens, DecisionProtocol protocol) {
+        /** 沿用底座的原生工具优先策略。 */
+        public Phase(String code, String instructions, Integer timeoutSeconds, Integer maxOutputTokens) {
+            this(code, instructions, timeoutSeconds, maxOutputTokens, DecisionProtocol.AUTO);
+        }
+
+        public Phase {
+            if (code == null || !code.matches("[a-z][a-z0-9-]{0,31}") || instructions == null
+                    || (timeoutSeconds != null && timeoutSeconds < 1) || (maxOutputTokens != null && maxOutputTokens < 1)
+                    || protocol == null) {
+                throw new IllegalArgumentException("Agent 阶段配置无效");
+            }
         }
     }
 }

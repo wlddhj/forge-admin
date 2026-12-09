@@ -10,6 +10,7 @@ import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.api.agent.AgentFailureCode;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
@@ -80,15 +81,20 @@ public class AgentRuntimeImpl implements AgentRuntime {
         var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools(), prepared.jsonObjectOutput());
         validateInputAndTools(request);
         AgentBusinessSettings.validateBudget(config);
-        // 管理员可以更改任务说明，代码声明的结果格式始终随本次请求传给模型。
-        config.setSystemPrompt(Objects.toString(config.getSystemPrompt(), "")
+        // 必须遵守的代码指令和管理员指导分别版本化，业务事实仅进入本次模型输入。
+        var phase = prepared.phase();
+        String required = definition.requiredInstructions().strip() + "\n" + phase.instructions().strip()
                 + "\n最终答案文本只输出符合以下 JSON Schema 的 JSON，不附 Markdown 代码围栏或解释：\n"
-                + AgentJson.resultSchema(definition.resultType()));
+                + AgentJson.resultSchema(definition.resultType());
+        String admin = Objects.toString(config.getSystemPrompt(), "");
+        config.setSystemPrompt("管理员任务指导：\n" + admin + "\n\n下列业务规则和输出约束优先：\n" + required);
         config.setMaxSteps(Math.min(spec.maxSteps(), config.getMaxSteps()));
         config.setToolsPerStep(Math.min(spec.toolsPerStep(), config.getToolsPerStep()));
         config.setTimeoutSeconds(Math.min(spec.timeoutSeconds(), config.getTimeoutSeconds()));
+        if (phase.timeoutSeconds() != null) config.setTimeoutSeconds(Math.min(config.getTimeoutSeconds(), phase.timeoutSeconds()));
+        var profile = BusinessRunProfile.of(phase, required, admin, config.getUserPromptTemplate(), config.getTimeoutSeconds());
         var value = new AtomicReference<R>();
-        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), (run, answer, observations) -> {
+        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), profile, (run, answer, observations) -> {
             R decoded;
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));
@@ -97,12 +103,14 @@ public class AgentRuntimeImpl implements AgentRuntime {
                 log.warn("Agent 结果校验失败 runId={} agentCode={} resultType={} errorType={} details={}", run.getId(),
                         spec.code(), definition.resultType().getSimpleName(), invalid.getClass().getSimpleName(),
                         AgentJson.mismatchDetails(invalid, definition.resultType()));
-                run.setErrorMsg("模型输出结构校验失败");
+                run.setFailureCode(AgentFailureCode.INVALID_FORMAT.name());
+                run.setErrorMsg(AgentFailureCode.INVALID_FORMAT.message());
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
             var completion = definition.verifyResult(input, decoded, observations);
             if (!completion.accepted()) {
-                run.setErrorMsg(Objects.requireNonNullElse(completion.summary(), "模型结论未满足业务完成条件"));
+                run.setFailureCode(AgentFailureCode.BUSINESS_REJECTED.name());
+                run.setErrorMsg(Objects.requireNonNullElse(completion.summary(), AgentFailureCode.BUSINESS_REJECTED.message()));
                 log.warn("Agent 结果未通过业务验收 runId={} agentCode={} reason={}", run.getId(), spec.code(), run.getErrorMsg());
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
@@ -121,7 +129,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         });
         var status = AgentOutcome.Status.valueOf(result.status());
         R verified = status == AgentOutcome.Status.SUCCEEDED || status == AgentOutcome.Status.WAITING_APPROVAL ? value.get() : null;
-        return new AgentOutcome<>(result.runId(), status, verified, result.observations(), result.failureReason());
+        return new AgentOutcome<>(result.runId(), status, verified, result.observations(), result.failureReason(), result.failureCode());
     }
 
     @Override

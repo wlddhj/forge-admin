@@ -6,6 +6,15 @@
         <el-tag v-if="run.triggerType" size="small" type="info" style="margin-left: 6px">{{ triggerLabel(run.triggerType) }}</el-tag>
       </div>
       <span>输入：{{ run.inputSummary || '-' }}</span>
+      <div v-if="profile" class="run-profile">
+        <span>阶段 {{ profile.phase }}</span>
+        <span>时限 {{ profile.timeoutSeconds }} 秒</span>
+        <span v-if="profile.maxOutputTokens">每轮输出上限 {{ profile.maxOutputTokens }} token</span>
+        <span :title="profile.requiredPromptVersion">规则版本 {{ profile.requiredPromptVersion.slice(0, 12) }}</span>
+        <span :title="profile.adminPromptVersion">管理配置版本 {{ profile.adminPromptVersion.slice(0, 12) }}</span>
+      </div>
+      <el-alert v-if="run.errorMsg" :title="run.errorMsg" :description="run.failureCode || undefined"
+        type="error" :closable="false" show-icon />
       <span v-if="run.finalAnswer" class="final-answer">结论：{{ run.finalAnswer }}</span>
     </div>
     <el-timeline v-if="parsedSteps.length" class="step-timeline">
@@ -46,9 +55,27 @@ const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
 
-/** 打开：传入 run（或 runId 自动拉详情）并加载步骤 */
-const open = async (target: AgentRun | number) => {
-  if (typeof target === 'number') {
+/** 本轮运行只保存提示词指纹和预算。旧记录可以没有阶段快照。 */
+interface RunProfile {
+  phase: string
+  timeoutSeconds: number
+  maxOutputTokens?: number
+  requiredPromptVersion: string
+  adminPromptVersion: string
+}
+const profile = computed<RunProfile | undefined>(() => {
+  if (!run.value?.executionProfile) return
+  try {
+    const parsed = JSON.parse(run.value.executionProfile) as RunProfile | null
+    return parsed?.requiredPromptVersion && parsed.adminPromptVersion ? parsed : undefined
+  } catch {
+    return undefined
+  }
+})
+
+/** 打开记录或按编号读取完整详情，再加载步骤。 */
+const open = async (target: AgentRun | number | string) => {
+  if (typeof target !== 'object') {
     const { getAgentRun } = await import('@/api/ai/agent')
     run.value = await getAgentRun(target)
   } else {
@@ -150,6 +177,13 @@ const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动',
 </script>
 
 <style scoped lang="scss">
+.run-profile {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--el-text-color-secondary);
+}
+
 .run-summary {
   margin-bottom: 16px;
   padding: 10px 12px;

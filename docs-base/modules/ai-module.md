@@ -93,7 +93,7 @@ Controller → AiModelResolver.resolve(request)   # 解析出 AiModelConfig
 
 显式指定模型 ID、名称或编码时，模型必须已启用且匹配所需能力。省略模型时，按管理端默认模型、`ai.models.default-model`、ID 最小的启用兼容模型依次选择。文本生成和图文理解目前走聊天协议。健康探测结果单独展示，管理员控制启停。
 
-业务模块仅依赖 `forge-module-ai-api`。文本生成和结构化决策使用 `AiTextRuntime.generate(AiTextRequest)`，业务 Agent 使用 `AgentRuntime.run(definition, scope, input)`。工作流审批和路由是文本调用示例，回调诊断是带授权工具的示例。
+业务模块仅依赖 `forge-module-ai-api`。文本生成和结构化决策使用 `AiTextRuntime.generate(AiTextRequest)`，业务 Agent 使用 `AgentRuntime.runOn(definition, resourceId, authorizeAndLoad)`。工作流审批和路由是文本调用示例，回调诊断是带授权工具的示例。
 
 调用方准备已授权发送的数据，提供场景编码、模型、总时限及可选 JSON 对象约束。业务文本接口按明确指定的备用模型顺序尝试，返回实际模型、用量和终态。服务端以请求 ID、租户、来源和模型记录尝试日志，工作流继续校验输出字段并执行自身降级。
 
@@ -187,7 +187,7 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.load(id, topic));
 ```
 
-最小的只读接入示例是 `WorkflowProgressAgent`。注册一个定义，声明进度信息和模型输出类型，复核实例权限及状态后返回结果。业务入口是 `POST /admin-api/workflow/instance/{id}/progress-summary`，使用现有流程查询权限和工作流管理员规则。
+最小的只读接入示例是 `WorkflowProgressAgent`。注册一个定义，声明进度信息和模型输出类型，复核实例权限及状态后返回结果。管理端在流程实例详情的「实例信息」中展示「AI 进度摘要」。业务入口是 `POST /admin-api/workflow/instance/{id}/progress-summary`，使用现有流程查询权限和工作流管理员规则。 具备 Agent 运行历史权限的用户可从结果直接打开本次记录。
 
 已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。通用对话和团队工具审批沿用原审批权限，使用独立恢复队列。
 
@@ -207,6 +207,24 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 - 首次生成审批待办时，先保存检查点，再同事务提交待办和待审批状态。还没有审批恢复任务的运行使用独立心跳。超过两分钟没有心跳且没有待执行的已审批命令时，由补扫明确标记失败。
 - 恢复期间在发出工具调用前记录凭据，返回后保存结果，再推进图检查点。旧租约无法覆盖新执行者的进度。已保存结果的工具在恢复时直接复用；只有发出记录、无法核验结果的工具会使运行明确失败，避免再次发出调用。
 - 存量库先停止旧版服务，再执行 `sql/upgrade-20261209-agent-tool-approval-resume.sql`。脚本补入已经办理、仍卡在执行中的旧工具审批。旧记录缺少工具凭据，补扫时会提示执行状态无法核验并结束运行。尚待审批的待办在新版本提交后使用恢复队列。
+
+### 2.10 业务 Agent 提示词与预算
+
+- 代码通过 `AgentDefinition.requiredInstructions()` 和 `Input.phase` 声明必须遵守的业务规则和阶段限制。管理员通过「任务指导」设置表达及任务偏好，业务数据通过本次输入传递。
+- 每次运行记录代码规则和管理配置的独立 SHA-256 指纹、阶段编码及预算。运行详情可查看这些元数据和失败分类。模型超时为 `MODEL_TIMEOUT`，上游调用失败为 `MODEL_ERROR`，结构和业务验收分别为 `INVALID_FORMAT`、`BUSINESS_REJECTED`。历史记录不持久化本轮业务输入或提示词正文。
+
+| 阶段 | 总时限上限 | 单次输出上限 |
+| --- | --- | --- |
+| 合同短稿预览 | 40 秒 | 3,500 token |
+| 合同目录 | 30 秒 | 1,800 token |
+| 合同单章 | 45 秒 | 3,600 token |
+| 合同标题建议 | 20 秒 | 700 token |
+| 流程终态诊断 | 35 秒 | 1,600 token |
+| 流程实例进度摘要 | 15 秒 | 700 token |
+
+实际时限采用阶段、业务定义及管理员配置中较短的值。实际输出上限采用阶段及模型配置中较低的值。存量库执行 `sql/upgrade-20261209-agent-execution-profile.sql`，脚本会将仍为旧默认值 15 秒的流程诊断改为 35 秒。
+
+流程终态诊断使用 JSON 决策协议，工具选择和证据结论都按结构化对象返回。其他业务 Agent 默认沿用运行时的工具协议策略。
 
 ---
 

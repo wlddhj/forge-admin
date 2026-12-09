@@ -34,6 +34,12 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     private static final Spec SPEC = new Spec("contract-draft-title", "合同草稿标题建议", "contract.draft.title",
             "contract", "为合同草稿拟定简洁、便于检索的正式标题，依据已确认的业务主题和合同类型。",
             List.of(), 1, 1, 30);
+    private static final Phase TITLE = new Phase("title", """
+            根据下面的业务事实重新拟定合同标题，优先采用“业务主题＋合同类型”。
+            旧标题太泛时可使用推荐组合，原标题已经准确明了时可以原样返回。
+            保留原标题中明确的年度、项目和批次。避免虚构主体、金额、日期、年份或项目。
+            返回单行正式标题，正文只输出包含 title 的 JSON 对象。
+            """, 20, 700);
     private static final String EDIT = "contract:contract:update";
     private final CtContractMapper contracts;
     private final SysUserService users;
@@ -84,14 +90,8 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
             throw new BusinessException(403, "合同与授权资源不符");
         }
         var facts = input.context();
-        // 当前运行发送命名事实，已保存的旧提示词也能获得同样的主题和分类。
-        return new Input("""
-                根据下面的业务事实重新拟定合同标题，优先采用“业务主题＋合同类型”。
-                旧标题太泛时可使用推荐组合，原标题已经准确明了时可以原样返回。
-                保留原标题中明确的年度，以及能区分合同的已有项目或批次信息。缺失的信息留空处理，避免虚构主体、金额、日期、年份或项目。
-                返回单行正式标题，正文只输出包含 title 的 JSON 对象。
-                """ + SNAPSHOTS.writeValueAsString(Map.of("原标题", input.title(), "业务主题", facts.topic(),
-                "合同类型", facts.contractType(), "推荐组合", facts.suggestedTitle(input.title()))), List.of());
+        return new Input(SNAPSHOTS.writeValueAsString(Map.of("原标题", input.title(), "业务主题", facts.topic(),
+                "合同类型", facts.contractType(), "推荐组合", facts.suggestedTitle(input.title()))), List.of(), false, TITLE);
     }
 
     @Override

@@ -18,8 +18,10 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class WorkflowProgressAgent implements AgentDefinition<WorkflowProgressAgent.Facts, WorkflowProgressAgent.Summary> {
     private static final Spec SPEC = new Spec("workflow-instance-progress", "流程实例进度摘要", "workflow.instance.progress",
-            "workflow-instance", "用一句话概括当前流程进度。缺少节点信息时说明未获取到节点。仅使用给定事实，不推断办理人、原因或时间。",
+            "workflow-instance", "用一句话概括当前流程进度。",
             List.of(), 1, 1, 15);
+    private static final Phase SUMMARY = new Phase("progress",
+            "仅使用给定阶段和节点。缺少节点信息时说明未获取到节点，不推断办理人、原因或时间。", 15, 700);
     private final WfProcessInstanceService instances;
 
     /** 运行中、已挂起或已结束。 */
@@ -54,7 +56,8 @@ public class WorkflowProgressAgent implements AgentDefinition<WorkflowProgressAg
 
     @Override
     public Input prepare(Facts facts, ToolExecutionContext scope) {
-        return new Input("当前阶段：" + facts.stage() + "\n当前节点：" + Objects.toString(facts.currentNode(), "未知"), List.of(), true);
+        return new Input("当前阶段：" + facts.stage() + "\n当前节点：" + Objects.toString(facts.currentNode(), "未知"),
+                List.of(), true, SUMMARY);
     }
 
     @Override

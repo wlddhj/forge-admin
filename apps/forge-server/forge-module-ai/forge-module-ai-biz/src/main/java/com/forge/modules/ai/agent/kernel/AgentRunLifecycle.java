@@ -64,7 +64,8 @@ public class AgentRunLifecycle {
     private int update(AiAgentRun run, String status, String error) {
         return runs.update(null, new LambdaUpdateWrapper<AiAgentRun>().eq(AiAgentRun::getId, run.getId())
                 .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).set(AiAgentRun::getStatus, status)
-                .set(AiAgentRun::getErrorMsg, error).set(AiAgentRun::getLastNode, run.getLastNode())
+                .set(AiAgentRun::getErrorMsg, error).set(AiAgentRun::getFailureCode, run.getFailureCode())
+                .set(AiAgentRun::getLastNode, run.getLastNode())
                 .set(AiAgentRun::getFinalAnswer, run.getFinalAnswer())
                 .set(AiAgentRun::getEndTime, AiAgentRun.STATUS_WAITING_APPROVAL.equals(status) ? null : LocalDateTime.now()));
     }
