@@ -247,6 +247,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     `lease_token`       VARCHAR(36)  DEFAULT NULL,
     `lease_expire_time` DATETIME     DEFAULT NULL,
     `input_json`        MEDIUMTEXT   NOT NULL,
+    `step_in_flight`    TINYINT      DEFAULT 0,
     `checkpoint_json`   MEDIUMTEXT,
     `result_json`       MEDIUMTEXT,
     `create_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,

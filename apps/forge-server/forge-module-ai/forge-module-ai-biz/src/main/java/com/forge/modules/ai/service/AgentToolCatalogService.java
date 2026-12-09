@@ -1,5 +1,6 @@
 package com.forge.modules.ai.service;
 
+import com.forge.modules.ai.agent.AgentJson;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
@@ -96,7 +97,9 @@ public class AgentToolCatalogService {
     }
 
     private static ToolItem item(AgentToolDefinition tool, Set<String> conversation, List<AgentReference> callers) {
-        return new ToolItem(tool, tool.scope() == AgentToolDefinition.Scope.BUSINESS || conversation.contains(tool.code()),
+        var display = tool.argumentType() == null ? tool : new AgentToolDefinition(tool.code(), tool.title(), tool.module(),
+                tool.scope(), tool.effect(), tool.requiresApproval(), tool.description(), AgentJson.toolSchema(tool));
+        return new ToolItem(display, tool.scope() == AgentToolDefinition.Scope.BUSINESS || conversation.contains(tool.code()),
                 List.copyOf(callers));
     }
 

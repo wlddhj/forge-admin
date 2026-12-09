@@ -44,7 +44,7 @@ class ConversationMemoryTest {
                 mock(AiAgentConfigMapper.class), runMapper, mock(AiAgentRunStepMapper.class),
                 mock(AiAgentTodoMapper.class), mock(AiAgentCheckpointMapper.class),
                 mock(AiModelConfigMapper.class), mock(AiAgentTeamMapper.class),
-                mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null, null);
+                mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null, null, mock(AgentRunLifecycle.class));
     }
 
     @Test

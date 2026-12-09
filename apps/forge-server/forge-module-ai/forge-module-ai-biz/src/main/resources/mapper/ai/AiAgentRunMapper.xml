@@ -19,4 +19,22 @@
         LIMIT 100
     </select>
 
+    <!-- 审批队列与已批准的本地命令各自负责恢复。只清理没有接手者的初始运行。 -->
+    <sql id="abandoned">
+        ai_agent_run.deleted = 0 AND ai_agent_run.status = 'RUNNING'
+        AND COALESCE(ai_agent_run.update_time, ai_agent_run.start_time)
+            &lt;= TIMESTAMPADD(SECOND, #{offsetSeconds}, CURRENT_TIMESTAMP)
+        AND NOT EXISTS (SELECT 1 FROM ai_agent_approval_resume a WHERE a.run_id = ai_agent_run.id)
+        AND NOT EXISTS (SELECT 1 FROM ai_agent_operation o WHERE o.run_id = ai_agent_run.id AND o.status = 'READY')
+    </sql>
+
+    <select id="findAbandoned" resultType="com.forge.modules.ai.entity.AiAgentRun">
+        SELECT id, tenant_id FROM ai_agent_run WHERE <include refid="abandoned"/>
+        ORDER BY id LIMIT 100
+    </select>
+
+    <update id="failAbandoned">
+        UPDATE ai_agent_run SET status = 'FAILED', error_msg = #{message}, end_time = CURRENT_TIMESTAMP
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND <include refid="abandoned"/>
+    </update>
 </mapper>

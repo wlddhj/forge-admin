@@ -167,9 +167,10 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 **接入只读 Agent**
 
 1. 实现 `AgentDefinition<I, R>`。在 `spec()` 中声明能力和默认配置，在 `resultType()` 返回结果 DTO 的类型。底座按该类型生成 JSON Schema 并附在模型提示词中。可以用 record 构造器校验文本长度和跨字段约束。
-2. 在业务入口完成鉴权，用 `spec().scope(userId, tenantId, resourceId)` 绑定服务端身份和已授权资源。在 `Spec.tools` 声明 `AgentToolDefinition`，集中维护编码、名称、模块、参数 Schema、读写性质和审批要求。原生调用和 JSON 回退从同一份定义读取参数。在 `prepare` 中构造模型可见输入并绑定工具。无参、每次运行限一次的查询可用 `AgentToolDefinition.businessLookup` 和 `ScopedReadTool`。自定义读工具仍负责领域参数校验。
-3. 在 `verifyResult` 中声明完成条件。底座先校验输出结构，再把本次已完成的工具证据交给业务验收。调用 `Completion.accept(summary)` 接受通过验收的结论，并可附上允许显示在运行历史的摘要。证据缺失、引用错误或结论与证据不符时，调用 `Completion.reject()`。
-4. 调用 `runtime.run(definition, scope, input)`，取得运行 ID、状态、类型化结论和已取得的工具证据。结构校验或业务验收失败时状态为 `INVALID_OUTPUT`，调用方可以复用已有证据降级处理。
+2. 业务入口完成权限检查，再调用 `runtime.runOn(definition, resourceId, authorizeAndLoad)`。底座绑定当前用户、租户、来源和资源。回调负责复核对象权限并加载模型输入。已由业务服务授权的数据也可直接由回调提供。
+3. 需要取证时，声明 `TypedReadTool<P, V>`，把 `definition()` 放进 `Spec.tools`，在 `prepare` 中用 `bindOnce` 绑定到本次资源。参数 record `P` 生成目录和模型使用的 Schema，并在执行前按同一类型解析。业务参数范围在 record 构造器校验。空对象使用 `NoArguments`。工具结果分别提供模型投影、进程内证据 `V` 和可审计摘要。
+4. 在 `verifyResult` 中声明完成条件。底座先校验输出结构，再把本次已完成的工具证据交给业务验收。调用 `Completion.accept(summary)` 接受通过验收的结论，并可附上允许显示在运行历史的摘要。证据缺失、引用错误或结论与证据不符时，调用 `Completion.reject()`。
+5. `AgentOutcome` 包含运行 ID、状态、类型化结论、安全失败说明及工具证据。调用方可以复用已有证据进行规则降级，HTTP 入口可通过 `view()` 返回经过验收的结果及失败说明。
 
 流程诊断的接入类为 `WorkflowDiagnosisAgentAdapter`，位于工作流模块的 `framework.ai` 包。其两项工具分别查询指定实例的终态投递和回调订阅。工具返回模型投影、领域对象和可落库摘要。诊断服务核对结论与实际证据，一致时由底座记录完成。验收失败时，规则诊断仅补查缺少的证据。业务模块提供 Spring Bean 即可注册 Agent 并补齐初始管理配置。
 
@@ -180,29 +181,30 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 3. 在 `execute(operationId, command, scope, approverId)` 中复核当前业务权限与资源状态，执行并验证本地写入，再返回可显示在运行历史的安全摘要。后台节点按租户领取命令，每个命令具有稳定的 `operationId`。业务写入、执行完成标记、运行终态和摘要在同一数据源和事务中提交。暂时性失败回滚后退避重试，累计五次失败后终止。领域拒绝或命令版本不匹配直接终止。服务重启后扫描已批准的命令继续执行。
 4. 同事务保证适用于本地数据库。接入远程副作用时，业务模块需要提供能按操作 ID 去重的外部接收端及事务消息投递。
 
-合同模块的 `ContractTitleAgent` 是写操作示例。编辑人在草稿行点击「AI 标题建议」，模型只接收原标题。合同模块指定创建人为审批人，并冻结原值、建议值和草稿版本。批准后重新检查草稿版本、当前创建人和发起人的编辑权限。更新后在同一事务内回读合同，确认草稿已经保存建议标题，再记录完成摘要。
+合同模块的 `ContractTitleAgent` 是写操作示例。编辑人在草稿行点击「AI 标题建议」，模型收到原标题、业务主题和合同类型。合同模块指定创建人为审批人，并冻结原值、建议值和草稿版本。批准后重新检查草稿版本、当前创建人和发起人的编辑权限。更新后在同一事务内回读合同，确认草稿已经保存建议标题，再记录完成摘要。
 
 ```java
-// id 已经通过业务入口鉴权，用户和租户取自服务端上下文。
-var scope = titleAgent.spec().scope(userId, tenantId, id.toString());
-var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
+var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.load(id, topic));
 ```
+
+最小的只读接入示例是 `WorkflowProgressAgent`。注册一个定义，声明进度信息和模型输出类型，复核实例权限及状态后返回结果。业务入口是 `POST /admin-api/workflow/instance/{id}/progress-summary`，使用现有流程查询权限和工作流管理员规则。
 
 已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。通用对话和团队工具审批沿用原审批权限，使用独立恢复队列。
 
 ### 2.8 接入后台长任务
 
 1. 在业务模块注册 `AgentTaskDefinition<I, C, R>`，声明稳定编码、入参、检查点、最终结果和按范围适用的业务权限。业务提交接口校验目标资源，把冻结后的 DTO 和预计工作项数交给 `AgentTaskRuntime.submit`。
-2. 根据 `Context.checkpoint()` 选择下一项工作。开始一项耗时工作前调用 `progress` 续租，每完成一项用 `save` 一次保存验收结果和进度。同一阶段须在 90 秒的租约内完成。执行线程按发起人的当前账户、角色和权限进入任务租户。
+2. `SequentialAgentTask.run` 复用顺序遍历、在途标记和逐项保存。自定义编排在开始模型或外部调用前调用 `Context.progress`，完成一项后用 `save` 保存通过验收的结果。底座独立续租，领取过期任务时从最后的安全检查点继续。若最后一步已开始且结果未保存，任务保留进度并提示手动重试。执行线程按发起人的当前账户、角色和权限进入任务租户。
 3. 后台队列、并发领取、上下文、失败状态和原任务重试由 `ai_agent_task` 统一处理。前端复用 `AgentTaskList`，从 `/ai/agent/task/list` 读进度，从 `/{id}/result` 查完整结果，用 `POST /{id}/retry` 重新排队。所有操作校验租户、任务归属和业务权限。
 
 `ContractDraftTaskDefinition` 负责按目录继续生成合同章节，结果交给编辑器预览和手动保存。`WorkflowBatchDiagnosisTask` 按实例复用现有诊断 Agent，每成功诊断一条就保留结论和证据。
 
-已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，曾在运行的任务会重新排队，已迁入的记录在重复执行时保留进度。全新数据库由 `sql/init-ai.sql` 建立共用表。
+已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，已迁入的记录在重复执行时保留进度。随后执行 `sql/upgrade-20261209-agent-task-in-flight.sql`，为后台任务添加在途标记。升级时仍运行的旧任务如果失去租约，会保留检查点并提示手动确认重试。全新数据库使用 `sql/init-ai.sql`。
 
 ### 2.9 对话和团队工具审批恢复
 
 - 审批决定、运行恢复状态和 `ai_agent_approval_resume` 在同一事务提交。提交后事件用于唤醒线程池；服务重启、事件丢失或线程池满载时，由定时扫描领取未执行的任务和过期租约。每次新的审批只覆盖当时待确认的工具和专家检查点。
+- 首次生成审批待办时，先保存检查点，再同事务提交待办和待审批状态。还没有审批恢复任务的运行使用独立心跳。超过两分钟没有心跳且没有待执行的已审批命令时，由补扫明确标记失败。
 - 恢复期间在发出工具调用前记录凭据，返回后保存结果，再推进图检查点。旧租约无法覆盖新执行者的进度。已保存结果的工具在恢复时直接复用；只有发出记录、无法核验结果的工具会使运行明确失败，避免再次发出调用。
 - 存量库先停止旧版服务，再执行 `sql/upgrade-20261209-agent-tool-approval-resume.sql`。脚本补入已经办理、仍卡在执行中的旧工具审批。旧记录缺少工具凭据，补扫时会提示执行状态无法核验并结束运行。尚待审批的待办在新版本提交后使用恢复队列。
 

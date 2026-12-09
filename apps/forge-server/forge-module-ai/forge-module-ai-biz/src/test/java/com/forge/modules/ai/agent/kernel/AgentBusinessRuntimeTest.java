@@ -1,5 +1,8 @@
 package com.forge.modules.ai.agent.kernel;
 
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.localcache.LocalCaches;
@@ -22,6 +25,7 @@ import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
+import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiModuleConfig;
@@ -59,6 +63,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -135,7 +140,7 @@ class AgentBusinessRuntimeTest {
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool, documents, restricted)),
                 properties, null, configs, runs, steps, todos, checkpoints, models,
                 mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
-                mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()));
+                mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()), new AgentRunLifecycle(runs, todos, null));
         runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper, new AgentCatalog(List.of(), configs, mapper), null);
     }
 
@@ -143,6 +148,35 @@ class AgentBusinessRuntimeTest {
     void clearScope() {
         UserContext.clear();
         TenantContextHolder.clear();
+    }
+
+    @Test
+    void typedToolUsesItsRecordForSchemaValidationAndOnlyCallsTheAuthorizedLookupOnce() {
+        var calls = new AtomicInteger();
+        var descriptor = new TypedReadTool<>("read_state", "查询状态", "test", "查询指定范围内的状态", PageArgument.class, String.class);
+        var tool = descriptor.bindOnce(SCOPE, page -> {
+            calls.incrementAndGet();
+            return new TypedReadTool.Output<>(List.of(page.size()), "已核对", "完成核对");
+        });
+        var registry = new ToolRegistry(List.of(tool));
+        assertTrue(registry.describeTools().contains("\"size\""));
+        assertThrows(RuntimeException.class, () -> registry.execute(tool.name(), Map.of(), SCOPE));
+        assertThrows(RuntimeException.class, () -> registry.execute(tool.name(), Map.of("size", 2.5), SCOPE));
+        assertThrows(RuntimeException.class, () -> registry.execute(tool.name(), Map.of("size", 9), SCOPE));
+        assertThrows(RuntimeException.class, () -> registry.execute(tool.name(), Map.of("size", 2, "id", 5), SCOPE));
+        assertThrows(IllegalArgumentException.class, () -> registry.execute(tool.name(), Map.of("size", 2), ToolExecutionContext.of(1L)));
+        assertEquals(0, calls.get());
+        var result = (AgentToolOutput) registry.execute(tool.name(), Map.of("size", 2), SCOPE);
+        assertEquals(List.of(2), result.modelData());
+        assertThrows(IllegalArgumentException.class, () -> registry.execute(tool.name(), Map.of("size", 2), SCOPE));
+        assertEquals(1, calls.get());
+    }
+
+    /** 用 record 构造器表达业务工具的参数范围。 */
+    private record PageArgument(int size) {
+        private PageArgument {
+            if (size < 1 || size > 5) throw new IllegalArgumentException("只允许查询 1 至 5 项");
+        }
     }
 
     @Test
@@ -253,7 +287,7 @@ class AgentBusinessRuntimeTest {
 
         assertEquals("FAILED", result.status());
         var stored = ArgumentCaptor.forClass(AiAgentRun.class);
-        verify(runs).updateById(stored.capture());
+        verify(runs).insert(stored.capture());
         assertEquals("Agent 运行超时", stored.getValue().getErrorMsg());
         verifyNoInteractions(llm, checkpoints, todos);
     }
@@ -422,6 +456,9 @@ class AgentBusinessRuntimeTest {
     }
 
     private void seedPersistence() {
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiAgentRun.class);
+        when(runs.update(isNull(), any())).thenReturn(1);
         when(configs.selectOne(any())).thenReturn(businessConfig());
         when(runs.insert(any(AiAgentRun.class))).thenAnswer(invocation -> {
             invocation.<AiAgentRun>getArgument(0).setId(47L);

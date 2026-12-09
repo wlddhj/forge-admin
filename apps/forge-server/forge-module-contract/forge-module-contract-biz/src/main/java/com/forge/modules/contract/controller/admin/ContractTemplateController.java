@@ -4,8 +4,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
-import com.forge.common.utils.UserContext;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
@@ -194,8 +192,7 @@ public class ContractTemplateController {
 
     /** 分类由调用方按入口解析，预览调用独立于模板写入事务。 */
     private Result<TemplateDtos.AiDraftResponse> generateDraft(ContractTemplateDraftAgent.Brief brief) {
-        var scope = draftAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), Long.toString(brief.categoryId()));
-        var outcome = agentRuntime.run(draftAgent, scope, brief);
+        var outcome = agentRuntime.runOn(draftAgent, Long.toString(brief.categoryId()), () -> brief);
         var preview = outcome.value() == null ? null : outcome.value().toPreview();
         return Result.success(new TemplateDtos.AiDraftResponse(outcome.runId(), outcome.status().name(), preview));
     }

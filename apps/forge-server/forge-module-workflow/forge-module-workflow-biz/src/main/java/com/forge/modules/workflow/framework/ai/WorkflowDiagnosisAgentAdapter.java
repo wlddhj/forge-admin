@@ -7,9 +7,8 @@ import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentRuntime;
-import com.forge.modules.ai.api.agent.AgentToolDefinition;
-import com.forge.modules.ai.api.agent.AgentToolOutput;
-import com.forge.modules.ai.api.agent.ScopedReadTool;
+import com.forge.modules.ai.api.agent.TypedReadTool;
+import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,11 +26,11 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
         AgentDefinition<InstanceDiagnosisAgent.EvidenceAccess, WorkflowDiagnosisAgentAdapter.Answer> {
     static final String CODE = "workflow-callback-diagnosis";
     static final String SOURCE = "workflow.diagnosis";
-    private static final List<AgentToolDefinition> TOOLS = List.of(
-            AgentToolDefinition.businessLookup(Tool.TERMINAL_DELIVERIES.name(), "终态投递记录", "workflow",
-                    "查询当前实例的终态投递、状态和证据编号"),
-            AgentToolDefinition.businessLookup(Tool.CALLBACK_SUBSCRIPTIONS.name(), "终态回调订阅", "workflow",
-                    "查询当前流程启用的终态回调订阅"));
+    private static final List<TypedReadTool<NoArguments, Evidence>> TOOLS = List.of(
+            new TypedReadTool<>(Tool.TERMINAL_DELIVERIES.name(), "终态投递记录", "workflow",
+                    "查询当前实例的终态投递、状态和证据编号", NoArguments.class, Evidence.class),
+            new TypedReadTool<>(Tool.CALLBACK_SUBSCRIPTIONS.name(), "终态回调订阅", "workflow",
+                    "查询当前流程启用的终态回调订阅", NoArguments.class, Evidence.class));
 
     private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance", """
             当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
@@ -42,7 +41,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             focus 从 DELIVERY_FAILED、DELIVERY_SUCCEEDED、DELIVERY_NEEDS_VERIFICATION、NO_DELIVERY_RECORD、
             NO_MATCHING_SUBSCRIPTION 中选择。evidence 是最多五个工具返回的编号。
             没有投递记录时 evidence 为空数组。成功投递表示接收端已响应。
-            """, TOOLS, 2, 1, 15);
+            """, TOOLS.stream().map(TypedReadTool::definition).toList(), 2, 1, 15);
     private final ObjectProvider<AgentRuntime> runtimeProvider;
 
     /** 模型结论，引用最多五条已读取的证据；证据真实性由工作流规则进一步校验。 */
@@ -61,9 +60,9 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
 
     @Override
     public Input prepare(EvidenceAccess access, ToolExecutionContext scope) {
-        var tools = TOOLS.stream().<AgentTool>map(tool -> new ScopedReadTool(tool, scope, () -> {
-                    Evidence evidence = access.read().apply(Tool.valueOf(tool.code()));
-                    return new AgentToolOutput(evidence.modelData(), evidence, evidence.summary());
+        var tools = TOOLS.stream().<AgentTool>map(tool -> tool.bindOnce(scope, params -> {
+                    Evidence evidence = access.read().apply(Tool.valueOf(tool.definition().code()));
+                    return new TypedReadTool.Output<>(evidence.modelData(), evidence, evidence.summary());
                 })).toList();
         return new Input("排查当前实例的终态回调投递及订阅。", tools);
     }
@@ -78,9 +77,9 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
     public Investigation investigate(Scope scope, EvidenceAccess access) {
         AgentRuntime runtime = runtimeProvider.getIfAvailable();
         if (runtime == null) { return null; }
-        var context = SPEC.scope(scope.userId(), scope.tenantId(), scope.instanceId());
         try {
-            var result = runtime.run(this, context, access);
+            // 诊断服务已校验实例和角色，底座使用当前身份绑定封闭的取证回调。
+            var result = runtime.runOn(this, scope.instanceId(), () -> access);
             Conclusion conclusion = result.status() == AgentOutcome.Status.SUCCEEDED ? toConclusion(result.value()) : null;
             return new Investigation(result.runId(), conclusion, toObservations(result.observations()));
         } catch (RuntimeException e) {
@@ -94,6 +93,8 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
     }
 
     private static List<Observation> toObservations(List<ToolObservation> evidence) {
-        return evidence.stream().map(o -> new Observation(Tool.valueOf(o.toolName()), (Evidence) o.value())).toList();
+        return evidence.stream().flatMap(observation -> TOOLS.stream()
+                .map(tool -> tool.evidence(observation)).filter(Objects::nonNull)
+                .map(value -> new Observation(Tool.valueOf(observation.toolName()), value))).toList();
     }
 }

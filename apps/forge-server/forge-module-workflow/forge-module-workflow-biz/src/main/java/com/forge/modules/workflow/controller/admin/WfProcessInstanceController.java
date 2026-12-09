@@ -5,7 +5,10 @@ import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RateLimiter;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
+import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.SecurityUtils;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
 import com.forge.modules.workflow.dto.comment.ApprovalCommentResponse;
 import com.forge.modules.workflow.dto.instance.AiDecisionResponse;
@@ -16,6 +19,7 @@ import com.forge.modules.workflow.dto.instance.InstanceUrgeRequest;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceQueryRequest;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.dto.instance.ProcessStartRequest;
+import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
 import com.forge.modules.workflow.service.WfProcessInstanceCopyService;
 import com.forge.modules.workflow.service.WfProcessDiagnosisService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
@@ -25,6 +29,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -54,6 +59,8 @@ public class WfProcessInstanceController {
     private final WfTaskService wfTaskService;
     private final WfBizViewService wfBizViewService;
     private final WfProcessDiagnosisService wfProcessDiagnosisService;
+    private final WorkflowProgressAgent progressAgent;
+    private final ObjectProvider<AgentRuntime> aiRuntime;
 
     @Operation(summary = "分页查询流程实例")
     @GetMapping("/list")
@@ -93,6 +100,17 @@ public class WfProcessInstanceController {
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:diagnosis", count = 6)
     public Result<InstanceDiagnosisResponse> diagnose(@PathVariable String id) {
         return Result.success(wfProcessDiagnosisService.diagnose(id));
+    }
+
+    /** 返回当前租户内实例的只读进度摘要。运行状态和通过验收的摘要由底座封装。 */
+    @Operation(summary = "生成流程实例进度摘要")
+    @PostMapping("/{id}/progress-summary")
+    @PreAuthorize("hasAuthority('workflow:instance:query')")
+    @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:progress-summary", count = 6)
+    public Result<AgentOutcome.View<WorkflowProgressAgent.Summary>> summarizeProgress(@PathVariable String id) {
+        var runtime = aiRuntime.getIfAvailable();
+        if (runtime == null) throw new BusinessException(503, "AI 服务未启用");
+        return Result.success(runtime.runOn(progressAgent, id, () -> progressAgent.load(id)).view());
     }
 
     @Operation(summary = "发起流程")

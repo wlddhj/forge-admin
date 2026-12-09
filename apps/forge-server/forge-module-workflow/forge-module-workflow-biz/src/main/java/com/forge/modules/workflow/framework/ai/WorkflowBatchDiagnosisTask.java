@@ -5,6 +5,7 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
+import com.forge.modules.ai.api.agent.task.SequentialAgentTask;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.service.WfProcessDiagnosisService;
@@ -84,13 +85,15 @@ public class WorkflowBatchDiagnosisTask implements AgentTaskDefinition<WorkflowB
     @Override
     public Report execute(Input input, Context<Report> context) {
         var saved = context.checkpoint();
-        var results = saved == null ? new ArrayList<Item>() : new ArrayList<>(saved.items());
-        for (int i = results.size(); i < input.targets().size(); i++) {
-            var target = input.targets().get(i);
-            context.progress("正在诊断第 " + (i + 1) + " 个流程实例");
-            results.add(new Item(target, diagnosis.diagnose(target.id())));
-            context.save(results.size(), new Report(results));
+        if (context.completed() != (saved == null ? 0 : saved.items().size())) {
+            throw new IllegalStateException("流程诊断检查点与记录进度不匹配");
         }
-        return new Report(results);
+        return SequentialAgentTask.run(input.targets(), new Report(List.of()), context,
+                (index, target) -> "正在诊断第 " + (index + 1) + " 个流程实例",
+                (index, target, report) -> {
+                    var items = new ArrayList<>(report.items());
+                    items.add(new Item(target, diagnosis.diagnose(target.id())));
+                    return new Report(items);
+                });
     }
 }

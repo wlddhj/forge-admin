@@ -3,10 +3,20 @@ package com.forge.modules.ai.api.agent;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** 业务 Agent 的统一 Java 入口，运行和步骤由 AI 模块记录。 */
 @FunctionalInterface
 public interface AgentRuntime {
+
+    /**
+     * 以当前服务端身份运行已注册的业务定义。authorizeAndLoad 在进模型前按业务权限检查指定资源
+     * 并准备输入。后台任务调用时使用已经恢复的发起人身份。
+     */
+    default <I, R> AgentOutcome<R> runOn(AgentDefinition<I, R> definition, String resourceId,
+                                         Supplier<? extends I> authorizeAndLoad) {
+        throw new UnsupportedOperationException("当前实现不支持绑定业务资源运行");
+    }
 
     /**
      * 按已注册的代码定义运行，结果结构和业务完成条件在记录成功或生成审批待办前校验。

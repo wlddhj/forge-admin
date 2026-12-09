@@ -1,5 +1,8 @@
 package com.forge.modules.ai.agent.graph;
 
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
@@ -7,6 +10,7 @@ import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
+import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.kernel.MysqlCheckpointSaver;
 import com.forge.modules.ai.agent.kernel.RunScopedCache;
@@ -37,6 +41,8 @@ import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.AiModelResolver;
 import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -118,10 +124,12 @@ class SupervisorTeamParallelTest {
     @BeforeEach
     void setUp() {
         // 单测环境注册 MyBatis Plus TableInfo（LambdaQueryWrapper 取参解析依赖）
-        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
-                new org.apache.ibatis.builder.MapperBuilderAssistant(
-                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(
+                        new MybatisConfiguration(), ""),
                 AiAgentCheckpoint.class);
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiAgentRun.class);
         checkpointMapper = inMemoryCheckpointMapper();
         toolRegistry = org.mockito.Mockito.spy(new ToolRegistry(List.of(new EchoTool(), new RiskTool())));
         lenient().doReturn(toolRegistry).when(toolRegistry).legacyRun(any());
@@ -143,7 +151,9 @@ class SupervisorTeamParallelTest {
         runner = new AgentGraphRunner(registry, toolRegistry, agentProperties, null,
                 agentConfigMapper, runMapper, mock(AiAgentRunStepMapper.class),
                 todoMapper, checkpointMapper, modelConfigMapper,
-                teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()));
+                teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()),
+                new AgentRunLifecycle(runMapper, todoMapper, new TransactionTemplate(mock(PlatformTransactionManager.class))));
+        lenient().when(runMapper.update(any(), any())).thenReturn(1);
 
         // 无记忆、无表白名单
         lenient().when(runMapper.selectList(any())).thenReturn(List.of());

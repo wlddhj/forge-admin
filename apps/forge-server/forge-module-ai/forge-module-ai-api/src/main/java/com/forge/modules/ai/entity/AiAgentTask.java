@@ -34,6 +34,8 @@ public class AiAgentTask {
     /** 只有持有当前令牌且租约仍有效的工作线程可以写入结果。 */
     private String leaseToken;
     private LocalDateTime leaseExpireTime;
+    /** 已开始但还未保存检查点的步骤，租约丢失时须由发起人决定是否再次调用。 */
+    private Boolean stepInFlight;
     private String inputJson;
     private String checkpointJson;
     private String resultJson;

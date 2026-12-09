@@ -1,7 +1,9 @@
 package com.forge.modules.ai.agent;
 
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import org.springframework.ai.util.json.schema.JsonSchemaGenerator;
 import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.MapperFeature;
@@ -13,6 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.type.LogicalType;
 
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -54,6 +57,17 @@ public final class AgentJson {
     /** 根据业务结果类型派生最终答案的 JSON Schema，供两种决策协议共用。 */
     public static String resultSchema(Class<?> type) {
         return RESULT_SCHEMAS.get(type);
+    }
+
+    /** 类型化工具的原生调用、JSON 决策与工具目录共享同一份参数定义。 */
+    public static Map<String, Object> toolSchema(AgentToolDefinition definition) {
+        if (definition.argumentType() == null) return definition.inputSchema();
+        return JSON.readValue(resultSchema(definition.argumentType()), new TypeReference<>() {});
+    }
+
+    /** 按同一参数 record 解码，拒绝缺项、未声明字段及数字类型降精度。 */
+    public static Record readToolArguments(Map<String, Object> args, Class<?> type) {
+        return JSON.readerFor(type).without(DeserializationFeature.ACCEPT_FLOAT_AS_INT).readValue(write(args));
     }
 
     /** 接受纯 JSON 或独占整条模型回复的 JSON 代码块，内部仍须是一个符合业务类型的完整值。 */

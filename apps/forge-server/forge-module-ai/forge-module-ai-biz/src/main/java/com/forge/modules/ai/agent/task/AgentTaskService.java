@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
 import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
@@ -49,6 +51,7 @@ public class AgentTaskService implements AgentTaskRuntime {
     private final TenantProperties tenants;
     private final ObjectMapper json;
     private final Executor executor;
+    private final Map<String, ActiveTask> active = new ConcurrentHashMap<>();
 
     public AgentTaskService(AiAgentTaskMapper tasks, List<AgentTaskDefinition<?, ?, ?>> definitions, AgentTaskActor actor,
                             TenantProperties tenants, ObjectMapper json, @Qualifier("agentTaskExecutor") Executor executor) {
@@ -82,6 +85,7 @@ public class AgentTaskService implements AgentTaskRuntime {
         task.setTotalCount(request.total());
         task.setCompletedCount(0);
         task.setStatus(QUEUED);
+        task.setStepInFlight(false);
         task.setMessage("等待开始");
         task.setActiveKey(activeGroup(definition, task));
         task.setInputJson(json.writeValueAsString(request.input()));
@@ -130,6 +134,7 @@ public class AgentTaskService implements AgentTaskRuntime {
             int updated = tasks.update(null, new LambdaUpdateWrapper<AiAgentTask>().eq(AiAgentTask::getId, id)
                     .eq(AiAgentTask::getStatus, FAILED).set(AiAgentTask::getStatus, QUEUED)
                     .set(AiAgentTask::getCompletedCount, completed).set(AiAgentTask::getMessage, message)
+                    .set(AiAgentTask::getStepInFlight, false)
                     .set(AiAgentTask::getActiveKey, activeGroup(definition, task)).set(AiAgentTask::getRunId, null));
             if (updated != 1) throw new BusinessException(409, "任务状态已更新，请刷新后重试");
         } catch (DuplicateKeyException duplicate) {
@@ -163,12 +168,26 @@ public class AgentTaskService implements AgentTaskRuntime {
         }
     }
 
+    /** 活跃工作独立续租。只更新当前令牌，已过期的租约不能复活。 */
+    @Scheduled(fixedDelay = 10_000, scheduler = "agentLeaseScheduler")
+    public void heartbeat() {
+        active.forEach((token, task) -> {
+            try {
+                AgentApprovalQueue.withTenant(task.tenantId(), () -> tasks.update(null,
+                        leased(task.id(), task.tenantId(), token).setSql(renewLease())));
+            } catch (DataAccessException unavailable) {
+                log.warn("后台任务续租失败 taskId={} errorType={}", task.id(), unavailable.getClass().getSimpleName());
+            }
+        });
+    }
+
     private void process(Long id, Long tenantId) {
         TenantContextHolder.setTenantId(tenantId);
         TenantContextHolder.setIgnore(false);
         String token = UUID.randomUUID().toString();
         try {
             if (!claim(id, tenantId, token)) return;
+            active.put(token, new ActiveTask(id, tenantId));
             execute(tasks.selectById(id), token);
         } catch (CancellationException stale) {
             // 租约已失效，当前执行者停止，本次结果不得落库。
@@ -176,6 +195,7 @@ public class AgentTaskService implements AgentTaskRuntime {
             // 持久化异常保留最近检查点，由其他执行者在租约到期后恢复。
             log.warn("后台任务暂未执行完毕 taskId={} errorType={}", id, e.getClass().getSimpleName());
         } finally {
+            active.remove(token);
             SecurityContextHolder.clearContext();
             UserContext.clear();
             TenantContextHolder.clear();
@@ -183,11 +203,22 @@ public class AgentTaskService implements AgentTaskRuntime {
     }
 
     private boolean claim(Long id, Long tenantId, String token) {
+        // 步骤发出和保存之间失去执行者，结果无法核验。保留上一个检查点，由发起人显式重试。
+        var unknown = new LambdaUpdateWrapper<AiAgentTask>().eq(AiAgentTask::getId, id)
+                .eq(AiAgentTask::getTenantId, tenantId).eq(AiAgentTask::getStatus, RUNNING)
+                .and(step -> step.eq(AiAgentTask::getStepInFlight, true).or().isNull(AiAgentTask::getStepInFlight))
+                .apply("lease_expire_time <= CURRENT_TIMESTAMP")
+                .set(AiAgentTask::getStatus, FAILED).set(AiAgentTask::getMessage, "上一步结果无法确认，已保留进度，请手动重试")
+                .set(AiAgentTask::getActiveKey, null).set(AiAgentTask::getLeaseToken, null).set(AiAgentTask::getLeaseExpireTime, null);
+        if (tasks.update(null, unknown) == 1) return false;
+
         var update = new LambdaUpdateWrapper<AiAgentTask>().eq(AiAgentTask::getId, id).eq(AiAgentTask::getTenantId, tenantId)
                 .and(state -> state.eq(AiAgentTask::getStatus, QUEUED).or(old -> old
-                        .eq(AiAgentTask::getStatus, RUNNING).apply("lease_expire_time <= CURRENT_TIMESTAMP")))
+                        .eq(AiAgentTask::getStatus, RUNNING).eq(AiAgentTask::getStepInFlight, false)
+                        .apply("lease_expire_time <= CURRENT_TIMESTAMP")))
                 .set(AiAgentTask::getStatus, RUNNING).set(AiAgentTask::getLeaseToken, token)
-                .set(AiAgentTask::getLeaseExpireTime, nextLease());
+                .set(AiAgentTask::getStepInFlight, false)
+                .setSql(renewLease());
         return tasks.update(null, update) == 1;
     }
 
@@ -223,7 +254,7 @@ public class AgentTaskService implements AgentTaskRuntime {
             @Override
             public void progress(String message) {
                 updateLeased(leased(task, token).set(AiAgentTask::getMessage, displayMessage(message))
-                        .set(AiAgentTask::getLeaseExpireTime, nextLease()));
+                        .set(AiAgentTask::getStepInFlight, true).setSql(renewLease()));
             }
 
             @Override
@@ -233,7 +264,7 @@ public class AgentTaskService implements AgentTaskRuntime {
                 }
                 updateLeased(leased(task, token).set(AiAgentTask::getCompletedCount, completed)
                         .set(AiAgentTask::getCheckpointJson, json.writeValueAsString(value))
-                        .set(AiAgentTask::getLeaseExpireTime, nextLease()));
+                        .set(AiAgentTask::getStepInFlight, false).setSql(renewLease()));
                 task.setCompletedCount(completed);
                 checkpoint = value;
             }
@@ -247,12 +278,17 @@ public class AgentTaskService implements AgentTaskRuntime {
                 .set(succeeded, AiAgentTask::getCompletedCount, task.getTotalCount())
                 .set(succeeded, AiAgentTask::getCheckpointJson, null).set(AiAgentTask::getResultJson, result)
                 .set(AiAgentTask::getRunId, runId).set(AiAgentTask::getActiveKey, null)
+                .set(AiAgentTask::getStepInFlight, false)
                 .set(AiAgentTask::getLeaseToken, null).set(AiAgentTask::getLeaseExpireTime, null));
     }
 
     private static LambdaUpdateWrapper<AiAgentTask> leased(AiAgentTask task, String token) {
-        return new LambdaUpdateWrapper<AiAgentTask>().eq(AiAgentTask::getId, task.getId())
-                .eq(AiAgentTask::getTenantId, task.getTenantId()).eq(AiAgentTask::getStatus, RUNNING)
+        return leased(task.getId(), task.getTenantId(), token);
+    }
+
+    private static LambdaUpdateWrapper<AiAgentTask> leased(Long id, Long tenantId, String token) {
+        return new LambdaUpdateWrapper<AiAgentTask>().eq(AiAgentTask::getId, id)
+                .eq(AiAgentTask::getTenantId, tenantId).eq(AiAgentTask::getStatus, RUNNING)
                 .eq(AiAgentTask::getLeaseToken, token).apply("lease_expire_time > CURRENT_TIMESTAMP");
     }
 
@@ -316,7 +352,11 @@ public class AgentTaskService implements AgentTaskRuntime {
         return message == null ? "任务状态已更新" : message.substring(0, Math.min(message.length(), 255));
     }
 
-    private static LocalDateTime nextLease() { return LocalDateTime.now().plusSeconds(LEASE_SECONDS); }
+    private static String renewLease() {
+        return "lease_expire_time = TIMESTAMPADD(SECOND, " + LEASE_SECONDS + ", CURRENT_TIMESTAMP)";
+    }
+
+    private record ActiveTask(Long id, Long tenantId) {}
 
     /** 查询和处理任务的当前租户及发起人。 */
     private record Owner(Long userId, Long tenantId) {}

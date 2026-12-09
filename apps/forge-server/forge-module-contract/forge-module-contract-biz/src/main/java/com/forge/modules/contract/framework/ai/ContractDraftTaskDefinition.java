@@ -6,6 +6,7 @@ import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.contract.dto.TemplateDtos.DraftPreview;
 import com.forge.modules.contract.framework.ai.ContractDraftTaskDefinition.Input;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService.Checkpoint;
+import com.forge.modules.contract.service.ContractTemplateService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -20,7 +21,7 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     private static final String TEMPLATE_PREFIX = "template:";
 
     private final ContractLongDraftService longDraft;
-    private final ContractTemplateDraftAgent agent;
+    private final ContractTemplateService templates;
 
     /** 持久化起草需求和当时的模板上下文。字段同时由旧任务迁移脚本生成。 */
     public record Input(Long categoryId, String categoryName, String requirements, String templateName, int chapterCount) {}
@@ -38,6 +39,12 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     }
 
     @Override
+    public void authorize(String scope) {
+        Long id = templateId(scope);
+        if (id != null) templates.getTemplate(id);
+    }
+
+    @Override
     public String activeGroup(String scope, String subject) {
         return NEW_SCOPE.equals(scope) ? subject : "template";
     }
@@ -45,10 +52,16 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     @Override
     public DraftPreview execute(Input input, Context<Checkpoint> context) {
         var brief = new ContractTemplateDraftAgent.Brief(input.categoryId(), input.categoryName(), input.requirements(), input.templateName());
-        var scope = agent.spec().scope(context.userId(), context.tenantId(), input.categoryId().toString());
+        templates.getDraftCategoryName(input.categoryId());
+        var saved = context.checkpoint();
+        if (context.completed() != (saved == null ? 0 : saved.chapters().size())) {
+            throw new IllegalStateException("合同起草检查点与记录进度不匹配");
+        }
         try {
-            return longDraft.generate(brief, input.chapterCount(), scope, context.checkpoint(),
-                    progress -> context.progress(progress.message()), saved -> context.save(saved.chapters().size(), saved));
+            return longDraft.generate(brief, input.chapterCount(), saved, progress -> {
+                // 合并只使用已落库的章节，即使中断也可以安全重新合并。
+                if (!"MERGE".equals(progress.stage())) context.progress(progress.message());
+            }, updated -> context.save(updated.chapters().size(), updated));
         } catch (ContractLongDraftService.IncompleteDraft failed) {
             throw new AgentTaskFailure(failed.getMessage(), failed.runId());
         }

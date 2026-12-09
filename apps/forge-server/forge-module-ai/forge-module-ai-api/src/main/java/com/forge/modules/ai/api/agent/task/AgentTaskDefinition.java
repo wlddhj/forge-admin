@@ -30,10 +30,10 @@ public interface AgentTaskDefinition<I, C, R> {
         int completed();
         C checkpoint();
 
-        /** 更新可展示的进度提示并续租。每个耗时阶段开始前调用，单阶段须在租约内完成。 */
+        /** 开始一项可能调用外部服务的工作。检查点落库前失去租约时，这项工作需要人工重试。 */
         void progress(String message);
 
-        /** 同时保存已验收的进度和可恢复的快照。完成数允许保持不变，例如仅完成目录。 */
+        /** 保存通过验收的快照并结束当前步骤。完成数允许保持不变，例如仅完成目录。 */
         void save(int completed, C checkpoint);
     }
 }

@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
@@ -69,6 +70,15 @@ public class AgentExecutorConfig {
         executor.setThreadNamePrefix("agent-task-");
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         return executor;
+    }
+
+    /** 心跳独立于普通调度和模型线程池，避免耗时命令占用调度线程而误判存活。 */
+    @Bean(name = "agentLeaseScheduler", defaultCandidate = false)
+    public ThreadPoolTaskScheduler agentLeaseScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(3);
+        scheduler.setThreadNamePrefix("agent-lease-");
+        return scheduler;
     }
 
     @Bean("agentScheduler")

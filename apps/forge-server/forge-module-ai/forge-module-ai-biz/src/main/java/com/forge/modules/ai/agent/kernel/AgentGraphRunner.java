@@ -77,6 +77,7 @@ public class AgentGraphRunner {
     private final ObjectMapper objectMapper;
     private final AiConversationMapper conversationMapper;
     private final AiModelResolver modelResolver;
+    private final AgentRunLifecycle lifecycle;
 
     /** 模型原文和工具领域对象仅供本次业务调用验证。 */
     private static final class BusinessRun {
@@ -125,7 +126,7 @@ public class AgentGraphRunner {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
                 }, business);
-        return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence());
+        return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg());
     }
 
     /**
@@ -156,6 +157,7 @@ public class AgentGraphRunner {
         }
         run.setStartTime(LocalDateTime.now());
         runMapper.insert(run);
+        lifecycle.started(run);
 
         try {
             Map<String, Object> state = initialState(input, images);
@@ -174,6 +176,8 @@ public class AgentGraphRunner {
             }
             log.error("Agent 运行失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
+        } finally {
+            lifecycle.stopped(run);
         }
     }
 
@@ -202,22 +206,22 @@ public class AgentGraphRunner {
         run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
         run.setStartTime(LocalDateTime.now());
         runMapper.insert(run);
-
-        Map<String, Object> state = initialState(input, images);
-        state.put(AgentGraphState.TEAM_ID, team.getId());
-        state.put(AgentGraphState.AGENT_REPORTS, new java.util.ArrayList<>());
-        state.put(AgentGraphState.EXPERT_STEPS, 0);
-        state.put(AgentGraphState.DISPATCH_QUEUE, new java.util.ArrayList<>());
-        state.put(AgentGraphState.EXPERT_ROUND, 0);
-        String memory = buildConversationMemory(conversationId, userId);
-        if (memory != null) {
-            state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
-        }
+        lifecycle.started(run);
         try {
+            Map<String, Object> state = initialState(input, images);
+            state.put(AgentGraphState.TEAM_ID, team.getId());
+            state.put(AgentGraphState.AGENT_REPORTS, List.of());
+            state.put(AgentGraphState.EXPERT_STEPS, 0);
+            state.put(AgentGraphState.DISPATCH_QUEUE, List.of());
+            state.put(AgentGraphState.EXPERT_ROUND, 0);
+            String memory = buildConversationMemory(conversationId, userId);
+            if (memory != null) state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null);
         } catch (Exception e) {
             log.error("Agent 团队运行失败 runId={} team={}", run.getId(), team.getTeamCode(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
+        } finally {
+            lifecycle.stopped(run);
         }
     }
 
@@ -487,15 +491,18 @@ public class AgentGraphRunner {
                 return finishRun(run, status, run.getErrorMsg());
             }
             business.answer = finalAnswer;
-            emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",
-                    Map.of("runId", run.getId())));
-            return finishRun(run, AiAgentRun.STATUS_SUCCEEDED, null);
+            var finished = finishRun(run, AiAgentRun.STATUS_SUCCEEDED, null);
+            if (AiAgentRun.STATUS_SUCCEEDED.equals(finished.getStatus())) {
+                emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final", Map.of("runId", run.getId())));
+            }
+            return finished;
         }
 
         if (reachedEnd) {
             run.setFinalAnswer(finalAnswer);
             // 先提交最终回答和状态，再删除外层检查点。进程中断时仍可从 END 收尾。
-            completeLegacyRun(run, AiAgentRun.STATUS_SUCCEEDED, lease);
+            var finished = completeLegacyRun(run, AiAgentRun.STATUS_SUCCEEDED, lease);
+            if (!AiAgentRun.STATUS_SUCCEEDED.equals(finished.getStatus())) return finished;
             emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",
                     Map.of("runId", run.getId(), "answer", finalAnswer == null ? "" : finalAnswer)));
             // 正常完成：显式清理本线程检查点（替代被 releaseThread(false) 关闭的自动清理）
@@ -504,7 +511,7 @@ public class AgentGraphRunner {
             } catch (Exception e) {
                 log.warn("清理完成 run 的检查点失败 runId={}: {}", run.getId(), e.getMessage());
             }
-            return run;
+            return finished;
         }
 
         // 未到 END 且无异常：按动态中断处理（框架可能吞掉中断异常正常收流）
@@ -558,8 +565,7 @@ public class AgentGraphRunner {
         todo.setContent(content);
         todo.setStatus(AiAgentTodo.STATUS_PENDING);
         if (lease == null) {
-            todoMapper.insert(todo);
-            finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+            lifecycle.pause(run, todo);
         } else {
             lease.complete(() -> {
                 writeResumedRun(run, AiAgentRun.STATUS_WAITING_APPROVAL);
@@ -572,12 +578,8 @@ public class AgentGraphRunner {
         return run;
     }
 
-    private void completeLegacyRun(AiAgentRun run, String status, AgentApprovalQueue.Lease lease) {
-        if (lease == null) {
-            finishRun(run, status, null);
-        } else {
-            lease.complete(() -> writeResumedRun(run, status));
-        }
+    private AiAgentRun completeLegacyRun(AiAgentRun run, String status, AgentApprovalQueue.Lease lease) {
+        return lease == null ? finishRun(run, status, null) : lease.complete(() -> writeResumedRun(run, status));
     }
 
     private AiAgentRun writeResumedRun(AiAgentRun run, String status) {
@@ -713,11 +715,8 @@ public class AgentGraphRunner {
     }
 
     private AiAgentRun finishRun(AiAgentRun run, String status, String errorMsg) {
-        run.setStatus(status);
-        run.setErrorMsg(errorMsg);
-        run.setEndTime(LocalDateTime.now());
-        runMapper.updateById(run);
-        return run;
+        String message = errorMsg == null ? null : errorMsg.substring(0, Math.min(errorMsg.length(), 500));
+        return lifecycle.finish(run, status, message);
     }
 
     /**

@@ -3,9 +3,9 @@ package com.forge.modules.contract.framework.ai;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
-import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.agent.task.SequentialAgentTask;
 import com.forge.modules.contract.dto.TemplateDtos.AiLongDraftEvent;
 import com.forge.modules.contract.dto.TemplateDtos.DraftPreview;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.Brief;
@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
@@ -59,34 +60,34 @@ public class ContractLongDraftService {
         if (userId == null || TenantContextHolder.isIgnore()) {
             throw new BusinessException(403, "缺少有效的合同起草授权");
         }
-        var scope = agent.spec().scope(userId, TenantContextHolder.getTenantId(), Long.toString(brief.categoryId()));
+        Long tenantId = TenantContextHolder.getTenantId();
         var user = new UserContext();
         user.setUserId(userId);
         user.setUsername(UserContext.getCurrentUsername());
-        user.setTenantId(scope.tenantId());
+        user.setTenantId(tenantId);
         var emitter = new SseEmitter(STREAM_TIMEOUT_MS);
         var closed = new AtomicBoolean();
         emitter.onCompletion(() -> closed.set(true));
         emitter.onTimeout(() -> closed.set(true));
         emitter.onError(error -> closed.set(true));
         try {
-            executor.execute(() -> executeStream(brief, chapterCount, user, scope, emitter, closed));
+            executor.execute(() -> executeStream(brief, chapterCount, user, emitter, closed));
         } catch (RejectedExecutionException saturated) {
             throw new BusinessException(429, "分章起草任务较多，请稍后再试");
         }
         return emitter;
     }
 
-    private void executeStream(Brief brief, int chapterCount, UserContext user, ToolExecutionContext scope,
+    private void executeStream(Brief brief, int chapterCount, UserContext user,
                                SseEmitter emitter, AtomicBoolean closed) {
         // 授权在请求线程完成。后台只恢复调用身份和租户，避免复用工作线程上一次的上下文。
         TenantContextHolder.clear();
-        TenantContextHolder.setTenantId(scope.tenantId());
+        TenantContextHolder.setTenantId(user.getTenantId());
         UserContext.set(user);
         try {
             Consumer<AiLongDraftEvent> send = event -> send(emitter, closed, event, MediaType.APPLICATION_JSON);
             try {
-                var preview = generate(brief, chapterCount, scope, send);
+                var preview = generate(brief, chapterCount, null, send, checkpoint -> {});
                 send.accept(new AiLongDraftEvent("SUCCEEDED", chapterCount, chapterCount, null, preview, null));
             } catch (IncompleteDraft failure) {
                 send.accept(new AiLongDraftEvent("FAILED", failure.completed(), chapterCount, failure.getMessage(), null, failure.runId()));
@@ -115,54 +116,51 @@ public class ContractLongDraftService {
         }
     }
 
-    /** 目录固定标题和次序。逐章收集已使用的字段定义，先出现的定义优先复用。 */
-    DraftPreview generate(Brief brief, int chapterCount, ToolExecutionContext scope, Consumer<AiLongDraftEvent> progress) {
-        return generate(brief, chapterCount, scope, null, progress, checkpoint -> {});
-    }
-
-    /** 继续已落库的长稿。每次模型调用前发出进度，每轮校验成功后提交新的检查点。 */
-    public DraftPreview generate(Brief brief, int chapterCount, ToolExecutionContext scope, Checkpoint saved,
-                                 Consumer<AiLongDraftEvent> progress, Consumer<Checkpoint> checkpoint) {
-        Draft outline;
-        var completed = new ArrayList<Draft>();
-        if (saved == null) {
-            outline = generatePhase(brief.withPhase(new Outline(chapterCount)), scope, progress,
-                    "OUTLINE", 0, chapterCount, "正在规划合同目录", "合同目录生成失败");
-            checkpoint.accept(new Checkpoint(outline, completed));
-        } else {
-            outline = saved.outline();
-            completed.addAll(saved.chapters());
-            if (outline.sections().size() != chapterCount || completed.size() > chapterCount) {
-                throw new IllegalStateException("合同起草检查点与任务不匹配");
-            }
+    /** 继续已落库的长稿，复用已验收章节及变量定义，合并后返回编辑器预览。 */
+    public DraftPreview generate(Brief brief, int chapterCount, Checkpoint saved, Consumer<AiLongDraftEvent> progress,
+                                 Consumer<Checkpoint> checkpoint) {
+        Draft outline = saved == null ? generatePhase(brief.withPhase(new Outline(chapterCount)), progress,
+                "OUTLINE", 0, chapterCount, "正在规划合同目录", "合同目录生成失败") : saved.outline();
+        var completed = saved == null ? new ArrayList<Draft>() : new ArrayList<>(saved.chapters());
+        if (outline.sections().size() != chapterCount || completed.size() > chapterCount) {
+            throw new IllegalStateException("合同起草检查点与任务不匹配");
         }
+        if (saved == null) checkpoint.accept(new Checkpoint(outline, completed));
+
         var definitions = new LinkedHashMap<String, Variable>();
         outline.fields().forEach(field -> definitions.putIfAbsent(field.key(), field));
         var usedKeys = new HashSet<String>();
-        var chapters = new ArrayList<ChapterText>();
-        for (var section : outline.sections()) {
-            int index = chapters.size();
-            boolean resumed = index < completed.size();
-            Draft chapter = resumed ? completed.get(index) : generatePhase(
+        for (int index = 0; index < completed.size(); index++) {
+            collectFields(completed.get(index), index, definitions, usedKeys);
+        }
+        SequentialAgentTask.run(outline.sections(), completed.size(), completed, (index, section, current) -> {
+            var chapter = generatePhase(
                     brief.withPhase(new Chapter(index, outline.name(), outline.sections(), variableContext(definitions.values()))),
-                    scope, progress, "CHAPTER", index, chapterCount,
+                    progress, "CHAPTER", index, chapterCount,
                     "正在起草第 " + (index + 1) + " 章 · " + section.heading(), "第 " + (index + 1) + " 章生成失败");
-            Set<String> references = ContractTemplateDraftAgent.referencedKeys(chapter);
-            usedKeys.addAll(references);
-            if (usedKeys.size() > MAX_DRAFT_FIELDS) {
-                throw new IncompleteDraft(index, "合同长稿的变量数量超过 120 个，请减少变量后重试", null);
-            }
-            for (var field : chapter.fields()) {
-                if (references.contains(field.key())) definitions.putIfAbsent(field.key(), field);
-            }
-            chapters.add(new ChapterText(section.heading(), chapter.sections()));
-            if (!resumed) {
-                completed.add(chapter);
-                checkpoint.accept(new Checkpoint(outline, completed));
-            }
+            collectFields(chapter, index, definitions, usedKeys);
+            current.add(chapter);
+            return current;
+        }, (count, chapters) -> checkpoint.accept(new Checkpoint(outline, chapters)));
+
+        var chapters = new ArrayList<ChapterText>();
+        for (int index = 0; index < chapterCount; index++) {
+            chapters.add(new ChapterText(outline.sections().get(index).heading(), completed.get(index).sections()));
         }
         progress.accept(new AiLongDraftEvent("MERGE", chapterCount, chapterCount, "正在合并完整初稿", null, null));
         return ContractTemplateDraftAgent.renderChapters(outline.name(), chapters, definitions.values());
+    }
+
+    /** 只合并正文实际使用的字段。同名字段保留最早已确认的定义。 */
+    private static void collectFields(Draft chapter, int index, Map<String, Variable> definitions, Set<String> usedKeys) {
+        var references = ContractTemplateDraftAgent.referencedKeys(chapter);
+        usedKeys.addAll(references);
+        if (usedKeys.size() > MAX_DRAFT_FIELDS) {
+            throw new IncompleteDraft(index, "合同长稿的变量数量超过 120 个，请减少变量后重试", null);
+        }
+        for (var field : chapter.fields()) {
+            if (references.contains(field.key())) definitions.putIfAbsent(field.key(), field);
+        }
     }
 
     /** 公共变量优先，限制传入模型的上下文长度。完整字段定义始终在服务端合并。 */
@@ -177,14 +175,15 @@ public class ContractLongDraftService {
         return context;
     }
 
-    private Draft generatePhase(Brief brief, ToolExecutionContext scope, Consumer<AiLongDraftEvent> progress,
+    private Draft generatePhase(Brief brief, Consumer<AiLongDraftEvent> progress,
                                 String stage, int completed, int total, String message, String failureMessage) {
         progress.accept(new AiLongDraftEvent(stage, completed, total, message, null, null));
-        var outcome = runtime.run(agent, scope, brief);
+        String categoryId = Long.toString(brief.categoryId());
+        var outcome = runtime.runOn(agent, categoryId, () -> brief);
         // 仅重试模型已响应但结构或验收失败的阶段，保留此前已经完成的章节。
         if (outcome.status() == AgentOutcome.Status.INVALID_OUTPUT) {
             progress.accept(new AiLongDraftEvent(stage, completed, total, message + "（重新生成）", null, outcome.runId()));
-            outcome = runtime.run(agent, scope, brief.forRetry());
+            outcome = runtime.runOn(agent, categoryId, brief::forRetry);
         }
         if (outcome.status() != AgentOutcome.Status.SUCCEEDED || outcome.value() == null) {
             throw new IncompleteDraft(completed, failureMessage, outcome.runId());

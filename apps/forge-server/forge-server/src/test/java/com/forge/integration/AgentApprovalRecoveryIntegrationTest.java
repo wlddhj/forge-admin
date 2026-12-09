@@ -22,6 +22,7 @@ import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
+import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -58,6 +59,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataAccessException;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.TransientDataAccessResourceException;
@@ -136,9 +138,9 @@ class AgentApprovalRecoveryIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugins);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
-                new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"));
+                new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"), new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
-        for (Class<?> type : List.of(AiAgentRunMapper.class, AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
+        for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         var steps = session.getMapper(AiAgentRunStepMapper.class);
@@ -209,7 +211,7 @@ class AgentApprovalRecoveryIntegrationTest {
         when(members.selectList(any())).thenReturn(List.of(member));
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 new ToolRegistry(List.of(new TestTool())), props, null, configs, runs, steps, todos, restartableSaver,
-                models, teams, members, json, null, new AiModelResolver(models, module));
+                models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction));
     }
 
     @AfterEach
@@ -247,6 +249,45 @@ class AgentApprovalRecoveryIntegrationTest {
         assertNotNull(finished.getFinalAnswer());
         assertEquals(1, toolCalls.get());
         assertNull(resumeRows.selectById(todo.getId()));
+    }
+
+    @Test
+    void failedFirstTodoInsertRollsBackAndAbandonedRunIsClosed() {
+        var running = new AiAgentRun();
+        running.setUserId(USER);
+        running.setTenantId(TENANT);
+        running.setStatus(AiAgentRun.STATUS_RUNNING);
+        runs.insert(running);
+        var todo = new AiAgentTodo();
+        todo.setRunId(running.getId());
+        todo.setStatus(AiAgentTodo.STATUS_PENDING);
+        // 待办缺少必填标题，写入失败时应撤销同事务的运行状态更新。
+        var lifecycle = new AgentRunLifecycle(runs, todos, transaction);
+        assertThrows(DataAccessException.class, () -> lifecycle.pause(running, todo));
+        assertEquals(AiAgentRun.STATUS_RUNNING, runs.selectById(running.getId()).getStatus());
+        assertNull(pending(running.getId()));
+
+        todo.setTitle("旧版留下的未完成待办");
+        todos.insert(todo);
+        jdbc.update("UPDATE ai_agent_run SET update_time = TIMESTAMPADD(MINUTE, -3, CURRENT_TIMESTAMP) WHERE id = ?", running.getId());
+        lifecycle.closeAbandoned();
+        assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(running.getId()).getStatus());
+        assertEquals(AiAgentTodo.STATUS_REJECTED, todos.selectById(todo.getId()).getStatus());
+    }
+
+    @Test
+    void abandonedSweepLeavesQueuedApprovalsForTheirOwnWorker() {
+        stubDecisions(false);
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        jdbc.update("UPDATE ai_agent_run SET update_time = TIMESTAMPADD(MINUTE, -3, CURRENT_TIMESTAMP) WHERE id = ?", waiting.getId());
+        new AgentRunLifecycle(runs, todos, transaction).closeAbandoned();
+        assertEquals(AiAgentRun.STATUS_RUNNING, runs.selectById(waiting.getId()).getStatus());
+        assertNotNull(resumeRows.selectById(todo.getId()));
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
     }
 
     @Test

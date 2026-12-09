@@ -3,8 +3,6 @@ package com.forge.modules.contract.controller.admin;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
-import com.forge.common.utils.UserContext;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.framework.web.utils.ExcelUtils;
@@ -58,8 +56,8 @@ public class ContractContractController {
     @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)
     public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id,
             @Valid @RequestBody(required = false) ContractDtos.TitleProposalRequest request) {
-        var scope = titleAgent.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), id.toString());
-        var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id, request == null ? null : request.topic()));
+        var outcome = agentRuntime.runOn(titleAgent, id.toString(),
+                () -> titleAgent.load(id, request == null ? null : request.topic()));
         return Result.success(new ContractDtos.TitleProposalResponse(outcome.runId(), outcome.status().name()));
     }
 

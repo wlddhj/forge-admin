@@ -1,6 +1,7 @@
 package com.forge.modules.ai.client;
 
 import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.AgentJson;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
 import tools.jackson.databind.ObjectMapper;
@@ -15,7 +16,7 @@ public class AgentToolCallback implements ToolCallback {
         this.definition = ToolDefinition.builder()
                 .name(tool.code())
                 .description(tool.description() + (tool.requiresApproval() ? "（高危，需人工确认）" : ""))
-                .inputSchema(objectMapper.writeValueAsString(tool.inputSchema()))
+                .inputSchema(objectMapper.writeValueAsString(AgentJson.toolSchema(tool)))
                 .build();
     }
 

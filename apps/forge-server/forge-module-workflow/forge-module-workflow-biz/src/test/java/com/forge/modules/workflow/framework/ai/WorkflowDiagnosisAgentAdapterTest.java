@@ -4,7 +4,8 @@ import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentRuntime;
-import com.forge.modules.ai.api.agent.AgentToolOutput;
+import com.forge.modules.ai.api.agent.TypedReadTool;
+import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Evidence;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.EvidenceAccess;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent.Focus;
@@ -36,13 +37,13 @@ class WorkflowDiagnosisAgentAdapterTest {
         AgentRuntime runtime = mock(AgentRuntime.class);
         var adapter = adapter(runtime);
         var context = new ToolExecutionContext(7L, 4L, "workflow.diagnosis", "workflow-instance", "112");
-        var tool = adapter.prepare(access, context).tools().getFirst();
+        var tool = (TypedReadTool<?, ?>.Binding) adapter.prepare(access, context).tools().getFirst();
         assertThrows(IllegalArgumentException.class, () -> tool.execute(Map.of("id", 9), context));
-        assertThrows(IllegalArgumentException.class, () -> tool.execute(Map.of(), new ToolExecutionContext(1L)));
-        var output = (AgentToolOutput) tool.execute(Map.of(), context);
+        assertThrows(IllegalArgumentException.class, () -> tool.read(new NoArguments(), new ToolExecutionContext(1L)));
+        var output = tool.read(new NoArguments(), context);
         assertEquals(delivery.modelData(), output.modelData());
-        assertThrows(IllegalArgumentException.class, () -> tool.execute(Map.of(), context));
-        when(runtime.run(same(adapter), eq(context), any())).thenReturn(new AgentOutcome<>(91L,
+        assertThrows(IllegalArgumentException.class, () -> tool.read(new NoArguments(), context));
+        when(runtime.runOn(same(adapter), eq("112"), any())).thenReturn(new AgentOutcome<>(91L,
                 AgentOutcome.Status.SUCCEEDED, new WorkflowDiagnosisAgentAdapter.Answer(Focus.DELIVERY_FAILED, List.of("D1")),
                 List.of(new ToolObservation(1, tool.name(), output.value()))));
         var result = adapter.investigate(scope, access);
@@ -55,7 +56,7 @@ class WorkflowDiagnosisAgentAdapterTest {
     void invalidAnswerKeepsCollectedEvidence() {
         var runtime = mock(AgentRuntime.class);
         var adapter = adapter(runtime);
-        when(runtime.run(same(adapter), any(), any())).thenReturn(new AgentOutcome<>(92L, AgentOutcome.Status.INVALID_OUTPUT,
+        when(runtime.runOn(same(adapter), any(), any())).thenReturn(new AgentOutcome<>(92L, AgentOutcome.Status.INVALID_OUTPUT,
                 null, List.of(new ToolObservation(1, Tool.TERMINAL_DELIVERIES.name(), delivery))));
         var result = adapter.investigate(scope, access);
         assertNull(result.conclusion());

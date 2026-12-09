@@ -4,6 +4,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
+import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.config.AiMetrics;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -75,17 +76,25 @@ public class ToolRegistry {
             throw new BusinessException("业务写工具必须通过审批命令执行");
         }
         if (aiMetrics == null) {
-            return tool.execute(args, context);
+            return invoke(tool, args, context);
         }
         long start = System.currentTimeMillis();
         try {
-            Object result = tool.execute(args, context);
+            Object result = invoke(tool, args, context);
             aiMetrics.toolCall(name, true, System.currentTimeMillis() - start);
             return result;
         } catch (RuntimeException e) {
             aiMetrics.toolCall(name, false, System.currentTimeMillis() - start);
             throw e;
         }
+    }
+
+    private static Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
+        if (tool instanceof TypedReadTool<?, ?>.Binding typed) {
+            var params = AgentJson.readToolArguments(args, tool.definition().argumentType());
+            return typed.read(params, context);
+        }
+        return tool.execute(args, context);
     }
 
     /** null 继承当前运行的全部工具，显式空集合禁止调用任何工具。 */
@@ -111,7 +120,7 @@ public class ToolRegistry {
             sb.append("- ").append(definition.code())
                     .append(definition.requiresApproval() ? "（高危，需人工确认）" : "")
                     .append("：").append(definition.description())
-                    .append(" 参数 Schema：").append(AgentJson.write(definition.inputSchema())).append('\n');
+                    .append(" 参数 Schema：").append(AgentJson.write(AgentJson.toolSchema(definition))).append('\n');
         }
         return sb.toString();
     }

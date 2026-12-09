@@ -26,6 +26,7 @@ import com.forge.modules.ai.agent.graph.ToolParallelExecutor;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
+import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
@@ -78,11 +79,13 @@ import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import com.forge.modules.workflow.controller.admin.WfBatchDiagnosisController;
+import com.forge.modules.workflow.controller.admin.WfProcessInstanceController;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.framework.ai.WorkflowBatchDiagnosisTask;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
+import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
 import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -173,6 +176,7 @@ public class BusinessAgentIntegrationTest {
     private AgentTaskService tasks;
     private AiAgentTaskController sharedTasks;
     private WfBatchDiagnosisController workflowBatches;
+    private WfProcessInstanceController workflowController;
     private final WfProcessInstanceService workflowInstances = mock(WfProcessInstanceService.class);
     private final WfCallbackRecordMapper callbackRecords = mock(WfCallbackRecordMapper.class);
     private final UserAuthCacheService workerAuth = mock(UserAuthCacheService.class);
@@ -234,7 +238,8 @@ public class BusinessAgentIntegrationTest {
         var beans = new StaticListableBeanFactory();
         diagnosis = new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class));
         var templateDraft = new ContractTemplateDraftAgent();
-        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft), configs, json);
+        var progressAgent = new WorkflowProgressAgent(workflowInstances);
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
@@ -244,10 +249,12 @@ public class BusinessAgentIntegrationTest {
         controller = new ContractContractController(null, agent, runtime);
         var longDraft = new ContractLongDraftService(runtime, templateDraft,
                 work -> Thread.ofVirtual().name("contract-draft-test").start(work));
-        var contractTask = new ContractDraftTaskDefinition(longDraft, templateDraft);
+        var contractTask = new ContractDraftTaskDefinition(longDraft, templateService);
         beans.addBean("workflowAgent", diagnosis);
         var workflowDiagnosis = new WfProcessDiagnosisServiceImpl(workflowInstances, callbackRecords,
                 mock(WfBusinessCallbackMapper.class), tenants, beans.getBeanProvider(InstanceDiagnosisAgent.class));
+        workflowController = new WfProcessInstanceController(workflowInstances, null, null, null, workflowDiagnosis,
+                progressAgent, beans.getBeanProvider(AgentRuntime.class));
         var workflowTask = new WorkflowBatchDiagnosisTask(workflowInstances, workflowDiagnosis, tenants);
         tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask),
                 new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
@@ -292,7 +299,8 @@ public class BusinessAgentIntegrationTest {
         model.setThinkingDisabled(0);
         when(models.selectOne(any())).thenReturn(model);
         return new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of()), props,
-                null, configs, runs, steps, todos, null, models, null, null, json, null, new AiModelResolver(models, module));
+                null, configs, runs, steps, todos, null, models, null, null, json, null, new AiModelResolver(models, module),
+                new AgentRunLifecycle(runs, todos, tx));
     }
 
     private <T> T transactional(T target) {
@@ -622,6 +630,78 @@ public class BusinessAgentIntegrationTest {
         assertEquals(404, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
         loginDraftOwner();
         assertFalse(submitted.id().equals(templates.submitEditorLongDraft(templateId, request).getData().id()));
+    }
+
+    @Test
+    void heartbeatKeepsAnActiveModelCallLeasedAndLostLeaseDoesNotReplayIt() throws Exception {
+        loginDraftOwner();
+        var submitted = templates.submitLongDraft(new TemplateDtos.AiLongDraftRequest(CATEGORY, "起草采购合同", 4)).getData();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return response(Map.of("name", "采购合同", "fields", List.of(), "sections", List.of("标的", "交付", "价款", "违约").stream()
+                    .map(title -> Map.of("heading", title, "paragraphs", List.of("规划" + title))).toList()));
+        });
+        tasks.dispatch();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempt = executor.submit(pendingDraftWork.remove());
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                jdbc.update("UPDATE ai_agent_task SET lease_expire_time = TIMESTAMPADD(SECOND, 5, CURRENT_TIMESTAMP) WHERE id = ?",
+                        submitted.id());
+                tasks.heartbeat();
+                assertEquals(1L, jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM ai_agent_task WHERE id = ? AND step_in_flight = 1
+                          AND lease_expire_time > TIMESTAMPADD(SECOND, 45, CURRENT_TIMESTAMP)
+                        """, Long.class, submitted.id()));
+                tasks.dispatch();
+                assertTrue(pendingDraftWork.isEmpty());
+
+                jdbc.update("UPDATE ai_agent_task SET lease_expire_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP) WHERE id = ?",
+                        submitted.id());
+                tasks.dispatch();
+                executor.submit(pendingDraftWork.remove()).get(5, TimeUnit.SECONDS);
+                var failed = templates.listLongDraftTasks(CATEGORY).getData().getFirst();
+                assertEquals("FAILED", failed.status());
+                assertEquals(0, failed.completedChapters());
+                assertTrue(failed.message().contains("无法确认"));
+            } finally {
+                release.countDown();
+            }
+            attempt.get(10, TimeUnit.SECONDS);
+        }
+        verify(llm).chatForDecision(any(), any(), any(), any(), any(Duration.class));
+        assertEquals("FAILED", templates.listLongDraftTasks(CATEGORY).getData().getFirst().status());
+    }
+
+    @Test
+    void workflowProgressPublishesOnlyValidatedResultsAndChecksTheCallerBeforeCallingTheModel() throws Exception {
+        login(REQUESTER, TENANT, "workflow:instance:query");
+        assertEquals(403, assertThrows(BusinessException.class, () -> workflowController.summarizeProgress("42")).getCode());
+        verifyNoInteractions(llm, workflowInstances);
+        UserContext.get().setAccountType(1);
+        var instance = new ProcessInstanceResponse();
+        instance.setId("42");
+        instance.setCurrentActivityName("采购复核");
+        when(workflowInstances.getInstanceById("42")).thenReturn(instance);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class)))
+                .thenReturn(response(Map.of("stage", "ACTIVE", "text", "流程进行中，当前节点是采购复核。")),
+                        response(Map.of("stage", "ENDED", "text", "流程已结束。")));
+
+        var mvc = MockMvcBuilders.standaloneSetup(workflowController).build();
+        var http = mvc.perform(post("/workflow/instance/42/progress-summary")).andExpect(status().isOk())
+                .andReturn().getResponse();
+        var result = json.readTree(http.getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertEquals("SUCCEEDED", result.path("status").asText());
+        assertEquals("ACTIVE", result.path("value").path("stage").asText());
+        assertTrue(runs.selectById(result.path("runId").asLong()).getId() > 0);
+
+        var invalid = workflowController.summarizeProgress("42").getData();
+        assertEquals("INVALID_OUTPUT", invalid.status().name());
+        assertNull(invalid.value());
+        assertTrue(invalid.failureReason().contains("实际状态"));
     }
 
     /** 第二章失败后保留第一章及其变量，重试原任务只调用剩余章节。 */

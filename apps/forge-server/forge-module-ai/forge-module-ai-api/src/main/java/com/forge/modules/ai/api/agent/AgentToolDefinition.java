@@ -1,12 +1,21 @@
 package com.forge.modules.ai.api.agent;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /** 由工具所属模块维护的静态描述，供运行时和管理端使用。它不携带执行实例或资源授权。 */
 public record AgentToolDefinition(String code, String title, String module, Scope scope, Effect effect,
-                                  boolean requiresApproval, String description, Map<String, Object> inputSchema) {
+                                  boolean requiresApproval, String description, Map<String, Object> inputSchema,
+                                  @JsonIgnore Class<?> argumentType) {
+    /** 保留使用显式参数 Schema 的既有工具定义。 */
+    public AgentToolDefinition(String code, String title, String module, Scope scope, Effect effect,
+                               boolean requiresApproval, String description, Map<String, Object> inputSchema) {
+        this(code, title, module, scope, effect, requiresApproval, description, inputSchema, null);
+    }
+
     /** CONVERSATION 可在通用入口开放，BUSINESS 由业务模块按本次资源授权绑定。 */
     public enum Scope { CONVERSATION, BUSINESS }
 

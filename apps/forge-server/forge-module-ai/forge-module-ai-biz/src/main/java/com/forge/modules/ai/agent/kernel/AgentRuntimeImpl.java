@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** 解析全局配置和本次工具授权，将业务运行交给通用编排图。 */
 @Service
@@ -47,7 +48,20 @@ public class AgentRuntimeImpl implements AgentRuntime {
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public <I, R> AgentOutcome<R> runOn(AgentDefinition<I, R> definition, String resourceId,
+                                        Supplier<? extends I> authorizeAndLoad) {
+        var scope = definition.spec().scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), resourceId);
+        return runDefined(definition, scope, authorizeAndLoad);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public <I, R> AgentOutcome<R> run(AgentDefinition<I, R> definition, ToolExecutionContext scope, I input) {
+        return runDefined(definition, scope, () -> input);
+    }
+
+    private <I, R> AgentOutcome<R> runDefined(AgentDefinition<I, R> definition, ToolExecutionContext scope,
+                                               Supplier<? extends I> authorizeAndLoad) {
         requireTrustedScope(scope);
         var spec = definition.spec();
         if (catalog.find(spec.code()) != definition || !spec.source().equals(scope.source())
@@ -58,6 +72,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
             throw new BusinessException("业务资源标识超过 128 字符");
         }
         var config = enabledConfig(spec.code());
+        I input = authorizeAndLoad.get();
         var prepared = definition.prepare(input, scope);
         if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.definition()))) {
             throw new BusinessException("工具未在业务 Agent 中声明");
@@ -106,7 +121,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
         });
         var status = AgentOutcome.Status.valueOf(result.status());
         R verified = status == AgentOutcome.Status.SUCCEEDED || status == AgentOutcome.Status.WAITING_APPROVAL ? value.get() : null;
-        return new AgentOutcome<>(result.runId(), status, verified, result.observations());
+        return new AgentOutcome<>(result.runId(), status, verified, result.observations(), result.failureReason());
     }
 
     @Override
