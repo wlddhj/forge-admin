@@ -1027,6 +1027,25 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
+    void assistantTodoSummariesExcludeSharedHandledAndOtherOwners() {
+        jdbc.update("INSERT INTO ai_agent_todo (run_id, title, content, status, approver_ids, tenant_id) VALUES"
+                        + " (1, '我的待办', '内部写操作参数', 'PENDING', ?, ?),"
+                        + " (1, '已办', '', 'APPROVED', ?, ?),"
+                        + " (1, '通用待办', '', 'PENDING', NULL, ?),"
+                        + " (1, '他人待办', '', 'PENDING', ?, ?),"
+                        + " (1, '其他租户待办', '', 'PENDING', ?, ?)",
+                "[" + OWNER + "]", TENANT, "[" + OWNER + "]", TENANT, TENANT,
+                "[" + (OWNER + 1) + "]", TENANT, "[" + OWNER + "]", TENANT + 1);
+        login(OWNER, TENANT, "ai:agent:approve");
+
+        var result = inbox.pageMyPendingTodoSummaries(5);
+        assertEquals(1, result.getTotal());
+        var todo = result.getRecords().getFirst();
+        assertEquals("我的待办", todo.getTitle());
+        assertNull(todo.getContent());
+    }
+
+    @Test
     void onlyAssignedCreatorCanApproveAndConcurrentWorkersApplyOnce() throws Exception {
         var todo = pending();
         login(REQUESTER, TENANT, "ai:agent:approve");

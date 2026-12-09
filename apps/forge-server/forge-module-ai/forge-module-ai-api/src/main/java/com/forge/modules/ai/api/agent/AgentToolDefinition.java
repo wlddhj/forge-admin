@@ -42,4 +42,9 @@ public record AgentToolDefinition(String code, String title, String module, Scop
     public static AgentToolDefinition businessLookup(String code, String title, String module, String description) {
         return new AgentToolDefinition(code, title, module, Scope.BUSINESS, Effect.READ, false, description, objectSchema(Map.of()));
     }
+
+    /** 声明由 {@link AssistantReadTool} 执行的无参只读查询。 */
+    public static AgentToolDefinition assistantLookup(String code, String title, String module, String description) {
+        return new AgentToolDefinition(code, title, module, Scope.CONVERSATION, Effect.READ, false, description, objectSchema(Map.of()));
+    }
 }

@@ -152,16 +152,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
 
     @Override
     public Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly) {
-        LambdaQueryWrapper<AiAgentTodo> wrapper = new LambdaQueryWrapper<>();
-        Long user = approvalUser();
-        boolean legacy = hasAuthority("ai:agent:approve") || hasAuthority("ai:agent:reject");
-        wrapper.and(w -> {
-            if (legacy && !assignedOnly) { w.isNull(AiAgentTodo::getApproverIds).or(); }
-            w.apply("JSON_CONTAINS(approver_ids, {0})", user.toString());
-        });
-        wrapper.eq(status != null && !status.isBlank(), AiAgentTodo::getStatus, status);
-        wrapper.orderByDesc(AiAgentTodo::getId);
-        Page<AiAgentTodo> page = todoMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        Page<AiAgentTodo> page = todoMapper.selectPage(new Page<>(pageNum, pageSize), todoFilter(status, assignedOnly));
         // 只投影候选人已获授权的业务运行状态。审批通过与业务成功可发生在不同时间。
         var assigned = page.getRecords().stream().filter(todo -> todo.getApproverIds() != null).toList();
         if (!assigned.isEmpty()) {
@@ -182,6 +173,25 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
         result.put("records", page.getRecords());
         result.put("total", page.getTotal());
         return result;
+    }
+
+    @Override
+    public Page<AiAgentTodo> pageMyPendingTodoSummaries(int limit) {
+        var filter = todoFilter(AiAgentTodo.STATUS_PENDING, true)
+                .select(AiAgentTodo::getId, AiAgentTodo::getTitle, AiAgentTodo::getCreateTime);
+        return todoMapper.selectPage(new Page<>(1, limit), filter);
+    }
+
+    /** 管理页和助手查询共用当前租户、候选人及状态条件。 */
+    private LambdaQueryWrapper<AiAgentTodo> todoFilter(String status, boolean assignedOnly) {
+        Long user = approvalUser();
+        boolean includeLegacy = !assignedOnly && (hasAuthority("ai:agent:approve") || hasAuthority("ai:agent:reject"));
+        return new LambdaQueryWrapper<AiAgentTodo>().and(w -> {
+                    if (includeLegacy) { w.isNull(AiAgentTodo::getApproverIds).or(); }
+                    w.apply("JSON_CONTAINS(approver_ids, {0})", user.toString());
+                })
+                .eq(status != null && !status.isBlank(), AiAgentTodo::getStatus, status)
+                .orderByDesc(AiAgentTodo::getId);
     }
 
     @Override

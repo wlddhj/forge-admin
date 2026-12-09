@@ -3,6 +3,8 @@ package com.forge.modules.ai.service;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.tools.AgentTool;
@@ -76,8 +78,8 @@ public class AgentToolCatalogService {
     }
 
     private Set<String> availableConversationCodes() {
-        var scope = ToolExecutionContext.of(UserContext.getCurrentUserId());
-        return registry.legacyRun(scope).availableTools(null).stream().map(AgentTool::name).collect(Collectors.toSet());
+        var scope = ToolExecutionContext.of(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
+        return registry.assistantRun(scope).availableTools(null).stream().map(AgentTool::name).collect(Collectors.toSet());
     }
 
     private Source source(AiAgentConfig config) {
@@ -89,7 +91,8 @@ public class AgentToolCatalogService {
 
     private List<String> codes(AiAgentConfig config, Source source) {
         return switch (source) {
-            case CONVERSATION -> registry.registeredConversationTools().stream().map(AgentTool::name).toList();
+            case CONVERSATION -> (ConversationalAssistantGraph.isBuiltInAssistant(config)
+                    ? registry.registeredConversationTools() : registry.registeredLegacyTools()).stream().map(AgentTool::name).toList();
             case BUSINESS_DEFINITION -> agents.find(config.getAgentCode()).spec().toolCodes().stream().sorted().toList();
             // 兼容配置白名单仅是授权上限，无法预知业务调用方将绑定的工具定义。
             case BUSINESS_CONFIG -> List.of();

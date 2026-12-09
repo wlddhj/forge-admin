@@ -1,9 +1,11 @@
 package com.forge.modules.workflow.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.forge.modules.workflow.framework.instance.WorkflowBacklogRow;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -30,4 +32,9 @@ public interface WfInstanceQueryMapper {
                                                @Param("priority") Integer priority,
                                                @Param("title") String title,
                                                @Param("sortByPriority") boolean sortByPriority);
+
+    /** 汇总时间窗口内发起且仍在活动实例表中的流程，租户谓词由现有拦截器添加。 */
+    List<WorkflowBacklogRow> selectActiveBacklog(@Param("from") LocalDateTime from,
+                                                @Param("through") LocalDateTime through,
+                                                @Param("limit") int limit);
 }

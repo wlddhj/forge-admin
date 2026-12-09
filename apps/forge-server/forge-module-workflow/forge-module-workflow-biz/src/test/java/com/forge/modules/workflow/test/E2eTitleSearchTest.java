@@ -201,6 +201,10 @@ class E2eTitleSearchTest extends WorkflowIntegrationTestBase {
                 literal.setTitle("%");
                 assertEquals(0, taskService.getClaimableTasks(literal).getRecords().size(),
                         "通配符字面匹配，不命中任何标题");
+
+                // 用户 ID 与候选角色 ID 相同，个人待办仍只匹配任务的用户参与者。
+                security.when(SecurityHelper::getCurrentUserId).thenReturn(30L);
+                assertEquals(0, taskService.getTodoTasks(hit).getTotal());
             } finally {
                 UserContext.clear();
             }

@@ -22,7 +22,13 @@ public record ToolExecutionContext(Long userId, Long tenantId, String source, St
 
     /** 根据原有对话或系统任务的发起人构造上下文。 */
     public static ToolExecutionContext of(Long userId) {
-        return userId == null || userId <= 0 ? UNRESTRICTED : new ToolExecutionContext(userId);
+        return of(userId, null);
+    }
+
+    /** 根据对话运行记录和请求租户绑定发起人，不接受模型传入的身份。 */
+    public static ToolExecutionContext of(Long userId, Long tenantId) {
+        return userId == null || userId <= 0 ? UNRESTRICTED
+                : new ToolExecutionContext(userId, tenantId, null, null, null);
     }
 
     /** 当前上下文是否禁止访问目标用户的私有数据。 */

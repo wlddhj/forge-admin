@@ -153,7 +153,7 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
 
     private void validateMembers(List<TeamMemberItem> members) {
         Set<Long> agentIds = new HashSet<>();
-        Set<String> toolCodes = toolRegistry.registeredConversationTools().stream()
+        Set<String> toolCodes = toolRegistry.registeredLegacyTools().stream()
                 .map(AgentTool::name).collect(Collectors.toSet());
         for (TeamMemberItem member : members) {
             if (member.getAgentId() == null) {

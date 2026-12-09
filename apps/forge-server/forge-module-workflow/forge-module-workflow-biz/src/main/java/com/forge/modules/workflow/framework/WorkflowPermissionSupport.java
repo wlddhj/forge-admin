@@ -1,6 +1,7 @@
 package com.forge.modules.workflow.framework;
 
 import com.forge.common.utils.UserContext;
+import com.forge.framework.security.utils.SecurityHelper;
 
 /**
  * 工作流权限支撑（上帝类拆分第四批抽取）：
@@ -11,6 +12,13 @@ import com.forge.common.utils.UserContext;
 public final class WorkflowPermissionSupport {
 
     private WorkflowPermissionSupport() {
+    }
+
+    /** 在非 HTTP 的调用入口复用工作流菜单权限，调用方先建立用户认证上下文。 */
+    public static boolean hasAuthority(String code) {
+        var authentication = SecurityHelper.getAuthentication();
+        return SecurityHelper.isAuthenticated()
+                && authentication.getAuthorities().stream().anyMatch(authority -> code.equals(authority.getAuthority()));
     }
 
     /**

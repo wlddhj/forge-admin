@@ -54,4 +54,19 @@
         </choose>
     </select>
 
+    <!-- 与实例列表的运行中分支使用同一来源。先按编码聚合，再取窗口内最新定义的显示名。 -->
+    <select id="selectActiveBacklog" resultType="com.forge.modules.workflow.framework.instance.WorkflowBacklogRow">
+        SELECT ranked.process_key, display.process_name, ranked.instance_count
+        FROM (
+            SELECT p.process_key, MAX(p.id) AS display_id, COUNT(*) AS instance_count
+            FROM flw_instance i
+            JOIN flw_process p ON p.id = i.process_id
+            WHERE i.create_time &gt;= #{from} AND i.create_time &lt;= #{through}
+            GROUP BY p.process_key
+        ) ranked
+        JOIN flw_process display ON display.id = ranked.display_id
+        ORDER BY ranked.instance_count DESC, ranked.process_key ASC
+        LIMIT #{limit}
+    </select>
+
 </mapper>

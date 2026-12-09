@@ -1,8 +1,10 @@
 package com.forge.modules.ai.service;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.modules.ai.dto.response.AgentConversationResponse;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
+import com.forge.modules.ai.entity.AiAgentTodo;
 
 import java.util.List;
 import java.util.Map;
@@ -35,6 +37,9 @@ public interface AiAgentRunService {
      * 按当前租户与候选人查询待办。assignedOnly 为真时只返回业务模块指派的待办。
      */
     Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly);
+
+    /** 查询当前用户被明确指派且尚未处理的待办，只返回列表摘要字段。 */
+    Page<AiAgentTodo> pageMyPendingTodoSummaries(int limit);
 
     /** 管理页面兼容入口，按权限同时列出可办理的通用待办。 */
     default Map<String, Object> pageTodos(String status, int pageNum, int pageSize) {

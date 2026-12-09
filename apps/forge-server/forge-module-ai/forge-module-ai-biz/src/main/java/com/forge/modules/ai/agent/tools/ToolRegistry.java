@@ -4,15 +4,19 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
+import com.forge.modules.ai.api.agent.AssistantReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.config.AiMetrics;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -20,22 +24,35 @@ import java.util.stream.Collectors;
  * 工具注册表：Spring Bean 自动收集
  */
 @Component
+@Slf4j
 public class ToolRegistry {
 
     private final Map<String, AgentTool> tools;
     private final AiMetrics aiMetrics;
+    private final AssistantToolAccess assistantAccess;
+    private final ToolExecutionContext assistantCaller;
 
     /** 测试便捷构造(无指标) */
     public ToolRegistry(List<AgentTool> toolList) {
         this(toolList, null);
     }
 
-    // 双构造器并存时 Spring 无法自动选定,显式标注注入构造器
-    @Autowired
     public ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics) {
+        this(toolList, aiMetrics, null);
+    }
+
+    @Autowired
+    ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics, AssistantToolAccess assistantAccess) {
+        this(toolList, aiMetrics, assistantAccess, null);
+    }
+
+    private ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics, AssistantToolAccess assistantAccess,
+                         ToolExecutionContext assistantCaller) {
         this.tools = toolList.stream()
                 .collect(Collectors.toUnmodifiableMap(AgentTool::name, Function.identity()));
         this.aiMetrics = aiMetrics;
+        this.assistantAccess = assistantAccess;
+        this.assistantCaller = assistantCaller;
     }
 
     /** 固定当前发起人的工具集合，能力说明、模型工具定义与执行路由共同使用这份目录。 */
@@ -43,9 +60,33 @@ public class ToolRegistry {
         return new ToolRegistry(conversationTools().stream().filter(tool -> tool.availableToCaller(caller)).toList(), aiMetrics);
     }
 
+    /** 通用助手绑定本轮身份，并用该身份一次性筛选有权调用的专用工具。 */
+    public ToolRegistry assistantRun(ToolExecutionContext caller) {
+        var active = new ArrayList<>(legacyRun(ToolExecutionContext.of(caller.userId())).tools.values());
+        var candidates = registeredConversationTools().stream()
+                .filter(AgentTool::availableInConversation)
+                .filter(AssistantReadTool.class::isInstance).map(AssistantReadTool.class::cast).toList();
+        if (assistantAccess != null && !candidates.isEmpty()) {
+            try {
+                active.addAll(assistantAccess.asCaller(caller,
+                        () -> candidates.stream().filter(AssistantReadTool::allowed).toList()));
+            } catch (BusinessException denied) {
+                if (!Integer.valueOf(403).equals(denied.getCode())) {
+                    throw denied;
+                }
+            }
+        }
+        return new ToolRegistry(active, aiMetrics, assistantAccess, caller);
+    }
+
     /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */
     public List<AgentTool> conversationTools() {
-        return registeredConversationTools().stream().filter(AgentTool::availableInConversation).toList();
+        return registeredLegacyTools().stream().filter(AgentTool::availableInConversation).toList();
+    }
+
+    /** 团队及其他对话配置仅继承原有通用工具，包含尚处于停用状态的合法编码。 */
+    public List<AgentTool> registeredLegacyTools() {
+        return registeredConversationTools().stream().filter(tool -> !(tool instanceof AssistantReadTool)).toList();
     }
 
     /** 管理目录保留通用工具的定义，即使当前部署已停用某个工具。 */
@@ -89,12 +130,39 @@ public class ToolRegistry {
         }
     }
 
-    private static Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
+    private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
+        if (tool instanceof AssistantReadTool assistantTool) {
+            return readAsAssistant(assistantTool, args, context);
+        }
         if (tool instanceof TypedReadTool<?, ?>.Binding typed) {
             var params = AgentJson.readToolArguments(args, tool.definition().argumentType());
             return typed.read(params, context);
         }
         return tool.execute(args, context);
+    }
+
+    private Object readAsAssistant(AssistantReadTool tool, Map<String, Object> args, ToolExecutionContext context) {
+        if (assistantCaller == null || context == null || !Objects.equals(assistantCaller.userId(), context.userId())) {
+            throw new BusinessException(403, "此工具只能在已授权的通用助手中执行");
+        }
+        if (!args.isEmpty()) {
+            throw new BusinessException(400, "此工具不接受参数");
+        }
+        try {
+            return assistantAccess.asCaller(assistantCaller, () -> {
+                if (!tool.allowed()) {
+                    throw new BusinessException(403, "没有权限查询这项业务数据");
+                }
+                return tool.read();
+            });
+        } catch (RuntimeException failure) {
+            if (failure instanceof BusinessException denied && Integer.valueOf(403).equals(denied.getCode())) {
+                throw new BusinessException(403, "没有权限查询这项业务数据");
+            }
+            // 查询内部异常只记服务端日志，图内只返回可展示的信息。
+            log.warn("助手只读工具查询失败 tool={}", tool.name(), failure);
+            throw new BusinessException("暂时无法查询这项业务数据");
+        }
     }
 
     /** null 继承当前运行的全部工具，显式空集合禁止调用任何工具。 */

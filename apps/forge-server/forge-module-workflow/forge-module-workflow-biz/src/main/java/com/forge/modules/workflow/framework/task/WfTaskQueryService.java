@@ -81,9 +81,10 @@ public class WfTaskQueryService {
         String userIdStr = String.valueOf(currentUserId);
 
         // 查询当前用户作为参与者的待办任务
-        // 1. 先查询 flw_task_actor 表，找到当前用户参与的 taskId
+        // 用户、角色和部门共用 actor_id。个人待办只匹配用户参与者，候选组另走可签收列表。
         List<FlwTaskActor> taskActors = taskActorMapper.selectList(
-                new LambdaQueryWrapper<FlwTaskActor>().eq(FlwTaskActor::getActorId, userIdStr));
+                new LambdaQueryWrapper<FlwTaskActor>().eq(FlwTaskActor::getActorId, userIdStr)
+                        .eq(FlwTaskActor::getActorType, ActorType.user.getValue()));
 
         // 本人从候选组（角色/部门）签收的任务标记，供前端展示“取消签收”
         Set<Long> claimedFromGroupTaskIds = taskActors.stream()

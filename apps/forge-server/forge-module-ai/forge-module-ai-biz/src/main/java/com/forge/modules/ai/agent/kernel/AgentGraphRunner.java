@@ -376,7 +376,12 @@ public class AgentGraphRunner {
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
                                  StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business,
                                  AgentApprovalQueue.Lease lease) {
-        ToolRegistry activeTools = business == null ? toolRegistry.legacyRun(ToolExecutionContext.of(run.getUserId())) : business.tools;
+        boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
+                && run.getUserId() != null && run.getUserId() > 0
+                && ConversationalAssistantGraph.isBuiltInAssistant(agentConfig);
+        ToolRegistry activeTools = business != null ? business.tools : assistantChat
+                ? toolRegistry.assistantRun(ToolExecutionContext.of(run.getUserId(), TenantContextHolder.getTenantId()))
+                : toolRegistry.legacyRun(ToolExecutionContext.of(run.getUserId()));
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
             logStep(run.getId(), event, activeTools);
             if (business == null) {
@@ -396,10 +401,6 @@ public class AgentGraphRunner {
         };
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
-        boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
-                && run.getUserId() != null && run.getUserId() > 0
-                && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getAgentCode())
-                && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getGraphKey());
         var nodeModels = resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat);
         if (business != null && business.profile != null && business.profile.maxOutputTokens() != null) {
             nodeModels.replaceAll((node, model) -> modelResolver.withOutputTokenLimit(model, business.profile.maxOutputTokens()));

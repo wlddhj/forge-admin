@@ -177,11 +177,16 @@ public class ToolParallelExecutor {
                 throw new IllegalStateException("工具不在该专家白名单内: " + tool);
             }
             Object raw = ctx.getToolRegistry().execute(tool, args, context);
-            if (business) {
-                if (!(raw instanceof AgentToolOutput output)) throw new IllegalStateException("业务工具需要返回结构化结果");
+            if (business && !(raw instanceof AgentToolOutput)) {
+                throw new IllegalStateException("业务工具需要返回结构化结果");
+            }
+            if (raw instanceof AgentToolOutput output) {
+                // 聊天与业务工具共享结构化输出，工具步骤事件只保存指定摘要。
                 result = truncate.apply(objectMapper.writeValueAsString(output.modelData()));
                 summary = truncate.apply(output.summary());
-                ctx.observeToolResult(((Number) callDetails.get("seq")).intValue(), tool, output.value());
+                if (business) {
+                    ctx.observeToolResult(((Number) callDetails.get("seq")).intValue(), tool, output.value());
+                }
             } else {
                 result = truncate.apply(String.valueOf(raw));
                 summary = result;
