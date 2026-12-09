@@ -384,6 +384,8 @@ ai:
 
 全新安装使用 `sql/init-ai.sql`。存量库按版本执行增量脚本。此次升级须先确认 `ai_api_usage.tenant_id` 已存在，再执行 `V2026120801__ai_usage_tenant_key.sql` 与 `V2026120802__ai_model_health.sql`。旧状态 2 的模型迁移为停用且连接异常，平台管理员可探测后手动启用。业务 Agent 审批需要随后执行 `V2026120803__agent_approved_operations.sql`。旧租户用量已经合并的计数保留在原记录。
 
+旧库的 `ai_agent_run_step` 若使用 `error_msg`，执行 `sql/upgrade-20261209-agent-run-step-error-column.sql` 统一为 `error`，保留步骤历史和错误信息。
+
 ### 7.4 修改配置的生效方式
 
 `ai_model_config` 变更后模型实例按**配置指纹**自动失效重建（见 2.4），也可调 `POST /ai/model/refresh` 主动刷新缓存，**无需重启应用**。
