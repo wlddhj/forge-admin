@@ -190,6 +190,14 @@ var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
 
 已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。历史通用对话待办仍沿用原权限和图检查点恢复机制。
 
+### 2.8 接入后台长任务
+
+1. 在业务模块注册 `AgentTaskDefinition<I, C, R>`，声明稳定编码、入参、检查点、最终结果和按范围适用的业务权限。业务提交接口校验目标资源，把冻结后的 DTO 和预计工作项数交给 `AgentTaskRuntime.submit`。
+2. 根据 `Context.checkpoint()` 选择下一项工作。开始一项耗时工作前调用 `progress` 续租，每完成一项用 `save` 一次保存验收结果和进度。同一阶段须在 90 秒的租约内完成。执行线程按发起人的当前账户、角色和权限进入任务租户。
+3. 后台队列、并发领取、上下文、失败状态和原任务重试由 `ai_agent_task` 统一处理。前端复用 `AgentTaskList`，从 `/ai/agent/task/list` 读进度，从 `/{id}/result` 查完整结果，用 `POST /{id}/retry` 重新排队。所有操作校验租户、任务归属和业务权限。
+
+存量数据库执行 `sql/upgrade-20261209-agent-long-tasks.sql` 建立共用任务表。全新数据库由 `sql/init-ai.sql` 建表。
+
 ---
 
 ## 3. 前端页面
@@ -320,6 +328,7 @@ ai:
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
+| `ai_agent_task` | 用户提交的后台长任务 | `task_type`、业务范围、发起人、活跃分组、进度、租约、输入、检查点、结果 |
 | `ai_agent_checkpoint` | 检查点（LangGraph4j） | `run_id`、`thread_id`、`checkpoint_id`、`state`（状态快照 JSON）——审批恢复依据 |
 | `ai_agent_job` | Agent 定时任务 | `agent_code`/`team_code`（二选一）、`input_template`（{date} 等占位符）、`cron_expression`、`sys_job_id` |
 

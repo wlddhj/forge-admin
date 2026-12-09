@@ -59,6 +59,18 @@ public class AgentExecutorConfig {
         return executor;
     }
 
+    /** 长任务和单轮模型执行隔离。数据库负责排队，满载时调度器留待下轮领取。 */
+    @Bean("agentTaskExecutor")
+    public ThreadPoolTaskExecutor agentTaskExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(4);
+        executor.setQueueCapacity(0);
+        executor.setThreadNamePrefix("agent-task-");
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        return executor;
+    }
+
     @Bean("agentScheduler")
     public Scheduler agentScheduler(ThreadPoolTaskExecutor agentExecutor, AiMetrics aiMetrics) {
         aiMetrics.registerExecutorGauges("agentExecutor", agentExecutor);

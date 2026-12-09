@@ -7,6 +7,7 @@ export {}
 
 declare module 'vue' {
   export interface GlobalComponents {
+    AgentTaskList: typeof import('./components/ai/AgentTaskList.vue')['default']
     DictValue: typeof import('./components/DictValue.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElAside: typeof import('element-plus/es')['ElAside']
