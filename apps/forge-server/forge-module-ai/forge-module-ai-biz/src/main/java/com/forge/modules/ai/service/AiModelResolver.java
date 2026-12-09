@@ -10,6 +10,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Component;
 
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
 
 /**
  * 模型解析器。显式配置必须匹配启用状态和所需能力，省略时使用已配置的默认策略。
@@ -20,16 +23,25 @@ public class AiModelResolver {
 
     private final AiModelConfigMapper modelConfigMapper;
     private final AiModuleConfig aiModuleConfig;
+    private static final Set<String> GLM_LOW_EFFORT_MODELS = Set.of(
+            "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal", "glm-5.4");
 
     /** 对已适配的快速生成模型返回本次调用的配置副本，共享模型及其他运行继续使用原配置。 */
     public AiModelConfig forFastResponse(AiModelConfig model) {
-        if (!"glm".equalsIgnoreCase(model.getProvider()) || !"glm-4.7-flashx".equalsIgnoreCase(model.getModelCode())
-                || Integer.valueOf(1).equals(model.getThinkingDisabled())) {
+        if (!"glm".equalsIgnoreCase(model.getProvider())) {
+            return model;
+        }
+        String code = Objects.toString(model.getModelCode(), "").toLowerCase(Locale.ROOT);
+        boolean lowEffort = GLM_LOW_EFFORT_MODELS.contains(code);
+        boolean disableThinking = "glm-4.7-flashx".equals(code) && !Integer.valueOf(1).equals(model.getThinkingDisabled());
+        if (!lowEffort && !disableThinking) {
             return model;
         }
         var scoped = new AiModelConfig();
         BeanUtils.copyProperties(model, scoped);
-        scoped.setThinkingDisabled(1);
+        // GLM-5.3 系列与 GLM-5.4 强制思考，快速调用应明确使用 low 档。
+        scoped.setThinkingDisabled(lowEffort ? 0 : 1);
+        scoped.setReasoningEffort(lowEffort ? "low" : null);
         return scoped;
     }
 

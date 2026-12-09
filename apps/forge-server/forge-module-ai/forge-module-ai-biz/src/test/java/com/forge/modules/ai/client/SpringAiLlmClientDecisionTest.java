@@ -10,6 +10,9 @@ import com.forge.modules.system.service.SysConfigService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import reactor.core.publisher.Flux;
@@ -27,6 +30,7 @@ import java.util.concurrent.Executors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -91,9 +95,11 @@ class SpringAiLlmClientDecisionTest {
         return request;
     }
 
-    @Test
-    void 无增量的快速业务请求一次返回正文和用量() {
-        primary.setThinkingDisabled(1);
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 无增量的快速业务请求一次返回正文和用量(boolean lowEffort) {
+        primary.setThinkingDisabled(lowEffort ? 0 : 1);
+        primary.setReasoningEffort(lowEffort ? "low" : null);
         when(completion.statusCode()).thenReturn(200);
         when(completion.body()).thenReturn("""
                 {"choices":[{"message":{"content":"建议"},"finish_reason":"stop"}],
@@ -141,6 +147,7 @@ class SpringAiLlmClientDecisionTest {
 
     @Test
     void 思考增量经onReasoning回调且不计入正文() {
+        primary.setReasoningEffort("low");
         when(streamClient.stream(any(OpenAiCompatStreamClient.StreamRequest.class))).thenReturn(Flux.just(
                 StreamFrame.reasoning("先分析"),
                 StreamFrame.reasoning("再决策"),
@@ -155,6 +162,11 @@ class SpringAiLlmClientDecisionTest {
         assertThat(reasonings).containsExactly("先分析", "再决策");
         assertThat(deltas).containsExactly("{\"action\":\"final\"}");
         assertThat(response.getContent()).isEqualTo("{\"action\":\"final\"}");
+        var wire = ArgumentCaptor.forClass(OpenAiCompatStreamClient.StreamRequest.class);
+        verify(streamClient).stream(wire.capture());
+        var body = new ObjectMapper().readTree(wire.getValue().body());
+        assertThat(body.path("thinking").path("type").asString()).isEqualTo("enabled");
+        assertThat(body.path("reasoning_effort").asString()).isEqualTo("low");
     }
 
     @Test

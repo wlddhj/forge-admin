@@ -319,9 +319,9 @@ public class SpringAiLlmClient implements LlmClient {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
 
-            // 关闭思考、只消费完整结果的业务调用使用连接池，一次取回正文和用量。
+            // 只消费完整结果的快速业务调用使用连接池，一次取回正文和用量。
             boolean wholeResult = remaining != null && onDelta == null && onReasoning == null
-                    && Integer.valueOf(1).equals(modelConfig.getThinkingDisabled());
+                    && (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled()) || modelConfig.getReasoningEffort() != null);
             String body = toOpenAiBody(prompt, modelConfig, !wholeResult);
             if (body != null && wholeResult) {
                 completeText(modelConfig, body, Duration.ofMillis(timeout), response);
@@ -680,9 +680,7 @@ public class SpringAiLlmClient implements LlmClient {
         body.put("model", modelCodeOf(prompt));
         body.put("messages", messages);
         body.put("stream", stream);
-        if (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled())) {
-            body.put("thinking", Map.of("type", "disabled"));
-        }
+        body.putAll(OpenAiChatModelFactory.reasoningOptions(modelConfig));
         if (stream) {
             body.put("stream_options", Map.of("include_usage", true));
         }

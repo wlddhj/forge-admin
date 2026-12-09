@@ -7,6 +7,8 @@ import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -54,6 +56,23 @@ class AiModelResolverTest {
         assertThat(scoped.getId()).isEqualTo(glm.getId());
         assertThat(glm.getThinkingDisabled()).isZero();
         assertThat(resolver.forFastResponse(defaultModel)).isSameAs(defaultModel);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GLM-5.3-Flash", "glm-5.3-flashx", "glm-5.3-flashx-legal", "glm-5.3", "glm-5.4"})
+    void 强制思考的快速模型使用低档推理(String code) {
+        var source = model(6L, "模板起草", code, 1);
+        source.setProvider("glm");
+        source.setThinkingDisabled(1);
+
+        var scoped = resolver.forFastResponse(source);
+
+        assertThat(scoped.getReasoningEffort()).isEqualTo("low");
+        assertThat(scoped.getThinkingDisabled()).isZero();
+        assertThat(source.getThinkingDisabled()).isEqualTo(1);
+        assertThat(source.getReasoningEffort()).isNull();
+        source.setProvider("custom");
+        assertThat(resolver.forFastResponse(source)).isSameAs(source);
     }
 
     @Test

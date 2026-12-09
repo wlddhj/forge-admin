@@ -372,8 +372,9 @@ public class AgentGraphRunner {
                 activeTools, emitter, new AtomicInteger());
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
-                log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={}",
-                        run.getId(), node, model.getId(), model.getModelCode(), Integer.valueOf(1).equals(model.getThinkingDisabled())));
+                log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",
+                        run.getId(), node, model.getId(), model.getModelCode(),
+                        Integer.valueOf(1).equals(model.getThinkingDisabled()), model.getReasoningEffort()));
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());

@@ -17,7 +17,7 @@ public interface AgentDefinition<I, R> {
     /** 最终答案的 JSON 类型。record 构造器可校验必填字段、长度和枚举等领域约束。 */
     Class<R> resultType();
 
-    /** 简单生成任务可优先响应速度。适配的模型在本次运行中关闭深度思考，默认沿用模型配置。 */
+    /** 简单生成任务可优先响应速度。适配的模型在本次运行中降低推理开销，默认沿用模型配置。 */
     default boolean preferFastResponse() { return false; }
 
     /** 从业务输入构造模型可见文本和本次授权的只读工具。 */

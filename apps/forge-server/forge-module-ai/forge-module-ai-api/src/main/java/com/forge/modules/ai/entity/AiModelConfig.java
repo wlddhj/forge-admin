@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.forge.framework.mybatis.handler.EncryptTypeHandler;
 import lombok.Data;
 
@@ -45,6 +46,11 @@ public class AiModelConfig {
      * 禁用思考模式(0:默认 1:请求注入 thinking.type=disabled，适用于 GLM-4.x 等思考类模型)
      */
     private Integer thinkingDisabled;
+
+    /** 当前调用覆盖的推理档位。空值沿用模型默认，运行时副本之外不保存或接收此值。 */
+    @JsonIgnore
+    @TableField(exist = false)
+    private String reasoningEffort;
 
     private Integer contextWindow;
 

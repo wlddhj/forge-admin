@@ -38,38 +38,37 @@ public class OpenAiChatModelFactory {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
-    /**
-     * 非流式请求 body 注入 thinking.type=disabled（智谱 GLM-4.x 等思考类模型关闭思考，
-     * 防止思考耗尽 max_tokens 导致 content 为空）。Spring AI 2.0 走 OkHttp，平移为网络层拦截器。
-     */
-    private static final Interceptor THINKING_DISABLED_INTERCEPTOR = chain -> {
-        Request request = chain.request();
-        RequestBody body = request.body();
-        if (body != null) {
-            try {
-                Buffer buffer = new Buffer();
-                body.writeTo(buffer);
-                byte[] raw = buffer.readByteArray();
-                if (raw.length > 0) {
-                    Map<String, Object> payload = OBJECT_MAPPER.readValue(raw, Map.class);
-                    payload.put("thinking", Map.of("type", "disabled"));
-                    byte[] rewritten = OBJECT_MAPPER.writeValueAsBytes(payload);
-                    Request newRequest = request.newBuilder()
-                            .method(request.method(), RequestBody.create(body.contentType(), rewritten))
-                            .build();
-                    // 拦截器触发追踪（debug 级，排查流式请求体改写问题时开启）
-                    log.debug("[thinking-disabled] 请求体已改写 ({}字节)", raw.length);
-                    return chain.proceed(newRequest);
-                }
-            } catch (Exception e) {
-                log.warn("注入 thinking.type=disabled 失败，按原始请求发送: {}", e.getMessage());
-            }
+    /** 原生 JSON 请求和 SDK 通路共用相同的思考设置。 */
+    static Map<String, Object> reasoningOptions(AiModelConfig config) {
+        if (config.getReasoningEffort() != null) {
+            return Map.of("thinking", Map.of("type", "enabled"), "reasoning_effort", config.getReasoningEffort());
         }
-        return chain.proceed(request);
-    };
+        return Integer.valueOf(1).equals(config.getThinkingDisabled())
+                ? Map.of("thinking", Map.of("type", "disabled")) : Map.of();
+    }
 
-    private static final OpenAiHttpClientBuilderCustomizer THINKING_DISABLED_CUSTOMIZER =
-            builder -> builder.interceptor(THINKING_DISABLED_INTERCEPTOR);
+    /** SDK 的流式与完整响应均在同一拦截器中追加模型供应商扩展字段。 */
+    private static Interceptor reasoningInterceptor(Map<String, Object> reasoning) {
+        return chain -> {
+            Request request = chain.request();
+            RequestBody body = request.body();
+            if (body != null) {
+                try {
+                    Buffer buffer = new Buffer();
+                    body.writeTo(buffer);
+                    if (buffer.size() > 0) {
+                        var payload = OBJECT_MAPPER.readTree(buffer.readByteArray()).asObject();
+                        reasoning.forEach((key, value) -> payload.set(key, OBJECT_MAPPER.valueToTree(value)));
+                        request = request.newBuilder().method(request.method(),
+                                RequestBody.create(body.contentType(), OBJECT_MAPPER.writeValueAsBytes(payload))).build();
+                    }
+                } catch (Exception e) {
+                    log.warn("模型推理参数注入失败 errorType={}", e.getClass().getSimpleName());
+                }
+            }
+            return chain.proceed(request);
+        };
+    }
 
     /** 官方 SDK 内建重试次数（替代旧自建 RetryTemplate：2 次 × 3s 退避） */
     private static final int SDK_MAX_RETRIES = 2;
@@ -109,10 +108,9 @@ public class OpenAiChatModelFactory {
 
     private OpenAiChatModel build(AiModelConfig config) {
         Duration timeout = Duration.ofMillis(aiModuleConfig.getClient().getReadTimeout());
-        List<OpenAiHttpClientBuilderCustomizer> customizers =
-                Integer.valueOf(1).equals(config.getThinkingDisabled())
-                        ? List.of(THINKING_DISABLED_CUSTOMIZER)
-                        : List.of();
+        var reasoning = reasoningOptions(config);
+        List<OpenAiHttpClientBuilderCustomizer> customizers = reasoning.isEmpty()
+                ? List.of() : List.of(builder -> builder.interceptor(reasoningInterceptor(reasoning)));
 
         OpenAIClient syncClient = OpenAiSetup.setupSyncClient(
                 normalizeBaseUrl(config.getApiEndpoint()), config.getApiKey(),
@@ -135,9 +133,8 @@ public class OpenAiChatModelFactory {
             options.maxTokens(maxTokens);
         }
 
-        // thinkingDisabled 与拦截器挂载状态（实例构建可观测性）
-        log.info("构建 LLM 模型实例: {} ({}), thinkingDisabled={}, 思考关闭拦截器={}", config.getModelName(),
-                config.getProvider(), config.getThinkingDisabled(), customizers.isEmpty() ? "未挂载" : "已挂载");
+        log.info("构建 LLM 模型实例: {} ({}), thinkingDisabled={}, reasoningEffort={}", config.getModelName(),
+                config.getProvider(), config.getThinkingDisabled(), config.getReasoningEffort());
         return OpenAiChatModel.builder()
                 .openAiClient(syncClient)
                 .openAiClientAsync(asyncClient)
@@ -167,6 +164,7 @@ public class OpenAiChatModelFactory {
                 Objects.toString(resolveTemperature(config), ""),
                 Objects.toString(resolveMaxTokens(config), ""),
                 Objects.toString(config.getThinkingDisabled(), ""),
+                Objects.toString(config.getReasoningEffort(), ""),
                 Objects.toString(config.getUpdateTime(), ""));
     }
 
