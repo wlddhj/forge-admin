@@ -52,6 +52,9 @@ public class AgentGraphContext {
     /** 发起用户（0/空=定时任务/系统触发，工具按全量语义执行） */
     private Long userId;
 
+    /** 旧图自身的租户快照，供框架线程和专家的持久化操作使用。 */
+    private Long tenantId;
+
     /** 业务运行才有的显式授权上下文。 */
     private ToolExecutionContext invocationScope;
 
@@ -63,6 +66,9 @@ public class AgentGraphContext {
 
     /** 当前是用户与内置通用助手的对话，可直接回答能力说明。 */
     private boolean assistantChat;
+
+    /** 仅审批恢复期间记录工具发出意图和结果，供进程重启后回放。 */
+    private ApprovalToolJournal approvalToolJournal;
 
     /** 业务运行与上游调用共用的单调时钟截止点，旧运行保持各自时限。 */
     private long deadlineNanos;

@@ -46,7 +46,7 @@ public class AgentRunEventBridge {
     private record FrameKey(AgentEvents.Type type, String node, String name) {
     }
 
-    public class Emitter implements Consumer<AgentEvents.AgentEvent> {
+    public class Emitter implements Consumer<AgentEvents.AgentEvent>, AutoCloseable {
 
         private final Long userId;
         private final Long runId;
@@ -91,6 +91,7 @@ public class AgentRunEventBridge {
         }
 
         /** 收尾：推出缓冲中的尾部增量（幂等，close 后 accept/error 均为 no-op） */
+        @Override
         public synchronized void close() {
             if (closed) {
                 return;

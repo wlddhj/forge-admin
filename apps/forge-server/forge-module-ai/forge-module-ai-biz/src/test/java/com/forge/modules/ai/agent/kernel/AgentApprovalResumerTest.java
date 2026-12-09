@@ -6,7 +6,8 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.websocket.NotificationService;
-import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.ApprovalCommitted;
+import com.forge.modules.ai.entity.AiAgentApprovalResume;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -24,7 +25,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayDeque;
+import java.util.List;
 import java.util.Queue;
+import java.util.function.Supplier;
 import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -34,10 +37,12 @@ import static org.mockito.Mockito.*;
 class AgentApprovalResumerTest {
 
     private final AgentGraphRunner runner = mock(AgentGraphRunner.class);
+    private final AgentApprovalQueue queue = mock(AgentApprovalQueue.class);
+    private final AgentApprovalQueue.Lease lease = mock(AgentApprovalQueue.Lease.class);
     private final AiAgentRunMapper runMapper = mock(AiAgentRunMapper.class);
     private final NotificationService notifications = mock(NotificationService.class);
     private final Queue<Runnable> pending = new ArrayDeque<>();
-    private final ApprovalCommitted approval = new ApprovalCommitted(9L, 3L, 7L, true);
+    private final ApprovalCommitted approval = new ApprovalCommitted(11L, 7L);
     private AnnotationConfigApplicationContext context;
     private TransactionTemplate transaction;
     private boolean reject;
@@ -55,13 +60,22 @@ class AgentApprovalResumerTest {
         context = new AnnotationConfigApplicationContext();
         context.registerBean(TransactionalEventListenerFactory.class);
         context.registerBean(AgentApprovalResumer.class, () -> new AgentApprovalResumer(
-                runner, bridge, runMapper, notifications, task -> {
+                queue, runner, bridge, runMapper, notifications, task -> {
                     if (reject) {
                         throw new RejectedExecutionException("test pool is full");
                     }
                     pending.add(task);
-                }, manager));
+                }));
         context.refresh();
+        var row = new AiAgentRun();
+        row.setId(9L);
+        row.setUserId(3L);
+        row.setStatus(AiAgentRun.STATUS_RUNNING);
+        when(runMapper.selectById(9L)).thenReturn(row);
+        when(queue.claim(11L, 7L)).thenReturn(lease);
+        when(lease.runId()).thenReturn(9L);
+        when(lease.approved()).thenReturn(true);
+        when(lease.complete(any())).thenAnswer(call -> ((Supplier<?>) call.getArgument(0)).get());
     }
 
     @AfterEach
@@ -84,7 +98,7 @@ class AgentApprovalResumerTest {
 
     @Test
     void startsAfterCommitWithEventTenantAndRestoresWorkerContext() {
-        when(runner.resume(eq(9L), eq(true), any())).thenAnswer(invocation -> {
+        when(runner.resume(eq(lease), any())).thenAnswer(invocation -> {
             assertEquals(7L, TenantContextHolder.getTenantId());
             assertFalse(TenantContextHolder.isIgnore());
             AiAgentRun finished = new AiAgentRun();
@@ -97,14 +111,14 @@ class AgentApprovalResumerTest {
 
         pending.remove().run();
 
-        verify(runner).resume(eq(9L), eq(true), any());
+        verify(runner).resume(eq(lease), any());
         assertEquals(11L, TenantContextHolder.getTenantId());
         assertTrue(TenantContextHolder.isIgnore());
     }
 
     @Test
     void missingConfigBeforeResumeFinalizesRunAsFailed() {
-        when(runner.resume(eq(9L), eq(true), any())).thenThrow(new BusinessException("配置不存在"));
+        when(runner.resume(eq(lease), any())).thenThrow(new BusinessException("配置不存在"));
         when(runMapper.update(isNull(), any())).thenReturn(1);
         commitApproval();
         pending.remove().run();
@@ -113,14 +127,29 @@ class AgentApprovalResumerTest {
     }
 
     @Test
-    void rejectedSubmissionFinalizesRunAsFailed() {
+    void rejectedSubmissionRemainsQueuedAndIsOfferedByRecovery() {
         reject = true;
-        when(runMapper.update(isNull(), any())).thenReturn(1);
         commitApproval();
-
         assertTrue(pending.isEmpty());
-        verifyNoInteractions(runner);
-        assertFailureUpdated();
+        verifyNoInteractions(runner, notifications, runMapper);
+        verify(queue, never()).claim(anyLong(), anyLong());
+
+        var locator = new AiAgentApprovalResume();
+        locator.setTodoId(11L);
+        locator.setTenantId(7L);
+        when(queue.findRunnable()).thenReturn(List.of(locator));
+        reject = false;
+        var resumer = context.getBean(AgentApprovalResumer.class);
+        resumer.recover();
+        resumer.recover();
+        assertEquals(1, pending.size());
+        var finished = new AiAgentRun();
+        finished.setStatus(AiAgentRun.STATUS_SUCCEEDED);
+        when(runner.resume(eq(lease), any())).thenReturn(finished);
+        pending.remove().run();
+
+        verify(queue).claim(11L, 7L);
+        verify(runner).resume(eq(lease), any());
     }
 
     private void commitApproval() {

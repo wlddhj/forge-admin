@@ -92,6 +92,34 @@ CREATE TABLE ai_agent_todo (
     PRIMARY KEY (id)
 );
 
+-- 图检查点与工具凭据共用存储。测试需真实执行唯一键及队列事务。
+CREATE TABLE ai_agent_checkpoint (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id BIGINT NOT NULL,
+    thread_id VARCHAR(64) NOT NULL,
+    checkpoint_id VARCHAR(64) NOT NULL,
+    parent_id VARCHAR(64),
+    node VARCHAR(100),
+    next_node_id VARCHAR(100),
+    state VARCHAR,
+    tenant_id BIGINT NOT NULL,
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(thread_id, checkpoint_id)
+);
+
+CREATE TABLE ai_agent_approval_resume (
+    todo_id BIGINT NOT NULL PRIMARY KEY,
+    run_id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    approved BOOLEAN NOT NULL,
+    legacy_unverified BOOLEAN DEFAULT FALSE NOT NULL,
+    status VARCHAR(16) DEFAULT 'QUEUED' NOT NULL,
+    attempts INT DEFAULT 0 NOT NULL,
+    lease_token VARCHAR(36),
+    lease_expire_time DATETIME,
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 所有新测试任务初始即到期，避免 H2 秒级时间取整使同步恢复断言依赖当前毫秒。
 CREATE TABLE ai_agent_operation (
     run_id BIGINT NOT NULL,

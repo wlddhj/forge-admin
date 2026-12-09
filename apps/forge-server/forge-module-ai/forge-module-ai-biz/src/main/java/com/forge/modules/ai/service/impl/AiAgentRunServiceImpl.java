@@ -8,7 +8,7 @@ import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.command.AgentOperationService;
-import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.entity.AiAgentTodo;
@@ -18,7 +18,6 @@ import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.service.AiAgentRunService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,7 +39,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     private final AiAgentTodoMapper todoMapper;
     private final com.forge.modules.ai.mapper.AiAgentTeamMapper teamMapper;
     private final com.forge.modules.ai.service.AiChatService aiChatService;
-    private final ApplicationEventPublisher events;
+    private final AgentApprovalQueue approvals;
     private final AgentOperationService commands;
     private final TenantProperties tenants;
 
@@ -186,7 +185,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public AiAgentRun handleTodo(Long todoId, boolean approved, String comment) {
         Long actor = approvalUser();
         AiAgentTodo todo = todoMapper.selectById(todoId);
@@ -246,8 +245,8 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
         run.setStatus(AiAgentRun.STATUS_RUNNING);
         run.setEndTime(null);
         run.setErrorMsg(null);
-        events.publishEvent(new ApprovalCommitted(run.getId(), run.getUserId(),
-                TenantContextHolder.getTenantId(), approved));
+        // 三项写入同一事务，掉电或线程池饱和时由持久化队列继续投递。
+        approvals.enqueue(run, todoId, approved);
         return run;
     }
 }

@@ -472,7 +472,8 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             long start = System.currentTimeMillis();
             List<Map<String, Object>> newHistory = toolParallelExecutor.runParallel(ctx, NODE_TOOLS, calls,
                     ctx.toolContext(), null, null,
-                    ctx::nextSeq, decisionJsonParser::truncate, TOOL_WAIT_MINUTES);
+                    ctx::nextSeq, decisionJsonParser::truncate, TOOL_WAIT_MINUTES,
+                    new ToolParallelExecutor.Invocation("run-" + ctx.getRunId(), state.<Integer>value(AgentGraphState.STEPS).orElse(0), null));
             history.addAll(newHistory);
             ctx.emit(AgentEvents.Type.STEP_END, NODE_TOOLS, "工具执行", Map.of(
                     "seq", ctx.nextSeq(), "status", "SUCCESS",

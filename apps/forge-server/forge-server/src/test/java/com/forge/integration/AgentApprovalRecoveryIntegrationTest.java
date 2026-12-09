@@ -1,0 +1,366 @@
+package com.forge.integration;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.localcache.LocalCaches;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.framework.web.websocket.NotificationService;
+import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.agent.graph.DecisionJsonParser;
+import com.forge.modules.ai.agent.graph.MultimodalSupport;
+import com.forge.modules.ai.agent.graph.PromptBudgeter;
+import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
+import com.forge.modules.ai.agent.graph.ToolParallelExecutor;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
+import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
+import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
+import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
+import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
+import com.forge.modules.ai.agent.tools.TableSchemaInspector;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentToolDefinition;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.client.NativeToolCalling;
+import com.forge.modules.ai.config.AiMetrics;
+import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.entity.AiAgentConfig;
+import com.forge.modules.ai.entity.AiAgentCheckpoint;
+import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentTeam;
+import com.forge.modules.ai.entity.AiAgentTeamMember;
+import com.forge.modules.ai.entity.AiAgentTodo;
+import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper;
+import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
+import com.forge.modules.ai.mapper.AiAgentConfigMapper;
+import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
+import com.forge.modules.ai.mapper.AiAgentTodoMapper;
+import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.service.AiModelResolver;
+import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.TransientDataAccessResourceException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** 真实审批事务、数据库队列及 LangGraph4j 检查点，模拟在不同位置重启。 */
+class AgentApprovalRecoveryIntegrationTest {
+    private static final long TENANT = 7L;
+    private static final long USER = 71L;
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final LlmClient llm = mock(LlmClient.class);
+    private final AtomicInteger toolCalls = new AtomicInteger();
+    private final AtomicInteger decisions = new AtomicInteger();
+    private final AtomicInteger supervisorCalls = new AtomicInteger();
+    private JdbcTemplate jdbc;
+    private TransactionTemplate transaction;
+    private AiAgentRunMapper runs;
+    private AiAgentTodoMapper todos;
+    private AiAgentApprovalResumeMapper resumeRows;
+    private AiAgentCheckpointMapper checkpoints;
+    private AgentApprovalQueue queue;
+    private AgentGraphRunner runner;
+    private AiAgentRunServiceImpl inbox;
+    private AiAgentConfig config;
+    private AiAgentTeam team;
+    private AiAgentTeamMember member;
+    private String failingNode;
+    private final AtomicBoolean failCheckpointOnce = new AtomicBoolean();
+
+    @BeforeEach
+    void setup() throws Exception {
+        TenantContextHolder.setTenantId(TENANT);
+        var user = new UserContext();
+        user.setUserId(USER);
+        user.setTenantId(TENANT);
+        UserContext.set(user);
+        SecurityContextHolder.getContext().setAuthentication(
+                new TestingAuthenticationToken("approver", null, "ai:agent:approve", "ai:agent:reject"));
+        var data = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
+                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql")).execute(data);
+        jdbc = new JdbcTemplate(data);
+        var manager = new DataSourceTransactionManager(data);
+        transaction = new TransactionTemplate(manager);
+        var tenants = new TenantProperties();
+        tenants.setIgnoreTables(Set.of("ai_agent_config"));
+        var plugins = new MybatisPlusInterceptor();
+        plugins.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(data);
+        factory.setConfiguration(new MybatisConfiguration());
+        factory.setPlugins(plugins);
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
+                new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"));
+        var session = new SqlSessionTemplate(factory.getObject());
+        for (Class<?> type : List.of(AiAgentRunMapper.class, AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
+            session.getConfiguration().addMapper(type);
+        }
+        var steps = session.getMapper(AiAgentRunStepMapper.class);
+        var configs = session.getMapper(AiAgentConfigMapper.class);
+        runs = session.getMapper(AiAgentRunMapper.class);
+        todos = session.getMapper(AiAgentTodoMapper.class);
+        resumeRows = session.getMapper(AiAgentApprovalResumeMapper.class);
+        checkpoints = session.getMapper(AiAgentCheckpointMapper.class);
+        var restartableSaver = mock(AiAgentCheckpointMapper.class, delegatesTo(checkpoints));
+        doAnswer(inv -> {
+            AiAgentCheckpoint checkpoint = inv.getArgument(0);
+            if (checkpoint.getNode().equals(failingNode) && failCheckpointOnce.compareAndSet(true, false)) {
+                throw new TransientDataAccessResourceException("模拟工具结果写入后服务中断");
+            }
+            return checkpoints.upsert(checkpoint);
+        }).when(restartableSaver).upsert(any());
+        // 忽略提交后通知，模拟提交成功后进程立即退出。
+        queue = new AgentApprovalQueue(resumeRows, event -> {}, manager);
+        inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, queue, null, tenants);
+
+        var props = new AgentProperties();
+        var parser = new DecisionJsonParser(json);
+        var module = new AiModuleConfig();
+        var schema = mock(TableSchemaInspector.class);
+        var columns = mock(TableColumnSchemaCache.class);
+        var nativeTools = mock(NativeToolCalling.class);
+        var prompts = new PromptBudgeter(props);
+        var multimodal = new MultimodalSupport(llm, parser, props, new LocalCaches(), mock(AiMetrics.class));
+        var parallel = new ToolParallelExecutor(Runnable::run, Runnable::run, json);
+        var conversation = new ConversationalAssistantGraph(llm, json, parser, multimodal, schema, columns, prompts,
+                nativeTools, Runnable::run, Runnable::run, parallel, module);
+        var teamGraph = new SupervisorTeamGraph(llm, json, parser, multimodal, schema, columns, prompts, nativeTools,
+                props, Runnable::run, parallel, module);
+        var models = mock(AiModelConfigMapper.class);
+        var model = new AiModelConfig();
+        model.setId(9L);
+        model.setModelName("验收模型");
+        model.setModelCode("GLM-4.7-FlashX");
+        model.setModelType("text");
+        model.setStatus(1);
+        when(models.selectById(any())).thenReturn(model);
+
+        config = new AiAgentConfig();
+        config.setAgentName("验收助手");
+        config.setAgentCode("approval-test");
+        config.setGraphKey(ConversationalAssistantGraph.GRAPH_KEY);
+        config.setSystemPrompt("专家提示词");
+        config.setModelBindings("{\"decision\":{\"modelId\":9}}");
+        config.setMaxSteps(6);
+        config.setStatus(1);
+        configs.insert(config);
+
+        team = new AiAgentTeam();
+        team.setId(5L);
+        team.setTeamCode("approval-team");
+        team.setTeamName("测试团队");
+        team.setSupervisorPrompt("你是调度员");
+        team.setModelBindings("{\"supervisor\":{\"modelId\":9}}");
+        team.setMaxRounds(3);
+        member = new AiAgentTeamMember();
+        member.setAgentId(config.getId());
+        member.setMemberRole("只读核验");
+        member.setMaxSteps(6);
+
+        var teams = mock(AiAgentTeamMapper.class);
+        when(teams.selectById(5L)).thenReturn(team);
+        var members = mock(AiAgentTeamMemberMapper.class);
+        when(members.selectList(any())).thenReturn(List.of(member));
+        runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
+                new ToolRegistry(List.of(new TestTool())), props, null, configs, runs, steps, todos, restartableSaver,
+                models, teams, members, json, null, new AiModelResolver(models, module));
+    }
+
+    @AfterEach
+    void cleanup() {
+        SecurityContextHolder.clearContext();
+        UserContext.clear();
+        TenantContextHolder.clear();
+        if (jdbc != null) jdbc.execute("SHUTDOWN");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void automaticallyRecoversAndReusesCompletedToolInBothGraphs(boolean teamRun) {
+        stubDecisions(false);
+        var waiting = start(teamRun);
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, waiting.getStatus(), waiting.getErrorMsg());
+        var todo = pending(waiting.getId());
+        assertEquals(0, toolCalls.get());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        assertEquals("QUEUED", resumeRows.selectById(todo.getId()).getStatus());
+        assertEquals(0, toolCalls.get());
+
+        failingNode = teamRun ? "expert_tools" : ConversationalAssistantGraph.NODE_TOOLS;
+        failCheckpointOnce.set(true);
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_RUNNING, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertEquals("RUNNING", resumeRows.selectById(todo.getId()).getStatus());
+
+        expireLease(todo.getId());
+        worker().recover();
+        worker().recover();
+        var finished = runs.selectById(waiting.getId());
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, finished.getStatus(), finished.getErrorMsg());
+        assertNotNull(finished.getFinalAnswer());
+        assertEquals(1, toolCalls.get());
+        assertNull(resumeRows.selectById(todo.getId()));
+    }
+
+    @Test
+    void aLaterExpertApprovalDoesNotInheritTheFirstDecision() {
+        stubDecisions(true);
+        var waiting = start(true);
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(pending(waiting.getId()).getId(), true, "通过一轮"));
+        worker().recover();
+        var next = runs.selectById(waiting.getId());
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, next.getStatus(), next.getErrorMsg());
+        assertEquals(1, toolCalls.get());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(pending(waiting.getId()).getId(), false, "不批准第二轮"));
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+    }
+
+    @Test
+    void aSecondWorkerCannotClaimUntilExpiryAndTheOldWorkerCannotWrite() {
+        stubDecisions(false);
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        var first = queue.claim(todo.getId(), TENANT);
+        assertNotNull(first);
+        assertNull(queue.claim(todo.getId(), TENANT));
+
+        expireLease(todo.getId());
+        var second = queue.claim(todo.getId(), TENANT);
+        assertNotNull(second);
+        first.heartbeat();
+        assertThrows(AgentApprovalQueue.LeaseLost.class, () -> first.guard(() -> "不应执行"));
+        assertEquals("接手成功", second.guard(() -> "接手成功"));
+    }
+
+    @Test
+    void rollsBackTheQueueWithTheDecisionAndDoesNotReplayAnUncertainTool() {
+        stubDecisions(false);
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(ignored -> {
+            inbox.handleTodo(todo.getId(), true, "回滚");
+            throw new IllegalStateException("模拟审批回滚");
+        }));
+        assertNull(resumeRows.selectById(todo.getId()));
+        assertEquals(AiAgentTodo.STATUS_PENDING, todos.selectById(todo.getId()).getStatus());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+
+        jdbc.update("""
+                INSERT INTO ai_agent_checkpoint(run_id, thread_id, checkpoint_id, node, tenant_id)
+                VALUES(?, ?, '1-0', 'STARTED', ?)
+                """, waiting.getId(), "run-" + waiting.getId() + "-tool-receipt", TENANT);
+        worker().recover();
+        var failed = runs.selectById(waiting.getId());
+        assertEquals(AiAgentRun.STATUS_FAILED, failed.getStatus());
+        assertTrue(failed.getErrorMsg().contains("无法确认"));
+        assertNull(resumeRows.selectById(todo.getId()));
+        assertEquals(0, toolCalls.get());
+    }
+
+    private AgentApprovalResumer worker() {
+        var notifications = mock(NotificationService.class);
+        return new AgentApprovalResumer(queue, runner, new AgentRunEventBridge(notifications, json), runs, notifications, Runnable::run);
+    }
+
+    private AiAgentRun start(boolean teamRun) {
+        return teamRun ? runner.runTeamStream(team, null, USER, "CONVERSATION", "检查记录", null, event -> {})
+                : runner.runStream(config, null, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    private AiAgentTodo pending(Long runId) {
+        return todos.selectOne(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, runId)
+                .eq(AiAgentTodo::getStatus, AiAgentTodo.STATUS_PENDING));
+    }
+
+    private void expireLease(Long todoId) {
+        jdbc.update("UPDATE ai_agent_approval_resume SET lease_expire_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP) WHERE todo_id = ?", todoId);
+    }
+
+    private void stubDecisions(boolean twice) {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            ChatRequest request = inv.getArgument(0);
+            if (request.getContent().contains("团队专家清单")) {
+                if (supervisorCalls.incrementAndGet() == 1) {
+                    return response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"approval-test\",\"task\":\"核验\"}]}");
+                }
+                return response("{\"action\":\"final\",\"answer\":\"团队完成\"}");
+            }
+            int step = decisions.incrementAndGet();
+            if (step == 1 || (step == 2 && twice)) {
+                return response("{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}");
+            }
+            return response("{\"action\":\"final\",\"answer\":\"核验完成\"}");
+        });
+    }
+
+    private static ChatResponse response(String value) {
+        var response = new ChatResponse();
+        response.setSuccess(true);
+        response.setContent(value);
+        return response;
+    }
+
+    private final class TestTool implements AgentTool {
+        @Override
+        public AgentToolDefinition definition() {
+            return new AgentToolDefinition("approval_read", "审批后读取", "test", AgentToolDefinition.Scope.CONVERSATION,
+                    Effect.READ, true, "读取合成测试记录", AgentToolDefinition.objectSchema(Map.of()));
+        }
+
+        @Override
+        public Object execute(Map<String, Object> args) {
+            assertEquals(TENANT, TenantContextHolder.getTenantId());
+            return "已核验结果 " + toolCalls.incrementAndGet();
+        }
+    }
+}

@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.modules.ai.entity.AiAgentCheckpoint;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * MySQL checkpoint 持久化：state JSON 序列化入 ai_agent_checkpoint（含 nextNodeId，put 后框架会经
@@ -38,6 +40,8 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
     private final long runId;
     private final int writeInterval;
     private final boolean keepOnRelease;
+    private final AgentApprovalQueue.Lease approvalLease;
+    private final Long tenantId;
 
     private final AtomicInteger sinceLastWrite = new AtomicInteger();
     private volatile Checkpoint lastCheckpoint;
@@ -49,10 +53,18 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
 
     public MysqlCheckpointSaver(AiAgentCheckpointMapper checkpointMapper,
                                 long runId, int writeInterval, boolean keepOnRelease) {
+        this(checkpointMapper, runId, writeInterval, keepOnRelease, null);
+    }
+
+    /** 审批恢复期间逐节点保存，只有当前租约持有者可以写入检查点。 */
+    public MysqlCheckpointSaver(AiAgentCheckpointMapper checkpointMapper, long runId, int writeInterval,
+                                boolean keepOnRelease, AgentApprovalQueue.Lease approvalLease) {
         this.checkpointMapper = checkpointMapper;
         this.runId = runId;
         this.writeInterval = Math.max(1, writeInterval);
         this.keepOnRelease = keepOnRelease;
+        this.approvalLease = approvalLease;
+        this.tenantId = approvalLease == null ? TenantContextHolder.getTenantId() : approvalLease.tenantId();
     }
 
     @Override
@@ -60,10 +72,10 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
         LinkedList<Checkpoint> checkpoints = new LinkedList<>();
         String threadId = threadId(config);
         // 降序：框架 getLast 取队头（peek），最新检查点必须在首位（升序会导致恢复从最早检查点重放）
-        var entities = checkpointMapper.selectList(new LambdaQueryWrapper<AiAgentCheckpoint>()
+        var entities = inTenant(() -> checkpointMapper.selectList(new LambdaQueryWrapper<AiAgentCheckpoint>()
                 .eq(AiAgentCheckpoint::getThreadId, threadId)
                 .ne(AiAgentCheckpoint::getCheckpointId, DONE_MARKER_ID)
-                .orderByDesc(AiAgentCheckpoint::getId));
+                .orderByDesc(AiAgentCheckpoint::getId)));
         for (AiAgentCheckpoint entity : entities) {
             checkpoints.add(Checkpoint.builder()
                     .id(entity.getCheckpointId())
@@ -138,15 +150,15 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
         entity.setNode("");
         entity.setNextNodeId("");
         entity.setState(toJson(state));
-        checkpointMapper.upsert(entity);
+        store(entity);
     }
 
     /** 读取完成标记 state（无标记返回 empty） */
     public Optional<Map<String, Object>> loadDone(String threadId) {
-        AiAgentCheckpoint entity = checkpointMapper.selectOne(new LambdaQueryWrapper<AiAgentCheckpoint>()
+        AiAgentCheckpoint entity = inTenant(() -> checkpointMapper.selectOne(new LambdaQueryWrapper<AiAgentCheckpoint>()
                 .eq(AiAgentCheckpoint::getThreadId, threadId)
                 .eq(AiAgentCheckpoint::getCheckpointId, DONE_MARKER_ID)
-                .last("LIMIT 1"));
+                .last("LIMIT 1")));
         return entity == null || entity.getState() == null
                 ? Optional.empty() : Optional.of(fromJson(entity.getState()));
     }
@@ -185,7 +197,19 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
         entity.setNode(checkpoint.getNodeId());
         entity.setNextNodeId(checkpoint.getNextNodeId());
         entity.setState(toJson(checkpoint.getState()));
-        checkpointMapper.upsert(entity);
+        store(entity);
+    }
+
+    private void store(AiAgentCheckpoint entity) {
+        if (approvalLease == null) {
+            inTenant(() -> checkpointMapper.upsert(entity));
+        } else {
+            approvalLease.guard(() -> checkpointMapper.upsert(entity));
+        }
+    }
+
+    private <T> T inTenant(Supplier<T> action) {
+        return tenantId == null ? action.get() : AgentApprovalQueue.withTenant(tenantId, action);
     }
 
     private final Map<String, Object> interruptions = new java.util.concurrent.ConcurrentHashMap<>();

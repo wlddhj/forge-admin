@@ -337,6 +337,23 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     KEY `idx_agent_task_ready` (`status`, `lease_expire_time`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent 后台任务';
 
+-- AI Agent 工具审批恢复队列
+CREATE TABLE IF NOT EXISTS ai_agent_approval_resume (
+    todo_id BIGINT NOT NULL COMMENT '触发恢复的原审批待办ID',
+    run_id BIGINT NOT NULL COMMENT '所属对话或团队运行ID',
+    tenant_id BIGINT NOT NULL COMMENT '任务租户ID',
+    approved TINYINT NOT NULL COMMENT '审批决定，1 通过，0 驳回',
+    legacy_unverified TINYINT NOT NULL DEFAULT 0 COMMENT '旧版工具执行状态无法核验',
+    status VARCHAR(16) NOT NULL DEFAULT 'QUEUED' COMMENT 'QUEUED 待领取，RUNNING 持租约执行',
+    attempts INT NOT NULL DEFAULT 0 COMMENT '已领取次数',
+    lease_token VARCHAR(36) DEFAULT NULL COMMENT '当前执行者令牌',
+    lease_expire_time DATETIME DEFAULT NULL COMMENT '允许其他节点接手的时间',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '入队时间',
+    PRIMARY KEY (todo_id),
+    KEY idx_approval_resume_ready (status, lease_expire_time, todo_id),
+    KEY idx_approval_resume_run (run_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent工具审批恢复队列';
+
 -- 10. AI Agent检查点表（LangGraph4j checkpoint 持久化）
 -- ========================================
 CREATE TABLE IF NOT EXISTS `ai_agent_checkpoint` (

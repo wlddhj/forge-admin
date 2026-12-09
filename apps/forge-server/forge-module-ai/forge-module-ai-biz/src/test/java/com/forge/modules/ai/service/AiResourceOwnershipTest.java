@@ -91,7 +91,7 @@ class AiResourceOwnershipTest {
         documentService = new AiDocumentServiceImpl(documentParser, documentSummarizer, modelResolver,
                 documentMapper, attachmentService, modelService);
         runService = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                aiChatService, event -> {}, null, new TenantProperties());
+                aiChatService, null, null, new TenantProperties());
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
         securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);

@@ -28,6 +28,9 @@ public class AgentGraphState extends AgentState {
     public static final String EXPERT_STEPS = "expertSteps";
     /** 团队协作：专家审批结论（独立于单 Agent 的 APPROVAL，避免驳回后污染后续专家审批） */
     public static final String EXPERT_APPROVAL = "expertApproval";
+    /** 已应用到外层检查点的待办 ID 和本次批准覆盖的专家检查点。 */
+    public static final String RESUMED_APPROVAL_ID = "resumedApprovalId";
+    public static final String APPROVED_EXPERT_CHECKPOINTS = "approvedExpertCheckpoints";
     /** 团队协作：Supervisor 给出的最终回答（summary 节点直出，不重复调模型） */
     public static final String SUPERVISOR_ANSWER = "supervisorAnswer";
     /** 团队协作：批量分派队列 [{agentId, agentCode, agentName, task, maxSteps, allowedTools}]（并行专家池消费） */

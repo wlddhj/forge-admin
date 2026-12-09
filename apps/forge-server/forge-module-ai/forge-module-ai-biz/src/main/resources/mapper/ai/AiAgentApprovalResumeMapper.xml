@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper">
+    <select id="findRunnable" resultType="com.forge.modules.ai.entity.AiAgentApprovalResume">
+        SELECT todo_id, tenant_id FROM ai_agent_approval_resume
+        WHERE status = 'QUEUED' OR (status = 'RUNNING' AND lease_expire_time &lt;= CURRENT_TIMESTAMP)
+        ORDER BY todo_id LIMIT 16
+    </select>
+</mapper>

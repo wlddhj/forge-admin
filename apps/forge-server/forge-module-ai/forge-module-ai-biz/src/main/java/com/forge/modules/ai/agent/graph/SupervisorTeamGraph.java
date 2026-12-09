@@ -3,7 +3,10 @@ package com.forge.modules.ai.agent.graph;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
+import com.forge.modules.ai.agent.kernel.ApprovalToolJournal;
 import com.forge.modules.ai.agent.kernel.AgentGraphDefinition;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.kernel.MysqlCheckpointSaver;
@@ -27,6 +30,7 @@ import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.AsyncEdgeAction;
 import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -37,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
@@ -86,8 +91,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     private final NativeToolCalling nativeToolCalling;
     private final com.forge.modules.ai.agent.AgentProperties agentProperties;
     private final Executor agentExecutor;
-    /** 工具并行专用池（与图执行隔离，防池内互等死锁；见 AgentExecutorConfig） */
-    private final Executor toolExecutor;
+    private final ToolParallelExecutor toolParallelExecutor;
     private final com.forge.modules.ai.config.AiModuleConfig aiModuleConfig;
 
     public SupervisorTeamGraph(LlmClient llmClient,
@@ -100,7 +104,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                                NativeToolCalling nativeToolCalling,
                                com.forge.modules.ai.agent.AgentProperties agentProperties,
                                @Qualifier("agentExecutor") Executor agentExecutor,
-                               @Qualifier("toolExecutor") Executor toolExecutor,
+                               ToolParallelExecutor toolParallelExecutor,
                                com.forge.modules.ai.config.AiModuleConfig aiModuleConfig) {
         this.llmClient = llmClient;
         this.objectMapper = objectMapper;
@@ -112,7 +116,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         this.nativeToolCalling = nativeToolCalling;
         this.agentProperties = agentProperties;
         this.agentExecutor = agentExecutor;
-        this.toolExecutor = toolExecutor;
+        this.toolParallelExecutor = toolParallelExecutor;
         this.aiModuleConfig = aiModuleConfig;
     }
 
@@ -444,7 +448,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             Semaphore permits = new Semaphore(parallelism);
             List<CompletableFuture<SubResult>> futures = new ArrayList<>();
             // 子线程不继承 ThreadLocal 租户上下文，专家子图内查询依赖它——提交前快照传递
-            Long tenantSnapshot = TenantContextHolder.getTenantId();
+            Long tenantSnapshot = ctx.getTenantId() == null ? TenantContextHolder.getTenantId() : ctx.getTenantId();
             for (int i = 0; i < queue.size(); i++) {
                 Map<?, ?> dispatch = (Map<?, ?>) queue.get(i);
                 String threadKey = subThreadId(ctx.getRunId(), round, i);
@@ -459,6 +463,12 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         Thread.currentThread().interrupt();
                         return null;
                     } catch (Exception e) {
+                        // 恢复凭据或检查点异常不能降格成专家普通失败，否则会掩盖队列接手或工具状态不明。
+                        if (ctx.getApprovalToolJournal() != null && (AgentApprovalResumer.findCause(e, ApprovalToolJournal.UncertainResult.class)
+                                || AgentApprovalResumer.findCause(e, AgentApprovalQueue.LeaseLost.class)
+                                || AgentApprovalResumer.findCause(e, DataAccessException.class))) {
+                            throw new CompletionException(e);
+                        }
                         log.error("专家子图执行失败 threadKey={}: {}", threadKey, e.getMessage(), e);
                         return new SubResult(degradedReport(dispatch, "专家执行异常: " + e.getMessage()), null);
                     } finally {
@@ -506,8 +516,22 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         });
     }
 
-    private String subThreadId(Long runId, int round, int index) {
+    private static String subThreadId(Long runId, int round, int index) {
         return "run-" + runId + "-exp-" + round + "-" + index;
+    }
+
+    /** 冻结外层审批所覆盖的专家检查点，使中途再次中断的专家必须等待新的审批。 */
+    public static Map<String, String> approvalTargets(AgentGraphContext ctx, AgentGraphState outer) {
+        var targets = new LinkedHashMap<String, String>();
+        int round = outer.<Integer>value(AgentGraphState.EXPERT_ROUND).orElse(0);
+        int count = outer.<List<?>>value(AgentGraphState.DISPATCH_QUEUE).orElse(List.of()).size();
+        for (int i = 0; i < count; i++) {
+            String thread = subThreadId(ctx.getRunId(), round, i);
+            var config = RunnableConfig.builder().threadId(thread).build();
+            ctx.subSaver(thread).get(config).filter(cp -> NODE_EXPERT_APPROVAL.equals(cp.getNextNodeId()))
+                    .ifPresent(cp -> targets.put(thread, cp.getId()));
+        }
+        return targets;
     }
 
     /**
@@ -523,10 +547,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             log.info("专家已完成（标记复用）threadKey={}", threadKey);
             return new SubResult(done.get(), null);
         }
-        boolean resume = ctx.subSaver(threadKey).hasAnyCheckpoint(threadKey);
 
         // 构建子图
-        StateGraph<AgentGraphState> subGraph = buildExpertSubgraph(ctx);
+        StateGraph<AgentGraphState> subGraph = buildExpertSubgraph(ctx, threadKey);
         MysqlCheckpointSaver saver = ctx.subSaver(threadKey);
         int maxSteps = asInt(dispatch.get("maxSteps"), 8);
         CompiledGraph<AgentGraphState> app = subGraph.compile(CompileConfig.builder()
@@ -541,14 +564,19 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         String finalAnswer = null;
         try {
             GraphInput input;
-            if (resume) {
-                Map<String, Object> update = new LinkedHashMap<>();
-                if ("APPROVED".equals(approval) || "REJECTED".equals(approval)) {
-                    update.put(AgentGraphState.EXPERT_APPROVAL, approval);
-                }
-                input = GraphInput.resume(update);
-            } else {
+            var checkpoint = saver.get(config);
+            if (checkpoint.isEmpty()) {
                 input = GraphInput.args(subInitialState(outerState, dispatch));
+            } else if (ctx.getApprovalToolJournal() == null) {
+                input = GraphInput.resume(("APPROVED".equals(approval) || "REJECTED".equals(approval))
+                        ? Map.of(AgentGraphState.EXPERT_APPROVAL, approval) : Map.of());
+            } else {
+                var targets = outerState.<Map<?, ?>>value(AgentGraphState.APPROVED_EXPERT_CHECKPOINTS).orElse(Map.of());
+                if (checkpoint.get().getId().equals(targets.get(threadKey))
+                        && ("APPROVED".equals(approval) || "REJECTED".equals(approval))) {
+                    app.updateState(config, Map.of(AgentGraphState.EXPERT_APPROVAL, approval));
+                }
+                input = GraphInput.resume();
             }
             var iterator = app.stream(input, config).iterator();
             while (iterator.hasNext()) {
@@ -585,13 +613,13 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     }
 
     /** 单专家子图：decide →（approval→）tools 循环 → report */
-    private StateGraph<AgentGraphState> buildExpertSubgraph(AgentGraphContext ctx)
+    private StateGraph<AgentGraphState> buildExpertSubgraph(AgentGraphContext ctx, String threadKey)
             throws org.bsc.langgraph4j.GraphStateException {
         return new StateGraph<>(AgentGraphState::new)
                 .addNode(NODE_EXPERT_DECIDE, expertDecideNode(ctx))
                 .addNode(NODE_EXPERT_APPROVAL,
                         org.bsc.langgraph4j.action.AsyncNodeActionWithConfig.node_async(expertApprovalNode(ctx)))
-                .addNode(NODE_EXPERT_TOOLS, expertToolsNode(ctx))
+                .addNode(NODE_EXPERT_TOOLS, expertToolsNode(ctx, threadKey))
                 .addNode(NODE_EXPERT_REPORT, expertReportNode(ctx))
                 .addEdge(StateGraph.START, NODE_EXPERT_DECIDE)
                 .addConditionalEdges(NODE_EXPERT_DECIDE, AsyncEdgeAction.edge_async(state -> {
@@ -910,7 +938,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
 
     // ========== 专家工具执行节点（子图内，白名单校验 + 并行执行） ==========
 
-    private AsyncNodeAction<AgentGraphState> expertToolsNode(AgentGraphContext ctx) {
+    private AsyncNodeAction<AgentGraphState> expertToolsNode(AgentGraphContext ctx, String threadKey) {
         return AsyncNodeAction.node_async(state -> {
             Map<?, ?> decision = state.value(AgentGraphState.DECISION)
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
@@ -926,75 +954,16 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 return Map.of();
             }
             long start = System.currentTimeMillis();
-            List<Map<String, Object>> newHistory = new ArrayList<>();
-            List<CompletableFuture<Void>> futures = new ArrayList<>();
-            for (Object raw : calls) {
-                Map<?, ?> call = (Map<?, ?>) raw;
-                String toolName = String.valueOf(call.get("tool"));
-                @SuppressWarnings("unchecked")
-                Map<String, Object> args = call.get("args") == null
-                        ? Map.of() : (Map<String, Object>) call.get("args");
-                int callSeq = ctx.nextSeq();
-                ctx.emit(AgentEvents.Type.TOOL_CALL, NODE_EXPERT_TOOLS, toolName, Map.of(
-                        "seq", callSeq, "args", args, "agentCode", agentCode, "agentName", agentName));
-                // 子线程不继承 ThreadLocal 租户上下文，工具执行(SqlTenantRewriter 等)依赖它——提交前快照传递
-                Long tenantSnapshot = TenantContextHolder.getTenantId();
-                futures.add(CompletableFuture.runAsync(() -> {
-                    if (tenantSnapshot != null) {
-                        TenantContextHolder.setTenantId(tenantSnapshot);
-                    }
-                    try {
-                    long toolStart = System.currentTimeMillis();
-                    Map<String, Object> record = new LinkedHashMap<>();
-                    record.put("tool", toolName);
-                    record.put("args", args);
-                    record.put("agentCode", agentCode);
-                    if (!ctx.getToolRegistry().isAllowed(toolName, allowedTools)) {
-                        record.put("error", "工具不在该专家白名单内: " + toolName);
-                        record.put("status", "FAILED");
-                        ctx.emit(AgentEvents.Type.TOOL_RESULT, NODE_EXPERT_TOOLS, toolName, Map.of(
-                                "seq", callSeq, "status", "FAILED",
-                                "error", "工具不在该专家白名单内: " + toolName,
-                                "durationMs", System.currentTimeMillis() - toolStart,
-                                "agentCode", agentCode, "agentName", agentName));
-                    } else {
-                        try {
-                            Object result = ctx.getToolRegistry().execute(toolName, args,
-                                    ctx.toolContext());
-                            record.put("result", decisionJsonParser.truncate(String.valueOf(result)));
-                            record.put("status", "SUCCESS");
-                            ctx.emit(AgentEvents.Type.TOOL_RESULT, NODE_EXPERT_TOOLS, toolName, Map.of(
-                                    "seq", callSeq, "status", "SUCCESS",
-                                    "output", decisionJsonParser.truncate(String.valueOf(result)),
-                                    "durationMs", System.currentTimeMillis() - toolStart,
-                                    "agentCode", agentCode, "agentName", agentName));
-                        } catch (Exception e) {
-                            record.put("error", e.getMessage());
-                            record.put("status", "FAILED");
-                            ctx.emit(AgentEvents.Type.TOOL_RESULT, NODE_EXPERT_TOOLS, toolName, Map.of(
-                                    "seq", callSeq, "status", "FAILED", "error", e.getMessage(),
-                                    "durationMs", System.currentTimeMillis() - toolStart,
-                                    "agentCode", agentCode, "agentName", agentName));
-                        }
-                    }
-                    synchronized (newHistory) {
-                        newHistory.add(record);
-                    }
-                    } finally {
-                        if (tenantSnapshot != null) {
-                            TenantContextHolder.clear();
-                        }
-                    }
-                }, toolExecutor));
-            }
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                    .orTimeout(EXPERT_TOOL_WAIT_MINUTES, java.util.concurrent.TimeUnit.MINUTES).join();
+            var invocation = new ToolParallelExecutor.Invocation(threadKey,
+                    state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools);
+            var newHistory = toolParallelExecutor.runParallel(ctx, NODE_EXPERT_TOOLS, calls, ctx.toolContext(), agentCode,
+                    agentName, ctx::nextSeq, decisionJsonParser::truncate, EXPERT_TOOL_WAIT_MINUTES, invocation);
             history.addAll(newHistory);
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_TOOLS, "[" + agentName + "] 工具执行", Map.of(
                     "seq", ctx.nextSeq(), "status", "SUCCESS",
                     "calls", newHistory.size(), "durationMs", System.currentTimeMillis() - start,
                     "agentCode", agentCode, "agentName", agentName));
-            return Map.of(AgentGraphState.TOOL_HISTORY, history);
+            return Map.of(AgentGraphState.TOOL_HISTORY, history, AgentGraphState.EXPERT_APPROVAL, "");
         });
     }
 
@@ -1127,7 +1096,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         Object report = state.get("report") == null ? state : state.get("report");
                         return report instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
                     });
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
+            if (ctx.getApprovalToolJournal() != null) throw e;
             return java.util.Optional.empty();
         }
     }

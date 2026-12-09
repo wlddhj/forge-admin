@@ -1,7 +1,9 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
@@ -237,6 +239,16 @@ public class AgentGraphRunner {
      * 人工确认后恢复执行
      */
     public AiAgentRun resume(Long runId, boolean approved, Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        return resume(runId, approved, sseEmitter, null);
+    }
+
+    /** 由持久化恢复队列调用，检查点与终态只允许当前租约持有者提交。 */
+    public AiAgentRun resume(AgentApprovalQueue.Lease lease, Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        return resume(lease.runId(), lease.approved(), sseEmitter, lease);
+    }
+
+    private AiAgentRun resume(Long runId, boolean approved, Consumer<AgentEvents.AgentEvent> sseEmitter,
+                              AgentApprovalQueue.Lease lease) {
         AiAgentRun run = runMapper.selectById(runId);
         if (run == null) {
             throw new BusinessException("运行记录不存在");
@@ -272,8 +284,9 @@ public class AgentGraphRunner {
             } else {
                 resumeUpdate.put(AgentGraphState.APPROVAL, approved ? "APPROVED" : "REJECTED");
             }
-            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members, null);
+            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members, null, lease);
         } catch (Exception e) {
+            if (lease != null) throw e;
             log.error("Agent 恢复失败 runId={}", run.getId(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
         }
@@ -308,6 +321,12 @@ public class AgentGraphRunner {
     private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                Consumer<AgentEvents.AgentEvent> sseEmitter,
                                AiAgentTeam team, List<AiAgentTeamMember> teamMembers, BusinessRun business) {
+        return execute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, business, null);
+    }
+
+    private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
+                               Consumer<AgentEvents.AgentEvent> sseEmitter, AiAgentTeam team,
+                               List<AiAgentTeamMember> teamMembers, BusinessRun business, AgentApprovalQueue.Lease lease) {
         long started = System.nanoTime();
         log.info("Agent 编排开始 runId={} agentCode={} graph={} trigger={} maxSteps={} timeoutSeconds={}",
                 run.getId(), agentConfig.getAgentCode(), agentConfig.getGraphKey(), run.getTriggerType(),
@@ -315,12 +334,13 @@ public class AgentGraphRunner {
         StepRecorder stepRecorder = new StepRecorder(run.getId(),
                 run.getUserId() == null ? 0L : run.getUserId(),
                 runStepMapper, objectMapper, agentProperties.getStepBatchSize(), usageRecorder);
-        // 团队图检查点按间隔节流（中断/终态 flush 兜底）；单 Agent 图逐节点落库
+        // 恢复阶段逐节点落库。正常团队运行仍节流，在首次审批中断前强制保存。
         MysqlCheckpointSaver saver = new MysqlCheckpointSaver(checkpointMapper, run.getId(),
-                team != null ? Math.max(1, agentProperties.getCheckpointIntervalTeam()) : 1, false);
+                team != null && lease == null ? Math.max(1, agentProperties.getCheckpointIntervalTeam()) : 1, lease != null, lease);
         String status = AiAgentRun.STATUS_FAILED;
         try {
-            AiAgentRun result = doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, stepRecorder, saver, business);
+            AiAgentRun result = doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers,
+                    stepRecorder, saver, business, lease);
             status = result.getStatus();
             return result;
         } finally {
@@ -328,7 +348,7 @@ public class AgentGraphRunner {
                     agentConfig.getAgentCode(), status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
             // 任何退出路径（成功/中断/异常）保证恢复点与缓冲步骤落库（released 后 no-op）
             RunnableConfig config = RunnableConfig.builder().threadId("run-" + run.getId()).build();
-            if (business == null) {
+            if (business == null && lease == null) {
                 saver.flush(config);
             }
             try {
@@ -342,7 +362,8 @@ public class AgentGraphRunner {
     private AiAgentRun doExecute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                  Consumer<AgentEvents.AgentEvent> sseEmitter,
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
-                                 StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business) {
+                                 StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business,
+                                 AgentApprovalQueue.Lease lease) {
         ToolRegistry activeTools = business == null ? toolRegistry.legacyRun(ToolExecutionContext.of(run.getUserId())) : business.tools;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
             logStep(run.getId(), event, activeTools);
@@ -369,7 +390,7 @@ public class AgentGraphRunner {
                 && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getGraphKey());
         AgentGraphContext ctx = new AgentGraphContext(
                 agentConfig, resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat),
-                activeTools, emitter, new AtomicInteger());
+                activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
                 log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",
@@ -387,8 +408,10 @@ public class AgentGraphRunner {
         ctx.setRunCache(runCache);
         ctx.setRunId(run.getId());
         ctx.setUserId(run.getUserId());
-        ctx.setSubSaverFactory(threadKey -> new MysqlCheckpointSaver(
-                checkpointMapper, run.getId(), 1, true));
+        ctx.setTenantId(TenantContextHolder.getTenantId());
+        if (lease != null) ctx.setApprovalToolJournal(new ApprovalToolJournal(lease, checkpointMapper, objectMapper));
+        ctx.setSubSaverFactory(threadKey -> AgentApprovalQueue.withTenant(ctx.getTenantId(),
+                () -> new MysqlCheckpointSaver(checkpointMapper, run.getId(), 1, true, lease)));
         if (team != null) {
             ctx.setTeam(team);
             ctx.setTeamMembers(teamMembers);
@@ -422,6 +445,10 @@ public class AgentGraphRunner {
 
         String threadId = "run-" + run.getId();
         RunnableConfig config = RunnableConfig.builder().threadId(threadId).build();
+        if (lease != null) {
+            prepareApprovalRecovery(app, config, saver, ctx, team != null, lease);
+            graphInput = GraphInput.resume();
+        }
 
         boolean reachedEnd = false;
         String finalAnswer = null;
@@ -440,17 +467,7 @@ public class AgentGraphRunner {
             }
         } catch (RuntimeException streamError) {
             if (business == null && containsInterrupt(streamError)) {
-                stepRecorder.flush();
-                AiAgentTodo todo = new AiAgentTodo();
-                todo.setRunId(run.getId());
-                todo.setTitle("Agent 高危操作确认（运行 #" + run.getId() + "）");
-                todo.setContent(extractInterruptReason(streamError));
-                todo.setStatus(AiAgentTodo.STATUS_PENDING);
-                todoMapper.insert(todo);
-                runMapper.updateById(run);
-                emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.APPROVAL_REQUIRED, null,
-                        "approval", Map.of("runId", run.getId(), "todoId", todo.getId())));
-                return finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+                return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, extractInterruptReason(streamError));
             }
             throw streamError;
         }
@@ -476,9 +493,9 @@ public class AgentGraphRunner {
         }
 
         if (reachedEnd) {
-            runMapper.updateById(run);
-            run.setStatus(AiAgentRun.STATUS_SUCCEEDED);
             run.setFinalAnswer(finalAnswer);
+            // 先提交最终回答和状态，再删除外层检查点。进程中断时仍可从 END 收尾。
+            completeLegacyRun(run, AiAgentRun.STATUS_SUCCEEDED, lease);
             emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.FINAL, null, "final",
                     Map.of("runId", run.getId(), "answer", finalAnswer == null ? "" : finalAnswer)));
             // 正常完成：显式清理本线程检查点（替代被 releaseThread(false) 关闭的自动清理）
@@ -487,21 +504,91 @@ public class AgentGraphRunner {
             } catch (Exception e) {
                 log.warn("清理完成 run 的检查点失败 runId={}: {}", run.getId(), e.getMessage());
             }
-            return finishRun(run, AiAgentRun.STATUS_SUCCEEDED, null);
+            return run;
         }
 
         // 未到 END 且无异常：按动态中断处理（框架可能吞掉中断异常正常收流）
-        stepRecorder.flush();
+        if (lease != null && saver.get(config).filter(cp -> approvalNode(team != null).equals(cp.getNextNodeId())).isEmpty()) {
+            throw new BusinessException("找不到待确认的工具检查点");
+        }
+        return pauseForApproval(run, config, saver, stepRecorder, lease, emitter,
+                buildTodoContent(run.getId(), config, saver, stepRecorder));
+    }
+
+    /** 外层审批结论仅写入一次。后续重启从最新节点继续，不重新授予下一轮工具。 */
+    private void prepareApprovalRecovery(CompiledGraph<AgentGraphState> app, RunnableConfig config,
+                                         MysqlCheckpointSaver saver, AgentGraphContext ctx, boolean team,
+                                         AgentApprovalQueue.Lease lease) {
+        var checkpoint = saver.get(config).orElseThrow(() -> new BusinessException("审批恢复检查点不存在"));
+        if (lease.todoId().toString().equals(checkpoint.getState().get(AgentGraphState.RESUMED_APPROVAL_ID))) return;
+        if (!approvalNode(team).equals(checkpoint.getNextNodeId())) throw new BusinessException("审批恢复检查点已变化");
+        var update = new HashMap<String, Object>();
+        update.put(AgentGraphState.RESUMED_APPROVAL_ID, lease.todoId().toString());
+        update.put(team ? AgentGraphState.EXPERT_APPROVAL : AgentGraphState.APPROVAL, lease.approved() ? "APPROVED" : "REJECTED");
+        if (team) update.put(AgentGraphState.APPROVED_EXPERT_CHECKPOINTS,
+                SupervisorTeamGraph.approvalTargets(ctx, new AgentGraphState(checkpoint.getState())));
+        try {
+            app.updateState(config, update);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("无法保存审批恢复点", e);
+        }
+    }
+
+    private static String approvalNode(boolean team) {
+        return team ? SupervisorTeamGraph.NODE_EXPERT_POOL : ConversationalAssistantGraph.NODE_APPROVAL;
+    }
+
+    private int lastSequence(Long runId) {
+        var step = runStepMapper.selectOne(new LambdaQueryWrapper<AiAgentRunStep>().select(AiAgentRunStep::getSeq)
+                .eq(AiAgentRunStep::getRunId, runId).orderByDesc(AiAgentRunStep::getSeq).last("LIMIT 1"));
+        return step == null ? 0 : step.getSeq();
+    }
+
+    private AiAgentRun pauseForApproval(AiAgentRun run, RunnableConfig config, MysqlCheckpointSaver saver,
+                                        StepRecorder recorder, AgentApprovalQueue.Lease lease,
+                                        Consumer<AgentEvents.AgentEvent> emitter, String content) {
+        // 在待办可见之前保证恢复所需的检查点已写入数据库。
+        saver.flush(config);
+        recorder.flush();
         AiAgentTodo todo = new AiAgentTodo();
         todo.setRunId(run.getId());
         todo.setTitle("Agent 高危操作确认（运行 #" + run.getId() + "）");
-        todo.setContent(buildTodoContent(run.getId(), config, saver, stepRecorder));
+        todo.setContent(content);
         todo.setStatus(AiAgentTodo.STATUS_PENDING);
-        todoMapper.insert(todo);
-        runMapper.updateById(run);
+        if (lease == null) {
+            todoMapper.insert(todo);
+            finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+        } else {
+            lease.complete(() -> {
+                writeResumedRun(run, AiAgentRun.STATUS_WAITING_APPROVAL);
+                todoMapper.insert(todo);
+                return null;
+            });
+        }
         emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.APPROVAL_REQUIRED, null,
                 "approval", Map.of("runId", run.getId(), "todoId", todo.getId())));
-        return finishRun(run, AiAgentRun.STATUS_WAITING_APPROVAL, null);
+        return run;
+    }
+
+    private void completeLegacyRun(AiAgentRun run, String status, AgentApprovalQueue.Lease lease) {
+        if (lease == null) {
+            finishRun(run, status, null);
+        } else {
+            lease.complete(() -> writeResumedRun(run, status));
+        }
+    }
+
+    private AiAgentRun writeResumedRun(AiAgentRun run, String status) {
+        run.setStatus(status);
+        run.setEndTime(LocalDateTime.now());
+        int updated = runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>().eq(AiAgentRun::getId, run.getId())
+                .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).set(AiAgentRun::getStatus, status)
+                .set(AiAgentRun::getLastNode, run.getLastNode()).set(AiAgentRun::getFinalAnswer, run.getFinalAnswer())
+                .set(AiAgentRun::getEndTime, run.getEndTime()));
+        if (updated != 1) throw new AgentApprovalQueue.LeaseLost();
+        return run;
     }
 
     /** 仅打印节点和工具的生命周期元数据。事件中的模型增量、提示词、工具参数和结果可能包含业务数据。 */

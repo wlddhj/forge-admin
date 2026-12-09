@@ -135,7 +135,7 @@ START → multimodal（图片理解，多模态模型，无图自动跳过）
 ```
 
   - **decision（工具决策循环核心）**：以该 Agent 的 `system_prompt` + 可用工具清单 + 数据库真实表结构 + `user_prompt_template({input})` + 图片识别结果 + 已执行工具历史构造提示词，决策模型输出严格 JSON：`{"action":"tool","calls":[{"tool":"sql_query","args":{...}}]}` 或 `{"action":"final","answer":"…"}`；解析失败自动重试一次，仍失败按自然语言兜底 final（空输出判失败）
-  - **approval（高危审批中断）**：待执行工具含高危（`sql_query`）且本轮未经审批时抛 `GraphInterruptException` 中断——run 置 `WAITING_APPROVAL` 并生成人工待办（含待执行 SQL 明细）；「人工待办」页通过后从检查点恢复继续执行，驳回则跳过执行直接进入总结
+  - **approval（高危审批中断）**：待执行工具含高危（`sql_query`）且本轮未经审批时抛 `GraphInterruptException` 中断。运行进入 `WAITING_APPROVAL` 并生成人工待办，提交审批时持久化恢复任务。通过后从检查点继续，驳回则跳过待确认调用。
   - **tools（工具并行执行）**：多个工具调用并行跑，结果（成功/失败）追加进工具历史供下一轮决策参考，回到 decision 循环
   - **summary（总结回答）**：决策为 final 时直出答案；达到 `max_steps` 上限时由总结模型基于全部工具记录流式总结（SSE 增量打字机输出）
   - **护栏**：决策循环 ≤ `max_steps`（Agent 配置，默认 8）+ recursionLimit = max_steps×3，防死循环
@@ -188,7 +188,7 @@ var scope = titleAgent.spec().scope(userId, tenantId, id.toString());
 var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
 ```
 
-已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。历史通用对话待办仍沿用原权限和图检查点恢复机制。
+已有库在前序 Agent 迁移之后应用 `V2026120803__agent_approved_operations.sql`。全新数据库使用 `sql/init-ai.sql`。通用对话和团队工具审批沿用原审批权限，使用独立恢复队列。
 
 ### 2.8 接入后台长任务
 
@@ -199,6 +199,12 @@ var outcome = agentRuntime.run(titleAgent, scope, titleAgent.load(id));
 `ContractDraftTaskDefinition` 负责按目录继续生成合同章节，结果交给编辑器预览和手动保存。`WorkflowBatchDiagnosisTask` 按实例复用现有诊断 Agent，每成功诊断一条就保留结论和证据。
 
 已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，曾在运行的任务会重新排队，已迁入的记录在重复执行时保留进度。全新数据库由 `sql/init-ai.sql` 建立共用表。
+
+### 2.9 对话和团队工具审批恢复
+
+- 审批决定、运行恢复状态和 `ai_agent_approval_resume` 在同一事务提交。提交后事件用于唤醒线程池；服务重启、事件丢失或线程池满载时，由定时扫描领取未执行的任务和过期租约。每次新的审批只覆盖当时待确认的工具和专家检查点。
+- 恢复期间在发出工具调用前记录凭据，返回后保存结果，再推进图检查点。旧租约无法覆盖新执行者的进度。已保存结果的工具在恢复时直接复用；只有发出记录、无法核验结果的工具会使运行明确失败，避免再次发出调用。
+- 存量库先停止旧版服务，再执行 `sql/upgrade-20261209-agent-tool-approval-resume.sql`。脚本补入已经办理、仍卡在执行中的旧工具审批。旧记录缺少工具凭据，补扫时会提示执行状态无法核验并结束运行。尚待审批的待办在新版本提交后使用恢复队列。
 
 ---
 
@@ -330,6 +336,7 @@ ai:
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
+| `ai_agent_approval_resume` | 对话和团队的工具审批恢复队列 | `todo_id`（恢复幂等键）、`run_id`、决定、租约和领取次数，执行或收尾完成后移除 |
 | `ai_agent_task` | 用户提交的后台长任务 | `task_type`、业务范围、发起人、活跃分组、进度、租约、输入、检查点、结果 |
 | `ai_agent_checkpoint` | 检查点（LangGraph4j） | `run_id`、`thread_id`、`checkpoint_id`、`state`（状态快照 JSON）——审批恢复依据 |
 | `ai_agent_job` | Agent 定时任务 | `agent_code`/`team_code`（二选一）、`input_template`（{date} 等占位符）、`cron_expression`、`sys_job_id` |
@@ -387,7 +394,7 @@ ai:
 | 团队运行 FAILED，错误含"输出被 max_tokens 截断" | 思考类模型（如 GLM-4.7-FlashX）推理耗尽 token 预算，多轮后 prompt 变长更易触发；Supervisor/决策模型建议绑定非思考模型或调大 `max_tokens`，也可配置同类型备用模型走故障转移 |
 | 团队运行 FAILED，提示"决策模型未绑定" | 成员引用的 Agent 未配置 `model_bindings.decision`；在 Agent 管理页为该 Agent 绑定 text 模型 |
 | 团队对话不保存历史 | 发送时未归属会话（历史版本缺陷已修复）；确认前端为懒创建会话后的版本 |
-| 审批后前端无响应 | 审批恢复依赖 WS 推送 + 轮询兜底；查浏览器 WS 连接与后端 `/ws` 端点 |
+| 审批后前端无响应 | 检查持久化恢复队列中的租约和领取状态，再检查前端 WS 连接与轮询 |
 
 ---
 

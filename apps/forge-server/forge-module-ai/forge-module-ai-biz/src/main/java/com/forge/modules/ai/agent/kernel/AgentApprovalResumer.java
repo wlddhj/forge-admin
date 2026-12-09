@@ -1,102 +1,161 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.websocket.NotificationMessage;
 import com.forge.framework.web.websocket.NotificationService;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.ApprovalCommitted;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.Lease;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.event.TransactionalEventListener;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
+/** 领取已提交的审批并恢复图。通知仅用于界面更新，失败不影响持久化结果。 */
 @Slf4j
 @Component
 public class AgentApprovalResumer {
+    private static final int MAX_ATTEMPTS = 5;
 
-    public record ApprovalCommitted(Long runId, Long userId, Long tenantId, boolean approved) {}
-
+    private final AgentApprovalQueue queue;
     private final AgentGraphRunner graphRunner;
     private final AgentRunEventBridge eventBridge;
     private final AiAgentRunMapper runMapper;
     private final NotificationService notifications;
     private final Executor executor;
-    private final TransactionTemplate failureTransaction;
+    private final Set<Long> submitted = ConcurrentHashMap.newKeySet();
+    private final Map<Long, Lease> running = new ConcurrentHashMap<>();
 
-    public AgentApprovalResumer(AgentGraphRunner graphRunner, AgentRunEventBridge eventBridge,
+    public AgentApprovalResumer(AgentApprovalQueue queue, AgentGraphRunner graphRunner, AgentRunEventBridge eventBridge,
                                 AiAgentRunMapper runMapper, NotificationService notifications,
-                                @Qualifier("agentApprovalExecutor") Executor executor,
-                                PlatformTransactionManager transactionManager) {
+                                @Qualifier("agentApprovalExecutor") Executor executor) {
+        this.queue = queue;
         this.graphRunner = graphRunner;
         this.eventBridge = eventBridge;
         this.runMapper = runMapper;
         this.notifications = notifications;
         this.executor = executor;
-        this.failureTransaction = new TransactionTemplate(transactionManager);
-        failureTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
+    /** 提交后的快速唤醒。宕机、拒绝入池或通知丢失都由后续扫描补偿。 */
     @TransactionalEventListener
     public void onApprovalCommitted(ApprovalCommitted approval) {
-        try {
-            executor.execute(() -> withTenant(approval.tenantId(), () -> resume(approval)));
-        } catch (RejectedExecutionException e) {
-            withTenant(approval.tenantId(), () ->
-                    fail(approval, eventBridge.bridge(approval.userId(), approval.runId()), e));
+        offer(approval.todoId(), approval.tenantId());
+    }
+
+    /** 续租本节点正在恢复的任务，并补扫重启遗留或尚未领取的审批。 */
+    @Scheduled(fixedDelayString = "${forge.ai.agent.approval-poll-ms:3000}",
+            initialDelayString = "${forge.ai.agent.approval-poll-ms:3000}")
+    public void recover() {
+        for (var lease : running.values()) {
+            try {
+                lease.heartbeat();
+            } catch (RuntimeException e) {
+                log.warn("Agent 审批续租失败 todoId={} errorType={}", lease.todoId(), e.getClass().getSimpleName());
+            }
+        }
+        for (var job : queue.findRunnable()) {
+            if (!offer(job.getTodoId(), job.getTenantId())) return;
         }
     }
 
-    private void resume(ApprovalCommitted approval) {
-        Long userId = approval.userId();
-        Long runId = approval.runId();
-        AgentRunEventBridge.Emitter emitter = eventBridge.bridge(userId, runId);
+    private boolean offer(Long todoId, Long tenantId) {
+        if (!submitted.add(todoId)) return true;
         try {
-            send(userId, runId, "AGENT_RUN_STATUS",
-                    approval.approved() ? "审批已通过" : "审批已驳回",
-                    approval.approved() ? "正在继续执行…" : "运行已按驳回结论收尾");
-            AiAgentRun finished = graphRunner.resume(runId, approval.approved(), emitter);
-            if (!AiAgentRun.STATUS_WAITING_APPROVAL.equals(finished.getStatus())) {
-                String answer = finished.getFinalAnswer();
-                String content = answer == null ? finished.getErrorMsg()
-                        : answer.length() > 200 ? answer.substring(0, 200) + "…" : answer;
-                send(userId, runId, "AGENT_RUN",
-                        AiAgentRun.STATUS_SUCCEEDED.equals(finished.getStatus()) ? "已完成" : "失败", content);
-            }
-        } catch (Exception e) {
-            fail(approval, emitter, e);
-        } finally {
-            emitter.close();
+            executor.execute(() -> process(todoId, tenantId));
+            return true;
+        } catch (RejectedExecutionException saturated) {
+            submitted.remove(todoId);
+            return false;
         }
     }
 
-    private void fail(ApprovalCommitted approval, AgentRunEventBridge.Emitter emitter, Exception error) {
-        Long runId = approval.runId();
-        String message = "审批后恢复执行失败";
-        log.error("待办恢复执行失败 runId={}", runId, error);
+    private void process(Long todoId, Long tenantId) {
         try {
-            Integer updated = failureTransaction.execute(status ->
-                    runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>()
-                            .eq(AiAgentRun::getId, runId)
-                            .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING)
-                            .set(AiAgentRun::getStatus, AiAgentRun.STATUS_FAILED)
-                            .set(AiAgentRun::getErrorMsg, message)
-                            .set(AiAgentRun::getEndTime, LocalDateTime.now())));
-            if (Integer.valueOf(1).equals(updated)) {
-                emitter.error(new IllegalStateException(message));
-                send(approval.userId(), runId, "AGENT_RUN", "失败", message);
-            }
+            var lease = queue.claim(todoId, tenantId);
+            if (lease == null) return;
+            running.put(todoId, lease);
+            AgentApprovalQueue.withTenant(tenantId, () -> {
+                resume(lease);
+                return null;
+            });
+        } catch (AgentApprovalQueue.LeaseLost stale) {
+            log.debug("Agent 审批租约已失效 todoId={}", todoId);
         } catch (RuntimeException e) {
-            log.error("审批恢复失败状态落库异常 runId={}", runId, e);
+            // 持久化异常时保留记录，停止续租后由后续扫描从最后检查点接手。
+            log.warn("Agent 审批暂未完成 todoId={} errorType={}", todoId, e.getClass().getSimpleName());
         } finally {
-            emitter.close();
+            running.remove(todoId);
+            submitted.remove(todoId);
+        }
+    }
+
+    private void resume(Lease lease) {
+        var run = runMapper.selectById(lease.runId());
+        if (run == null || !AiAgentRun.STATUS_RUNNING.equals(run.getStatus())) {
+            lease.complete(() -> null);
+            return;
+        }
+        Long userId = run.getUserId();
+        Long runId = run.getId();
+        try (var emitter = eventBridge.bridge(userId, runId)) {
+            try {
+                if (lease.legacyUnverified()) {
+                    fail(lease, emitter, userId, "旧版审批的工具执行状态无法确认，请重新发起");
+                    return;
+                }
+                if (lease.attempts() > MAX_ATTEMPTS) {
+                    fail(lease, emitter, userId, "审批恢复超过重试次数，请重新发起");
+                    return;
+                }
+                send(userId, runId, "AGENT_RUN_STATUS", lease.approved() ? "审批已通过" : "审批已驳回",
+                        lease.approved() ? "正在继续执行…" : "运行已按驳回结论收尾");
+                var finished = graphRunner.resume(lease, emitter);
+                if (!AiAgentRun.STATUS_WAITING_APPROVAL.equals(finished.getStatus())) {
+                    String answer = finished.getFinalAnswer();
+                    String content = answer == null ? finished.getErrorMsg()
+                            : answer.length() > 200 ? answer.substring(0, 200) + "…" : answer;
+                    send(userId, runId, "AGENT_RUN",
+                            AiAgentRun.STATUS_SUCCEEDED.equals(finished.getStatus()) ? "已完成" : "失败", content);
+                }
+            } catch (RuntimeException e) {
+                if (findCause(e, AgentApprovalQueue.LeaseLost.class) || findCause(e, DataAccessException.class)) {
+                    throw e;
+                }
+                log.warn("Agent 审批恢复失败 runId={} errorType={}", runId, e.getClass().getSimpleName());
+                String message = findCause(e, ApprovalToolJournal.UncertainResult.class)
+                        ? "工具执行结果无法确认，已停止恢复以避免重复调用" : "审批后恢复执行失败，请重新发起";
+                fail(lease, emitter, userId, message);
+            }
+        }
+    }
+
+    /** 图框架和工具线程会包装异常，按原始原因决定补扫或安全收尾。 */
+    public static boolean findCause(Throwable error, Class<? extends Throwable> type) {
+        for (int depth = 0; error != null && depth < 16; depth++, error = error.getCause()) {
+            if (type.isInstance(error)) return true;
+        }
+        return false;
+    }
+
+    private void fail(Lease lease, AgentRunEventBridge.Emitter emitter, Long userId, String message) {
+        int updated = lease.complete(() -> runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>()
+                .eq(AiAgentRun::getId, lease.runId()).eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING)
+                .set(AiAgentRun::getStatus, AiAgentRun.STATUS_FAILED).set(AiAgentRun::getErrorMsg, message)
+                .set(AiAgentRun::getEndTime, LocalDateTime.now())));
+        if (updated == 1) {
+            emitter.error(new IllegalStateException(message));
+            send(userId, lease.runId(), "AGENT_RUN", "失败", message);
         }
     }
 
@@ -111,19 +170,6 @@ public class AgentApprovalResumer {
             notifications.sendToUser(userId, message);
         } catch (RuntimeException e) {
             log.warn("Agent 状态推送失败 runId={}", runId, e);
-        }
-    }
-
-    private void withTenant(Long tenantId, Runnable action) {
-        Long previousTenant = TenantContextHolder.getTenantId();
-        boolean previousIgnore = TenantContextHolder.isIgnore();
-        try {
-            TenantContextHolder.setTenantId(tenantId);
-            TenantContextHolder.setIgnore(false);
-            action.run();
-        } finally {
-            TenantContextHolder.setTenantId(previousTenant);
-            TenantContextHolder.setIgnore(previousIgnore);
         }
     }
 }

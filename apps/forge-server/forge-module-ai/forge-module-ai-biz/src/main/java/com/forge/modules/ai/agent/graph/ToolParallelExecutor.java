@@ -6,7 +6,6 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import tools.jackson.databind.ObjectMapper;
-import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +20,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executor;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.concurrent.TimeUnit;
 
@@ -63,6 +63,9 @@ public class ToolParallelExecutor {
         }
     }
 
+    /** 检查点内的决策位置，团队可附本专家的工具白名单。 */
+    public record Invocation(String graphThread, int step, List<String> allowedTools) {}
+
     /**
      * 并行执行一组工具调用，返回结果记录（顺序与入参一致）。
      *
@@ -80,15 +83,15 @@ public class ToolParallelExecutor {
                                                  ToolExecutionContext context, String agentCode, String agentName,
                                                  IntSupplier seqAllocator,
                                                  UnaryOperator<String> truncate,
-                                                 long waitMinutes) {
+                                                 long waitMinutes, Invocation invocation) {
         boolean business = ctx.getInvocationScope() != null;
         Executor executor = business ? businessToolExecutor : toolExecutor;
         List<FutureTask<ToolRecord>> futures = new ArrayList<>();
         try {
-            for (Object raw : calls) {
+            for (int index = 0; index < calls.size(); index++) {
                 ctx.remainingBudget();
-                FutureTask<ToolRecord> task = new FutureTask<>(toolCall(ctx, nodeLabel, raw, context,
-                        agentCode, agentName, seqAllocator, truncate, business));
+                FutureTask<ToolRecord> task = new FutureTask<>(toolCall(ctx, nodeLabel, calls.get(index), context,
+                        agentCode, agentName, seqAllocator, truncate, business, invocation, index));
                 futures.add(task);
                 executor.execute(task);
             }
@@ -99,7 +102,9 @@ public class ToolParallelExecutor {
             for (FutureTask<ToolRecord> task : futures) {
                 var remaining = ctx.remainingBudget();
                 long nanos = remaining == null ? legacyDeadline - System.nanoTime() : remaining.toNanos();
-                records.add(task.get(nanos, TimeUnit.NANOSECONDS).toMap());
+                var record = task.get(nanos, TimeUnit.NANOSECONDS).toMap();
+                if (agentCode != null) record.put("agentCode", agentCode);
+                records.add(record);
             }
             return records;
         } catch (InterruptedException e) {
@@ -115,7 +120,8 @@ public class ToolParallelExecutor {
     /** 固定工具的身份快照，执行完成后还原工作线程的租户。 */
     private Callable<ToolRecord> toolCall(AgentGraphContext ctx, String nodeLabel, Object raw,
                                           ToolExecutionContext context, String agentCode, String agentName,
-                                          IntSupplier seqAllocator, UnaryOperator<String> truncate, boolean business) {
+                                          IntSupplier seqAllocator, UnaryOperator<String> truncate, boolean business,
+                                          Invocation invocation, int index) {
         Map<?, ?> call = (Map<?, ?>) raw;
         String toolName = String.valueOf(call.get("tool"));
         @SuppressWarnings("unchecked")
@@ -125,9 +131,9 @@ public class ToolParallelExecutor {
         Map<String, Object> extra = business ? Map.of("seq", callSeq) : agentCode == null
                 ? Map.of("seq", callSeq, "args", args)
                 : Map.of("seq", callSeq, "args", args, "agentCode", agentCode, "agentName", agentName);
-        ctx.emit(AgentEvents.Type.TOOL_CALL, nodeLabel, toolName, extra);
         // 子线程不继承 ThreadLocal 租户上下文，工具执行(SqlTenantRewriter 等)依赖它——提交前快照传递
-        Long tenantSnapshot = business ? context.tenantId() : TenantContextHolder.getTenantId();
+        Long tenantSnapshot = business ? context.tenantId()
+                : ctx.getTenantId() == null ? TenantContextHolder.getTenantId() : ctx.getTenantId();
         return () -> {
             Long previousTenant = TenantContextHolder.getTenantId();
             boolean previousIgnore = TenantContextHolder.isIgnore();
@@ -138,37 +144,12 @@ public class ToolParallelExecutor {
                 TenantContextHolder.setTenantId(tenantSnapshot);
             }
             try {
-                long toolStart = System.currentTimeMillis();
-                try {
-                    ctx.remainingBudget();
-                    Object result = ctx.getToolRegistry().execute(toolName, args, context);
-                    String truncated;
-                    String summary;
-                    if (business) {
-                        if (!(result instanceof AgentToolOutput output)) {
-                            throw new IllegalStateException("业务工具需要返回结构化结果");
-                        }
-                        truncated = truncate.apply(objectMapper.writeValueAsString(output.modelData()));
-                        summary = truncate.apply(output.summary());
-                        ctx.observeToolResult(callSeq, toolName, output.value());
-                    } else {
-                        truncated = truncate.apply(String.valueOf(result));
-                        summary = truncated;
-                    }
-                    ctx.emit(AgentEvents.Type.TOOL_RESULT, nodeLabel, toolName, Map.of(
-                            "seq", callSeq, "status", "SUCCESS", "output", summary,
-                            "durationMs", System.currentTimeMillis() - toolStart));
-                    return new ToolRecord(toolName, args, truncated, null, "SUCCESS",
-                            System.currentTimeMillis() - toolStart);
-                } catch (Exception e) {
-                    ctx.remainingBudget();
-                    String error = business ? "工具执行失败" : String.valueOf(e.getMessage());
-                    ctx.emit(AgentEvents.Type.TOOL_RESULT, nodeLabel, toolName, Map.of(
-                            "seq", callSeq, "status", "FAILED", "error", error,
-                            "durationMs", System.currentTimeMillis() - toolStart));
-                    return new ToolRecord(toolName, args, null, error, "FAILED",
-                            System.currentTimeMillis() - toolStart);
-                }
+                Supplier<ToolRecord> execute = () -> executeTool(ctx, nodeLabel, toolName, args, context, truncate,
+                        business, invocation.allowedTools(), extra);
+                var journal = ctx.getApprovalToolJournal();
+                // 写入或复用凭据时发生的异常须中止恢复，不能降格成普通工具失败。
+                return journal == null ? execute.get()
+                        : journal.execute(invocation.graphThread(), invocation.step(), index, toolName, args, execute);
             } finally {
                 if (previousTenant == null) {
                     TenantContextHolder.clear();
@@ -180,5 +161,43 @@ public class ToolParallelExecutor {
                 }
             }
         };
+    }
+
+    private ToolRecord executeTool(AgentGraphContext ctx, String node, String tool, Map<String, Object> args,
+                                   ToolExecutionContext context, UnaryOperator<String> truncate, boolean business,
+                                   List<String> allowedTools, Map<String, Object> callDetails) {
+        ctx.emit(AgentEvents.Type.TOOL_CALL, node, tool, callDetails);
+        long started = System.currentTimeMillis();
+        String result = null;
+        String summary = null;
+        String error = null;
+        try {
+            ctx.remainingBudget();
+            if (allowedTools != null && !ctx.getToolRegistry().isAllowed(tool, allowedTools)) {
+                throw new IllegalStateException("工具不在该专家白名单内: " + tool);
+            }
+            Object raw = ctx.getToolRegistry().execute(tool, args, context);
+            if (business) {
+                if (!(raw instanceof AgentToolOutput output)) throw new IllegalStateException("业务工具需要返回结构化结果");
+                result = truncate.apply(objectMapper.writeValueAsString(output.modelData()));
+                summary = truncate.apply(output.summary());
+                ctx.observeToolResult(((Number) callDetails.get("seq")).intValue(), tool, output.value());
+            } else {
+                result = truncate.apply(String.valueOf(raw));
+                summary = result;
+            }
+        } catch (Exception failed) {
+            ctx.remainingBudget();
+            error = business ? "工具执行失败" : String.valueOf(failed.getMessage());
+        }
+        long duration = System.currentTimeMillis() - started;
+        String status = error == null ? "SUCCESS" : "FAILED";
+        var details = new LinkedHashMap<>(callDetails);
+        details.remove("args");
+        details.put("durationMs", duration);
+        details.put("status", status);
+        details.put(error == null ? "output" : "error", error == null ? summary : error);
+        ctx.emit(AgentEvents.Type.TOOL_RESULT, node, tool, details);
+        return new ToolRecord(tool, args, error == null ? result : null, error, status, duration);
     }
 }

@@ -28,6 +28,7 @@
     <select id="selectExpiredTodoIds" resultType="java.lang.Long">
         SELECT t.id FROM ai_agent_todo t WHERE t.status &lt;&gt; 'PENDING' AND t.create_time &lt; #{cutoff}
         AND NOT EXISTS (SELECT 1 FROM ai_agent_operation o WHERE o.run_id = t.run_id AND o.status IN ('WAITING','READY'))
+        AND NOT EXISTS (SELECT 1 FROM ai_agent_approval_resume a WHERE a.todo_id = t.id)
         <include refid="batchLimit"/>
     </select>
 

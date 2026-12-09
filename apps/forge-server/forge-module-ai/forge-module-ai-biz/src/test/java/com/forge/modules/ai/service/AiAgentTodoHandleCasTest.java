@@ -6,7 +6,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
-import com.forge.modules.ai.agent.kernel.AgentApprovalResumer.ApprovalCommitted;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
@@ -25,17 +25,18 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -60,7 +61,7 @@ class AiAgentTodoHandleCasTest {
     @Mock
     private AiChatService aiChatService;
     @Mock
-    private ApplicationEventPublisher events;
+    private AgentApprovalQueue approvals;
 
     private AiAgentRunServiceImpl service;
     private MockedStatic<SecurityHelper> securityHelper;
@@ -76,7 +77,7 @@ class AiAgentTodoHandleCasTest {
     @BeforeEach
     void setUp() {
         service = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                aiChatService, events, null, singleTenant());
+                aiChatService, approvals, null, singleTenant());
         securityHelper = mockStatic(SecurityHelper.class);
     }
 
@@ -132,7 +133,7 @@ class AiAgentTodoHandleCasTest {
         assertTrue(wrapperCaptor.getValue().getParamNameValuePairs().containsValue(AiAgentTodo.STATUS_APPROVED),
                 "写入值须为 APPROVED 结论");
         // 恢复执行仅由胜者触发一次
-        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, true));
+        verify(approvals).enqueue(any(AiAgentRun.class), eq(TODO_ID), eq(true));
         verify(runMapper).update(any(), any());
     }
 
@@ -155,7 +156,7 @@ class AiAgentTodoHandleCasTest {
                 () -> service.handleTodo(TODO_ID, true, "再次同意"));
         assertTrue(loserEx.getMessage().contains("待办已被处理"),
                 "输家被拒且不再恢复，实际异常: " + loserEx.getMessage());
-        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, true));
+        verify(approvals).enqueue(any(AiAgentRun.class), eq(TODO_ID), eq(true));
         verify(runMapper, times(1)).update(any(), any());
     }
 
@@ -175,7 +176,7 @@ class AiAgentTodoHandleCasTest {
         verify(todoMapper).update(any(), wrapperCaptor.capture());
         assertTrue(wrapperCaptor.getValue().getParamNameValuePairs().containsValue(AiAgentTodo.STATUS_REJECTED),
                 "写入值须为 REJECTED 结论");
-        verify(events).publishEvent(new ApprovalCommitted(RUN_ID, 1L, null, false));
+        verify(approvals).enqueue(any(AiAgentRun.class), eq(TODO_ID), eq(false));
     }
 
     @Test
@@ -190,7 +191,7 @@ class AiAgentTodoHandleCasTest {
                 () -> service.handleTodo(TODO_ID, false, null));
         assertTrue(ex.getMessage().contains("待办已处理"));
         verify(todoMapper, never()).update(any(), any());
-        verify(events, never()).publishEvent(any(ApprovalCommitted.class));
+        verifyNoInteractions(approvals);
     }
 
     @Test
