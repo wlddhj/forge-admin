@@ -588,8 +588,10 @@ public class BusinessAgentIntegrationTest {
         var sharedPrice = new ContractTemplateDraftAgent.Variable("price", "采购金额", ContractTemplateDraftAgent.VariableType.NUMBER, true);
         var outline = new ContractTemplateDraftAgent.Draft("物资采购合同", List.of("标的", "交付", "结算", "违约责任").stream()
                 .map(title -> new ContractTemplateDraftAgent.Section(title, List.of("规划" + title))).toList(), List.of(sharedPrice));
+        // 恢复旧检查点时也应省略同名子标题，同时完整保留段落和真正的子条款。
         var firstChapter = new ContractTemplateDraftAgent.Draft("物资采购合同", List.of(
-                new ContractTemplateDraftAgent.Section("已完成的条款", List.of("采购金额为 {{price}}。"))), List.of());
+                new ContractTemplateDraftAgent.Section("一、标的", List.of("采购金额为 {{price}}。")),
+                new ContractTemplateDraftAgent.Section("标的规格", List.of("规格以订单为准。"))), List.of());
         var checkpoint = new ContractLongDraftService.Checkpoint(outline, List.of(firstChapter));
         jdbc.update("""
                 UPDATE ai_agent_task SET status = 'RUNNING', completed_count = 1, checkpoint_json = ?,
@@ -598,13 +600,14 @@ public class BusinessAgentIntegrationTest {
         assertEquals(1, templates.listEditorLongDraftTasks(templateId).getData().getFirst().completedChapters());
 
         var calls = new AtomicInteger();
+        var repeatedHeadings = List.of("第２章　交付", "（三）结算", "违约责任");
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
             int chapter = calls.incrementAndGet() + 1;
             ChatRequest modelRequest = call.getArgument(0);
             assertTrue(modelRequest.getContent().contains("本轮只写第 " + chapter + " 章正文"));
             assertTrue(modelRequest.getContent().contains("price 采购金额 NUMBER 必填"));
             return response(Map.of("name", "物资采购合同", "fields", List.of(), "sections", List.of(
-                    Map.of("heading", "第 " + chapter + " 章条款", "paragraphs", List.of("按照 {{price}} 履行。")))));
+                    Map.of("heading", repeatedHeadings.get(chapter - 2), "paragraphs", List.of("按照 {{price}} 履行。")))));
         });
         // 两次调度可能拿到同一定位符。只有一个执行者能领取过期任务。
         tasks.dispatch();
@@ -619,8 +622,13 @@ public class BusinessAgentIntegrationTest {
         assertEquals(4, finished.completedChapters());
         assertNull(templates.getInfo(templateId).getData().getCurrentVersionId());
         var preview = templates.previewLongDraftTask(submitted.id()).getBody().getData();
-        assertTrue(preview.contentHtml().contains("已完成的条款"));
-        assertEquals(5, Jsoup.parseBodyFragment(preview.contentHtml()).select("h2").size());
+        var html = Jsoup.parseBodyFragment(preview.contentHtml());
+        assertEquals(List.of("第 1 章 标的", "第 2 章 交付", "第 3 章 结算", "第 4 章 违约责任", "合同签署"),
+                html.select("h2").eachText());
+        assertEquals(List.of("标的规格"), html.select("h3").eachText());
+        assertTrue(html.text().contains("采购金额为 采购金额。"));
+        assertTrue(html.text().contains("规格以订单为准。"));
+        assertEquals(4, html.select("[data-field=price]").size());
         assertEquals(1, preview.fieldDefs().size());
 
         login(OWNER, TENANT, "contract:template:version");

@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.annotation.JsonPOJOBuilder;
 
+import java.text.Normalizer;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -32,6 +33,12 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
 
     private static final Pattern FIELD_KEY = Pattern.compile("[a-zA-Z0-9_]{1,64}");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\h*(" + FIELD_KEY.pattern() + ")\\h*}}");
+    private static final String HEADING_NUMBER = "[0-9零〇一二三四五六七八九十百千万两]+";
+    private static final Pattern HEADING_NUMBER_PREFIX = Pattern.compile(
+            "^(?:第\\h*" + HEADING_NUMBER + "\\h*[章节条款]\\h*[、.,:]?"
+                    + "|\\(\\h*" + HEADING_NUMBER + "\\h*\\)\\h*[、.,:]?"
+                    + "|" + HEADING_NUMBER + "\\h*[、.,:])\\h*");
+    private static final Pattern HEADING_SPACES = Pattern.compile("\\h+");
     private static final int MAX_FIELDS = 30;
     private static final int MAX_SECTIONS_PER_CHAPTER = 6;
     private static final int OUTLINE_CONTEXT_CHARS = 240;
@@ -96,7 +103,7 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
 
         /** 把已验收的结构渲染为可编辑的正文、变量芯片和签署区，普通内容始终按文本转义。 */
         public TemplateDtos.DraftPreview toPreview() {
-            return new Preview(name, fields).addSections(sections, "h2").finish();
+            return new Preview(name, fields).addSections(sections, "h2", null).finish();
         }
 
         /** 模型未列出变量定义时视为空列表，预览仍按正文引用补齐变量。 */
@@ -130,15 +137,22 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
     }
 
-    /** 合并已经验收的章节，沿用快速起草的正文渲染和统一的签署区。 */
+    /** 按目录合并章节，正文复述章标题时只保留正文段落，全文使用统一的签署区。 */
     static TemplateDtos.DraftPreview renderChapters(String name, List<ChapterText> chapters, Collection<Variable> fields) {
         var preview = new Preview(name, fields);
         for (int i = 0; i < chapters.size(); i++) {
             var chapter = chapters.get(i);
             preview.body.appendElement("h2").text("第 " + (i + 1) + " 章 " + chapter.heading());
-            preview.addSections(chapter.sections(), "h3");
+            preview.addSections(chapter.sections(), "h3", comparableHeading(chapter.heading()));
         }
         return preview.finish();
+    }
+
+    /** 比较标题时忽略常见编号、全角差异及空格，保留实际标题文本，用于区分同名章标题与具体子条款。 */
+    private static String comparableHeading(String heading) {
+        String normalized = Normalizer.normalize(heading, Normalizer.Form.NFKC);
+        String unnumbered = HEADING_NUMBER_PREFIX.matcher(normalized).replaceFirst("");
+        return HEADING_SPACES.matcher(unnumbered.isBlank() ? normalized : unnumbered).replaceAll("");
     }
 
     /** 按实际引用和首次出现顺序输出变量定义，复用于两种篇幅的预览。 */
@@ -157,9 +171,12 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
             fields.forEach(field -> definitions.putIfAbsent(field.key(), field));
         }
 
-        private Preview addSections(List<Section> sections, String headingTag) {
+        /** 已有章标题时省略与其同名的子标题，所有正文段落都按原顺序渲染。 */
+        private Preview addSections(List<Section> sections, String headingTag, String chapterHeading) {
             for (var section : sections) {
-                renderText(body.appendElement(headingTag), section.heading());
+                if (chapterHeading == null || !chapterHeading.equals(comparableHeading(section.heading()))) {
+                    renderText(body.appendElement(headingTag), section.heading());
+                }
                 section.paragraphs().forEach(paragraph -> renderText(body.appendElement("p"), paragraph));
             }
             return this;
@@ -276,6 +293,7 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
     private static String chapterInstructions(Chapter chapter, String signing) {
         var prompt = new StringBuilder(signing).append(PLACEHOLDER_INSTRUCTIONS).append("""
                 当前只撰写指定章节的正文，其他章节仅供参考。name 填全文名称。sections 建议写 2 至 4 个条款，最多 6 个。
+                章节编号和目录标题由系统添加。每条 heading 写该条款的小标题，避免复述章标题或自行编号。
                 每条最多 5 段，每段最多 600 字。请写清履行条件、流程、期限和责任，按需求展开，勿为凑字数重复。
                 正文尽量写 600 至 1200 字。相同含义的变量必须沿用已有 key 和定义，不虚构尚未给出的数值。
                 顶层只输出 name、sections、fields。sections 每项只输出 heading（标题字符串）和 paragraphs（正文字符串数组）。
