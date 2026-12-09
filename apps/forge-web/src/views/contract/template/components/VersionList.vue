@@ -30,7 +30,7 @@
         <vxe-column title="操作" width="140" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'contract:template:version'" type="primary" link size="small" @click="viewContent(row)">
-              查看内容
+              查看
             </el-button>
             <el-button
               v-if="row.id !== currentVersionId"
