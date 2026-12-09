@@ -37,7 +37,10 @@ public interface AgentDefinition<I, R> {
         public static Completion accept(String summary) { return new Completion(true, summary); }
 
         /** 结论缺少依据或不满足业务条件，工具证据仍返回给调用方。 */
-        public static Completion reject() { return new Completion(false, null); }
+        public static Completion reject() { return reject(null); }
+
+        /** 拒绝结论，可提供进入运行历史的固定说明，禁止包含模型输出或业务数据。 */
+        public static Completion reject(String summary) { return new Completion(false, summary); }
     }
 
     /** 一个定义只归属一种资源和调用来源。预算同时作为管理员可调整的上限。 */

@@ -313,9 +313,11 @@ public class BusinessAgentIntegrationTest {
     void previewsTemplateAndPersistsOnlyManuallyEditedDraft() {
         decisionModel.setModelCode("GLM-5.3-Flash");
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(response("""
-                {"name":"办公用品采购协议","sections":[{"heading":"采购与交付",
+                {"name":"办公用品采购协议","sections":[{"heading":"采购与交付（{{ delivery_place }}）",
                   "paragraphs":["甲方为{{party_a}}。","由{{party_a}}验收。<script>文本</script>"]}],
-                  "fields":[{"key":"party_a","label":"甲方名称","type":"TEXT","required":true}]}
+                  "fields":[{"key":"party_a","label":"甲方名称","type":"TEXT","required":true},
+                            {"key":"party_a","label":"重复的甲方","type":"TEXTAREA","required":false},
+                            {"key":"unused","label":"未引用字段","type":"TEXT","required":false}]}
                 """));
         var result = templates.draftPreview(new TemplateDtos.AiDraftRequest(CATEGORY, "起草办公用品采购协议")).getData();
         assertEquals("SUCCEEDED", result.status());
@@ -331,7 +333,13 @@ public class BusinessAgentIntegrationTest {
         assertEquals("办公用品采购协议", preview.name());
         assertTrue(preview.contentHtml().contains("&lt;script&gt;文本&lt;/script&gt;"));
         assertEquals(2, preview.contentHtml().split("data-field=\"party_a\"", -1).length - 1);
-        assertEquals("text", preview.fieldDefs().getFirst().getType());
+        assertTrue(preview.contentHtml().contains("<h2>采购与交付（<span data-field=\"delivery_place\""));
+        assertEquals(List.of("delivery_place", "party_a"), preview.fieldDefs().stream().map(field -> field.getKey()).toList());
+        var generated = preview.fieldDefs().getFirst();
+        assertEquals("delivery_place", generated.getLabel());
+        assertEquals("text", generated.getType());
+        assertEquals(Boolean.TRUE, generated.getRequired());
+        assertEquals("甲方名称", preview.fieldDefs().getLast().getLabel());
         assertTrue(preview.contentHtml().endsWith("</tbody></table>"));
         assertEquals(2, preview.contentHtml().split("盖章处：", -1).length - 1);
 
@@ -362,17 +370,18 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
-    void templateDraftRejectsCrossTenantCategoryAndUnboundVariable() {
+    void templateDraftRejectsCrossTenantCategoryAndMalformedPlaceholder() {
         login(REQUESTER, TENANT + 1);
         var request = new TemplateDtos.AiDraftRequest(CATEGORY, "起草采购协议");
         assertEquals(404, assertThrows(BusinessException.class, () -> templates.draftPreview(request)).getCode());
         verifyNoInteractions(llm);
         login(REQUESTER, TENANT);
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(response("""
-                {"name":"采购协议","sections":[{"heading":"采购","paragraphs":["金额为{{amount}}。"]}],"fields":[]}
+                {"name":"采购协议","sections":[{"heading":"采购","paragraphs":["金额为{{total-amount}}。"]}],"fields":[]}
                 """));
         var result = templates.draftPreview(request).getData();
         assertEquals("INVALID_OUTPUT", result.status());
+        assertEquals("条款正文包含无法识别的变量占位符", runs.selectById(result.runId()).getErrorMsg());
         assertNull(result.draft());
         assertEquals(0L, jdbc.queryForObject("SELECT COUNT(*) FROM ct_template", Long.class));
     }

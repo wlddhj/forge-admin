@@ -86,7 +86,8 @@ public class AgentRuntimeImpl implements AgentRuntime {
             }
             var completion = definition.verifyResult(input, decoded, observations);
             if (!completion.accepted()) {
-                run.setErrorMsg("模型结论未满足业务完成条件");
+                run.setErrorMsg(Objects.requireNonNullElse(completion.summary(), "模型结论未满足业务完成条件"));
+                log.warn("Agent 结果未通过业务验收 runId={} agentCode={} reason={}", run.getId(), spec.code(), run.getErrorMsg());
                 return AiAgentRun.STATUS_INVALID_OUTPUT;
             }
             // 审批待办提交后才发布待审批结果。空提议表示业务已确认无需变更。

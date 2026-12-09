@@ -12,8 +12,10 @@ import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -23,7 +25,12 @@ import java.util.regex.Pattern;
 public class ContractTemplateDraftAgent implements AgentDefinition<ContractTemplateDraftAgent.Brief, ContractTemplateDraftAgent.Draft> {
 
     private static final Pattern FIELD_KEY = Pattern.compile("[a-zA-Z0-9_]{1,64}");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{(" + FIELD_KEY.pattern() + ")}}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{\\h*(" + FIELD_KEY.pattern() + ")\\h*}}");
+    private static final int MAX_FIELDS = 30;
+    private static final String PLACEHOLDER_INSTRUCTIONS = """
+            变量用在条款段落中，格式为 {{party_a}}，模板名称 name 写固定文本。
+            fields 只列条款实际用到的变量，每个 key 只列一次，key 使用 ASCII 字母、数字或下划线。
+            """;
     private static final Spec SPEC = new Spec("contract-template-draft", "合同模板起草", "contract.template.draft",
             "contract-category", """
             根据合同分类与用户给出的需求，编写可重复使用的中文合同模板初稿。
@@ -37,13 +44,13 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
     /** 服务端已核对分类的生成请求。templateName 为空表示未保存的新模板。 */
     public record Brief(long categoryId, String categoryName, String requirements, String templateName) {}
 
-    /** 模型产出的纯文本内容。结构通过后还须核对变量引用。 */
+    /** 模型产出的纯文本内容。验收确认占位符可解析，预览以内容引用生成有效字段。 */
     public record Draft(String name, List<Section> sections, List<Variable> fields) {
         public Draft {
             name = singleLine(name, 100);
             sections = List.copyOf(sections);
             fields = List.copyOf(fields);
-            if (sections.isEmpty() || sections.size() > 12 || fields.size() > 30) {
+            if (sections.isEmpty() || sections.size() > 12 || fields.size() > MAX_FIELDS) {
                 throw new IllegalArgumentException("模板条款或变量数量无效");
             }
         }
@@ -54,25 +61,35 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
             doc.outputSettings().prettyPrint(false);
             Element body = doc.body();
             body.appendElement("h1").text(name);
-            var labels = new HashMap<String, String>();
-            fields.forEach(field -> labels.put(field.key(), field.label()));
+            var definitions = new HashMap<String, Variable>();
+            fields.forEach(field -> definitions.putIfAbsent(field.key(), field));
+            // 以正文中的实际引用为准，按首次出现记录变量，未引用的定义不会进入编辑器。
+            var used = new LinkedHashMap<String, Variable>();
             for (Section section : sections) {
-                body.appendElement("h2").text(section.heading());
+                renderText(body.appendElement("h2"), section.heading(), definitions, used);
                 for (String paragraph : section.paragraphs()) {
-                    Element element = body.appendElement("p");
-                    var matcher = PLACEHOLDER.matcher(paragraph);
-                    int offset = 0;
-                    while (matcher.find()) {
-                        element.appendText(paragraph.substring(offset, matcher.start()));
-                        String key = matcher.group(1);
-                        element.appendElement("span").attr("data-field", key).addClass("ct-var").text(labels.get(key));
-                        offset = matcher.end();
-                    }
-                    element.appendText(paragraph.substring(offset));
+                    renderText(body.appendElement("p"), paragraph, definitions, used);
                 }
             }
             appendSigningArea(body);
-            return new TemplateDtos.DraftPreview(name, body.html(), fields.stream().map(Variable::toFieldDef).toList());
+            return new TemplateDtos.DraftPreview(name, body.html(), used.values().stream().map(Variable::toFieldDef).toList());
+        }
+
+        /** 补齐只有占位符的字段，用原标识作为名称，并要求后续填写，避免信息缺失。 */
+        private static void renderText(Element element, String text, Map<String, Variable> definitions, Map<String, Variable> used) {
+            var matcher = PLACEHOLDER.matcher(text);
+            int offset = 0;
+            while (matcher.find()) {
+                element.appendText(text.substring(offset, matcher.start()));
+                String key = matcher.group(1);
+                var field = used.computeIfAbsent(key, name -> {
+                    var defined = definitions.get(name);
+                    return defined == null ? new Variable(name, name, VariableType.TEXT, true) : defined;
+                });
+                element.appendElement("span").attr("data-field", key).addClass("ct-var").text(field.label());
+                offset = matcher.end();
+            }
+            element.appendText(text.substring(offset));
         }
 
         /** 版式由服务端补齐，空白段落经过编辑器序列化后仍能在 PDF 中保留盖章空间。 */
@@ -143,32 +160,38 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
         // 实际起草指令随本次调用附上，已存的管理端提示词也能使用同一签署版式。
         String templateContext = brief.templateName() == null ? "" : "\n当前模板名称：" + brief.templateName();
-        return new Input("签字、盖章和日期的填写区由系统在末尾排版。正文保留签署方式与生效约定。\n"
+        return new Input(PLACEHOLDER_INSTRUCTIONS + "签字、盖章和日期的填写区由系统在末尾排版。正文保留签署方式与生效约定。\n"
                 + "合同分类：" + brief.categoryName() + templateContext + "\n起草需求：\n" + brief.requirements().strip(), List.of());
     }
 
     @Override
     public Completion verifyResult(Brief brief, Draft result, List<ToolObservation> observations) {
         if (hasBraces(result.name())) {
-            return Completion.reject();
+            return Completion.reject("模板名称包含占位符，名称必须是固定文本");
         }
         Set<String> used = new HashSet<>();
         for (Section section : result.sections()) {
-            if (hasBraces(section.heading())) {
-                return Completion.reject();
+            if (!collectPlaceholders(section.heading(), used)) {
+                return Completion.reject("条款标题包含无法识别的变量占位符");
             }
             for (String paragraph : section.paragraphs()) {
-                var matcher = PLACEHOLDER.matcher(paragraph);
-                if (hasBraces(matcher.replaceAll(""))) {
-                    return Completion.reject();
+                if (!collectPlaceholders(paragraph, used)) {
+                    return Completion.reject("条款正文包含无法识别的变量占位符");
                 }
-                matcher.reset().results().forEach(match -> used.add(match.group(1)));
             }
         }
-        List<String> defined = result.fields().stream().map(Variable::key).toList();
-        // 允许同一变量在正文重复引用，定义必须唯一且与实际引用完全对应。
-        return used.size() == defined.size() && used.equals(new HashSet<>(defined))
-                ? Completion.accept("已生成待编辑的合同模板初稿，并校验变量引用") : Completion.reject();
+        return used.size() <= MAX_FIELDS ? Completion.accept("已生成待编辑的合同模板初稿，并校验变量引用")
+                : Completion.reject("合同模板引用的变量不能超过 30 个");
+    }
+
+    /** 验收仅拒绝无法解释的占位符，变量定义在渲染预览时按正文引用补齐。 */
+    private static boolean collectPlaceholders(String text, Set<String> used) {
+        var matcher = PLACEHOLDER.matcher(text);
+        if (hasBraces(matcher.replaceAll(""))) {
+            return false;
+        }
+        matcher.reset().results().forEach(match -> used.add(match.group(1)));
+        return true;
     }
 
     private static boolean hasBraces(String text) {
