@@ -88,7 +88,9 @@
         show-header-overflow="tooltip"
       >
         <vxe-column v-if="!isMobile" type="seq" title="序号" width="60" :seq-method="seqMethod" />
-        <vxe-column field="usageDate" title="日期" width="110" />
+        <vxe-column field="usageDate" title="日期" width="110">
+          <template #default="{ row }">{{ formatDate(row.usageDate) }}</template>
+        </vxe-column>
         <vxe-column field="userId" title="用户ID" width="90" />
         <vxe-column title="模型" min-width="140">
           <template #default="{ row }">{{ modelName(row.modelId) }}</template>
@@ -119,6 +121,7 @@ import type { ModelConfigResponse } from '@/api/ai/model'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
+import { formatDate } from '@/utils/dateFormat'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import TablePagination from '@/components/TablePagination.vue'
@@ -146,12 +149,15 @@ const queryParams = reactive({
 })
 
 function defaultRange(): [string, string] {
-  const fmt = (d: Date) => d.toISOString().slice(0, 10)
-  return [fmt(new Date(Date.now() - 6 * 86400000)), fmt(new Date())]
+  const end = new Date()
+  const start = new Date(end)
+  start.setDate(start.getDate() - 6)
+  return [formatDate(start), formatDate(end)]
 }
 
 const dateRange = ref<[string, string] | null>(defaultRange())
 
+// 首次加载和重置都会立即发起查询，先将选择器中的日期同步到请求参数。
 watch(dateRange, val => {
   if (val && val.length === 2) {
     queryParams.startDate = val[0]
@@ -160,7 +166,7 @@ watch(dateRange, val => {
     queryParams.startDate = ''
     queryParams.endDate = ''
   }
-})
+}, { immediate: true, flush: 'sync' })
 
 // 表格数据
 const loading = ref(false)
@@ -195,8 +201,8 @@ const getList = async () => {
       usageApi.page(queryParams),
       usageApi.summary(queryParams)
     ])
-    tableData.value = page.list || []
-    total.value = page.total || 0
+    tableData.value = page.records
+    total.value = page.total
     summary.value = sum
   } catch (error) {
     console.error('获取用量数据失败:', error)
