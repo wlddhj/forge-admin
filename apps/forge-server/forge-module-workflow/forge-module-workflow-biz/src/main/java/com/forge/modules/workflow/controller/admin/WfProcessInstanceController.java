@@ -94,7 +94,7 @@ public class WfProcessInstanceController {
     /**
      * 排查当前实例的终态业务回调。响应包含只读证据与可选 AI 建议。
      */
-    @Operation(summary = "排查流程实例回调异常")
+    @Operation(summary = "排查流程实例审批进度及回调异常")
     @PostMapping("/{id}/diagnosis")
     @PreAuthorize("hasAuthority('workflow:instance:query') and hasAuthority('workflow:callback:query')")
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:diagnosis", count = 6)

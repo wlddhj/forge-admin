@@ -8,6 +8,7 @@ import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.api.agent.task.SequentialAgentTask;
 import com.forge.modules.contract.dto.TemplateDtos.AiLongDraftEvent;
 import com.forge.modules.contract.dto.TemplateDtos.DraftPreview;
+import com.forge.modules.contract.framework.ai.ContractReferenceClauses.Clause;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.Brief;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.Chapter;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent.ChapterText;
@@ -44,13 +45,15 @@ public class ContractLongDraftService {
 
     private final AgentRuntime runtime;
     private final ContractTemplateDraftAgent agent;
+    private final ContractReferenceClauses clauseSearch;
     private final Executor executor;
 
     /** 使用独立的长稿工作池，Agent 每轮继续沿用其现有模型和预算。 */
-    public ContractLongDraftService(AgentRuntime runtime, ContractTemplateDraftAgent agent,
+    public ContractLongDraftService(AgentRuntime runtime, ContractTemplateDraftAgent agent, ContractReferenceClauses clauseSearch,
                                     @Qualifier("agentTaskExecutor") Executor executor) {
         this.runtime = runtime;
         this.agent = agent;
+        this.clauseSearch = clauseSearch;
         this.executor = executor;
     }
 
@@ -119,13 +122,18 @@ public class ContractLongDraftService {
     /** 继续已落库的长稿，复用已验收章节及变量定义，合并后返回编辑器预览。 */
     public DraftPreview generate(Brief brief, int chapterCount, Checkpoint saved, Consumer<AiLongDraftEvent> progress,
                                  Consumer<Checkpoint> checkpoint) {
-        Draft outline = saved == null ? generatePhase(brief.withPhase(new Outline(chapterCount)), progress,
+        // 首次读取当前版本，断点续跑时只核对原来源权限并沿用已选版本。
+        var references = saved == null
+                ? brief.references() == null ? clauseSearch.load(brief.categoryId(), brief.requirements()) : brief.references()
+                : clauseSearch.restore(brief.categoryId(), saved.references());
+        var prepared = brief.withReferences(references);
+        Draft outline = saved == null ? generatePhase(prepared.withPhase(new Outline(chapterCount)), progress,
                 "OUTLINE", 0, chapterCount, "正在规划合同目录", "合同目录生成失败") : saved.outline();
         var completed = saved == null ? new ArrayList<Draft>() : new ArrayList<>(saved.chapters());
         if (outline.sections().size() != chapterCount || completed.size() > chapterCount) {
             throw new IllegalStateException("合同起草检查点与任务不匹配");
         }
-        if (saved == null) checkpoint.accept(new Checkpoint(outline, completed));
+        if (saved == null) checkpoint.accept(new Checkpoint(outline, completed, references));
 
         var definitions = new LinkedHashMap<String, Variable>();
         outline.fields().forEach(field -> definitions.putIfAbsent(field.key(), field));
@@ -135,13 +143,13 @@ public class ContractLongDraftService {
         }
         SequentialAgentTask.run(outline.sections(), completed.size(), completed, (index, section, current) -> {
             var chapter = generatePhase(
-                    brief.withPhase(new Chapter(index, outline.name(), outline.sections(), variableContext(definitions.values()))),
+                    prepared.withPhase(new Chapter(index, outline.name(), outline.sections(), variableContext(definitions.values()))),
                     progress, "CHAPTER", index, chapterCount,
                     "正在起草第 " + (index + 1) + " 章 · " + section.heading(), "第 " + (index + 1) + " 章生成失败");
             collectFields(chapter, index, definitions, usedKeys);
             current.add(chapter);
             return current;
-        }, (count, chapters) -> checkpoint.accept(new Checkpoint(outline, chapters)));
+        }, (count, chapters) -> checkpoint.accept(new Checkpoint(outline, chapters, references)));
 
         var chapters = new ArrayList<ChapterText>();
         for (int index = 0; index < chapterCount; index++) {
@@ -191,10 +199,16 @@ public class ContractLongDraftService {
         return outcome.value();
     }
 
-    /** 已验收的目录和连续完成的章节。第一份检查点可以只有目录。 */
-    public record Checkpoint(Draft outline, List<Draft> chapters) {
+    /** 目录、连续完成的章节和参考来源。老任务没有参考条款时仍能续跑。 */
+    public record Checkpoint(Draft outline, List<Draft> chapters, List<Clause> references) {
         public Checkpoint {
             chapters = List.copyOf(chapters);
+            references = references == null ? List.of() : List.copyOf(references);
+        }
+
+        /** 兼容没有参考条款的检查点。 */
+        public Checkpoint(Draft outline, List<Draft> chapters) {
+            this(outline, chapters, List.of());
         }
     }
 

@@ -64,6 +64,7 @@ import com.forge.modules.contract.entity.CtContract;
 import com.forge.modules.contract.entity.CtTemplate;
 import com.forge.modules.contract.framework.ai.ContractDraftTaskDefinition;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
+import com.forge.modules.contract.framework.ai.ContractReferenceClauses;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
@@ -80,6 +81,7 @@ import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import com.forge.modules.workflow.controller.admin.WfBatchDiagnosisController;
 import com.forge.modules.workflow.controller.admin.WfProcessInstanceController;
+import com.forge.modules.workflow.dto.instance.ApprovalDetailResponse;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
@@ -173,6 +175,7 @@ public class BusinessAgentIntegrationTest {
     private AgentOperationService commands;
     private ContractContractController controller;
     private ContractTemplateController templates;
+    private ContractReferenceClauses clauseSearch;
     private AgentTaskService tasks;
     private AiAgentTaskController sharedTasks;
     private WfBatchDiagnosisController workflowBatches;
@@ -247,7 +250,9 @@ public class BusinessAgentIntegrationTest {
         var runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
-        var longDraft = new ContractLongDraftService(runtime, templateDraft,
+        clauseSearch = new ContractReferenceClauses(session.getMapper(CtTemplateMapper.class),
+                session.getMapper(CtTemplateVersionMapper.class), tenants);
+        var longDraft = new ContractLongDraftService(runtime, templateDraft, clauseSearch,
                 work -> Thread.ofVirtual().name("contract-draft-test").start(work));
         var contractTask = new ContractDraftTaskDefinition(longDraft, templateService);
         beans.addBean("workflowAgent", diagnosis);
@@ -261,7 +266,7 @@ public class BusinessAgentIntegrationTest {
         sharedTasks = new AiAgentTaskController(tasks);
         workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);
         var draftTasks = new ContractDraftTaskService(tasks, contractTask);
-        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks);
+        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks, clauseSearch);
         when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
                 .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version",
                         "workflow:instance:query", "workflow:callback:query")).build());
@@ -375,6 +380,106 @@ public class BusinessAgentIntegrationTest {
     }
 
     private String title() { return contracts.selectById(contractId).getTitle(); }
+
+    /** 起草工具只向模型提供同租户、同分类且已启用模板的匹配片段。 */
+    @Test
+    void draftAgentFindsAuthorizedReferenceClausesAndRecordsOnlyTheirSource() {
+        seedReference(101, 201, TENANT, CATEGORY, 1, "已启用采购模板", "验收参考样例");
+        seedReference(102, 202, TENANT + 1, CATEGORY, 1, "其他租户采购模板", "跨租户验收资料");
+        seedReference(103, 203, TENANT, CATEGORY, 0, "草稿采购模板", "草稿验收资料");
+        seedReference(104, 204, TENANT, CATEGORY + 1, 1, "其他类别模板", "跨分类验收资料");
+        login(REQUESTER, TENANT, "contract:template:list", "contract:template:create", "contract:template:version");
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            ChatRequest request = call.getArgument(0);
+            if (calls.incrementAndGet() == 1) {
+                assertTrue(request.getContent().contains("contract_reference_clauses"));
+                return response(Map.of("action", "tool", "calls", List.of(Map.of(
+                        "tool", "contract_reference_clauses", "args", Map.of("topic", "验收")))));
+            }
+            assertTrue(request.getContent().contains("验收参考样例"));
+            assertTrue(request.getContent().contains("已启用采购模板"));
+            assertFalse(request.getContent().contains("跨租户验收资料"));
+            assertFalse(request.getContent().contains("草稿验收资料"));
+            assertFalse(request.getContent().contains("跨分类验收资料"));
+            return response(Map.of("action", "final", "answer", """
+                    {"name":"采购合同","sections":[{"heading":"交付验收","paragraphs":["交付后由双方验收。"]}],"fields":[]}
+                    """));
+        });
+
+        var result = templates.draftPreview(new TemplateDtos.AiDraftRequest(CATEGORY, "起草采购合同，补充验收条款")).getData();
+        assertEquals("SUCCEEDED", result.status());
+        assertEquals(2, calls.get());
+        assertTrue(result.draft().contentHtml().contains("交付验收"));
+        var audit = jdbc.queryForObject("SELECT step_output FROM ai_agent_run_step WHERE run_id = ? AND tool_name = ?",
+                String.class, result.runId(), "contract_reference_clauses");
+        assertTrue(audit.contains("101/v1"));
+        assertFalse(audit.contains("验收参考样例"));
+
+        var snapshot = clauseSearch.load(CATEGORY, "验收");
+        jdbc.update("INSERT INTO ct_template_version (id, template_id, version_no, tenant_id, content_html) VALUES (205,101,2,?,?)",
+                TENANT, "<p>新版验收</p>");
+        jdbc.update("UPDATE ct_template SET current_version_id=205 WHERE id=101");
+        assertEquals(snapshot, clauseSearch.restore(CATEGORY, snapshot));
+        loginDraftOwner();
+        assertTrue(clauseSearch.load(CATEGORY, "验收").isEmpty());
+        assertTrue(clauseSearch.restore(CATEGORY, snapshot).isEmpty());
+    }
+
+    private void seedReference(long template, long version, long tenant, long category, int status, String name, String clause) {
+        jdbc.update("INSERT INTO ct_template (id, category_id, name, current_version_id, status, tenant_id) VALUES (?,?,?,?,?,?)",
+                template, category, name, version, status, tenant);
+        jdbc.update("INSERT INTO ct_template_version (id, template_id, tenant_id, content_html) VALUES (?,?,?,?)",
+                version, template, tenant, "<h2>交付验收</h2><p>" + clause + "</p>");
+    }
+
+    /** 活动实例的 Agent 排查使用时间线工具，页面只展示服务端核验的节点与动作。 */
+    @Test
+    void ongoingDiagnosisUsesApprovalTimelineAndRejectsFabricatedReferences() {
+        login(REQUESTER, TENANT, "workflow:instance:query", "workflow:callback:query");
+        UserContext.get().setAccountType(1);
+        var instance = new ProcessInstanceResponse();
+        instance.setId("42");
+        instance.setCurrentActivityName("财务复核");
+        when(workflowInstances.getInstanceById("42")).thenReturn(instance);
+        var pending = new ApprovalDetailResponse.ApprovalTask();
+        pending.setStatus(1);
+        pending.setCreateTime(LocalDateTime.now().minusMinutes(31));
+        var returned = new ApprovalDetailResponse.ApprovalTask();
+        returned.setStatus(2);
+        returned.setActionType("return");
+        returned.setEndTime(LocalDateTime.now().minusHours(2));
+        returned.setComment("只应在审批页显示的内部备注");
+        var node = new ApprovalDetailResponse.ApprovalNode();
+        node.setActivityName("财务复核");
+        node.setTasks(List.of(pending, returned));
+        var detail = new ApprovalDetailResponse();
+        detail.setNodes(List.of(node));
+        when(workflowInstances.getApprovalDetail("42")).thenReturn(detail);
+        var read = response(Map.of("action", "tool", "calls", List.of(Map.of("tool", "APPROVAL_TIMELINE", "args", Map.of()))));
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            ChatRequest request = call.getArgument(0);
+            assertFalse(request.getContent().contains("只应在审批页显示的内部备注"));
+            assertFalse(request.getContent().contains("TERMINAL_DELIVERIES"));
+            int attempt = calls.incrementAndGet();
+            if (attempt % 2 == 1) return read;
+            return response(Map.of("action", "final", "answer",
+                    attempt == 2 ? "{\"focus\":\"APPROVAL_PROGRESS\",\"evidence\":[\"T1\",\"T2\"]}"
+                            : "{\"focus\":\"APPROVAL_PROGRESS\",\"evidence\":[\"T99\"]}"));
+        });
+
+        var verified = workflowController.diagnose("42").getData();
+        assertEquals(InstanceDiagnosisResponse.DiagnosisMode.AGENT, verified.diagnosisMode());
+        assertTrue(verified.findings().stream().anyMatch(text -> text.contains("已等待 31 分钟")));
+        assertTrue(verified.findings().stream().anyMatch(text -> text.contains("退回")));
+        assertTrue(verified.steps().stream().anyMatch(step -> "查询审批时间线".equals(step.title())
+                && step.source() == InstanceDiagnosisResponse.DiagnosisMode.AGENT));
+        var fallback = workflowController.diagnose("42").getData();
+        assertEquals(InstanceDiagnosisResponse.DiagnosisMode.RULE, fallback.diagnosisMode());
+        assertEquals(verified.findings(), fallback.findings());
+        verifyNoInteractions(callbackRecords);
+    }
 
     @Test
     void previewsTemplateAndPersistsOnlyManuallyEditedDraft() {
@@ -1156,14 +1261,16 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
-    void toolCatalogExposesWorkflowDefinitionsAndEmptyContractScope() {
+    void toolCatalogPublishesBusinessToolsAndKeepsTitleSuggestionScoped() {
         var configService = new AiAgentConfigServiceImpl(configs, json, tenants, catalog);
         var tools = new AgentToolCatalogService(new ToolRegistry(List.of()), catalog, configService, json);
 
         var directory = tools.list();
-        assertEquals(List.of("CALLBACK_SUBSCRIPTIONS", "TERMINAL_DELIVERIES"),
+        assertEquals(List.of("APPROVAL_TIMELINE", "CALLBACK_SUBSCRIPTIONS", "TERMINAL_DELIVERIES", "contract_reference_clauses"),
                 directory.stream().map(tool -> tool.definition().code()).toList());
-        assertTrue(directory.stream().allMatch(tool -> tool.agents().getFirst().code().equals(diagnosis.spec().code())));
+        assertTrue(directory.stream().filter(tool -> "workflow".equals(tool.definition().module()))
+                .allMatch(tool -> tool.agents().getFirst().code().equals(diagnosis.spec().code())));
+        assertEquals("contract-template-draft", directory.getLast().agents().getFirst().code());
         var title = configService.listAll().stream().filter(config -> agent.spec().code().equals(config.getAgentCode())).findFirst().orElseThrow();
         assertTrue(tools.get(title.getId()).tools().isEmpty());
     }

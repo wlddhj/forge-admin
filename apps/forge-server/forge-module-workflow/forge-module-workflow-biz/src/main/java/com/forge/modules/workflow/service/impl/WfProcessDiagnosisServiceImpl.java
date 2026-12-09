@@ -14,6 +14,7 @@ import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.entity.WfBusinessCallback;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
+import com.forge.modules.workflow.framework.ai.WorkflowApprovalTimeline;
 import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -69,15 +70,58 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
         ProcessInstanceResponse instance = instanceService.getInstanceById(instanceId);
         LocalDateTime endTime = instance.getEndTime();
         if (endTime == null) {
-            String node = instance.getCurrentActivityName();
-            List<String> findings = node == null || node.isBlank()
-                    ? List.of("当前实例尚未结束。")
-                    : List.of("当前实例尚未结束，所在节点为「" + node + "」。");
-            return new InstanceDiagnosisResponse("流程尚未结束", findings,
-                    List.of("查看审批进度，确认当前待处理节点。"), List.of(), null, DiagnosisMode.RULE,
-                    List.of(new DiagnosisStep("核验流程实例", findings.getFirst(), DiagnosisMode.RULE)), List.of(), null);
+            return diagnoseOngoing(instance);
         }
         return diagnoseFinished(Long.parseLong(instance.getId()), instance.getProcessDefinitionKey(), endTime);
+    }
+
+    /** 未结束实例使用已授权的审批详情，模型只能选择本轮存在的时间线证据。 */
+    private InstanceDiagnosisResponse diagnoseOngoing(ProcessInstanceResponse instance) {
+        String node = instance.getCurrentActivityName();
+        String initial = node == null || node.isBlank() ? "当前实例尚未结束。"
+                : "当前实例尚未结束，所在节点为「" + node + "」。";
+        List<String> findings = new ArrayList<>(List.of(initial));
+        List<DiagnosisStep> steps = new ArrayList<>(List.of(new DiagnosisStep("核验流程实例", initial, DiagnosisMode.RULE)));
+        var timeline = loadApprovalTimeline(instance.getId());
+        InstanceDiagnosisAgent agent = agentProvider.getIfAvailable();
+        Investigation run = null;
+        if (agent != null && !timeline.isEmpty()) {
+            var evidence = WorkflowApprovalTimeline.evidence(timeline);
+            var scope = new Scope(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId(), instance.getId());
+            var references = timeline.stream().map(WorkflowApprovalTimeline.Entry::reference).toList();
+            run = agent.investigate(scope, new EvidenceAccess(tool -> {
+                if (tool != Tool.APPROVAL_TIMELINE) throw new IllegalArgumentException("本轮仅允许查询审批时间线");
+                return evidence;
+            }, (conclusion, observed) -> {
+                boolean valid = conclusion.focus() == Focus.APPROVAL_PROGRESS && !conclusion.references().isEmpty()
+                        && new HashSet<>(conclusion.references()).size() == conclusion.references().size()
+                        && references.containsAll(conclusion.references())
+                        && observed.stream().anyMatch(value -> value.tool() == Tool.APPROVAL_TIMELINE && evidence.equals(value.evidence()));
+                return valid ? "已核验本轮流程审批时间线" : null;
+            }, true));
+        }
+        var mode = run != null && run.conclusion() != null ? DiagnosisMode.AGENT : DiagnosisMode.RULE;
+        if (!timeline.isEmpty()) {
+            var selected = mode == DiagnosisMode.AGENT ? run.conclusion().references() : List.<String>of();
+            timeline.stream().filter(entry -> entry.action() == null || selected.isEmpty() || selected.contains(entry.reference()))
+                    .map(WorkflowApprovalTimeline.Entry::finding).forEach(findings::add);
+            var source = run != null && run.observations().stream().anyMatch(value -> value.tool() == Tool.APPROVAL_TIMELINE)
+                    ? DiagnosisMode.AGENT : DiagnosisMode.RULE;
+            steps.add(new DiagnosisStep("查询审批时间线", WorkflowApprovalTimeline.evidence(timeline).summary(), source));
+        }
+        return new InstanceDiagnosisResponse("流程尚未结束", List.copyOf(findings),
+                List.of("查看审批进度，确认当前待处理节点。"), List.of(), null, mode,
+                List.copyOf(steps), List.of(), run == null || run.runId() == null ? null : run.runId().toString());
+    }
+
+    private List<WorkflowApprovalTimeline.Entry> loadApprovalTimeline(String instanceId) {
+        try {
+            return WorkflowApprovalTimeline.entries(instanceService.getApprovalDetail(instanceId), LocalDateTime.now());
+        } catch (BusinessException unavailable) {
+            // 存量实例缺少模型或并发结束时，仍能展示已查到的实例状态。
+            if (!Integer.valueOf(404).equals(unavailable.getCode())) throw unavailable;
+            return List.of();
+        }
     }
 
     private InstanceDiagnosisResponse diagnoseFinished(Long instanceId, String processKey, LocalDateTime endTime) {
@@ -172,6 +216,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
             case NO_DELIVERY_RECORD -> "当前有终态回调订阅，暂未查到投递记录";
             case NO_MATCHING_SUBSCRIPTION -> processKey == null ? "暂未查到覆盖所有流程的终态回调订阅"
                     : "当前没有匹配该流程的终态回调订阅";
+            case APPROVAL_PROGRESS -> "已核验本轮流程审批时间线";
         };
     }
 
@@ -267,6 +312,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
             case DELIVERY_NEEDS_VERIFICATION -> deliveries.earlierDelivery() && !cited.isEmpty();
             case NO_DELIVERY_RECORD -> missingDelivery && !subscriptions.subscriptions().isEmpty();
             case NO_MATCHING_SUBSCRIPTION -> missingDelivery && subscriptions.subscriptions().isEmpty();
+            case APPROVAL_PROGRESS -> false;
         };
         return valid ? cited.stream().map(record -> String.valueOf(record.getId())).toList() : null;
     }
@@ -295,6 +341,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
             return switch (tool) {
                 case TERMINAL_DELIVERIES -> deliveryEvidence();
                 case CALLBACK_SUBSCRIPTIONS -> subscriptionEvidence();
+                case APPROVAL_TIMELINE -> throw new IllegalArgumentException("终态回调诊断不读取审批时间线");
             };
         }
 
@@ -328,6 +375,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
             boolean missing = switch (tool) {
                 case TERMINAL_DELIVERIES -> deliveries == null;
                 case CALLBACK_SUBSCRIPTIONS -> subscriptions == null;
+                case APPROVAL_TIMELINE -> false;
             };
             if (missing) {
                 accept(tool, queryEvidence(tool), DiagnosisMode.RULE);
@@ -348,6 +396,7 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
                         steps.add(new DiagnosisStep("核对回调订阅", evidence.summary(), source));
                     }
                 }
+                case APPROVAL_TIMELINE -> { /* 活动实例由审批时间线分支处理。 */ }
             }
         }
 

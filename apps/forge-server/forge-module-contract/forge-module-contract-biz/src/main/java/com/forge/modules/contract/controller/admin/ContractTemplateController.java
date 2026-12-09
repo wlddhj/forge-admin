@@ -8,6 +8,7 @@ import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
+import com.forge.modules.contract.framework.ai.ContractReferenceClauses;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.service.ContractDraftTaskService;
 import com.forge.modules.contract.service.ContractTemplateService;
@@ -48,6 +49,7 @@ public class ContractTemplateController {
     private final AgentRuntime agentRuntime;
     private final ContractLongDraftService longDraftService;
     private final ContractDraftTaskService draftTasks;
+    private final ContractReferenceClauses clauseSearch;
 
     @Operation(summary = "分页查询模板")
     @GetMapping("/list")
@@ -192,7 +194,7 @@ public class ContractTemplateController {
 
     /** 分类由调用方按入口解析，预览调用独立于模板写入事务。 */
     private Result<TemplateDtos.AiDraftResponse> generateDraft(ContractTemplateDraftAgent.Brief brief) {
-        var outcome = agentRuntime.runOn(draftAgent, Long.toString(brief.categoryId()), () -> brief);
+        var outcome = agentRuntime.runOn(draftAgent, Long.toString(brief.categoryId()), () -> withReferences(brief));
         var preview = outcome.value() == null ? null : outcome.value().toPreview();
         return Result.success(new TemplateDtos.AiDraftResponse(outcome.runId(), outcome.status().name(), preview));
     }
@@ -200,7 +202,12 @@ public class ContractTemplateController {
     /** 关闭代理缓冲，确保目录和章节进度逐帧送达。 */
     private ResponseEntity<SseEmitter> streamDraft(ContractTemplateDraftAgent.Brief brief, int chapterCount) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
-                .body(longDraftService.stream(brief, chapterCount));
+                .body(longDraftService.stream(withReferences(brief), chapterCount));
+    }
+
+    /** SSE 切换执行线程前，使用当前请求的业务权限读取参考条款。 */
+    private ContractTemplateDraftAgent.Brief withReferences(ContractTemplateDraftAgent.Brief brief) {
+        return brief.withReferences(clauseSearch.load(brief.categoryId(), brief.requirements()));
     }
 
     /** 用户在编辑器确认后创建草稿和首版，返回草稿模板 ID。 */

@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" title="排查流程异常" :width="isMobile ? '94%' : '620px'" append-to-body>
-    <div v-if="loading" class="diagnosis-loading" role="status">正在查询实例及回调记录…</div>
+    <div v-if="loading" class="diagnosis-loading" role="status">正在核验流程实例…</div>
     <el-alert v-else-if="error" :title="error" type="error" :closable="false" show-icon />
     <InstanceDiagnosisDetails v-else-if="diagnosis" :diagnosis="diagnosis" />
     <template #footer>

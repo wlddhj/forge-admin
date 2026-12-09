@@ -11,7 +11,7 @@ import java.util.function.Function;
 public interface InstanceDiagnosisAgent {
 
     /**
-     * 根据工具结果选择下一步。工具能力仅限当前已授权且已结束的实例。
+     * 根据工具结果选择下一步。查询范围仅限当前已授权的流程实例。
      *
      * @param scope 服务端确定的发起者、租户和实例范围
      * @param evidence 本次授权取证与业务验收规则
@@ -19,8 +19,13 @@ public interface InstanceDiagnosisAgent {
      */
     Investigation investigate(Scope scope, EvidenceAccess evidence);
 
-    /** read 在工具线程按范围取证。verifiedSummary 在原请求线程验收结论，证据不足时返回 null。 */
-    record EvidenceAccess(Function<Tool, Evidence> read, BiFunction<Conclusion, List<Observation>, String> verifiedSummary) {
+    /** read 在工具线程取证，verifiedSummary 在原线程验收。ongoing 区分审批时间线和终态回调排查。 */
+    record EvidenceAccess(Function<Tool, Evidence> read, BiFunction<Conclusion, List<Observation>, String> verifiedSummary,
+                          boolean ongoing) {
+        /** 兼容现有终态诊断调用方。 */
+        public EvidenceAccess(Function<Tool, Evidence> read, BiFunction<Conclusion, List<Observation>, String> verifiedSummary) {
+            this(read, verifiedSummary, false);
+        }
     }
 
     /** 调用方通过工作流访问控制后绑定的执行范围。 */
@@ -42,7 +47,8 @@ public interface InstanceDiagnosisAgent {
     /** 可用于诊断的工具。实例、时间窗口和流程标识均由服务端绑定。 */
     enum Tool {
         TERMINAL_DELIVERIES,
-        CALLBACK_SUBSCRIPTIONS
+        CALLBACK_SUBSCRIPTIONS,
+        APPROVAL_TIMELINE
     }
 
     /** 诊断重点需经服务端对照已取得的证据验证。 */
@@ -51,7 +57,8 @@ public interface InstanceDiagnosisAgent {
         DELIVERY_SUCCEEDED,
         DELIVERY_NEEDS_VERIFICATION,
         NO_DELIVERY_RECORD,
-        NO_MATCHING_SUBSCRIPTION
+        NO_MATCHING_SUBSCRIPTION,
+        APPROVAL_PROGRESS
     }
 
     /** 模型最终选择，证据引用为当次发给模型的临时编号。 */
