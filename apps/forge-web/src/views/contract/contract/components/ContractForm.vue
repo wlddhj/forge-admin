@@ -67,11 +67,8 @@
     </template>
   </el-dialog>
 
-  <!-- 临时预览弹窗（未保存也可看） -->
-  <el-dialog v-model="previewVisible" :title="`PDF 预览：${form.title || '未命名合同'}`" fullscreen
-    append-to-body destroy-on-close class="pdf-viewer-dialog">
-    <iframe :src="previewUrl" class="pdf-viewer-frame" title="合同预览" />
-  </el-dialog>
+  <!-- 草稿预览使用当前表单值，关闭抽屉后可继续填写。 -->
+  <ContractPdfPreviewDrawer v-model="previewVisible" :pdf-url="previewUrl" :contract-title="form.title || '未命名合同'" />
 </template>
 
 <script setup lang="ts">
@@ -80,6 +77,7 @@ import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { contractApi } from '@/api/contract/contract'
 import { templateApi } from '@/api/contract/template'
 import type { ContractItem, FieldDef, TemplateBrief } from '@/types/contract'
+import ContractPdfPreviewDrawer from './ContractPdfPreviewDrawer.vue'
 
 defineOptions({ name: 'ContractForm' })
 
@@ -214,12 +212,3 @@ const confirm = async () => {
   }
 }
 </script>
-
-<style scoped>
-.pdf-viewer-frame {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-</style>

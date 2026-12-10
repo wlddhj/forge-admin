@@ -51,12 +51,7 @@
       </div>
     </template>
 
-    <!-- PDF 预览弹窗（独立承载，满高 iframe） -->
-    <el-dialog v-model="pdfDialogVisible" :title="`PDF 预览：${detail?.title || ''}`" fullscreen
-      append-to-body destroy-on-close class="pdf-viewer-dialog">
-      <iframe :src="pdfUrl" class="pdf-viewer-frame" :title="detail?.title || '合同预览'" />
-    </el-dialog>
-
+    <ContractPdfPreviewDrawer v-model="pdfDrawerVisible" :pdf-url="pdfUrl" :contract-title="detail?.title" />
     <PrintDialog v-model="printVisible" :contract-id="contractId" />
     <InstanceDetailDrawer v-model="processDrawerVisible" :instance-id="processInstanceId" />
     <ContractReviewDialog v-if="visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
@@ -73,6 +68,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import { DICT_TYPE } from '@/constants/dict'
 import type { ContractItem } from '@/types/contract'
 import InstanceDetailDrawer from '@/views/workflow/instance/components/InstanceDetailDrawer.vue'
+import ContractPdfPreviewDrawer from './ContractPdfPreviewDrawer.vue'
 import ContractReviewDialog from './ContractReviewDialog.vue'
 import PrintDialog from './PrintDialog.vue'
 
@@ -85,7 +81,7 @@ const visible = defineModel<boolean>({ default: false })
 const loading = ref(false)
 const detail = ref<ContractItem | null>(null)
 const pdfUrl = ref('')
-const pdfDialogVisible = ref(false)
+const pdfDrawerVisible = ref(false)
 const previewing = ref(false)
 const printVisible = ref(false)
 const processDrawerVisible = ref(false)
@@ -133,7 +129,7 @@ const doPreview = async () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl)
     previewUrl = URL.createObjectURL(blob)
     pdfUrl.value = previewUrl
-    pdfDialogVisible.value = true
+    pdfDrawerVisible.value = true
   } finally {
     previewing.value = false
   }
@@ -179,19 +175,5 @@ const editRemark = async () => {
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
-}
-.pdf-viewer-frame {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-</style>
-
-<style>
-/* PDF 预览弹窗 body：fullscreen 下让 iframe 撑满（append-to-body 场景须非 scoped 覆盖） */
-.pdf-viewer-dialog .el-dialog__body {
-  padding: 0;
-  height: calc(100vh - 55px);
 }
 </style>
