@@ -410,6 +410,15 @@ ai:
 
 `ai_model_config` 变更后模型实例按**配置指纹**自动失效重建（见 2.4），也可调 `POST /ai/model/refresh` 主动刷新缓存，**无需重启应用**。
 
+### 7.5 业务 Agent 模型验收
+
+可选评测使用隔离测试库与虚构数据，向指定模型评估合同标题、合同模板和流程诊断。设置 `FORGE_AGENT_EVAL_ENABLED=1`、`FORGE_AGENT_EVAL_ENDPOINT`、`FORGE_AGENT_EVAL_MODEL` 和 `FORGE_AGENT_EVAL_API_KEY` 后执行下列命令。通过 `FORGE_AGENT_EVAL_REPEATS` 调整重复次数，默认每个场景三次。每个场景输出通过率、无效输出次数、P95 耗时和 token 用量，模型缺少用量统计时可查看 `usageSamples`。
+
+```sh
+mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
+  -Dtest=BusinessAgentIntegrationTest#evaluateConfiguredProvider -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
 ---
 
 ## 8. 安全注意事项

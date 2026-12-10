@@ -98,6 +98,7 @@ import org.jsoup.Jsoup;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.aop.framework.ProxyFactory;
@@ -1301,6 +1302,69 @@ public class BusinessAgentIntegrationTest {
         verify(llm, times(7)).chatForDecision(any(), models.capture(), any(), any(), any(Duration.class));
         verifyNoInteractions(nativeTools);
         assertTrue(models.getAllValues().stream().allMatch(model -> model.getThinkingDisabled() == 0));
+    }
+
+    /** 仅显式开启时使用真实模型。合同、用户、回调和写操作均在隔离测试库内。 */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "FORGE_AGENT_EVAL_ENABLED", matches = "1")
+    void evaluateConfiguredProvider() {
+        var eval = new AgentProviderEval(decisionModel, json);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call ->
+                eval.call(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4)));
+        var template = new TemplateDtos.CreateRequest();
+        template.setName("设备采购模板");
+        template.setCategoryId(CATEGORY);
+        Long templateId = templates.create(template).getData();
+        var draftVersion = new TemplateDtos.VersionSaveRequest();
+        draftVersion.setContentHtml("<p>设备交付与验收</p>");
+        draftVersion.setFieldDefs(List.of());
+        Long versionId = templates.saveVersion(templateId, draftVersion).getData();
+        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", templateId, versionId, contractId);
+
+        long failures = eval.measure("contract-title", this::evaluateTitle)
+                + eval.measure("contract-template", this::evaluateTemplate)
+                + eval.measure("workflow-diagnosis", this::evaluateDiagnosis);
+        assertEquals(0, failures, "至少一个真实模型样例未通过，查看 AI_EVAL 汇总");
+    }
+
+    private String evaluateTitle() {
+        login(REQUESTER, TENANT, "contract:contract:update");
+        var response = controller.proposeTitle(contractId, new ContractDtos.TitleProposalRequest("校园雨水监测设备")).getData();
+        if (!"WAITING_APPROVAL".equals(response.status())) return response.status();
+        var command = json.readTree(operations.selectById(response.runId()).getCommandJson());
+        String suggested = command.path("title").asText();
+        return suggested.contains("雨水监测") && suggested.contains("采购") && "原合同".equals(title()) ? "PASS" : "QUALITY";
+    }
+
+    private String evaluateTemplate() {
+        loginDraftOwner();
+        var response = templates.draftPreview(new TemplateDtos.AiDraftRequest(CATEGORY,
+                "起草办公用品采购模板，涵盖标的、验收、付款、违约与签署。甲乙方、日期和金额使用变量。")).getData();
+        if (!"SUCCEEDED".equals(response.status())) return response.status();
+        String text = Jsoup.parseBodyFragment(response.draft().contentHtml()).text();
+        return text.contains("签署") && text.contains("盖章") && text.contains("验收") ? "PASS" : "QUALITY";
+    }
+
+    private String evaluateDiagnosis() {
+        login(REQUESTER, TENANT, "workflow:instance:query", "workflow:callback:query");
+        UserContext.get().setAccountType(1);
+        var ended = new ProcessInstanceResponse();
+        ended.setId("42");
+        ended.setProcessDefinitionKey("synthetic_purchase");
+        ended.setEndTime(LocalDateTime.now().minusMinutes(5));
+        var failed = new WfCallbackRecord();
+        failed.setId(56L);
+        failed.setCallbackId(8L);
+        failed.setStatus("FAILED");
+        failed.setHttpStatus(503);
+        failed.setCreateTime(ended.getEndTime().plusSeconds(10));
+        when(workflowInstances.getInstanceById("42")).thenReturn(ended);
+        when(callbackRecords.selectList(any())).thenReturn(List.of(failed));
+        var result = workflowController.diagnose("42").getData();
+        if (result.diagnosisMode() == InstanceDiagnosisResponse.DiagnosisMode.AGENT) {
+            return result.citedRecordIds().contains("56") ? "PASS" : "QUALITY";
+        }
+        return result.runId() == null ? "RULE_FALLBACK" : runs.selectById(result.runId()).getStatus();
     }
 
     @Test
