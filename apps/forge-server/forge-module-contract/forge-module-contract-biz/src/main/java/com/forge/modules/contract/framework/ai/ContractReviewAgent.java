@@ -13,8 +13,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** 按通用规则和合同类型评审已授权正文，并用服务端原文核验每项引用。 */
 @Component
@@ -27,27 +30,43 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
             "检查本批段落内的歧义和矛盾。其他段落未提供，kind 只允许 AMBIGUITY 或 CONFLICT。", 50, 2600);
     private static final Phase WHOLE = new Phase("whole",
             "通读全文，优先检查跨段落矛盾和重要条款缺失，再检查明显歧义。", 70, 3200);
+    private static final Phase COMPACT_SECTION = compactPhase(SECTION);
+    private static final Phase COMPACT_WHOLE = compactPhase(WHOLE);
+    private static final int MAX_QUOTE = 240;
+    private static final Pattern QUOTE_WHITESPACE = Pattern.compile("[\\s\\p{Zs}]+");
     private final ObjectMapper json;
 
-    /** 当前批次或全文的原文文本块。全文可检查缺失条款。 */
+    /** 当前批次或全文的文本块。补试阶段精简输出和引用，继续核查同一份正文。 */
     public record ReviewInput(Long contractId, String categoryName, ContractReviewPolicy policy,
-                              List<Paragraph> paragraphs, boolean whole) {}
+                              List<Paragraph> paragraphs, boolean whole, boolean compact) {
+        /** 构造常规评审阶段输入。 */
+        public ReviewInput(Long contractId, String categoryName, ContractReviewPolicy policy,
+                           List<Paragraph> paragraphs, boolean whole) {
+            this(contractId, categoryName, policy, paragraphs, whole, false);
+        }
+    }
 
     /** 每种发现需要的证据由服务端核验，缺失类只能在全文阶段返回。 */
     public enum Kind { AMBIGUITY, CONFLICT, MISSING }
 
-    /** 模型提出的待验收发现，所引用的段落编号来自输入。 */
-    public record Candidate(Topic topic, Kind kind, Level level, String issue, String suggestion, List<Evidence> evidence) {
-        Finding toFinding() {
-            return new Finding(level, topic.label(), issue, suggestion, List.copyOf(evidence));
+    /** 模型提出的待验收发现。quote 为空字符串时，服务端从该编号的原文提取摘录。 */
+    public record Candidate(Topic topic, Kind kind, Level level, String issue, String suggestion, List<Evidence> evidence) {}
+
+    /** findings 为空数组表示该阶段未发现问题。 */
+    public record Reply(List<Candidate> findings) {
+        /** 业务验收通过后再形成报告，归档的每条引用均取自服务端原文。 */
+        List<Finding> toFindings(List<Paragraph> paragraphs) {
+            var originals = indexParagraphs(paragraphs);
+            return findings.stream().map(candidate -> new Finding(candidate.level(), candidate.topic().label(), candidate.issue(),
+                    candidate.suggestion(), List.copyOf(resolveEvidence(candidate.evidence(), originals)))).toList();
         }
     }
 
-    /** findings 为空数组表示该阶段未发现问题。 */
-    public record Reply(List<Candidate> findings) {}
-
     @Override public Spec spec() { return SPEC; }
     @Override public Class<Reply> resultType() { return Reply.class; }
+
+    /** 后台只读取完整结构化结果，沿用底座对 GLM 快速生成档位的适配。 */
+    @Override public boolean preferFastResponse() { return true; }
 
     @Override
     public String requiredInstructions() {
@@ -56,8 +75,8 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
                 通用清单核对主体、标的、权利义务、期限、责任、终止和争议处理。结合本轮的类型重点判断是否适用。
                 核对相关条款中的金额、日期和履行条件。结合全文区分矛盾和相互补充的约定。
                 每项给出 topic、kind、level、issue、suggestion、evidence，最多 10 项。无发现时返回空数组。
-                歧义需引用至少一处原文，冲突需引用至少两处不同原文。evidence 含 paragraph 和逐字引用 quote。
-                quote 直接从该段复制，不能改写、增加省略号或拼接多段。全文缺项使用 MISSING，evidence 为空。
+                歧义需引用至少一处原文，冲突需引用至少两处不同原文。evidence 默认只定位原文段号，如 {"paragraph":3,"quote":""}。
+                确实需要在同一段内指明多个位置时，quote 可填写能够逐字匹配的短原文。全文缺项使用 MISSING，evidence 可为空数组。
                 缺项仅限本轮允许的主题，且存在适用该主题的依据，说明核查的约定。语义不确定时标为待确认。
                 附件、图片内容或法律效力交由人工核查。
                 """;
@@ -68,31 +87,76 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
         if (!input.contractId().toString().equals(scope.resourceId())) {
             throw new BusinessException(403, "合同与评审授权范围不符");
         }
+        Phase phase = input.whole() ? WHOLE : SECTION;
+        if (input.compact()) phase = input.whole() ? COMPACT_WHOLE : COMPACT_SECTION;
         return new Input(json.writeValueAsString(Map.of("合同分类", input.categoryName(), "评审重点", input.policy().guidance(),
                 "可核查缺项主题", input.policy().missingTopics(), "正文", input.paragraphs())), List.of(), true,
-                input.whole() ? WHOLE : SECTION);
+                phase);
+    }
+
+    /** 模型超时或结果未通过验收时，收紧输出并要求使用原文中已有的段落编号。 */
+    private static Phase compactPhase(Phase phase) {
+        return new Phase(phase.code() + "-compact", phase.instructions()
+                + "\n重新核查同一份原文。issue 和 suggestion 各用一句话。核对每个 paragraph 是否存在，默认将 quote 填为空字符串。"
+                + "同一段内有冲突时，才引用两处不同的简短原文片段。",
+                35, 2000);
     }
 
     @Override
     public Completion verifyResult(ReviewInput input, Reply reply, List<ToolObservation> observations) {
-        if (reply.findings() == null || reply.findings().size() > 10) return Completion.reject();
+        if (reply.findings() == null || reply.findings().size() > 10) return Completion.reject("评审条目数量超出限制");
+        var originals = indexParagraphs(input.paragraphs());
         for (var candidate : reply.findings()) {
-            if (!valid(input, candidate)) return Completion.reject("评审条目或原文引用未通过校验");
+            if (candidate == null || candidate.topic() == null || candidate.kind() == null || candidate.level() == null
+                    || !isText(candidate.issue(), 300) || !isText(candidate.suggestion(), 400)
+                    || candidate.evidence() == null || candidate.evidence().size() > 3) {
+                return Completion.reject("评审条目字段或引用数量未通过校验");
+            }
+            if (candidate.kind() == Kind.MISSING && (!input.whole() || !input.policy().missingTopics().contains(candidate.topic()))) {
+                return Completion.reject("缺失项不在本轮全文评审清单内");
+            }
+            int minimum = switch (candidate.kind()) {
+                case MISSING -> 0;
+                case AMBIGUITY -> 1;
+                case CONFLICT -> 2;
+            };
+            var links = resolveEvidence(candidate.evidence(), originals);
+            if (links == null) return Completion.reject("引用的段落编号或摘录与原文不符");
+            if (links.size() < minimum || candidate.kind() == Kind.CONFLICT && reusesParagraphAnchor(candidate.evidence())) {
+                return Completion.reject("评审条目的独立原文证据不足");
+            }
         }
         return Completion.accept("已核验 " + reply.findings().size() + " 项评审发现");
     }
 
-    private static boolean valid(ReviewInput input, Candidate candidate) {
-        if (candidate == null || candidate.topic() == null || candidate.kind() == null || candidate.level() == null
-                || !isText(candidate.issue(), 300) || !isText(candidate.suggestion(), 400)
-                || candidate.evidence() == null || candidate.evidence().size() > 3) return false;
-        if (candidate.kind() == Kind.MISSING) {
-            return input.whole() && candidate.evidence().isEmpty() && input.policy().missingTopics().contains(candidate.topic());
+    private static Map<Integer, String> indexParagraphs(List<Paragraph> paragraphs) {
+        return paragraphs.stream().collect(Collectors.toMap(Paragraph::number, Paragraph::text));
+    }
+
+    /** 只接受本轮可见段落。复制原文时只归一化排版空白，找不到的非空引用拒绝入报告。 */
+    private static LinkedHashSet<Evidence> resolveEvidence(List<Evidence> references, Map<Integer, String> originals) {
+        var links = new LinkedHashSet<Evidence>();
+        for (var reference : references) {
+            if (reference == null || reference.quote() == null) return null;
+            String original = originals.get(reference.paragraph());
+            if (original == null) return null;
+            String quote = QUOTE_WHITESPACE.matcher(reference.quote()).replaceAll(" ").strip();
+            if (quote.isEmpty()) {
+                int end = original.offsetByCodePoints(0, Math.min(original.codePointCount(0, original.length()), MAX_QUOTE));
+                links.add(new Evidence(reference.paragraph(), original.substring(0, end)));
+            } else {
+                int start = original.indexOf(quote);
+                if (start < 0 || quote.codePointCount(0, quote.length()) > MAX_QUOTE) return null;
+                links.add(new Evidence(reference.paragraph(), original.substring(start, start + quote.length())));
+            }
         }
-        int minimum = candidate.kind() == Kind.CONFLICT ? 2 : 1;
-        return candidate.evidence().stream().distinct().count() >= minimum
-                && candidate.evidence().stream().allMatch(evidence -> evidence != null && isText(evidence.quote(), 240)
-                && input.paragraphs().stream().anyMatch(p -> p.number() == evidence.paragraph() && p.text().contains(evidence.quote())));
+        return links;
+    }
+
+    /** 同段内的冲突须提供两处具体引文，整段定位与该段单条引文不能合并为两份证据。 */
+    private static boolean reusesParagraphAnchor(List<Evidence> evidence) {
+        return evidence.stream().map(Evidence::paragraph).distinct().count() == 1
+                && evidence.stream().anyMatch(reference -> QUOTE_WHITESPACE.matcher(reference.quote()).replaceAll(" ").isBlank());
     }
 
     private static boolean isText(String text, int limit) {

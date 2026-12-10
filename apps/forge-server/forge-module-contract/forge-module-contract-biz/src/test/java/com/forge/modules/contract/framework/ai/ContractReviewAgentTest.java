@@ -44,10 +44,26 @@ class ContractReviewAgentTest {
         assertTrue(accepted(section, Kind.AMBIGUITY, new Evidence(1, "到货后付款")));
         assertFalse(accepted(section, Kind.AMBIGUITY, new Evidence(1, "付款分两次")));
         assertFalse(accepted(section, Kind.AMBIGUITY, new Evidence(2, "到货后付款")));
+        assertFalse(accepted(section, Kind.AMBIGUITY, new Evidence(2, "")));
         assertFalse(accepted(whole, Kind.CONFLICT, new Evidence(1, "到货后付款"), new Evidence(1, "到货后付款")));
         assertTrue(accepted(whole, Kind.CONFLICT, new Evidence(1, "到货后付款"), new Evidence(2, "验收后付款")));
         assertFalse(accepted(section, Kind.MISSING));
         assertTrue(accepted(whole, Kind.MISSING));
+    }
+
+    @Test
+    void derivesReportQuotesFromParagraphReferencesAndNormalizesOnlyWhitespace() {
+        var paragraphs = List.of(new Paragraph(1, "到货后 10 日付款。"), new Paragraph(2, "验收后付款。"));
+        var review = new ReviewInput(5L, "采购", ContractReviewPolicy.PROCUREMENT, paragraphs, true);
+        var reply = new Reply(List.of(new Candidate(Topic.PAYMENT, Kind.CONFLICT, Level.HIGH, "付款时点待确认",
+                "请明确付款触发条件", List.of(new Evidence(1, "到货后\n10 日付款"), new Evidence(2, "")))));
+
+        assertTrue(agent.verifyResult(review, reply, List.of()).accepted());
+        assertEquals(List.of(new Evidence(1, "到货后 10 日付款"), new Evidence(2, "验收后付款。")),
+                reply.toFindings(paragraphs).getFirst().evidence());
+        assertFalse(accepted(review, Kind.AMBIGUITY, new Evidence(1, "到货后 15 日付款")));
+        assertFalse(accepted(review, Kind.CONFLICT, new Evidence(1, ""), new Evidence(1, "10 日付款")));
+        assertTrue(accepted(review, Kind.MISSING, new Evidence(1, "")));
     }
 
     @Test

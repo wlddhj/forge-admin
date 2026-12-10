@@ -1,6 +1,7 @@
 package com.forge.modules.contract.framework.ai;
 
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.api.agent.AgentFailureCode;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
@@ -91,25 +92,40 @@ public class ContractReviewTaskDefinition implements AgentTaskDefinition<Contrac
         var initial = new Checkpoint(checkFieldsAndSignature(content, document.paragraphs()));
         var result = SequentialAgentTask.run(items, initial, context,
                 (index, item) -> index == items.size() - 1 ? "正在进行全文复核" : "正在评审第 " + (index + 1) + " 批条款",
-                (index, item, saved) -> review(input, item, index == items.size() - 1, saved));
+                (index, item, saved) -> review(input, item, index == items.size() - 1, saved, context));
         requireCurrent(input);
         var findings = result.findings().stream().distinct().sorted(Comparator.comparing(Finding::level)
                 .thenComparingInt(f -> f.evidence().isEmpty() ? Integer.MAX_VALUE : f.evidence().getFirst().paragraph())).toList();
         return new Report(input.contractId(), content.versionNo(), content.revision(), input.rulesVersion(), content.policy().label(), findings);
     }
 
-    private Checkpoint review(Input input, List<Paragraph> item, boolean whole, Checkpoint saved) {
-        var outcome = runtime.runOn(agent, input.contractId().toString(), () -> {
-            var current = requireCurrent(input);
-            return new ContractReviewAgent.ReviewInput(input.contractId(), current.categoryName(), current.policy(), item, whole);
-        });
+    private Checkpoint review(Input input, List<Paragraph> item, boolean whole, Checkpoint saved, Context<Checkpoint> context) {
+        var outcome = runReview(input, item, whole, false);
+        boolean timedOut = outcome.failureCode() == AgentFailureCode.MODEL_TIMEOUT;
+        if (timedOut || outcome.status() == AgentOutcome.Status.INVALID_OUTPUT) {
+            // 同一工作项最多补一次模型请求。更新任务进度沿用原步骤截止时间，已保存的工作项不再执行。
+            context.progress(timedOut ? "模型响应超时，正在以精简输出重试本步" : "评审结果校验失败，正在重新核对原文");
+            outcome = runReview(input, item, whole, true);
+        }
         if (outcome.status() != AgentOutcome.Status.SUCCEEDED || outcome.value() == null) {
-            // runId 检查模型失败原因；任务只保存可公开的固定提示。
-            throw new AgentTaskFailure("本步评审未通过，可从已完成进度重试", outcome.runId());
+            // 保留失败的运行编号，并在任务列表区分模型超时与评审验收失败。
+            String message = outcome.failureCode() == AgentFailureCode.MODEL_TIMEOUT
+                    ? "本步评审模型响应超时，可从已完成进度重试"
+                    : outcome.status() == AgentOutcome.Status.INVALID_OUTPUT
+                    ? "本步评审结果校验失败，可从已完成进度重试"
+                    : "本步评审未通过，可从已完成进度重试";
+            throw new AgentTaskFailure(message, outcome.runId());
         }
         var findings = new ArrayList<>(saved.findings());
-        outcome.value().findings().stream().map(ContractReviewAgent.Candidate::toFinding).forEach(findings::add);
+        findings.addAll(outcome.value().toFindings(item));
         return new Checkpoint(findings);
+    }
+
+    private AgentOutcome<ContractReviewAgent.Reply> runReview(Input input, List<Paragraph> item, boolean whole, boolean compact) {
+        return runtime.runOn(agent, input.contractId().toString(), () -> {
+            var current = requireCurrent(input);
+            return new ContractReviewAgent.ReviewInput(input.contractId(), current.categoryName(), current.policy(), item, whole, compact);
+        });
     }
 
     private ContractReviewSource.Content requireCurrent(Input input) {

@@ -103,6 +103,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.aop.framework.ProxyFactory;
@@ -377,17 +379,7 @@ public class BusinessAgentIntegrationTest {
 
     @Test
     void procurementReviewResumesTheFailedBatchAndKeepsTheReportPrivateAndVersioned() throws Exception {
-        loginDraftOwner();
-        var create = new TemplateDtos.CreateRequest();
-        create.setName("采购合同");
-        create.setCategoryId(CATEGORY);
-        Long template = templates.create(create).getData();
-        var version = new TemplateDtos.VersionSaveRequest();
-        version.setContentHtml("<p>到货后付款</p>" + "<p>采购物资按清单交付</p>".repeat(34) + "<p>验收后付款</p>");
-        version.setFieldDefs(List.of());
-        Long versionId = templates.saveVersion(template, version).getData();
-        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", template, versionId, contractId);
-        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
+        prepareReviewDraft("<p>到货后付款</p>" + "<p>采购物资按清单交付</p>".repeat(34) + "<p>验收后付款</p>");
         var submitted = reviewController.submit(contractId).getData();
         assertEquals(3, submitted.total());
         assertEquals(submitted.id(), reviewController.submit(contractId).getData().id());
@@ -400,14 +392,14 @@ public class BusinessAgentIntegrationTest {
             return switch (step) {
                 case 1 -> response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(
                         Map.of("paragraph", 1, "quote", "到货后付款"))))));
-                case 2 -> response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(
+                case 2, 3 -> response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(
                         Map.of("paragraph", 36, "quote", "模型编造的原文"))))));
-                case 3 -> {
+                case 4 -> {
                     assertFalse(prompt.contains("到货后付款"));
                     assertTrue(prompt.contains("验收后付款"));
                     yield response(Map.of("findings", List.of()));
                 }
-                case 4 -> response(Map.of("findings", List.of(paymentFinding("CONFLICT", List.of(
+                case 5 -> response(Map.of("findings", List.of(paymentFinding("CONFLICT", List.of(
                         Map.of("paragraph", 1, "quote", "到货后付款"), Map.of("paragraph", 36, "quote", "验收后付款"))))));
                 default -> throw new AssertionError("不应再次评审已完成的段落");
             };
@@ -416,10 +408,11 @@ public class BusinessAgentIntegrationTest {
         var failed = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
         assertEquals("FAILED", failed.status());
         assertEquals(1, failed.completed());
+        assertTrue(failed.message().contains("结果校验失败"));
 
         sharedTasks.retry(submitted.id());
         runNextReviewWork();
-        assertEquals(4, calls.get());
+        assertEquals(5, calls.get());
         var completed = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
         assertEquals("SUCCEEDED", completed.status());
         assertEquals(3, completed.completed());
@@ -443,20 +436,37 @@ public class BusinessAgentIntegrationTest {
         assertEquals(view.report().findings(), stale.report().findings());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void contractReviewRepairsBadEvidenceOrFormatAndPublishesOnlyTheOriginalText(boolean malformed) throws Exception {
+        prepareReviewDraft("<p>货物送达后支付价款，未写明验收要求。</p>");
+        var submitted = reviewController.submit(contractId).getData();
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            if (calls.incrementAndGet() == 1) {
+                return malformed ? response("{\"findings\":[}") : response(Map.of("findings", List.of(
+                        paymentFinding("AMBIGUITY", List.of(Map.of("paragraph", 1, "quote", "验收后七日付款"))))));
+            }
+            var prompt = call.<ChatRequest>getArgument(0);
+            assertTrue(prompt.getContent().contains("货物送达后支付价款，未写明验收要求。"));
+            assertTrue(prompt.getMessages().getFirst().getContent().contains("核对每个 paragraph 是否存在"));
+            return response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(Map.of("paragraph", 1, "quote", ""))))));
+        });
+
+        runNextReviewWork();
+        assertEquals(2, calls.get());
+        var task = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
+        assertEquals("SUCCEEDED", task.status());
+        var report = reviewController.report(contractId, submitted.id()).getBody().getData().report();
+        var evidence = report.findings().getFirst().evidence().getFirst();
+        assertEquals(1, evidence.paragraph());
+        assertEquals("货物送达后支付价款，未写明验收要求。", evidence.quote());
+    }
+
     @Test
     void contractReviewUsesTheConfidentialityChecklistAndAcceptsCustomCategories() throws Exception {
-        loginDraftOwner();
-        var create = new TemplateDtos.CreateRequest();
-        create.setName("合作协议模板");
-        create.setCategoryId(CATEGORY);
-        Long template = templates.create(create).getData();
-        var version = new TemplateDtos.VersionSaveRequest();
-        version.setContentHtml("<p>双方对合作资料保密。</p>");
-        version.setFieldDefs(List.of());
-        Long versionId = templates.saveVersion(template, version).getData();
-        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", template, versionId, contractId);
+        prepareReviewDraft("<p>双方对合作资料保密。</p>");
         jdbc.update("UPDATE ct_category SET category_code = 'BM', category_name = '保密协议' WHERE id = ?", CATEGORY);
-        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
         var submitted = reviewController.submit(contractId).getData();
         var attempts = new AtomicInteger();
         when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(invocation -> {
@@ -473,6 +483,61 @@ public class BusinessAgentIntegrationTest {
         var general = reviewController.submit(contractId).getData();
         runNextReviewWork();
         assertEquals("通用", reviewController.report(contractId, general.id()).getBody().getData().report().reviewProfile());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void contractReviewUsesLowReasoningAndRetriesTimeoutOnceWithTheSameEvidence(boolean completes) throws Exception {
+        prepareReviewDraft("<p>货物送达后支付全部价款。</p>");
+        decisionModel.setModelCode("GLM-5.3-Flash");
+        var submitted = reviewController.submit(contractId).getData();
+        var timeout = new ChatResponse();
+        timeout.setSuccess(false);
+        timeout.setErrorCode("TIMEOUT");
+        var requests = new ArrayList<ChatRequest>();
+        var models = new ArrayList<AiModelConfig>();
+        var budgets = new ArrayList<Duration>();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            requests.add(call.getArgument(0));
+            models.add(call.getArgument(1));
+            budgets.add(call.getArgument(4));
+            if (requests.size() == 1 || !completes) return timeout;
+            return response(Map.of("findings", List.of()));
+        });
+
+        runNextReviewWork();
+        assertEquals(2, requests.size());
+        assertTrue(models.stream().allMatch(model -> "low".equals(model.getReasoningEffort())
+                && Integer.valueOf(0).equals(model.getThinkingDisabled())));
+        assertNull(decisionModel.getReasoningEffort());
+        assertTrue(models.getLast().getMaxTokens() < models.getFirst().getMaxTokens());
+        assertTrue(budgets.getLast().compareTo(Duration.ofSeconds(35)) <= 0);
+        assertEquals(requests.getFirst().getContent(), requests.getLast().getContent());
+        assertTrue(requests.getLast().getMessages().getFirst().getContent().contains("各用一句话"));
+        var finished = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
+        assertEquals(completes ? "SUCCEEDED" : "FAILED", finished.status());
+        assertEquals(completes ? 1 : 0, finished.completed());
+        if (completes) {
+            var view = reviewController.report(contractId, submitted.id()).getBody().getData();
+            assertEquals("货物送达后支付全部价款。", view.paragraphs().getFirst().text());
+        } else {
+            assertTrue(finished.message().contains("模型响应超时"));
+            assertNotNull(finished.runId());
+        }
+    }
+
+    private void prepareReviewDraft(String contentHtml) {
+        loginDraftOwner();
+        var create = new TemplateDtos.CreateRequest();
+        create.setName("合同评审测试模板");
+        create.setCategoryId(CATEGORY);
+        Long template = templates.create(create).getData();
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml(contentHtml);
+        version.setFieldDefs(List.of());
+        Long versionId = templates.saveVersion(template, version).getData();
+        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", template, versionId, contractId);
+        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
     }
 
     private void runNextReviewWork() throws Exception {
