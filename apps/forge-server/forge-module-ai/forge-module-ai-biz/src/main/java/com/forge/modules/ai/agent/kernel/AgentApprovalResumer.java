@@ -1,16 +1,20 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
 import com.forge.framework.web.websocket.NotificationMessage;
 import com.forge.framework.web.websocket.NotificationService;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.ApprovalCommitted;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.Lease;
+import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -32,18 +36,20 @@ public class AgentApprovalResumer {
     private final AgentRunEventBridge eventBridge;
     private final AiAgentRunMapper runMapper;
     private final NotificationService notifications;
+    private final AgentTaskActor actor;
     private final Executor executor;
     private final Set<Long> submitted = ConcurrentHashMap.newKeySet();
     private final Map<Long, Lease> running = new ConcurrentHashMap<>();
 
     public AgentApprovalResumer(AgentApprovalQueue queue, AgentGraphRunner graphRunner, AgentRunEventBridge eventBridge,
-                                AiAgentRunMapper runMapper, NotificationService notifications,
+                                AiAgentRunMapper runMapper, NotificationService notifications, AgentTaskActor actor,
                                 @Qualifier("agentApprovalExecutor") Executor executor) {
         this.queue = queue;
         this.graphRunner = graphRunner;
         this.eventBridge = eventBridge;
         this.runMapper = runMapper;
         this.notifications = notifications;
+        this.actor = actor;
         this.executor = executor;
     }
 
@@ -53,10 +59,9 @@ public class AgentApprovalResumer {
         offer(approval.todoId(), approval.tenantId());
     }
 
-    /** 续租本节点正在恢复的任务，并补扫重启遗留或尚未领取的审批。 */
-    @Scheduled(fixedDelayString = "${forge.ai.agent.approval-poll-ms:3000}",
-            initialDelayString = "${forge.ai.agent.approval-poll-ms:3000}")
-    public void recover() {
+    /** 审批续租使用独立调度池，避免业务命令或普通轮询延误心跳。 */
+    @Scheduled(fixedDelay = 10_000, scheduler = "agentLeaseScheduler")
+    public void heartbeat() {
         for (var lease : running.values()) {
             try {
                 lease.heartbeat();
@@ -64,6 +69,12 @@ public class AgentApprovalResumer {
                 log.warn("Agent 审批续租失败 todoId={} errorType={}", lease.todoId(), e.getClass().getSimpleName());
             }
         }
+    }
+
+    /** 补扫重启遗留或尚未领取的审批。 */
+    @Scheduled(fixedDelayString = "${forge.ai.agent.approval-poll-ms:3000}",
+            initialDelayString = "${forge.ai.agent.approval-poll-ms:3000}")
+    public void recover() {
         for (var job : queue.findRunnable()) {
             if (!offer(job.getTodoId(), job.getTenantId())) return;
         }
@@ -108,6 +119,8 @@ public class AgentApprovalResumer {
         }
         Long userId = run.getUserId();
         Long runId = run.getId();
+        var previousUser = UserContext.get();
+        var previousSecurity = SecurityContextHolder.getContext();
         try (var emitter = eventBridge.bridge(userId, runId)) {
             try {
                 if (lease.legacyUnverified()) {
@@ -117,6 +130,11 @@ public class AgentApprovalResumer {
                 if (lease.attempts() > MAX_ATTEMPTS) {
                     fail(lease, emitter, userId, "审批恢复超过重试次数，请重新发起");
                     return;
+                }
+                // 定时任务沿用系统身份。会话恢复以原发起人的最新权限执行，审批人不能代授执行权限。
+                if ("CONVERSATION".equals(run.getTriggerType()) || (userId != null && userId > 0)) {
+                    SecurityContextHolder.setContext(SecurityContextHolder.createEmptyContext());
+                    actor.restore(userId, lease.tenantId(), "ai:agent:run");
                 }
                 send(userId, runId, "AGENT_RUN_STATUS", lease.approved() ? "审批已通过" : "审批已驳回",
                         lease.approved() ? "正在继续执行…" : "运行已按驳回结论收尾");
@@ -133,10 +151,15 @@ public class AgentApprovalResumer {
                     throw e;
                 }
                 log.warn("Agent 审批恢复失败 runId={} errorType={}", runId, e.getClass().getSimpleName());
-                String message = findCause(e, ApprovalToolJournal.UncertainResult.class)
+                String message = e instanceof BusinessException denied && Integer.valueOf(403).equals(denied.getCode())
+                        ? denied.getMessage() : findCause(e, ApprovalToolJournal.UncertainResult.class)
                         ? "工具执行结果无法确认，已停止恢复以避免重复调用" : "审批后恢复执行失败，请重新发起";
                 fail(lease, emitter, userId, message);
             }
+        } finally {
+            if (previousUser == null) UserContext.clear();
+            else UserContext.set(previousUser);
+            SecurityContextHolder.setContext(previousSecurity);
         }
     }
 

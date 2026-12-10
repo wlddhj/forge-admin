@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.forge.common.utils.UserContext;
+import com.forge.common.exception.BusinessException;
 import com.forge.framework.localcache.LocalCaches;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
@@ -24,6 +25,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
+import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
@@ -87,6 +89,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -96,6 +99,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private static final long USER = 71L;
     private final JsonMapper json = JsonMapper.builder().build();
     private final LlmClient llm = mock(LlmClient.class);
+    private final AgentTaskActor actor = mock(AgentTaskActor.class);
     private final AtomicInteger toolCalls = new AtomicInteger();
     private final AtomicInteger decisions = new AtomicInteger();
     private final AtomicInteger supervisorCalls = new AtomicInteger();
@@ -200,6 +204,7 @@ class AgentApprovalRecoveryIntegrationTest {
         team.setSupervisorPrompt("你是调度员");
         team.setModelBindings("{\"supervisor\":{\"modelId\":9}}");
         team.setMaxRounds(3);
+        team.setStatus(1);
         member = new AiAgentTeamMember();
         member.setAgentId(config.getId());
         member.setMemberRole("只读核验");
@@ -348,9 +353,42 @@ class AgentApprovalRecoveryIntegrationTest {
         assertEquals(0, toolCalls.get());
     }
 
+    /** 停用会话 Agent 或团队后，已批准的工具也不能从恢复队列发出。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void disabledAgentOrTeamStopsAnAlreadyApprovedResume(boolean teamRun) {
+        stubDecisions(false);
+        var waiting = start(teamRun);
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        if (teamRun) team.setStatus(0);
+        else jdbc.update("UPDATE ai_agent_config SET status = 0 WHERE id = ?", config.getId());
+        worker().recover();
+        var failed = runs.selectById(waiting.getId());
+        assertEquals(AiAgentRun.STATUS_FAILED, failed.getStatus());
+        assertTrue(failed.getErrorMsg().contains("已停用"));
+        assertNull(resumeRows.selectById(todo.getId()));
+        assertEquals(0, toolCalls.get());
+    }
+
+    /** 审批人的决定不能替代发起人的现行权限。 */
+    @Test
+    void revokedRequesterPermissionStopsApprovedResume() {
+        stubDecisions(false);
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        doThrow(new BusinessException(403, "发起人已无 Agent 执行权限")).when(actor).restore(USER, TENANT, "ai:agent:run");
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(waiting.getId()).getStatus());
+        assertTrue(runs.selectById(waiting.getId()).getErrorMsg().contains("执行权限"));
+        assertNull(resumeRows.selectById(todo.getId()));
+        assertEquals(0, toolCalls.get());
+    }
+
     private AgentApprovalResumer worker() {
         var notifications = mock(NotificationService.class);
-        return new AgentApprovalResumer(queue, runner, new AgentRunEventBridge(notifications, json), runs, notifications, Runnable::run);
+        return new AgentApprovalResumer(queue, runner, new AgentRunEventBridge(notifications, json), runs, notifications, actor, Runnable::run);
     }
 
     private AiAgentRun start(boolean teamRun) {

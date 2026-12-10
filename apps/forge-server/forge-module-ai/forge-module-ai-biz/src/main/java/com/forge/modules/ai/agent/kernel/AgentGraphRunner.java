@@ -273,8 +273,8 @@ public class AgentGraphRunner {
         List<AiAgentTeamMember> members = null;
         if (run.getTeamId() != null) {
             team = teamMapper.selectById(run.getTeamId());
-            if (team == null) {
-                throw new BusinessException("Agent 团队不存在");
+            if (team == null || !Integer.valueOf(1).equals(team.getStatus())) {
+                throw new BusinessException(403, "Agent 团队已停用或已移除，审批恢复已终止");
             }
             members = teamMemberMapper.selectList(
                     new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AiAgentTeamMember>()
@@ -284,8 +284,8 @@ public class AgentGraphRunner {
             agentConfig = virtualTeamConfig(team);
         } else {
             agentConfig = agentConfigMapper.selectById(run.getAgentId());
-            if (agentConfig == null) {
-                throw new BusinessException("Agent 配置不存在");
+            if (agentConfig == null || !Integer.valueOf(1).equals(agentConfig.getStatus())) {
+                throw new BusinessException(403, "Agent 已停用或已移除，审批恢复已终止");
             }
             requireLegacy(agentConfig);
         }

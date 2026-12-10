@@ -192,6 +192,7 @@ class SupervisorTeamParallelTest {
         team.setSupervisorPrompt("你是调度官");
         team.setModelBindings("{\"supervisor\":{\"modelId\":1}}");
         team.setMaxRounds(3);
+        team.setStatus(1);
 
         members = List.of(member(11L, 21L, "数据查询"), member(12L, 22L, "报表统计"));
     }

@@ -15,7 +15,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Objects;
 
-/** 在后台以当前有效权限恢复发起人身份。只跨租户读取任务归属的单个用户。 */
+/** 为长任务和审批恢复加载发起人的当前身份。只跨租户读取归属的单个用户。 */
 @Component
 @RequiredArgsConstructor
 public class AgentTaskActor {
@@ -25,6 +25,7 @@ public class AgentTaskActor {
 
     /** 从账户所属租户加载权限，再回到任务的业务租户。调用方在 finally 清理上下文。 */
     public void restore(Long userId, Long taskTenantId) {
+        if (userId == null || userId <= 0) throw new BusinessException(403, "缺少原发起人身份");
         SysUser user;
         TenantContextHolder.setIgnore(true);
         try {
@@ -56,6 +57,15 @@ public class AgentTaskActor {
                     UsernamePasswordAuthenticationToken.authenticated(identity.getUsername(), null, authorities));
         } finally {
             TenantContextHolder.setTenantId(taskTenantId);
+        }
+    }
+
+    /** 恢复发起人并复核原入口权限。仅在调用方持有任务租户和用户标识时使用。 */
+    public void restore(Long userId, Long taskTenantId, String permission) {
+        restore(userId, taskTenantId);
+        if (SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                .noneMatch(authority -> permission.equals(authority.getAuthority()))) {
+            throw new BusinessException(403, "发起人已无 Agent 执行权限");
         }
     }
 }

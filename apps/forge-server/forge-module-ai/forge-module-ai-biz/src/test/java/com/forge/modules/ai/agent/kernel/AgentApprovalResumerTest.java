@@ -1,5 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
+import com.forge.modules.ai.agent.task.AgentTaskActor;
+
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -60,7 +62,7 @@ class AgentApprovalResumerTest {
         context = new AnnotationConfigApplicationContext();
         context.registerBean(TransactionalEventListenerFactory.class);
         context.registerBean(AgentApprovalResumer.class, () -> new AgentApprovalResumer(
-                queue, runner, bridge, runMapper, notifications, task -> {
+                queue, runner, bridge, runMapper, notifications, mock(AgentTaskActor.class), task -> {
                     if (reject) {
                         throw new RejectedExecutionException("test pool is full");
                     }
