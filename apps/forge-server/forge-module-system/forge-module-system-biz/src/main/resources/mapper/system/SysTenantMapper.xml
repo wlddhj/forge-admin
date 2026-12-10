@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.system.mapper.SysTenantMapper">
+
+    <select id="selectIdByCode" resultType="java.lang.Long">
+        SELECT id FROM sys_tenant WHERE code = #{code} AND deleted = 0 LIMIT 1
+    </select>
+
+    <!-- 在部门写事务开始时固定租户可用状态，并协调其他部门写入口。 -->
+    <select id="lockForDepartmentWrite" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT id
+        FROM sys_tenant
+        WHERE id = #{tenantId} AND deleted = 0 AND status = 1
+          AND (expire_time IS NULL OR expire_time &gt;= CURRENT_TIMESTAMP)
+        FOR UPDATE
+    </select>
+
+</mapper>

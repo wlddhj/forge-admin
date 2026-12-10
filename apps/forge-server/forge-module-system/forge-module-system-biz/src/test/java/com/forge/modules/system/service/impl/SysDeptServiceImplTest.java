@@ -2,9 +2,15 @@ package com.forge.modules.system.service.impl;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.ResultCode;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.mapper.SysDeptMapper;
+import com.forge.modules.system.mapper.SysTenantMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.Serializable;
 import java.util.List;
@@ -30,7 +36,17 @@ class SysDeptServiceImplTest {
     @BeforeEach
     void setUp() {
         deptMapper = mock(SysDeptMapper.class);
-        service = spy(new SysDeptServiceImpl(deptMapper));
+        SysTenantMapper tenantMapper = mock(SysTenantMapper.class);
+        when(tenantMapper.lockForDepartmentWrite(1L)).thenReturn(1L);
+        TenantContextHolder.setTenantId(1L);
+        service = spy(new SysDeptServiceImpl(deptMapper, tenantMapper, new TenantProperties()));
+        TransactionSynchronizationManager.initSynchronization();
+    }
+
+    @AfterEach
+    void tearDown() {
+        TransactionSynchronizationManager.clearSynchronization();
+        TenantContextHolder.clear();
     }
 
     @Test
@@ -62,5 +78,8 @@ class SysDeptServiceImplTest {
 
         verify(deptMapper).hasPositions(1L);
         verify(service).removeById(1L);
+        verify(service, never()).list();
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(service).list();
     }
 }

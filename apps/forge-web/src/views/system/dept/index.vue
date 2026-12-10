@@ -34,6 +34,7 @@
         <span class="title">部门列表</span>
         <div class="actions">
           <MobileSearchButton :badge-count="activeConditionsCount" @click="searchDrawerVisible = true" />
+          <el-button v-if="canImport" @click="importVisible = true">导入</el-button>
           <el-button type="primary" @click="handleAdd">
             <el-icon><Plus /></el-icon>
           </el-button>
@@ -68,6 +69,10 @@
           <el-button type="primary" @click="handleAdd">
             <el-icon><Plus /></el-icon>
             新增部门
+          </el-button>
+          <el-button v-if="canImport" @click="importVisible = true">
+            <el-icon><Upload /></el-icon>
+            导入部门
           </el-button>
           <el-button @click="handleToggleExpand">
             <el-icon><component :is="allExpanded ? 'Fold' : 'Expand'" /></el-icon>
@@ -148,63 +153,18 @@
       </template>
     </MobileBottomActions>
 
-    <!-- 新增/编辑对话框 -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="500px" class="dialog-form-responsive" @close="handleDialogClose">
-      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">
-        <el-form-item label="上级部门">
-          <el-tree-select
-            v-model="formData.parentId"
-            :data="deptTreeOptions"
-            :props="({ label: 'deptName', value: 'id' } as any)"
-            placeholder="请选择上级部门（不选则为顶级部门）"
-            clearable
-            check-strictly
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="部门名称" prop="deptName">
-          <el-input v-model="formData.deptName" placeholder="请输入部门名称" />
-        </el-form-item>
-        <el-form-item label="负责人">
-          <el-input v-model="formData.leader" placeholder="请输入负责人姓名" />
-        </el-form-item>
-        <el-form-item label="联系电话">
-          <el-input v-model="formData.phone" placeholder="请输入联系电话" />
-        </el-form-item>
-        <el-form-item label="邮箱">
-          <el-input v-model="formData.email" placeholder="请输入邮箱" />
-        </el-form-item>
-        <el-form-item label="排序" prop="sortOrder">
-          <el-input-number v-model="formData.sortOrder" :min="0" controls-position="right" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="状态" prop="status">
-          <el-radio-group v-model="formData.status">
-            <el-radio
-              v-for="item in statusOptions"
-              :key="item.dictValue"
-              :value="Number(item.dictValue)"
-            >
-              {{ item.dictLabel }}
-            </el-radio>
-          </el-radio-group>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitLoading" @click="handleSubmit">确定</el-button>
-      </template>
-    </el-dialog>
+    <DeptFormDialog v-model="formVisible" :row="editingRow" :parent-id="parentId" @success="getList" />
+    <DeptImportDialog v-model="importVisible" @success="getList" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref, computed, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { Plus, Search, Refresh } from '@element-plus/icons-vue'
-import { getDeptList, getDeptTree, addDept, updateDept, deleteDept } from '@/api/system'
-import type { DeptTree, DeptRequest } from '@/types/system'
+import { Plus, Search, Refresh, Upload } from '@element-plus/icons-vue'
+import { getDeptList, deleteDept } from '@/api/system'
+import type { DeptTree } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -214,6 +174,9 @@ import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import DictValue from '@/components/DictValue.vue'
+import { hasPermission } from '@/directives/permission'
+import DeptFormDialog from './components/DeptFormDialog.vue'
+import DeptImportDialog from './components/DeptImportDialog.vue'
 
 const { isMobile } = useResponsive()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
@@ -246,28 +209,11 @@ const activeConditionsCount = computed(() => {
   return count
 })
 
-const dialogVisible = ref(false)
-const dialogTitle = ref('')
-const isEdit = ref(false)
-const submitLoading = ref(false)
-
-const formRef = ref<FormInstance>()
-const formData = reactive<DeptRequest>({
-  id: undefined,
-  deptName: '',
-  parentId: undefined,
-  leader: '',
-  phone: '',
-  email: '',
-  sortOrder: 0,
-  status: 1
-})
-
-const formRules: FormRules = {
-  deptName: [{ required: true, message: '请输入部门名称', trigger: 'blur' }]
-}
-
-const deptTreeOptions = ref<DeptTree[]>([])
+const formVisible = ref(false)
+const editingRow = ref<DeptTree>()
+const parentId = ref<number>()
+const importVisible = ref(false)
+const canImport = computed(() => hasPermission('system:dept:import'))
 
 // 关联工具栏与表格
 onMounted(() => {
@@ -280,7 +226,7 @@ const getList = async () => {
   loading.value = true
   try {
     const res = await getDeptList(queryParams)
-    tableData.value = res//buildDeptTree(res)
+    tableData.value = res
     allExpanded.value = !isMobile.value
     nextTick(() => {
       if (!isMobile.value && tableRef.value) {
@@ -291,16 +237,6 @@ const getList = async () => {
     loading.value = false
   }
 }
-
-const getDeptTreeData = async () => {
-  try {
-    const res = await getDeptTree()
-    deptTreeOptions.value = [{ id: 0, deptName: '顶级部门', children: res } as any]
-  } catch (error) {
-    console.error('获取部门树失败:', error)
-  }
-}
-
 
 const handleToggleExpand = () => {
   allExpanded.value = !allExpanded.value
@@ -331,64 +267,24 @@ const handleResetFromDrawer = () => {
 }
 
 const handleAdd = () => {
-  isEdit.value = false
-  dialogTitle.value = '新增部门'
-  Object.assign(formData, {
-    id: undefined, deptName: '', parentId: undefined, leader: '',
-    phone: '', email: '', sortOrder: 0, status: 1
-  })
-  dialogVisible.value = true
-  // 弹窗打开时主动拉取部门树（避免平台超管切换租户后看到旧租户数据）
-  getDeptTreeData()
+  editingRow.value = undefined
+  parentId.value = undefined
+  formVisible.value = true
 }
 
 const handleAddChild = (row: DeptTree) => {
   cancelSelection()
-  isEdit.value = false
-  dialogTitle.value = '新增子部门'
-  Object.assign(formData, {
-    id: undefined, deptName: '', parentId: row.id, leader: '',
-    phone: '', email: '', sortOrder: 0, status: 1
-  })
-  dialogVisible.value = true
-  // 同上：每次弹窗都重新拉取部门树
-  getDeptTreeData()
+  editingRow.value = undefined
+  parentId.value = row.id
+  formVisible.value = true
 }
 
 const handleEdit = (row: DeptTree) => {
   cancelSelection()
-  isEdit.value = true
-  dialogTitle.value = '编辑部门'
-  Object.assign(formData, {
-    id: row.id, deptName: row.deptName, parentId: row.parentId, leader: row.leader,
-    phone: row.phone, email: row.email, sortOrder: row.sortOrder, status: row.status
-  })
-  dialogVisible.value = true
-  // 同上：编辑也要重新拉（可能权限变化）
-  getDeptTreeData()
+  editingRow.value = row
+  parentId.value = undefined
+  formVisible.value = true
 }
-
-const handleSubmit = async () => {
-  if (!formRef.value) return
-  await formRef.value.validate()
-  submitLoading.value = true
-  try {
-    if (isEdit.value) {
-      await updateDept(formData)
-      ElMessage.success('更新成功')
-    } else {
-      await addDept(formData)
-      ElMessage.success('新增成功')
-    }
-    dialogVisible.value = false
-    getList()
-    getDeptTreeData()
-  } finally {
-    submitLoading.value = false
-  }
-}
-
-const handleDialogClose = () => formRef.value?.resetFields()
 
 const handleDelete = async (row: DeptTree) => {
   if (row.children && row.children.length > 0) {
@@ -401,7 +297,6 @@ const handleDelete = async (row: DeptTree) => {
     ElMessage.success('删除成功')
     cancelSelection()
     getList()
-    getDeptTreeData()
   } catch (error) {
     if (error !== 'cancel') ElMessage.error('删除失败')
   }
@@ -424,6 +319,5 @@ const cancelSelection = () => {
 
 onMounted(() => {
   getList()
-  getDeptTreeData()
 })
 </script>

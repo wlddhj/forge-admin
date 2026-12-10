@@ -1,6 +1,8 @@
 package com.forge.framework.web.utils;
 
 import com.alibaba.excel.EasyExcel;
+import com.alibaba.excel.write.builder.ExcelWriterBuilder;
+import com.alibaba.excel.write.handler.WriteHandler;
 import com.alibaba.excel.write.style.column.LongestMatchColumnWidthStyleStrategy;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -34,13 +36,30 @@ public class ExcelUtils {
      */
     public static <T> void export(HttpServletResponse response, String fileName, String sheetName,
                                   Class<T> clazz, List<T> data) {
+        export(response, fileName, sheetName, clazz, data, null);
+    }
+
+    /**
+     * 导出 Excel，可通过附加处理器设置模板列格式等工作表属性。
+     *
+     * @param response HTTP 响应
+     * @param fileName 文件名（不含扩展名）
+     * @param sheetName Sheet 名称
+     * @param clazz 数据类
+     * @param data 数据列表
+     * @param handler 附加写处理器，null 时使用默认导出行为
+     */
+    public static <T> void export(HttpServletResponse response, String fileName, String sheetName,
+                                  Class<T> clazz, List<T> data, WriteHandler handler) {
         try {
             // 先写入内存缓冲区
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            EasyExcel.write(baos, clazz)
-                    .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy())
-                    .sheet(sheetName)
-                    .doWrite(data);
+            ExcelWriterBuilder writer = EasyExcel.write(baos, clazz)
+                    .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy());
+            if (handler != null) {
+                writer.registerWriteHandler(handler);
+            }
+            writer.sheet(sheetName).doWrite(data);
 
             // 写入成功后，再设置响应头并输出
             response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");

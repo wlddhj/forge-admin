@@ -677,6 +677,7 @@ INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component
 (24, '部门新增', 5, '', '', NULL, '', 2, 2, 'system:dept:add', 1, 1, 0, 0),
 (25, '部门编辑', 5, '', '', NULL, '', 3, 2, 'system:dept:edit', 1, 1, 0, 0),
 (26, '部门删除', 5, '', '', NULL, '', 4, 2, 'system:dept:delete', 1, 1, 0, 0),
+(2550, '部门导入', 5, '', '', NULL, '', 5, 2, 'system:dept:import', 1, 1, 0, 0),
 -- 岗位管理按钮
 (27, '岗位查询', 6, '', '', NULL, '', 1, 2, 'system:position:query', 1, 1, 0, 0),
 (28, '岗位新增', 6, '', '', NULL, '', 2, 2, 'system:position:add', 1, 1, 0, 0),

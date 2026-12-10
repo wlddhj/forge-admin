@@ -8,20 +8,30 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.response.ResultCode;
 import com.forge.common.utils.DeptDataScopeUtils;
 import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.system.dto.dept.DeptImportResult;
 import com.forge.modules.system.dto.dept.DeptRequest;
 import com.forge.modules.system.dto.dept.DeptResponse;
 import com.forge.modules.system.dto.dept.DeptTreeResponse;
 import com.forge.modules.system.entity.SysDept;
 import com.forge.modules.system.mapper.SysDeptMapper;
+import com.forge.modules.system.mapper.SysTenantMapper;
 import com.forge.modules.system.service.SysDeptService;
+import com.forge.modules.system.service.dept.DeptImportBatch;
+import com.forge.modules.system.service.dept.DeptImportPlan;
+import com.forge.modules.system.service.dept.DeptImportPlan.ResolvedRow;
+import com.forge.modules.system.service.dept.DeptImportWriteException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -36,7 +46,10 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> implements SysDeptService {
 
+    private static final Long DEFAULT_TENANT_ID = 1L;
     private final SysDeptMapper sysDeptMapper;
+    private final SysTenantMapper sysTenantMapper;
+    private final TenantProperties tenantProperties;
 
     @Override
     public List<DeptResponse> listDepts(String deptName, Integer status) {
@@ -71,45 +84,26 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
 
     @Override
     @CacheEvict(value = "dept", allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
     public void addDept(DeptRequest request) {
-        // 使用 TenantContextHolder.tenantId（来自 X-Tenant-Id header，当前操作租户）
-        // 而不是 UserContext.tenantId（来自 JWT，平台超管切换租户时仍是其所属租户）
-        // 平台超管切换租户场景: header=acme(3), JWT=default(1), 用 header 才能正确操作 acme
-        Long tenantId = TenantContextHolder.getTenantId();
-        if (tenantId == null) {
-            throw new BusinessException("无法识别当前租户，请检查请求头 X-Tenant-Id");
-        }
-
-        SysDept dept = new SysDept();
-        BeanUtil.copyProperties(request, dept);
-
-        // tenantId 由 MyBatis Plus TenantLineInnerInterceptor 从 TenantContextHolder 自动注入
-
-        // 设置祖级列表
+        Long tenantId = getWriteTenant();
+        lockDepartmentWrite(tenantId);
+        SysDept parent = null;
         if (request.getParentId() != null && request.getParentId() > 0) {
-            // getById 触发 MP 拦截器按 TenantContextHolder.tenantId(=header) 注入 sys_dept.tenant_id
-            // 跨租户场景 parent 查不到 (null),必须拒绝,避免 parent_id 指向其他租户数据
-            SysDept parent = getById(request.getParentId());
-            if (parent == null) {
+            parent = getById(request.getParentId());
+            if (parent == null || !tenantId.equals(parent.getTenantId())) {
                 throw new BusinessException("父部门不存在或不属于当前租户");
             }
-            // 校验父部门属于当前操作租户（不是平台超管个人所属租户）
-            if (!tenantId.equals(parent.getTenantId())) {
-                throw new BusinessException("父部门不属于当前租户");
-            }
-            dept.setAncestors(parent.getAncestors() + "," + parent.getId());
-        } else {
-            dept.setParentId(0L);
-            dept.setAncestors("0");
         }
-
-        save(dept);
-        refreshDeptTreeCache();
+        save(buildDept(request, tenantId, parent));
+        refreshDeptTreeAfterCommit();
     }
 
     @Override
     @CacheEvict(value = "dept", allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
     public void updateDept(DeptRequest request) {
+        lockDepartmentWrite(getWriteTenant());
         SysDept dept = getById(request.getId());
         if (dept == null) {
             throw new BusinessException("部门不存在");
@@ -125,12 +119,14 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
         BeanUtil.copyProperties(request, dept);
         // tenantId 不允许通过 updateDept 变更（防止跨租户迁移），由 TenantLineInnerInterceptor 自动保持
         updateById(dept);
-        refreshDeptTreeCache();
+        refreshDeptTreeAfterCommit();
     }
 
     @Override
     @CacheEvict(value = "dept", allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
     public void deleteDept(Long id) {
+        lockDepartmentWrite(getWriteTenant());
         // 检查是否存在子部门
         if (sysDeptMapper.hasChildren(id) > 0) {
             throw new BusinessException(ResultCode.DEPT_HAS_CHILDREN);
@@ -144,14 +140,105 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
             throw new BusinessException(ResultCode.DEPT_HAS_POSITIONS);
         }
         removeById(id);
-        refreshDeptTreeCache();
+        refreshDeptTreeAfterCommit();
+    }
+
+    @Override
+    public Long requireDeptImportTenant() {
+        UserContext user = UserContext.get();
+        if (user == null || !(user.isPlatformAdmin() || user.hasAllDataScope())) {
+            throw new BusinessException(ResultCode.FORBIDDEN, "部门导入需要当前租户的全部数据权限");
+        }
+        Long tenantId = getWriteTenant();
+        if (Boolean.TRUE.equals(tenantProperties.getEnable()) && !user.isPlatformAdmin()
+                && !tenantId.equals(user.getTenantId())) {
+            throw new BusinessException(ResultCode.FORBIDDEN);
+        }
+        return tenantId;
+    }
+
+    @Override
+    public DeptImportResult validateDeptImport(DeptImportBatch batch) {
+        Long tenantId = requireDeptImportTenant();
+        return resolveDeptImport(batch, tenantId).result(tenantId, 0);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public DeptImportResult importDepts(DeptImportBatch batch, Long expectedTenantId) {
+        Long tenantId = requireDeptImportTenant();
+        if (!tenantId.equals(expectedTenantId)) {
+            throw new BusinessException("当前租户已切换，请重新校验文件");
+        }
+        // 获锁后才读部门树，保证复核和落库之间没有同租户的其他部门写入。
+        lockDepartmentWrite(tenantId);
+        DeptImportPlan plan = resolveDeptImport(batch, tenantId);
+        if (!plan.isValid()) {
+            return plan.result(tenantId, 0);
+        }
+        Map<Integer, SysDept> created = new HashMap<>();
+        for (ResolvedRow item : plan.orderedRows()) {
+            SysDept parent = item.importedParent() == null ? item.existingParent()
+                    : created.get(item.importedParent().row().rowNumber());
+            SysDept dept = buildDept(item.row().request(), tenantId, parent);
+            if (dept.getAncestors().length() > DeptImportPlan.MAX_ANCESTORS_LENGTH) {
+                throw new DeptImportWriteException(plan.ancestorLimitResult(tenantId, item.row()));
+            }
+            if (!save(dept) || dept.getId() == null) {
+                throw new BusinessException("部门新增失败，整批未写入，请重试");
+            }
+            created.put(item.row().rowNumber(), dept);
+        }
+        refreshDeptTreeAfterCommit();
+        return plan.result(tenantId, created.size());
+    }
+
+    private DeptImportPlan resolveDeptImport(DeptImportBatch batch, Long tenantId) {
+        // 显式限制租户，关闭多租户拦截器的单租部署也只解析默认租户的数据。
+        List<SysDept> departments = lambdaQuery().eq(SysDept::getTenantId, tenantId).list();
+        return DeptImportPlan.resolve(batch, departments);
+    }
+
+    private Long getWriteTenant() {
+        // 平台超管切换租户时，请求上下文是操作租户，JWT 的所属租户不随之变化。
+        Long tenantId = Boolean.TRUE.equals(tenantProperties.getEnable()) ? TenantContextHolder.getTenantId() : DEFAULT_TENANT_ID;
+        if (tenantId == null) {
+            throw new BusinessException("无法识别当前租户，请检查请求头 X-Tenant-Id");
+        }
+        return tenantId;
+    }
+
+    private void lockDepartmentWrite(Long tenantId) {
+        if (sysTenantMapper.lockForDepartmentWrite(tenantId) == null) {
+            throw new BusinessException("当前租户不可用，请刷新后重试");
+        }
+    }
+
+    /** 单条新增和 Excel 导入共用顶级部门及父链字段的构建方式。 */
+    private SysDept buildDept(DeptRequest request, Long tenantId, SysDept parent) {
+        SysDept dept = new SysDept();
+        BeanUtil.copyProperties(request, dept);
+        dept.setTenantId(tenantId);
+        dept.setParentId(parent == null ? 0L : parent.getId());
+        dept.setAncestors(parent == null ? "0" : parent.getAncestors() + "," + parent.getId());
+        return dept;
+    }
+
+    private void refreshDeptTreeAfterCommit() {
+        // 回滚的部门不能进入权限树。同一次导入只注册一次刷新。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                refreshDeptTreeCache();
+            }
+        });
     }
 
     /**
      * 部门树缓存为跨租户全局快照（deptId 全局唯一保证子树查询正确），
      * 重建须全量查询：临时跳过租户过滤（ThreadLocal 当前线程直接生效，恢复语义同 TenantIgnoreAspect）
      */
-    private void refreshDeptTreeCache() {
+    private synchronized void refreshDeptTreeCache() {
         Boolean previous = TenantContextHolder.isIgnore() ? Boolean.TRUE : null;
         TenantContextHolder.setIgnore(true);
         try {
