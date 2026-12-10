@@ -34,6 +34,10 @@ public class AiAgentTask {
     /** 只有持有当前令牌且租约仍有效的工作线程可以写入结果。 */
     private String leaseToken;
     private LocalDateTime leaseExpireTime;
+    /** 首次领取后固定的截止时间，安全接管时沿用。 */
+    private LocalDateTime deadlineTime;
+    /** 当前步骤截止时间。保存该步时清空。 */
+    private LocalDateTime stepDeadlineTime;
     /** 已开始但还未保存检查点的步骤，租约丢失时须由发起人决定是否再次调用。 */
     private Boolean stepInFlight;
     private String inputJson;

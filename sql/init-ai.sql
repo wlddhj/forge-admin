@@ -327,6 +327,8 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     `active_key`        VARCHAR(80)  DEFAULT NULL COMMENT '并发分组，终态清空',
     `lease_token`       VARCHAR(36)  DEFAULT NULL COMMENT '执行者的租约令牌',
     `lease_expire_time` DATETIME     DEFAULT NULL COMMENT '租约到期时间',
+    `deadline_time`     DATETIME     DEFAULT NULL COMMENT '本轮任务硬截止时间',
+    `step_deadline_time` DATETIME    DEFAULT NULL COMMENT '当前步骤硬截止时间',
     `input_json`        MEDIUMTEXT   NOT NULL COMMENT '已授权的业务输入',
     `step_in_flight`    TINYINT      DEFAULT 0 COMMENT '已发出步骤未保存结果，NULL 表示旧版未知',
     `checkpoint_json`   MEDIUMTEXT                COMMENT '已完成进度的快照',

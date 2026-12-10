@@ -28,6 +28,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
+import com.forge.modules.ai.agent.lifecycle.AiDataCleanupMapper;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -117,6 +118,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -178,6 +180,7 @@ public class BusinessAgentIntegrationTest {
     private ContractReferenceClauses clauseSearch;
     private AgentTaskService tasks;
     private AiAgentTaskController sharedTasks;
+    private AiDataCleanupMapper cleanup;
     private WfBatchDiagnosisController workflowBatches;
     private WfProcessInstanceController workflowController;
     private final WfProcessInstanceService workflowInstances = mock(WfProcessInstanceService.class);
@@ -218,7 +221,7 @@ public class BusinessAgentIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
-                new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"));
+                new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"), new ClassPathResource("mapper/ai/AiDataCleanupMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
@@ -227,6 +230,7 @@ public class BusinessAgentIntegrationTest {
         }
         operations = session.getMapper(AiAgentOperationMapper.class);
         contracts = session.getMapper(CtContractMapper.class);
+        cleanup = session.getMapper(AiDataCleanupMapper.class);
         todos = session.getMapper(AiAgentTodoMapper.class);
         runs = session.getMapper(AiAgentRunMapper.class);
         configs = session.getMapper(AiAgentConfigMapper.class);
@@ -689,6 +693,8 @@ public class BusinessAgentIntegrationTest {
         assertEquals("QUEUED", submitted.status());
         assertEquals(submitted.id(), templates.submitEditorLongDraft(templateId, request).getData().id());
         assertEquals(List.of(submitted.id()), templates.listEditorLongDraftTasks(templateId).getData().stream()
+        assertEquals(409, assertThrows(BusinessException.class, () -> templates.submitEditorLongDraft(templateId,
+                new TemplateDtos.AiEditorLongDraftRequest("改为采购办公设备并补充质保条款", 5))).getCode());
                 .map(TemplateDtos.AiDraftTaskResponse::id).toList());
         assertEquals(409, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
         verifyNoInteractions(llm);
@@ -793,6 +799,71 @@ public class BusinessAgentIntegrationTest {
     }
 
     @Test
+    /** 即使租约有效，独立超时补扫也能停止卡住的章节，并围栏迟到结果。 */
+    @Test
+    void chapterDeadlineEndsTheAttemptAndRetainsTheCheckpointForRetry() throws Exception {
+        loginDraftOwner();
+        var submitted = templates.submitLongDraft(new TemplateDtos.AiLongDraftRequest(CATEGORY, "起草采购合同", 4)).getData();
+        var outline = new ContractTemplateDraftAgent.Draft("采购合同", List.of("标的", "交付", "价款", "违约").stream()
+                .map(title -> new ContractTemplateDraftAgent.Section(title, List.of("规划" + title))).toList(), List.of());
+        var firstChapter = new ContractTemplateDraftAgent.Draft("采购合同",
+                List.of(new ContractTemplateDraftAgent.Section("标的", List.of("保留原章节。"))), List.of());
+        var checkpoint = new ContractLongDraftService.Checkpoint(outline, List.of(firstChapter));
+        var saved = json.writeValueAsString(checkpoint);
+        jdbc.update("UPDATE ai_agent_task SET completed_count = 1, checkpoint_json = ? WHERE id = ?", saved, submitted.id());
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return response(Map.of("name", "采购合同", "fields", List.of(), "sections",
+                    List.of(Map.of("heading", "交付", "paragraphs", List.of("迟到的交付条款。")))));
+        });
+
+        tasks.dispatch();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempt = executor.submit(pendingDraftWork.remove());
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                jdbc.update("UPDATE ai_agent_task SET step_deadline_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP) WHERE id = ?",
+                        submitted.id());
+                tasks.heartbeat();
+                var failed = templates.listLongDraftTasks(CATEGORY).getData().getFirst();
+                assertEquals("FAILED", failed.status());
+                assertEquals(1, failed.completedChapters());
+                assertTrue(failed.message().contains("超时"));
+                tasks.dispatch();
+                assertTrue(pendingDraftWork.isEmpty());
+            } finally {
+                release.countDown();
+            }
+            attempt.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(saved, jdbc.queryForObject("SELECT checkpoint_json FROM ai_agent_task WHERE id = ?", String.class, submitted.id()));
+        var retry = tasks.retry(submitted.id(), null, null);
+        assertEquals("QUEUED", retry.status());
+        assertEquals(1, retry.completed());
+        assertNull(jdbc.queryForObject("SELECT deadline_time FROM ai_agent_task WHERE id = ?", Timestamp.class, submitted.id()));
+    }
+
+    /** 清理和用户重试并发时，已返回队列的任务仍保留原检查点。 */
+    @Test
+    void retentionRechecksWhetherATerminalTaskWasRetried() {
+        var submitted = templates.submitLongDraft(new TemplateDtos.AiLongDraftRequest(CATEGORY, "起草采购合同", 4)).getData();
+        jdbc.update("""
+                UPDATE ai_agent_task SET status = 'FAILED', active_key = NULL, update_time = TIMESTAMPADD(DAY, -31, CURRENT_TIMESTAMP)
+                WHERE id = ?
+                """, submitted.id());
+        var cutoff = LocalDateTime.now().minusDays(30);
+        var selected = cleanup.selectExpiredTaskIds(cutoff);
+        assertEquals(List.of(submitted.id()), selected);
+        assertEquals("QUEUED", tasks.retry(submitted.id(), null, null).status());
+        assertEquals(0, cleanup.deleteExpiredTaskByIds(selected, cutoff));
+        jdbc.update("UPDATE ai_agent_task SET status = 'FAILED', update_time = ? WHERE id = ?",
+                cutoff.minusDays(1), submitted.id());
+        assertEquals(1, cleanup.deleteExpiredTaskByIds(selected, cutoff));
+    }
+
     void workflowProgressPublishesOnlyValidatedResultsAndChecksTheCallerBeforeCallingTheModel() throws Exception {
         login(REQUESTER, TENANT, "workflow:instance:query");
         assertEquals(403, assertThrows(BusinessException.class, () -> workflowController.summarizeProgress("42")).getCode());

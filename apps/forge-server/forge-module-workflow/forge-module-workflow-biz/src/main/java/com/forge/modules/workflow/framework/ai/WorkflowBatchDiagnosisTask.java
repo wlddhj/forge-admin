@@ -70,8 +70,14 @@ public class WorkflowBatchDiagnosisTask implements AgentTaskDefinition<WorkflowB
         }
     }
 
-    /** 同一操作者仅允许一批实例在运行，提交入口区分不同选择。 */
+    /** 同一操作者仅允许一批实例在运行。 */
     @Override public String activeGroup(String scope, String subject) { return "batch"; }
+
+    /** 同一组实例沿用首次任务的展示顺序和快照。 */
+    @Override
+    public List<String> submissionIdentity(Input input) {
+        return input.targets().stream().map(Target::id).sorted().toList();
+    }
 
     /** 入队前按当前租户逐条校验实例可见性，去重并保留顺序。 */
     public Input prepare(List<Long> ids) {

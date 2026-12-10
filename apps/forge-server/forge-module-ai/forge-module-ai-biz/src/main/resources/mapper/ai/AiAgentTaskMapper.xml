@@ -6,4 +6,10 @@
         WHERE deleted = 0 AND (status = 'QUEUED' OR (status = 'RUNNING' AND lease_expire_time &lt;= CURRENT_TIMESTAMP))
         ORDER BY id LIMIT 16
     </select>
+    <select id="findTimedOut" resultType="com.forge.modules.ai.entity.AiAgentTask">
+        SELECT id, tenant_id, lease_token FROM ai_agent_task
+        WHERE deleted = 0 AND status = 'RUNNING' AND lease_token IS NOT NULL
+          AND (deadline_time &lt;= CURRENT_TIMESTAMP OR step_deadline_time &lt;= CURRENT_TIMESTAMP)
+        ORDER BY id LIMIT 32
+    </select>
 </mapper>

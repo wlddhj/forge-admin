@@ -5,7 +5,7 @@ import java.util.List;
 
 /** 供业务模块使用的持久化长任务入口，执行独立于提交请求。 */
 public interface AgentTaskRuntime {
-    /** 由业务入口校验资源后提交，当前用户已有同范围的活跃任务时返回该任务。 */
+    /** 提交已授权的任务。同分组的等价活跃请求返回原任务，不同请求返回冲突。 */
     <I> View submit(AgentTaskDefinition<I, ?, ?> definition, Submission<I> submission);
 
     /** 在业务授权的范围内查看本人的近期任务，可按对象键筛选。 */

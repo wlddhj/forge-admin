@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     KEY `idx_agent_task_ready` (`status`, `lease_expire_time`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Agent 后台任务';
 
--- 新库可能没有旧表。运行中的旧任务重新排队，由新调度器以原检查点继续。
+-- 新库可能没有旧表。旧版运行中任务没有在途凭据，保留检查点并等待发起人确认后重试。
 SET @agent_task_copy_sql = IF(
     EXISTS (SELECT 1 FROM information_schema.tables
             WHERE table_schema = DATABASE() AND table_name = 'ct_template_draft_task'),
@@ -38,9 +38,9 @@ SET @agent_task_copy_sql = IF(
 SELECT legacy.id, legacy.tenant_id, legacy.user_id, ''contract-template-long-draft'',
        IF(legacy.template_id IS NULL, ''new'', CONCAT(''template:'', legacy.template_id)),
        CAST(legacy.category_id AS CHAR), COALESCE(legacy.template_name, legacy.category_name),
-       IF(legacy.status = ''RUNNING'', ''QUEUED'', legacy.status), legacy.completed_chapters, legacy.chapter_count,
-       IF(legacy.status = ''RUNNING'', ''等待从已保存进度继续'', legacy.message), legacy.run_id,
-       CASE WHEN legacy.status IN (''QUEUED'', ''RUNNING'')
+       IF(legacy.status = ''RUNNING'', ''FAILED'', legacy.status), legacy.completed_chapters, legacy.chapter_count,
+       IF(legacy.status = ''RUNNING'', ''旧任务最后一步结果无法确认，已保留进度，请手动重试'', legacy.message), legacy.run_id,
+       CASE WHEN legacy.status = ''QUEUED''
             THEN IF(legacy.template_id IS NULL, CAST(legacy.category_id AS CHAR), ''template'') END,
        JSON_OBJECT(''categoryId'', legacy.category_id, ''categoryName'', legacy.category_name, ''templateName'', legacy.template_name,
                    ''requirements'', legacy.requirements, ''chapterCount'', legacy.chapter_count),

@@ -55,6 +55,16 @@
         <include refid="batchLimit"/>
     </select>
 
+    <sql id="expiredTaskPredicate">
+        status IN ('SUCCEEDED','FAILED') AND update_time &lt; #{cutoff}
+    </sql>
+
+    <select id="selectExpiredTaskIds" resultType="java.lang.Long">
+        SELECT id FROM ai_agent_task WHERE <include refid="expiredTaskPredicate"/>
+        ORDER BY id
+        <include refid="batchLimit"/>
+    </select>
+
     <!-- 对话数据（ai_chat_conversation / ai_chat_message）：物理删，会话 deleted 列一并无视 -->
 
     <select id="selectExpiredConversationIds" resultType="java.lang.Long">
@@ -93,6 +103,11 @@
 
     <delete id="deleteCheckpointByIds">
         DELETE FROM ai_agent_checkpoint WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </delete>
+
+    <delete id="deleteExpiredTaskByIds">
+        DELETE FROM ai_agent_task WHERE <include refid="expiredTaskPredicate"/> AND id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
     </delete>
 

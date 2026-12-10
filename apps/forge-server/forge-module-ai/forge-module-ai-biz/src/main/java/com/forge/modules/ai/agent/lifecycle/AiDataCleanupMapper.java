@@ -35,6 +35,9 @@ public interface AiDataCleanupMapper {
 
     List<Long> selectOrphanCheckpointIds();
 
+    /** 选取超过保留期的终态长任务，运行中及等待执行的任务始终保留。 */
+    List<Long> selectExpiredTaskIds(@Param("cutoff") LocalDateTime cutoff);
+
     // ---------- 对话数据（ai_chat_conversation / ai_chat_message，物理删，会话 deleted 列一并无视） ----------
 
     List<Long> selectExpiredConversationIds(@Param("cutoff") LocalDateTime cutoff);
@@ -52,6 +55,9 @@ public interface AiDataCleanupMapper {
     int deleteTodoByIds(@Param("ids") List<Long> ids);
 
     int deleteCheckpointByIds(@Param("ids") List<Long> ids);
+
+    /** 删除前再次检查状态与更新时间，保护已经重新入队的任务。 */
+    int deleteExpiredTaskByIds(@Param("ids") List<Long> ids, @Param("cutoff") LocalDateTime cutoff);
 
     int deleteConversationByIds(@Param("ids") List<Long> ids);
 

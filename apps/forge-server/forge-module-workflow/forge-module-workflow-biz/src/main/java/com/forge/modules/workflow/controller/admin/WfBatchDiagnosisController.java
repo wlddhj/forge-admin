@@ -1,6 +1,5 @@
 package com.forge.modules.workflow.controller.admin;
 
-import com.forge.common.exception.BusinessException;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RateLimiter;
@@ -45,13 +44,10 @@ public class WfBatchDiagnosisController {
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<AgentTaskRuntime.View> submit(@Valid @RequestBody Request request) {
         var input = definition.prepare(request.instanceIds());
-        var selectedIds = input.targets().stream().map(WorkflowBatchDiagnosisTask.Target::id).sorted().toList();
+        var selectedIds = definition.submissionIdentity(input);
         var subject = DigestUtils.md5DigestAsHex(String.join(",", selectedIds).getBytes(StandardCharsets.UTF_8));
         var submission = new AgentTaskRuntime.Submission<>(WorkflowBatchDiagnosisTask.SCOPE, subject,
                 "流程批量诊断（" + input.targets().size() + " 个实例）", input.targets().size(), input);
-        var task = tasks.submit(definition, submission);
-        // 同一选择的重复提交沿用原任务，另一个选择不能被误报成已入队。
-        if (!subject.equals(task.subject())) throw new BusinessException(409, "已有其他批次正在诊断，请在诊断任务中查看");
-        return Result.success(task);
+        return Result.success(tasks.submit(definition, submission));
     }
 }

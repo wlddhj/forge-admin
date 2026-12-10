@@ -16,6 +16,9 @@ public class CleanupResultResponse {
 
     private long checkpointDeleted;
 
+    /** 本次已清理的过期终态后台任务数。 */
+    private long taskDeleted;
+
     private long conversationDeleted;
 
     private long messageDeleted;

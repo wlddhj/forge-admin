@@ -166,6 +166,8 @@ export interface CleanupResult {
   stepDeleted: number
   todoDeleted: number
   checkpointDeleted: number
+  /** 已清理的过期后台任务数。 */
+  taskDeleted: number
   conversationDeleted: number
   messageDeleted: number
   durationMs: number

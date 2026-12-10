@@ -210,7 +210,11 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 `ContractDraftTaskDefinition` 负责按目录继续生成合同章节，结果交给编辑器预览和手动保存。`WorkflowBatchDiagnosisTask` 按实例复用现有诊断 Agent，每成功诊断一条就保留结论和证据。
 
-已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，已迁入的记录在重复执行时保留进度。随后执行 `sql/upgrade-20261209-agent-task-in-flight.sql`，为后台任务添加在途标记。升级时仍运行的旧任务如果失去租约，会保留检查点并提示手动确认重试。全新数据库使用 `sql/init-ai.sql`。
+同分组的等价请求返回原任务，变更要求或目标时返回 409。任务默认限时 900 秒，单步默认限时 120 秒，类型定义可按业务覆盖。超过限时后，调度器保留检查点、使旧租约失效并尝试中断本地线程。调用方应给自己的 I/O 设置超时并响应中断。显式重试从最近的检查点获得新时限。改变检查点格式时，任务定义可通过 `checkpointVersion()` 和 `restoreCheckpoint(...)` 转换旧数据。
+
+已有库运行 `sql/upgrade-20261209-agent-long-tasks.sql` 前，先停旧版服务的任务提交和调度。脚本复制旧合同任务的原编号、目录、章节和预览，已迁入的记录在重复执行时保留进度。旧表仍为运行中的记录保留检查点并提示手动重试。随后执行 `sql/upgrade-20261209-agent-task-in-flight.sql` 和 AI 模块迁移目录下的 `V2026120907__agent_task_deadlines.sql`。全新数据库使用 `sql/init-ai.sql`。
+
+长任务终态默认保留 30 天，可通过 `ai.agent.retention.task-days` 配置。失败任务在保留期内可继续重试，待执行和运行中任务不会被清理。
 
 ### 2.9 对话和团队工具审批恢复
 

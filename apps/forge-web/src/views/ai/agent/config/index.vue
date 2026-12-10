@@ -113,7 +113,7 @@ const handleCleanData = async () => {
   )
   const result = await agentApi.cleanData()
   ElMessage.success(
-    `清理完成：运行 ${result.runDeleted} 条、步骤 ${result.stepDeleted} 条、待办 ${result.todoDeleted} 条、检查点 ${result.checkpointDeleted} 条、会话 ${result.conversationDeleted} 条、消息 ${result.messageDeleted} 条（${result.durationMs}ms）`
+    `清理完成：运行 ${result.runDeleted} 条、步骤 ${result.stepDeleted} 条、待办 ${result.todoDeleted} 条、检查点 ${result.checkpointDeleted} 条、后台任务 ${result.taskDeleted} 条、会话 ${result.conversationDeleted} 条、消息 ${result.messageDeleted} 条（${result.durationMs}ms）`
   )
 }
 </script>
