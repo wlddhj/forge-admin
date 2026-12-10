@@ -404,6 +404,8 @@ ai:
 
 旧库的 `ai_agent_run_step` 若使用 `error_msg`，执行 `sql/upgrade-20261209-agent-run-step-error-column.sql` 统一为 `error`，保留步骤历史和错误信息。
 
+`bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
+
 ### 7.4 修改配置的生效方式
 
 `ai_model_config` 变更后模型实例按**配置指纹**自动失效重建（见 2.4），也可调 `POST /ai/model/refresh` 主动刷新缓存，**无需重启应用**。

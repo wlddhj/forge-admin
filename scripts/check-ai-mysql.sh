@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# 校验 AI 空库和代表性旧库升级。默认创建临时 MySQL 8.0 容器；传 --native 使用本机 MySQL 独立临时目录和 Unix socket。
+# 只写本次临时实例和目录，退出时清理；不会连接应用数据库，也不读取本机 MySQL 配置。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+scratch="$(mktemp -d /tmp/forge-ai-mysql.XXXXXX)"
+container=''
+server_pid=''
+cleanup() {
+    if [[ -n "$server_pid" ]]; then
+        kill "$server_pid" 2>/dev/null || true
+        wait "$server_pid" 2>/dev/null || true
+    fi
+    if [[ -n "$container" ]]; then
+        docker rm -f "$container" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+
+case "${1:-}" in
+    --native)
+        mysqld --no-defaults --initialize-insecure --datadir="$scratch/data" --log-error="$scratch/mysql.log"
+        mysqld --no-defaults --skip-networking --datadir="$scratch/data" --socket="$scratch/db.sock" \
+            --pid-file="$scratch/db.pid" --log-error="$scratch/mysql.log" &
+        server_pid=$!
+        mysql_client=(mysql --no-defaults --protocol=socket --socket="$scratch/db.sock")
+        ;;
+    '')
+        container="$(docker run --detach --rm --env MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.0)"
+        mysql_client=(docker exec -i "$container" mysql --no-defaults --protocol=tcp --host=127.0.0.1)
+        ;;
+    *)
+        echo "用法: bash scripts/check-ai-mysql.sh [--native]" >&2
+        exit 2
+        ;;
+esac
+sql() { "${mysql_client[@]}" --user=root --default-character-set=utf8mb4 --batch --skip-column-names "$@"; }
+for ((attempt=0; attempt<90; attempt++)); do
+    if sql -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+sql -e 'SELECT VERSION(); CREATE DATABASE agent_fresh; CREATE DATABASE agent_upgrade'
+
+for database in agent_fresh agent_upgrade; do
+    sql "$database" < sql/init.sql
+    sql "$database" < sql/init-ai.sql
+done
+
+# 用旧字段、旧合同任务和卡在执行中的已批准待办构造升级入口。
+sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
+sql agent_upgrade <<'SQL'
+DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
+ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
+ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
+ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
+INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
+INSERT INTO ai_agent_run_step(run_id,seq,node_name,step_type,status,error_msg,tenant_id)
+VALUES (101,1,'decision','LLM','FAILED','legacy-error',7);
+INSERT INTO ai_agent_todo(id,run_id,title,status,tenant_id) VALUES (201,101,'legacy approval','APPROVED',7);
+INSERT INTO ct_template_draft_task(id,tenant_id,user_id,category_id,category_name,requirements,chapter_count,
+    completed_chapters,status,checkpoint_json)
+VALUES (301,7,71,12,'采购','保留已完成章节',4,1,'RUNNING','{"chapters":["第 1 章"]}');
+SQL
+
+migrations=apps/forge-server/forge-server/src/main/resources/db/migration
+ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/resources/db/migration
+for pass in 1 2; do
+    for script in "$migrations/V2026120803__agent_approved_operations.sql" \
+        sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
+        sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
+        sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql"; do
+        sql agent_upgrade < "$script"
+    done
+done
+
+assert_sql() {
+    local database="$1" expected="$2" actual
+    actual="$(sql "$database" -e "$3")"
+    if [[ "$actual" != "$expected" ]]; then
+        printf '%s 验证失败。期望 %s，得到 %s\n' "$database" "$expected" "$actual" >&2
+        exit 1
+    fi
+}
+
+assert_sql agent_upgrade legacy-error 'SELECT `error` FROM ai_agent_run_step WHERE run_id=101 AND tenant_id=7'
+assert_sql agent_upgrade '201:1' "SELECT CONCAT(todo_id,':',legacy_unverified) FROM ai_agent_approval_resume WHERE run_id=101 AND status='QUEUED'"
+assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',completed_count,':',JSON_UNQUOTE(JSON_EXTRACT(checkpoint_json,'$.chapters[0]'))) FROM ai_agent_task WHERE id=301 AND active_key IS NULL"
+
+# 两条安装路径使用相同列执行步骤读写、审批入队与从检查点重试。
+for database in agent_fresh agent_upgrade; do
+    sql "$database" <<'SQL'
+START TRANSACTION;
+INSERT INTO ai_agent_run(id,user_id,tenant_id,execution_profile,failure_code) VALUES (901,71,7,'{}',NULL);
+INSERT INTO ai_agent_run_step(run_id,seq,node_name,step_type,`error`,tenant_id) VALUES (901,1,'decision','LLM','smoke',7);
+INSERT INTO ai_agent_todo(id,run_id,title,tenant_id) VALUES (902,901,'smoke approval',7);
+UPDATE ai_agent_todo SET status='APPROVED' WHERE id=902 AND status='PENDING';
+INSERT INTO ai_agent_approval_resume(todo_id,run_id,tenant_id,approved) VALUES (902,901,7,1);
+INSERT INTO ai_agent_task(id,tenant_id,user_id,task_type,scope_key,subject_key,title,status,total_count,
+    completed_count,input_json,checkpoint_json,deadline_time,step_deadline_time)
+VALUES (903,7,71,'smoke','scope','subject','smoke task','FAILED',2,1,'{}','{}',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+UPDATE ai_agent_task SET status='QUEUED',active_key='subject',deadline_time=NULL,step_deadline_time=NULL
+WHERE id=903 AND tenant_id=7 AND status='FAILED';
+COMMIT;
+SQL
+    assert_sql "$database" smoke 'SELECT `error` FROM ai_agent_run_step WHERE run_id=901 AND tenant_id=7'
+    assert_sql "$database" QUEUED 'SELECT status FROM ai_agent_approval_resume WHERE todo_id=902 AND approved=1'
+    assert_sql "$database" 'QUEUED:1:{}' "SELECT CONCAT(status,':',completed_count,':',checkpoint_json) FROM ai_agent_task WHERE id=903 AND deadline_time IS NULL"
+done
+echo 'AI MySQL 空库初始化、旧库双次迁移和运行状态校验通过'

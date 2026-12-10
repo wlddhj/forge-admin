@@ -8,6 +8,11 @@ pipeline {
                 sh 'pnpm run check:backend'
             }
         }
+        stage('AI MySQL migrations') {
+            steps {
+                sh 'bash scripts/check-ai-mysql.sh'
+            }
+        }
         stage('Frontend') {
             steps {
                 sh '''
