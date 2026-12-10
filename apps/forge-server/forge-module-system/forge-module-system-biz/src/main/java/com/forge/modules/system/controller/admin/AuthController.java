@@ -3,6 +3,7 @@ package com.forge.modules.system.controller.admin;
 import com.forge.framework.web.annotation.RateLimiter;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.framework.security.config.JwtProperties;
+import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.Result;
@@ -29,6 +30,7 @@ import com.forge.modules.system.service.SysLoginLogService;
 import com.forge.modules.system.service.SysMenuService;
 import com.forge.modules.system.service.SysTenantService;
 import com.forge.modules.system.service.SysUserService;
+import com.forge.modules.system.service.UserAuthCacheService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.Cookie;
@@ -42,10 +44,13 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 认证控制器
@@ -63,6 +68,7 @@ public class AuthController {
     private final JwtTokenProvider jwtTokenProvider;
     private final JwtProperties jwtProperties;
     private final SysUserService sysUserService;
+    private final UserAuthCacheService userAuthCacheService;
     private final SysMenuService sysMenuService;
     private final SysLoginLogService sysLoginLogService;
     private final RefreshTokenService refreshTokenService;
@@ -311,6 +317,9 @@ public class AuthController {
         return Result.success(captchaService.generate());
     }
 
+    /**
+     * 返回当前用户及数据库中最新的权限。请求仍使用旧权限时，失效该用户的认证缓存供下次请求重载。
+     */
     @Operation(summary = "获取当前用户信息")
     @GetMapping("/userinfo")
     public Result<UserInfoResponse> getUserInfo() {
@@ -343,6 +352,13 @@ public class AuthController {
             permissions = sysUserService.getUserPermissionCodes(user.getId());
         } finally {
             TenantContextHolder.setIgnore(prevIgnore);
+        }
+
+        // SQL 权限迁移不会触发应用的缓存失效钩子。权限列表发给前端前，淘汰与其不一致的 JWT 认证快照。
+        Authentication authentication = SecurityHelper.getAuthentication();
+        if (authentication != null && !Set.copyOf(permissions).equals(authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority).collect(Collectors.toSet()))) {
+            userAuthCacheService.evictUser(userTenantId, username);
         }
 
         // 密码过期检查
