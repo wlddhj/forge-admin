@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" :title="preview ? '预览 AI 初稿' : editorTarget ? 'AI 起草正文' : 'AI 起草合同模板'"
-    :width="preview ? 'min(760px, 92vw)' : 'min(560px, 92vw)'" append-to-body destroy-on-close>
+    :width="dialogWidth" append-to-body destroy-on-close>
     <el-button-group v-if="!preview" class="draft-navigation">
       <el-button :type="tab === 'form' ? 'primary' : 'default'" :aria-pressed="tab === 'form'" :disabled="generating"
         @click="tab = 'form'">
@@ -16,8 +16,8 @@
       <div class="draft-preview" v-html="preview.contentHtml" />
       <p class="draft-preview-hint">应用会替换编辑区内的正文和变量。编辑完成后请手动保存。</p>
     </template>
-    <AgentTaskList v-else-if="tab === 'tasks' && visible" :query="taskQuery" unit="章" result-label="预览初稿"
-      :load-result="loadTaskResult" @result="showTaskPreview" />
+    <AgentTaskList v-else-if="tab === 'tasks' && visible" :query="taskQuery" unit="章" heading="起草记录"
+      empty-description="暂无分章任务" result-label="预览初稿" :load-result="loadTaskResult" @result="showTaskPreview" />
     <el-form v-else-if="tab === 'form'" ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="generating">
       <el-form-item v-if="editorTarget" label="当前模板">
         {{ editorTarget.name }}
@@ -101,6 +101,8 @@ const loadingCategories = ref(false)
 const generating = ref(false)
 const preview = ref<TemplateDraftPreview | null>(null)
 const tab = ref<'form' | 'tasks'>('form')
+/** 分章任务和正文预览使用较宽的版面，起草表单沿用原来的宽度。 */
+const dialogWidth = computed(() => preview.value || tab.value === 'tasks' ? 'min(760px, 94vw)' : 'min(560px, 92vw)')
 const taskQuery = computed<AgentTaskQuery>(() => {
   const target = props.editorTarget
   return {

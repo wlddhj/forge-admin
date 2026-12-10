@@ -12,7 +12,8 @@
       <p v-if="instanceIds.length && !submitted" class="batch-selection" role="status">
         已选 {{ instanceIds.length }} 个实例，每次最多诊断 {{ maxInstances }} 个。
       </p>
-      <AgentTaskList :key="refreshKey" :query="taskQuery" unit="个实例" :load-result="loadResult" @result="showReport" />
+      <AgentTaskList :key="refreshKey" :query="taskQuery" unit="个实例" heading="诊断记录" empty-description="暂无诊断记录"
+        :load-result="loadResult" @result="showReport" />
     </template>
 
     <template #footer>

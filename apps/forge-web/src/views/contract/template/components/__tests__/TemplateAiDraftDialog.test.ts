@@ -153,7 +153,8 @@ describe('TemplateAiDraftDialog', () => {
     await flushPromises()
     expect(listLongDraftTasks).toHaveBeenCalledTimes(2)
     expect(submitLongDraftTask).toHaveBeenCalledOnce()
-    expect(wrapper.get('[role="status"]').text()).toContain('初稿已生成')
+    expect(wrapper.get('[role="status"]').text()).toContain('已完成')
+    expect(wrapper.get('.agent-task-progress').text()).toBe('8/8 章')
     expect(wrapper.find('.draft-preview').exists()).toBe(false)
     await button('预览初稿').trigger('click')
     await flushPromises()
@@ -178,10 +179,10 @@ describe('TemplateAiDraftDialog', () => {
     const button = (label: string) => wrapper.findAll('button').find(item => item.text() === label)!
     await button('分章任务').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[role="status"]').text()).toContain('2 / 8 章')
+    expect(wrapper.get('.agent-task-progress').text()).toBe('2/8 章')
     expect(wrapper.get('[role="status"]').text()).toContain('运行 #19')
 
-    await button('刷新任务').trigger('click')
+    await button('刷新').trigger('click')
     await button('重试').trigger('click')
     await flushPromises()
     finishStaleQuery([failed])

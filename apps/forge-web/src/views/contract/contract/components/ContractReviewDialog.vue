@@ -8,11 +8,12 @@
       </div>
     </template>
 
-    <div class="review-actions">
-      <el-button v-if="draft" type="primary" :loading="submitting" @click="submitReview">发起评审</el-button>
-    </div>
-    <AgentTaskList :key="listKey" :query="query" unit="步" result-label="查看报告"
-      :load-result="loadReport" @result="showReport" />
+    <AgentTaskList :key="listKey" :query="query" unit="步" heading="评审记录" empty-description="暂无评审记录"
+      result-label="查看报告" hide-task-title :load-result="loadReport" @result="showReport">
+      <template #toolbar-actions>
+        <el-button v-if="draft" type="primary" :loading="submitting" @click="submitReview">发起评审</el-button>
+      </template>
+    </AgentTaskList>
   </el-dialog>
   <ContractReviewReportDialog v-if="selectedReport" v-model="reportVisible" :contract-title="contractTitle"
     :view="selectedReport.view" :task-id="selectedReport.task.id" :created-at="selectedReport.task.createTime"
@@ -69,9 +70,5 @@ const submitReview = async () => {
   margin: 6px 0 0;
   color: var(--el-text-color-secondary);
   overflow-wrap: anywhere;
-}
-.review-actions {
-  display: flex;
-  justify-content: flex-end;
 }
 </style>
