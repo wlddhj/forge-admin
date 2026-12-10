@@ -117,8 +117,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -179,8 +179,8 @@ public class BusinessAgentIntegrationTest {
     private ContractTemplateController templates;
     private ContractReferenceClauses clauseSearch;
     private AgentTaskService tasks;
-    private AiAgentTaskController sharedTasks;
     private AiDataCleanupMapper cleanup;
+    private AiAgentTaskController sharedTasks;
     private WfBatchDiagnosisController workflowBatches;
     private WfProcessInstanceController workflowController;
     private final WfProcessInstanceService workflowInstances = mock(WfProcessInstanceService.class);
@@ -229,8 +229,8 @@ public class BusinessAgentIntegrationTest {
             session.getConfiguration().addMapper(type);
         }
         operations = session.getMapper(AiAgentOperationMapper.class);
-        contracts = session.getMapper(CtContractMapper.class);
         cleanup = session.getMapper(AiDataCleanupMapper.class);
+        contracts = session.getMapper(CtContractMapper.class);
         todos = session.getMapper(AiAgentTodoMapper.class);
         runs = session.getMapper(AiAgentRunMapper.class);
         configs = session.getMapper(AiAgentConfigMapper.class);
@@ -692,9 +692,9 @@ public class BusinessAgentIntegrationTest {
         var submitted = templates.submitEditorLongDraft(templateId, request).getData();
         assertEquals("QUEUED", submitted.status());
         assertEquals(submitted.id(), templates.submitEditorLongDraft(templateId, request).getData().id());
-        assertEquals(List.of(submitted.id()), templates.listEditorLongDraftTasks(templateId).getData().stream()
         assertEquals(409, assertThrows(BusinessException.class, () -> templates.submitEditorLongDraft(templateId,
                 new TemplateDtos.AiEditorLongDraftRequest("改为采购办公设备并补充质保条款", 5))).getCode());
+        assertEquals(List.of(submitted.id()), templates.listEditorLongDraftTasks(templateId).getData().stream()
                 .map(TemplateDtos.AiDraftTaskResponse::id).toList());
         assertEquals(409, assertThrows(BusinessException.class, () -> templates.previewLongDraftTask(submitted.id())).getCode());
         verifyNoInteractions(llm);
@@ -798,7 +798,6 @@ public class BusinessAgentIntegrationTest {
         assertEquals("FAILED", templates.listLongDraftTasks(CATEGORY).getData().getFirst().status());
     }
 
-    @Test
     /** 即使租约有效，独立超时补扫也能停止卡住的章节，并围栏迟到结果。 */
     @Test
     void chapterDeadlineEndsTheAttemptAndRetainsTheCheckpointForRetry() throws Exception {
@@ -864,6 +863,7 @@ public class BusinessAgentIntegrationTest {
         assertEquals(1, cleanup.deleteExpiredTaskByIds(selected, cutoff));
     }
 
+    @Test
     void workflowProgressPublishesOnlyValidatedResultsAndChecksTheCallerBeforeCallingTheModel() throws Exception {
         login(REQUESTER, TENANT, "workflow:instance:query");
         assertEquals(403, assertThrows(BusinessException.class, () -> workflowController.summarizeProgress("42")).getCode());
