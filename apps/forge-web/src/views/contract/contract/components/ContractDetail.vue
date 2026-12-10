@@ -30,6 +30,10 @@
 
     <template #footer>
       <div class="detail-footer">
+        <el-button v-if="detail?.id === contractId"
+          v-permission="'contract:contract:review'" type="primary" plain @click="reviewVisible = true">
+          AI 评审
+        </el-button>
         <!-- 备注是管理性信息：任意状态可改（含审批中/已定稿） -->
         <el-button v-permission="'contract:contract:update'" plain @click="editRemark">
           修改备注
@@ -55,11 +59,13 @@
 
     <PrintDialog v-model="printVisible" :contract-id="contractId" />
     <InstanceDetailDrawer v-model="processDrawerVisible" :instance-id="processInstanceId" />
+    <ContractReviewDialog v-if="visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
+      :contract-id="contractId" :draft="detail.status === 0" />
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { contractApi } from '@/api/contract/contract'
 import { downloadAttachmentById, saveAttachmentById } from '@/api/system'
@@ -67,6 +73,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import { DICT_TYPE } from '@/constants/dict'
 import type { ContractItem } from '@/types/contract'
 import InstanceDetailDrawer from '@/views/workflow/instance/components/InstanceDetailDrawer.vue'
+import ContractReviewDialog from './ContractReviewDialog.vue'
 import PrintDialog from './PrintDialog.vue'
 
 defineOptions({ name: 'ContractDetail' })
@@ -83,6 +90,10 @@ const previewing = ref(false)
 const printVisible = ref(false)
 const processDrawerVisible = ref(false)
 const processInstanceId = ref('')
+const reviewVisible = ref(false)
+
+// 详情关闭或切换合同后，停止前一份报告的界面查询。
+watch([visible, () => props.contractId], () => { reviewVisible.value = false })
 
 const fieldEntries = computed(() => {
   const labels = new Map(detail.value?.fieldDefs?.map(def => [def.key, def.label?.trim()]))
@@ -166,6 +177,7 @@ const editRemark = async () => {
 .detail-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .pdf-viewer-frame {

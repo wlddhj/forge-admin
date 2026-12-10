@@ -156,3 +156,28 @@ INSERT IGNORE INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 (1, 285), (1, 286), (1, 287), (1, 288), (1, 289), (1, 290), (1, 291),
 (1, 292), (1, 293), (1, 294), (1, 295), (1, 296), (1, 297), (1, 298), (1, 299),
 (1, 326), (1, 327), (1, 328), (1, 329), (1, 330);
+
+-- 合同草稿评审权限及报告风险级别，沿用既有合同列表入口。
+INSERT INTO sys_menu (menu_name, parent_id, route_path, component_path, sort_order, menu_type, permission, visible)
+SELECT 'AI 合同评审', parent.id, '', '', 8, 2, 'contract:contract:review', 1
+FROM sys_menu parent
+WHERE parent.permission = 'contract:contract:list' AND parent.menu_type = 1 AND parent.deleted = 0
+  AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE permission = 'contract:contract:review' AND deleted = 0);
+
+INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+SELECT 1, id FROM sys_menu WHERE permission = 'contract:contract:review' AND deleted = 0;
+
+INSERT IGNORE INTO sys_dict_type (dict_name, dict_type, is_system)
+VALUES ('合同评审风险等级', 'contract_review_level', 1);
+
+INSERT INTO sys_dict_data (dict_type, dict_label, dict_value, dict_sort, list_class)
+SELECT 'contract_review_level', levels.label, levels.code, levels.order_no, levels.style
+FROM (
+    SELECT '高风险' AS label, 'HIGH' AS code, 1 AS order_no, 'danger' AS style
+    UNION ALL SELECT '中风险', 'MEDIUM', 2, 'warning'
+    UNION ALL SELECT '低风险', 'LOW', 3, 'info'
+) levels
+WHERE NOT EXISTS (
+    SELECT 1 FROM sys_dict_data
+    WHERE dict_type = 'contract_review_level' AND dict_value = levels.code AND deleted = 0
+);

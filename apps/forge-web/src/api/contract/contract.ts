@@ -1,6 +1,36 @@
 import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 import type { ContractItem, PaperSizeCode } from '@/types/contract'
+import type { AgentTask } from '@/api/ai/agentTask'
+
+/** 一项经过原文核验的评审发现。缺失类发现可只有核查说明。 */
+export interface ContractReviewFinding {
+  level: 'HIGH' | 'MEDIUM' | 'LOW'
+  topic: string
+  issue: string
+  suggestion: string
+  evidence: ContractReviewEvidence[]
+}
+
+/** 对应正文中从 1 开始的文本块和可逐字定位的引用。 */
+export interface ContractReviewEvidence {
+  paragraph: number
+  quote: string
+}
+
+/** 本人评审报告，正文变更后仅返回报告中的历史摘录。 */
+export interface ContractReviewReportView {
+  report: {
+    contractId: string
+    templateVersionNo: number
+    revision: string
+    rulesVersion: string
+    reviewProfile: string
+    findings: ContractReviewFinding[]
+  }
+  stale: boolean
+  paragraphs: { number: number; text: string }[]
+}
 
 /**
  * 合同 API
@@ -30,6 +60,15 @@ export const contractApi = {
     request.post<{ runId: string; status: 'SUCCEEDED' | 'WAITING_APPROVAL' | 'INVALID_OUTPUT' | 'FAILED' }>(
       `/contract/contract/${id}/title-proposal`, topic ? { topic } : undefined, { timeout: 45000 }
     ).then(res => res.data),
+
+  /** 发起已保存合同草稿的后台评审，返回任务进度。 */
+  submitReview: (id: string) =>
+    request.post<AgentTask>(`/contract/contract/${id}/review-tasks`).then(res => res.data),
+
+  /** 查看本人完成的合同评审及仍可定位的正文。取消只停止该次读取。 */
+  reviewReport: (id: string, taskId: string, signal?: AbortSignal) =>
+    request.get<ContractReviewReportView>(`/contract/contract/${id}/review-tasks/${taskId}/report`, { signal })
+      .then(res => res.data),
 
   /** 修改备注（任意状态可改，含审批中/已定稿） */
   updateRemark: (id: string, remark: string) =>

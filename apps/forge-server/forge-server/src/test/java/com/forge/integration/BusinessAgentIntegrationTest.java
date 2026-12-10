@@ -58,6 +58,7 @@ import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentConfigServiceImpl;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import com.forge.modules.contract.controller.admin.ContractContractController;
+import com.forge.modules.contract.controller.admin.ContractReviewController;
 import com.forge.modules.contract.controller.admin.ContractTemplateController;
 import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.dto.TemplateDtos;
@@ -66,6 +67,9 @@ import com.forge.modules.contract.entity.CtTemplate;
 import com.forge.modules.contract.framework.ai.ContractDraftTaskDefinition;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
 import com.forge.modules.contract.framework.ai.ContractReferenceClauses;
+import com.forge.modules.contract.framework.ai.ContractReviewAgent;
+import com.forge.modules.contract.framework.ai.ContractReviewSource;
+import com.forge.modules.contract.framework.ai.ContractReviewTaskDefinition;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
@@ -177,6 +181,7 @@ public class BusinessAgentIntegrationTest {
     private AgentCatalog catalog;
     private AgentOperationService commands;
     private ContractContractController controller;
+    private ContractReviewController reviewController;
     private ContractTemplateController templates;
     private ContractReferenceClauses clauseSearch;
     private AgentTaskService tasks;
@@ -246,8 +251,9 @@ public class BusinessAgentIntegrationTest {
         var beans = new StaticListableBeanFactory();
         diagnosis = new WorkflowDiagnosisAgentAdapter(beans.getBeanProvider(AgentRuntime.class));
         var templateDraft = new ContractTemplateDraftAgent();
+        var reviewAgent = new ContractReviewAgent(json);
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
-        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent), configs, json);
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
@@ -266,15 +272,19 @@ public class BusinessAgentIntegrationTest {
         workflowController = new WfProcessInstanceController(workflowInstances, null, null, null, workflowDiagnosis,
                 progressAgent, beans.getBeanProvider(AgentRuntime.class));
         var workflowTask = new WorkflowBatchDiagnosisTask(workflowInstances, workflowDiagnosis, tenants);
-        tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask),
+        var reviewSource = new ContractReviewSource(contracts, session.getMapper(CtTemplateMapper.class), templateService,
+                session.getMapper(CtCategoryMapper.class), tenants);
+        var reviewTask = new ContractReviewTaskDefinition(reviewSource, reviewAgent, runtime);
+        tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask, reviewTask),
                 new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
+        reviewController = new ContractReviewController(reviewTask, tasks);
         sharedTasks = new AiAgentTaskController(tasks);
         workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);
         var draftTasks = new ContractDraftTaskService(tasks, contractTask);
         templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks, clauseSearch);
         when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
                 .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version",
-                        "workflow:instance:query", "workflow:callback:query")).build());
+                        "workflow:instance:query", "workflow:callback:query", "contract:contract:list", "contract:contract:review")).build());
         jdbc.update("INSERT INTO ct_category (id, category_name, category_code, tenant_id) VALUES (?, ?, ?, ?)",
                 CATEGORY, "采购合同", "CG", TENANT);
         when(users.getById(REQUESTER)).thenReturn(requester);
@@ -363,6 +373,118 @@ public class BusinessAgentIntegrationTest {
         response.setSuccess(true);
         response.setContent(content);
         return response;
+    }
+
+    @Test
+    void procurementReviewResumesTheFailedBatchAndKeepsTheReportPrivateAndVersioned() throws Exception {
+        loginDraftOwner();
+        var create = new TemplateDtos.CreateRequest();
+        create.setName("采购合同");
+        create.setCategoryId(CATEGORY);
+        Long template = templates.create(create).getData();
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml("<p>到货后付款</p>" + "<p>采购物资按清单交付</p>".repeat(34) + "<p>验收后付款</p>");
+        version.setFieldDefs(List.of());
+        Long versionId = templates.saveVersion(template, version).getData();
+        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", template, versionId, contractId);
+        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
+        var submitted = reviewController.submit(contractId).getData();
+        assertEquals(3, submitted.total());
+        assertEquals(submitted.id(), reviewController.submit(contractId).getData().id());
+        verifyNoInteractions(llm);
+
+        var calls = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            int step = calls.incrementAndGet();
+            String prompt = invocation.<ChatRequest>getArgument(0).getContent();
+            return switch (step) {
+                case 1 -> response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(
+                        Map.of("paragraph", 1, "quote", "到货后付款"))))));
+                case 2 -> response(Map.of("findings", List.of(paymentFinding("AMBIGUITY", List.of(
+                        Map.of("paragraph", 36, "quote", "模型编造的原文"))))));
+                case 3 -> {
+                    assertFalse(prompt.contains("到货后付款"));
+                    assertTrue(prompt.contains("验收后付款"));
+                    yield response(Map.of("findings", List.of()));
+                }
+                case 4 -> response(Map.of("findings", List.of(paymentFinding("CONFLICT", List.of(
+                        Map.of("paragraph", 1, "quote", "到货后付款"), Map.of("paragraph", 36, "quote", "验收后付款"))))));
+                default -> throw new AssertionError("不应再次评审已完成的段落");
+            };
+        });
+        runNextReviewWork();
+        var failed = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
+        assertEquals("FAILED", failed.status());
+        assertEquals(1, failed.completed());
+
+        sharedTasks.retry(submitted.id());
+        runNextReviewWork();
+        assertEquals(4, calls.get());
+        var completed = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
+        assertEquals("SUCCEEDED", completed.status());
+        assertEquals(3, completed.completed());
+        var view = reviewController.report(contractId, submitted.id()).getBody().getData();
+        assertFalse(view.stale());
+        assertEquals("采购", view.report().reviewProfile());
+        assertEquals("验收后付款", view.paragraphs().getLast().text());
+        assertTrue(view.report().findings().stream().anyMatch(finding -> finding.evidence().size() == 2));
+        assertEquals(0L, todos.selectCount(null));
+
+        login(OWNER, TENANT, "contract:contract:list", "contract:contract:review");
+        assertTrue(tasks.list(submitted.type(), submitted.scope(), null).isEmpty());
+        assertEquals(404, assertThrows(BusinessException.class, () -> sharedTasks.result(submitted.id())).getCode());
+        login(REQUESTER, TENANT + 1, "contract:contract:list", "contract:contract:review");
+        assertEquals(404, assertThrows(BusinessException.class, () -> reviewController.report(contractId, submitted.id())).getCode());
+        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
+        jdbc.update("UPDATE ct_contract SET title = '已修改草稿' WHERE id = ?", contractId);
+        var stale = reviewController.report(contractId, submitted.id()).getBody().getData();
+        assertTrue(stale.stale());
+        assertTrue(stale.paragraphs().isEmpty());
+        assertEquals(view.report().findings(), stale.report().findings());
+    }
+
+    @Test
+    void contractReviewUsesTheConfidentialityChecklistAndAcceptsCustomCategories() throws Exception {
+        loginDraftOwner();
+        var create = new TemplateDtos.CreateRequest();
+        create.setName("合作协议模板");
+        create.setCategoryId(CATEGORY);
+        Long template = templates.create(create).getData();
+        var version = new TemplateDtos.VersionSaveRequest();
+        version.setContentHtml("<p>双方对合作资料保密。</p>");
+        version.setFieldDefs(List.of());
+        Long versionId = templates.saveVersion(template, version).getData();
+        jdbc.update("UPDATE ct_contract SET template_id = ?, template_version_id = ? WHERE id = ?", template, versionId, contractId);
+        jdbc.update("UPDATE ct_category SET category_code = 'BM', category_name = '保密协议' WHERE id = ?", CATEGORY);
+        login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
+        var submitted = reviewController.submit(contractId).getData();
+        var attempts = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            String prompt = invocation.<ChatRequest>getArgument(0).getContent();
+            assertTrue(prompt.contains(attempts.incrementAndGet() == 1 ? "披露对象" : "合作协议"));
+            assertFalse(prompt.contains("付款触发条件"));
+            return response(Map.of("findings", List.of()));
+        });
+        runNextReviewWork();
+        assertEquals("保密", reviewController.report(contractId, submitted.id()).getBody().getData().report().reviewProfile());
+
+        jdbc.update("UPDATE ct_category SET category_code = 'PARTNER', category_name = '合作协议' WHERE id = ?", CATEGORY);
+        assertTrue(reviewController.report(contractId, submitted.id()).getBody().getData().stale());
+        var general = reviewController.submit(contractId).getData();
+        runNextReviewWork();
+        assertEquals("通用", reviewController.report(contractId, general.id()).getBody().getData().report().reviewProfile());
+    }
+
+    private void runNextReviewWork() throws Exception {
+        tasks.dispatch();
+        try (var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            worker.submit(pendingDraftWork.remove()).get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Map<String, Object> paymentFinding(String kind, List<Map<String, Object>> evidence) {
+        return Map.of("topic", "PAYMENT", "kind", kind, "level", "HIGH", "issue", "付款时间待确认",
+                "suggestion", "统一付款触发条件", "evidence", evidence);
     }
 
     private ContractDtos.TitleProposalResponse propose(String answer) {

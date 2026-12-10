@@ -53,6 +53,8 @@ export const DICT_TYPE = {
 
   /** 合同状态（ct_contract.status 0-4） */
   CONTRACT_STATUS: 'contract_status',
+  /** 合同评审发现的风险等级 */
+  CONTRACT_REVIEW_LEVEL: 'contract_review_level',
 
   /** AI模型类型 */
   AI_AGENT_RUN_STATUS: 'ai_agent_run_status',
