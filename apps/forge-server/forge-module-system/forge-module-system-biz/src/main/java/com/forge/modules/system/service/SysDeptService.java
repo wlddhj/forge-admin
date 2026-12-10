@@ -2,6 +2,7 @@ package com.forge.modules.system.service;
 
 import com.baomidou.mybatisplus.spring.service.IService;
 import com.forge.modules.system.dto.dept.DeptImportResult;
+import com.forge.modules.system.dto.dept.DeptLeaderOption;
 import com.forge.modules.system.dto.dept.DeptRequest;
 import com.forge.modules.system.dto.dept.DeptResponse;
 import com.forge.modules.system.dto.dept.DeptTreeResponse;
@@ -31,6 +32,9 @@ public interface SysDeptService extends IService<SysDept> {
      * 获取部门详情
      */
     DeptResponse getDeptDetail(Long id);
+
+    /** 查询当前操作租户可设为部门负责人的启用账号。 */
+    List<DeptLeaderOption> listLeaderOptions();
 
     /**
      * 新增部门

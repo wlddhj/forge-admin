@@ -72,6 +72,7 @@ CREATE TABLE `sys_dept` (
   `parent_id` bigint DEFAULT '0' COMMENT '父部门ID',
   `ancestors` varchar(500) DEFAULT NULL COMMENT '祖级列表',
   `leader` varchar(50) DEFAULT NULL COMMENT '负责人',
+  `leader_user_id` bigint DEFAULT NULL COMMENT '负责人账号ID(sys_user.id)',
   `email` varchar(100) DEFAULT NULL COMMENT '邮箱',
   `phone` varchar(20) DEFAULT NULL COMMENT '电话',
   `status` tinyint DEFAULT '1' COMMENT '状态(0:禁用 1:启用)',
@@ -80,7 +81,8 @@ CREATE TABLE `sys_dept` (
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` tinyint DEFAULT '0' COMMENT '删除标记',
   PRIMARY KEY (`id`),
-  KEY `idx_parent_id` (`parent_id`)
+  KEY `idx_parent_id` (`parent_id`),
+  KEY `idx_leader_user_id` (`leader_user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='部门表';
 
 -- ========================================
@@ -603,11 +605,11 @@ CREATE TABLE `sys_key_sequence` (
 -- ========================================
 
 -- 初始化部门
-INSERT INTO `sys_dept` (`id`, `dept_name`, `parent_id`, `ancestors`, `leader`, `status`, `sort_order`) VALUES
-(1, '总公司', 0, '0', 'admin', 1, 0),
-(2, '研发部', 1, '0,1', '张三', 1, 1),
-(3, '市场部', 1, '0,1', '李四', 1, 2),
-(4, '财务部', 1, '0,1', '王五', 1, 3);
+INSERT INTO `sys_dept` (`id`, `dept_name`, `parent_id`, `ancestors`, `leader`, `leader_user_id`, `status`, `sort_order`) VALUES
+(1, '总公司', 0, '0', 'admin', 1, 1, 0),
+(2, '研发部', 1, '0,1', '张三', NULL, 1, 1),
+(3, '市场部', 1, '0,1', '李四', NULL, 1, 2),
+(4, '财务部', 1, '0,1', '王五', NULL, 1, 3);
 
 -- 初始化岗位
 INSERT INTO `sys_position` (`id`, `position_name`, `position_code`, `sort_order`, `status`) VALUES

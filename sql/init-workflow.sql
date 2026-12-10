@@ -433,7 +433,7 @@ CREATE TABLE `wf_im_channel_config` (
 INSERT INTO `wf_process_expression` (`name`, `status`, `expression`, `remark`) VALUES
 ('流程发起人',            1, '${initiator}',            '解析为流程发起人,等同 ${startUser},候选人策略可用'),
 ('发起人本人',            1, '${startUser}',            '任务回退给发起人时使用'),
-('发起人部门负责人',      1, '${startUserDeptLeader}',  '从 sys_dept.leader 解析出部门负责人用户名再查 sys_user'),
+('发起人部门负责人',      1, '${startUserDeptLeader}',  '查询发起人部门关联的负责人账号'),
 ('表单字段-申请人',       1, '${form_applicantId}',     '从表单字段 applicantId 读取用户ID'),
 ('表单字段-项目经理',     1, '${form_projectManager}',  '从表单字段 projectManager 读取用户名'),
 ('表单字段-费用承担人',   1, '${form_costOwner}',       '用于费用报销流程'),

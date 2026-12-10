@@ -1,5 +1,17 @@
 import { request } from '@/utils/request'
 
+/** 当前租户的启用账号，可作为部门负责人。 */
+export interface DeptLeaderOption {
+  id: number
+  username: string
+  nickname: string | null
+}
+
+/** 获取新增或编辑部门时的负责人单选项。 */
+export function listDeptLeaderOptions() {
+  return request.get<DeptLeaderOption[]>('/system/dept/leader-options').then(res => res.data)
+}
+
 /** 附带原 Excel 行号（从 1 开始）的部门导入错误。 */
 export interface DeptImportRowError {
   rowNumber: number
@@ -16,7 +28,7 @@ export interface DeptImportResult {
   errors: DeptImportRowError[]
 }
 
-/** 下载第一个工作表含部门列头的空模板。 */
+/** 下载部门导入模板，第一张表用于填写，第二张表展示示例。 */
 export function downloadDeptImportTemplate() {
   return request.getBlob('/system/dept/import-template')
 }

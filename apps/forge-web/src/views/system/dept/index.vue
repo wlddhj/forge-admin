@@ -103,7 +103,11 @@
         <vxe-column field="deptName" title="部门名称" width="200" tree-node />
 
         <!-- 负责人（桌面端） -->
-        <vxe-column v-if="!isMobile" field="leader" title="负责人" width="120" />
+        <vxe-column v-if="!isMobile" field="leader" title="负责人" width="150">
+          <template #default="{ row }">
+            {{ row.leaderName || row.leaderUsername || row.leader || '—' }}
+          </template>
+        </vxe-column>
 
         <!-- 联系电话（桌面端） -->
         <vxe-column v-if="!isMobile" field="phone" title="联系电话" width="150" />

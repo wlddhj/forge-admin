@@ -23,7 +23,9 @@
       <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
       <div class="el-upload__text">拖入文件，或<em>点击选择</em></div>
       <template #tip>
-        <div class="el-upload__tip">支持 .xlsx，最多 1,000 行、5 MiB。联系电话请按文本填写。</div>
+        <div class="el-upload__tip">
+          在模板的「部门列表」页填写数据，负责人请填登录账号。支持 .xlsx，最多 1,000 行、5 MiB。
+        </div>
       </template>
     </el-upload>
 

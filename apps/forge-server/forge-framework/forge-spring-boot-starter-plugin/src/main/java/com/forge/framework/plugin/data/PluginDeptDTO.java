@@ -20,7 +20,11 @@ public class PluginDeptDTO {
 
     private String deptName;
 
+    /** 旧版负责人文本。 */
     private String leader;
+
+    /** 负责人账号 ID，未绑定时为 null。 */
+    private Long leaderUserId;
 
     private String phone;
 

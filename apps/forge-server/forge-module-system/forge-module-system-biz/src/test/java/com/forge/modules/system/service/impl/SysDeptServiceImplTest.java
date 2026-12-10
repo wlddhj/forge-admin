@@ -6,6 +6,7 @@ import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysTenantMapper;
+import com.forge.modules.system.mapper.SysUserMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class SysDeptServiceImplTest {
         SysTenantMapper tenantMapper = mock(SysTenantMapper.class);
         when(tenantMapper.lockForDepartmentWrite(1L)).thenReturn(1L);
         TenantContextHolder.setTenantId(1L);
-        service = spy(new SysDeptServiceImpl(deptMapper, tenantMapper, new TenantProperties()));
+        service = spy(new SysDeptServiceImpl(deptMapper, tenantMapper, mock(SysUserMapper.class), new TenantProperties()));
         TransactionSynchronizationManager.initSynchronization();
     }
 

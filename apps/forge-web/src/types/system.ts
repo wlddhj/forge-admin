@@ -163,6 +163,10 @@ export interface Dept {
   parentId: number
   ancestors: string
   leader: string
+  /** 负责人账号 ID，未关联时为空。 */
+  leaderUserId?: number | null
+  leaderName?: string | null
+  leaderUsername?: string | null
   email: string
   phone: string
   status: number
@@ -180,7 +184,8 @@ export interface DeptRequest {
   id?: number
   deptName: string
   parentId?: number
-  leader?: string
+  /** 明确传 null 清除负责人，编辑时省略则保留原值。 */
+  leaderUserId?: number | null
   email?: string
   phone?: string
   status?: number

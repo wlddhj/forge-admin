@@ -3,7 +3,6 @@ package com.forge.modules.workflow.framework.candidate.strategy;
 import com.forge.modules.workflow.framework.WorkflowSupport;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.system.entity.SysDept;
-import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.workflow.framework.candidate.BpmTaskCandidateStrategy;
@@ -74,11 +73,9 @@ public class DeptLeaderMultiStrategy implements BpmTaskCandidateStrategy {
             SysDept dept = sysDeptMapper.selectById(currentDeptId);
             if (dept == null) break;
 
-            if (dept.getLeader() != null && !dept.getLeader().isEmpty()) {
-                SysUser leaderUser = sysUserMapper.selectByUsernameSimple(WorkflowSupport.resolveCandidateTenantId(getClass().getSimpleName()), dept.getLeader());
-                if (leaderUser != null) {
-                    leaders.add(leaderUser.getId());
-                }
+            Long leaderId = WorkflowSupport.resolveDeptLeaderUserId(dept, sysUserMapper, getClass().getSimpleName());
+            if (leaderId != null) {
+                leaders.add(leaderId);
             }
 
             // 向上级部门移动

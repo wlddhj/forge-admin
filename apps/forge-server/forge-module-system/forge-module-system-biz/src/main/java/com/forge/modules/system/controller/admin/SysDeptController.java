@@ -5,6 +5,7 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.modules.system.dto.dept.DeptImportResult;
+import com.forge.modules.system.dto.dept.DeptLeaderOption;
 import com.forge.modules.system.dto.dept.DeptRequest;
 import com.forge.modules.system.dto.dept.DeptResponse;
 import com.forge.modules.system.dto.dept.DeptTreeResponse;
@@ -72,8 +73,16 @@ public class SysDeptController {
         return Result.success(sysDeptService.getDeptDetail(id));
     }
 
+    /** 查询当前租户启用的负责人账号选项，供新增或编辑部门时单选。 */
+    @Operation(summary = "查询部门负责人选项")
+    @GetMapping("/leader-options")
+    @PreAuthorize("hasAnyAuthority('system:dept:add', 'system:dept:edit')")
+    public Result<List<DeptLeaderOption>> listLeaderOptions() {
+        return Result.success(sysDeptService.listLeaderOptions());
+    }
+
     /**
-     * 下载部门导入的空白 Excel 模板，要求当前租户的完整部门数据范围。
+     * 下载包含正式填写页和示例页的 Excel 模板，要求当前租户的完整部门数据范围。
      *
      * @param response 写入 .xlsx 文件流
      */

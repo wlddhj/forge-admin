@@ -188,19 +188,14 @@ public class ExpressionCandidateStrategy implements BpmTaskCandidateStrategy {
         }
 
         SysDept dept = sysDeptMapper.selectById(startUser.getDeptId());
-        if (dept == null || dept.getLeader() == null || dept.getLeader().isEmpty()) {
-            log.warn("部门不存在或无负责人: deptId={}", startUser.getDeptId());
-            return Collections.emptySet();
-        }
-
-        SysUser leaderUser = sysUserMapper.selectByUsernameSimple(WorkflowSupport.resolveCandidateTenantId(getClass().getSimpleName()), dept.getLeader());
-        if (leaderUser != null) {
+        Long leaderId = WorkflowSupport.resolveDeptLeaderUserId(dept, sysUserMapper, getClass().getSimpleName());
+        if (leaderId != null) {
             log.debug("表达式解析发起人部门负责人: startUserId={}, deptId={}, leaderId={}",
-                    startUserId, startUser.getDeptId(), leaderUser.getId());
-            return Set.of(leaderUser.getId());
+                    startUserId, startUser.getDeptId(), leaderId);
+            return Set.of(leaderId);
         }
 
-        log.warn("部门负责人用户不存在: leaderUsername={}", dept.getLeader());
+        log.warn("部门没有可用的负责人账号: deptId={}", startUser.getDeptId());
         return Collections.emptySet();
     }
 

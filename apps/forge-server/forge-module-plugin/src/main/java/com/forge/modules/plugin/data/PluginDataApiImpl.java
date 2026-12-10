@@ -109,6 +109,7 @@ public class PluginDataApiImpl implements PluginDataApi {
                     .parentId(dept.getParentId())
                     .deptName(dept.getDeptName())
                     .leader(dept.getLeader())
+                    .leaderUserId(dept.getLeaderUserId())
                     .phone(dept.getPhone())
                     .email(dept.getEmail())
                     .sortOrder(dept.getSortOrder())

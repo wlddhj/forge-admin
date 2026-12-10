@@ -3,7 +3,6 @@ package com.forge.modules.workflow.framework.candidate.strategy;
 import com.forge.modules.workflow.framework.WorkflowSupport;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.system.entity.SysDept;
-import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.workflow.framework.candidate.BpmTaskCandidateStrategy;
@@ -59,15 +58,10 @@ public class DeptLeaderCandidateStrategy implements BpmTaskCandidateStrategy {
 
             Set<Long> userIds = new HashSet<>();
             for (Long deptId : deptIds) {
-                // 查询部门负责人
-                // SysDept 的 leader 字段存储的是负责人用户名
                 SysDept dept = sysDeptMapper.selectById(deptId);
-                if (dept != null && dept.getLeader() != null && !dept.getLeader().isEmpty()) {
-                    // leader 字段是用户名，需要转换为用户ID
-                    SysUser leaderUser = sysUserMapper.selectByUsernameSimple(WorkflowSupport.resolveCandidateTenantId(getClass().getSimpleName()), dept.getLeader());
-                    if (leaderUser != null) {
-                        userIds.add(leaderUser.getId());
-                    }
+                Long leaderId = WorkflowSupport.resolveDeptLeaderUserId(dept, sysUserMapper, getClass().getSimpleName());
+                if (leaderId != null) {
+                    userIds.add(leaderId);
                 }
             }
             log.debug("部门负责人候选人计算完成: deptIds={}, userIds={}", deptIds, userIds);

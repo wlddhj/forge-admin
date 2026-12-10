@@ -58,15 +58,11 @@ public class StartUserDeptLeaderStrategy implements BpmTaskCandidateStrategy {
             }
 
             SysDept dept = sysDeptMapper.selectById(startUser.getDeptId());
-            if (dept == null || dept.getLeader() == null || dept.getLeader().isEmpty()) {
-                return Collections.emptySet();
-            }
-
-            SysUser leaderUser = sysUserMapper.selectByUsernameSimple(WorkflowSupport.resolveCandidateTenantId(getClass().getSimpleName()), dept.getLeader());
-            if (leaderUser != null) {
+            Long leaderId = WorkflowSupport.resolveDeptLeaderUserId(dept, sysUserMapper, getClass().getSimpleName());
+            if (leaderId != null) {
                 log.debug("发起人部门负责人候选人: startUserId={}, deptId={}, leaderId={}",
-                        startUserId, startUser.getDeptId(), leaderUser.getId());
-                return Set.of(leaderUser.getId());
+                        startUserId, startUser.getDeptId(), leaderId);
+                return Set.of(leaderId);
             }
         } catch (Exception e) {
             log.warn("获取发起人部门负责人失败: {}", e.getMessage());

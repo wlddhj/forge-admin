@@ -1,6 +1,7 @@
 package com.forge.framework.web.utils;
 
 import com.alibaba.excel.EasyExcel;
+import com.alibaba.excel.ExcelWriter;
 import com.alibaba.excel.write.builder.ExcelWriterBuilder;
 import com.alibaba.excel.write.handler.WriteHandler;
 import com.alibaba.excel.write.style.column.LongestMatchColumnWidthStyleStrategy;
@@ -12,6 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Excel 导出工具类
@@ -51,17 +53,36 @@ public class ExcelUtils {
      */
     public static <T> void export(HttpServletResponse response, String fileName, String sheetName,
                                   Class<T> clazz, List<T> data, WriteHandler handler) {
-        try {
-            // 先写入内存缓冲区
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ExcelWriterBuilder writer = EasyExcel.write(baos, clazz)
+        writeResponse(response, fileName, output -> {
+            ExcelWriterBuilder writer = EasyExcel.write(output, clazz)
                     .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy());
             if (handler != null) {
                 writer.registerWriteHandler(handler);
             }
             writer.sheet(sheetName).doWrite(data);
+        });
+    }
 
-            // 写入成功后，再设置响应头并输出
+    /**
+     * 导出含多张工作表的 Excel。所有工作表写完后才提交下载响应。
+     *
+     * @param response HTTP 响应
+     * @param fileName 文件名（不含扩展名）
+     * @param writeSheets 写入各工作表的回调，工作簿由本方法关闭
+     */
+    public static void exportWorkbook(HttpServletResponse response, String fileName, Consumer<ExcelWriter> writeSheets) {
+        writeResponse(response, fileName, output -> {
+            try (ExcelWriter writer = EasyExcel.write(output)
+                    .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy()).build()) {
+                writeSheets.accept(writer);
+            }
+        });
+    }
+
+    private static void writeResponse(HttpServletResponse response, String fileName, Consumer<ByteArrayOutputStream> write) {
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            write.accept(baos);
+            // 工作簿成功写入缓冲区后，再设置下载响应头。
             response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             response.setCharacterEncoding("utf-8");
             String encodedFileName = URLEncoder.encode(fileName, StandardCharsets.UTF_8)

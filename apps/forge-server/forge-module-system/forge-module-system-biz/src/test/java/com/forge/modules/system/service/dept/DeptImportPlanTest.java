@@ -7,6 +7,7 @@ import com.forge.modules.system.service.dept.DeptImportBatch.Row;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -21,7 +22,7 @@ class DeptImportPlanTest {
                 row(3, "客服组", "总部", "华南区"),
                 row(4, "华东区", "总部"),
                 row(5, "总部")), List.of());
-        DeptImportPlan plan = DeptImportPlan.resolve(batch, List.of());
+        DeptImportPlan plan = DeptImportPlan.resolve(batch, List.of(), Map.of());
 
         assertEquals(List.of(5, 4, 2), plan.orderedRows().stream().map(item -> item.row().rowNumber()).toList());
         assertEquals(List.of(3), plan.result(1L, 0).errors().stream().map(RowError::rowNumber).toList());
@@ -32,7 +33,7 @@ class DeptImportPlanTest {
     void identifiesBothDuplicateRowsAndRejectsTheirDependentChild() {
         DeptImportBatch batch = new DeptImportBatch(List.of(
                 row(2, "总部"), row(4, "总部"), row(6, "客服组", "总部")), List.of());
-        DeptImportPlan plan = DeptImportPlan.resolve(batch, List.of());
+        DeptImportPlan plan = DeptImportPlan.resolve(batch, List.of(), Map.of());
 
         assertEquals(List.of(2, 4, 6), plan.result(1L, 0).errors().stream().map(RowError::rowNumber).toList());
         assertEquals(0, plan.result(1L, 0).validRows());
@@ -46,7 +47,7 @@ class DeptImportPlanTest {
                 row(6, "北区", "外地"),
                 row(7, "外地")), List.of(new RowError(7, "状态", "无效")));
         DeptImportPlan plan = DeptImportPlan.resolve(batch, List.of(
-                dept(1L, "总部", 0L, "0"), dept(2L, "总部", 0L, "0"), dept(3L, "分部", 0L, "0,99")));
+                dept(1L, "总部", 0L, "0"), dept(2L, "总部", 0L, "0"), dept(3L, "分部", 0L, "0,99")), Map.of());
 
         List<RowError> errors = plan.result(1L, 0).errors();
         assertEquals(List.of(2, 4, 6, 7), errors.stream().map(RowError::rowNumber).toList());

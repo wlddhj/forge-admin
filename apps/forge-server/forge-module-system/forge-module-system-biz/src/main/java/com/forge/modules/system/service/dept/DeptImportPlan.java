@@ -3,6 +3,7 @@ package com.forge.modules.system.service.dept;
 import com.forge.modules.system.dto.dept.DeptImportResult;
 import com.forge.modules.system.dto.dept.DeptImportResult.RowError;
 import com.forge.modules.system.entity.SysDept;
+import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.service.dept.DeptImportBatch.Row;
 
 import java.util.ArrayList;
@@ -24,9 +25,11 @@ public final class DeptImportPlan {
     private final List<ResolvedRow> orderedRows = new ArrayList<>();
     private final List<RowError> errors;
     private final Set<Integer> invalidRows = new HashSet<>();
+    private final Map<String, SysUser> leadersByUsername;
 
-    private DeptImportPlan(DeptImportBatch batch) {
+    private DeptImportPlan(DeptImportBatch batch, Map<String, SysUser> leadersByUsername) {
         totalRows = batch.rows().size();
+        this.leadersByUsername = leadersByUsername;
         errors = new ArrayList<>(batch.errors());
         errors.forEach(error -> invalidRows.add(error.rowNumber()));
     }
@@ -36,13 +39,19 @@ public final class DeptImportPlan {
      *
      * @param batch 已解析的导入文件
      * @param existingDepartments 操作租户的部门快照
+     * @param leadersByUsername 已按操作租户和启用状态过滤的负责人账号
      * @return 含写入顺序与错误的校验结果
      */
-    public static DeptImportPlan resolve(DeptImportBatch batch, List<SysDept> existingDepartments) {
-        DeptImportPlan plan = new DeptImportPlan(batch);
+    public static DeptImportPlan resolve(DeptImportBatch batch, List<SysDept> existingDepartments,
+                                         Map<String, SysUser> leadersByUsername) {
+        DeptImportPlan plan = new DeptImportPlan(batch, leadersByUsername);
         Map<ChildKey, List<SysDept>> children = indexChildren(existingDepartments);
         Map<List<String>, List<Row>> rowsByPath = new LinkedHashMap<>();
         for (Row row : batch.rows()) {
+            String username = row.request().getLeader();
+            if (username != null && !leadersByUsername.containsKey(username)) {
+                plan.addError(row, DeptImportExcel.LEADER, "请输入当前租户已启用的登录账号");
+            }
             if (row.request().getDeptName() != null && row.parentPath() != null) {
                 List<String> path = new ArrayList<>(row.parentPath());
                 path.add(row.request().getDeptName());
@@ -86,8 +95,9 @@ public final class DeptImportPlan {
         return result(tenantId, 0);
     }
 
-    /** 一行已找到的父级。两个父级引用均为空时表示顶级部门。 */
-    public record ResolvedRow(Row row, SysDept existingParent, ResolvedRow importedParent, int minAncestorsLength) {
+    /** 已解析的导入行。两个父级引用均为空时表示顶级部门，leader 为空时表示未设置负责人。 */
+    public record ResolvedRow(Row row, SysDept existingParent, ResolvedRow importedParent, int minAncestorsLength,
+                              SysUser leader) {
     }
 
     private void resolveRow(Row row, List<String> path, Map<ChildKey, List<SysDept>> children,
@@ -123,7 +133,9 @@ public final class DeptImportPlan {
             addError(row, DeptImportExcel.PARENT, "部门层级过深，祖级列表超过 500 个字符");
         }
         if (!invalidRows.contains(row.rowNumber())) {
-            ResolvedRow resolved = new ResolvedRow(row, existingParent, importedParent, minLength);
+            String username = row.request().getLeader();
+            SysUser leader = username == null ? null : leadersByUsername.get(username);
+            ResolvedRow resolved = new ResolvedRow(row, existingParent, importedParent, minLength, leader);
             orderedRows.add(resolved);
             resolvedByPath.put(path, resolved);
         }

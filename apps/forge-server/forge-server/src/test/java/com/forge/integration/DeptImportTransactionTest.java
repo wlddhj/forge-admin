@@ -16,6 +16,7 @@ import com.forge.modules.system.dto.dept.DeptImportResult;
 import com.forge.modules.system.dto.dept.DeptRequest;
 import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysTenantMapper;
+import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.service.SysDeptService;
 import com.forge.modules.system.service.dept.DeptImportBatch;
 import com.forge.modules.system.service.dept.DeptImportBatch.Row;
@@ -35,6 +36,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.sql.DataSource;
 import java.util.List;
@@ -45,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -60,6 +63,7 @@ class DeptImportTransactionTest {
     @BeforeEach
     void seed() {
         jdbc.update("DELETE FROM sys_dept");
+        jdbc.update("DELETE FROM sys_user");
         jdbc.update("DELETE FROM sys_tenant");
         jdbc.update("INSERT INTO sys_tenant (id, code) VALUES (1, 'default'), (2, 'other')");
         setContext(1L, 1L, 0, DataScope.ALL);
@@ -121,6 +125,48 @@ class DeptImportTransactionTest {
         assertEquals(1, service.importDepts(batch(row(2, "总部")), 2L).createdCount());
         assertEquals(1, service.importDepts(child, 2L).createdCount());
         assertEquals(2L, jdbc.queryForObject("SELECT tenant_id FROM sys_dept WHERE dept_name = '客服组'", Long.class));
+    }
+
+    @Test
+    void importsByExactEnabledAccountInOperationTenant() {
+        jdbc.update("""
+                INSERT INTO sys_user (id, tenant_id, username, nickname, status)
+                VALUES (11, 1, 'leader', '同名用户', 1), (22, 2, 'leader', '同名用户', 1),
+                       (23, 2, 'disabled', '停用用户', 0), (14, 1, 'another', '其他租户用户', 1)
+                """);
+        setContext(2L, 1L, 2, DataScope.ALL);
+        assertEquals(List.of(22L), service.listLeaderOptions().stream().map(option -> option.id()).toList());
+        Row valid = row(2, "客服组");
+        valid.request().setLeader("leader");
+        Row disabled = row(3, "业务组");
+        disabled.request().setLeader("disabled");
+        Row otherTenant = row(5, "后勤组");
+        otherTenant.request().setLeader("another");
+
+        DeptImportResult rejected = service.importDepts(batch(valid, disabled, otherTenant), 2L);
+        assertEquals(List.of(3, 5), rejected.errors().stream().map(DeptImportResult.RowError::rowNumber).toList());
+        assertEquals(0, countDepts());
+        assertEquals(1, service.importDepts(batch(valid), 2L).createdCount());
+        assertEquals(22L, jdbc.queryForObject("SELECT leader_user_id FROM sys_dept WHERE dept_name = '客服组'", Long.class));
+    }
+
+    @Test
+    void editPreservesOmittedLeaderAndClearsExplicitNull() {
+        jdbc.update("INSERT INTO sys_user (id, tenant_id, username, status) VALUES (11, 1, 'leader', 1), (22, 2, 'other', 1)");
+        DeptRequest request = row(2, "客服组").request();
+        request.setLeaderUserId(22L);
+        assertThrows(BusinessException.class, () -> service.addDept(request));
+        request.setLeaderUserId(11L);
+        service.addDept(request);
+
+        long id = idOf("客服组");
+        ObjectMapper json = new ObjectMapper();
+        service.updateDept(json.readValue("{\"id\":" + id + ",\"deptName\":\"客服组\"}", DeptRequest.class));
+        assertEquals(11L, service.getDeptDetail(id).getLeaderUserId());
+
+        service.updateDept(json.readValue("{\"id\":" + id + ",\"deptName\":\"客服组\",\"leaderUserId\":null}", DeptRequest.class));
+        assertNull(service.getDeptDetail(id).getLeaderUserId());
+        assertNull(service.getDeptDetail(id).getLeader());
     }
 
     @Test
@@ -199,11 +245,17 @@ class DeptImportTransactionTest {
                     )
                     """);
             jdbc.execute("""
+                    CREATE TABLE sys_user (
+                        id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL,
+                        username VARCHAR(50), nickname VARCHAR(50), status INT DEFAULT 1, deleted INT DEFAULT 0
+                    )
+                    """);
+            jdbc.execute("""
                     CREATE TABLE sys_dept (
                         id BIGINT AUTO_INCREMENT PRIMARY KEY, tenant_id BIGINT NOT NULL,
                         dept_name VARCHAR(50) NOT NULL CHECK (dept_name <> '拒绝写入'),
                         parent_id BIGINT NOT NULL, ancestors VARCHAR(500),
-                        leader VARCHAR(50), email VARCHAR(100), phone VARCHAR(20),
+                        leader VARCHAR(50), leader_user_id BIGINT, email VARCHAR(100), phone VARCHAR(20),
                         status INT DEFAULT 1, sort_order INT DEFAULT 0,
                         create_time TIMESTAMP, update_time TIMESTAMP, deleted INT DEFAULT 0
                     )
@@ -222,7 +274,8 @@ class DeptImportTransactionTest {
             factory.setConfiguration(new MybatisConfiguration());
             factory.setPlugins(plugins);
             factory.setMapperLocations(new ClassPathResource("mapper/system/SysDeptMapper.xml"),
-                    new ClassPathResource("mapper/system/SysTenantMapper.xml"));
+                    new ClassPathResource("mapper/system/SysTenantMapper.xml"),
+                    new ClassPathResource("mapper/system/SysUserMapper.xml"));
             return factory.getObject();
         }
 
@@ -248,7 +301,8 @@ class DeptImportTransactionTest {
 
         @Bean
         SysDeptService sysDeptService(SysDeptMapper mapper, SqlSessionTemplate template) {
-            return new SysDeptServiceImpl(mapper, template.getMapper(SysTenantMapper.class), new TenantProperties());
+            return new SysDeptServiceImpl(mapper, template.getMapper(SysTenantMapper.class),
+                    template.getMapper(SysUserMapper.class), new TenantProperties());
         }
     }
 }

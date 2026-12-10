@@ -11,12 +11,15 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.dto.dept.DeptImportResult;
+import com.forge.modules.system.dto.dept.DeptLeaderOption;
 import com.forge.modules.system.dto.dept.DeptRequest;
 import com.forge.modules.system.dto.dept.DeptResponse;
 import com.forge.modules.system.dto.dept.DeptTreeResponse;
 import com.forge.modules.system.entity.SysDept;
+import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysTenantMapper;
+import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.service.SysDeptService;
 import com.forge.modules.system.service.dept.DeptImportBatch;
 import com.forge.modules.system.service.dept.DeptImportPlan;
@@ -34,6 +37,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -49,6 +53,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     private static final Long DEFAULT_TENANT_ID = 1L;
     private final SysDeptMapper sysDeptMapper;
     private final SysTenantMapper sysTenantMapper;
+    private final SysUserMapper sysUserMapper;
     private final TenantProperties tenantProperties;
 
     @Override
@@ -83,6 +88,12 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     }
 
     @Override
+    public List<DeptLeaderOption> listLeaderOptions() {
+        return sysUserMapper.selectList(eligibleLeaders(getWriteTenant()).orderByAsc(SysUser::getUsername))
+                .stream().map(user -> new DeptLeaderOption(user.getId(), user.getUsername(), user.getNickname())).toList();
+    }
+
+    @Override
     @CacheEvict(value = "dept", allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public void addDept(DeptRequest request) {
@@ -95,7 +106,9 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
                 throw new BusinessException("父部门不存在或不属于当前租户");
             }
         }
-        save(buildDept(request, tenantId, parent));
+        SysDept dept = buildDept(request, tenantId, parent);
+        assignLeader(dept, resolveRequestedLeader(tenantId, request));
+        save(dept);
         refreshDeptTreeAfterCommit();
     }
 
@@ -103,9 +116,10 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     @CacheEvict(value = "dept", allEntries = true)
     @Transactional(rollbackFor = Exception.class)
     public void updateDept(DeptRequest request) {
-        lockDepartmentWrite(getWriteTenant());
+        Long tenantId = getWriteTenant();
+        lockDepartmentWrite(tenantId);
         SysDept dept = getById(request.getId());
-        if (dept == null) {
+        if (dept == null || !tenantId.equals(dept.getTenantId())) {
             throw new BusinessException("部门不存在");
         }
         // 跨租户防护：普通用户只能改本租户部门；平台超管（accountType==2）可改任意租户
@@ -116,7 +130,10 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
                 && !currentTenantId.equals(dept.getTenantId())) {
             throw new BusinessException("无权修改其他租户的部门");
         }
-        BeanUtil.copyProperties(request, dept);
+        BeanUtil.copyProperties(request, dept, "leader", "leaderUserId");
+        if (shouldUpdateLeader(request, dept)) {
+            assignLeader(dept, resolveRequestedLeader(tenantId, request));
+        }
         // tenantId 不允许通过 updateDept 变更（防止跨租户迁移），由 TenantLineInnerInterceptor 自动保持
         updateById(dept);
         refreshDeptTreeAfterCommit();
@@ -181,6 +198,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
             SysDept parent = item.importedParent() == null ? item.existingParent()
                     : created.get(item.importedParent().row().rowNumber());
             SysDept dept = buildDept(item.row().request(), tenantId, parent);
+            assignLeader(dept, item.leader());
             if (dept.getAncestors().length() > DeptImportPlan.MAX_ANCESTORS_LENGTH) {
                 throw new DeptImportWriteException(plan.ancestorLimitResult(tenantId, item.row()));
             }
@@ -196,7 +214,45 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     private DeptImportPlan resolveDeptImport(DeptImportBatch batch, Long tenantId) {
         // 显式限制租户，关闭多租户拦截器的单租部署也只解析默认租户的数据。
         List<SysDept> departments = lambdaQuery().eq(SysDept::getTenantId, tenantId).list();
-        return DeptImportPlan.resolve(batch, departments);
+        List<String> usernames = batch.rows().stream().map(row -> row.request().getLeader())
+                .filter(Objects::nonNull).distinct().toList();
+        Map<String, SysUser> leaders = usernames.isEmpty() ? Map.of() : sysUserMapper.selectList(
+                        eligibleLeaders(tenantId).in(SysUser::getUsername, usernames)).stream()
+                .collect(Collectors.toMap(SysUser::getUsername, user -> user));
+        return DeptImportPlan.resolve(batch, departments, leaders);
+    }
+
+    private LambdaQueryWrapper<SysUser> eligibleLeaders(Long tenantId) {
+        return new LambdaQueryWrapper<SysUser>().select(SysUser::getId, SysUser::getUsername, SysUser::getNickname)
+                .eq(SysUser::getTenantId, tenantId).eq(SysUser::getStatus, 1);
+    }
+
+    private SysUser resolveRequestedLeader(Long tenantId, DeptRequest request) {
+        Long id = request.getLeaderUserId();
+        String username = request.isLeaderUserIdPresent() ? null : StrUtil.trimToNull(request.getLeader());
+        if (id == null && username == null) {
+            return null;
+        }
+        SysUser leader = sysUserMapper.selectOne(eligibleLeaders(tenantId)
+                .eq(id != null, SysUser::getId, id)
+                .eq(username != null, SysUser::getUsername, username));
+        if (leader == null) {
+            throw new BusinessException("负责人必须是当前租户的启用账号");
+        }
+        return leader;
+    }
+
+    private boolean shouldUpdateLeader(DeptRequest request, SysDept dept) {
+        if (request.isLeaderUserIdPresent()) {
+            // 保存其他字段时可保留现有负责人，显式提交 null 则清除 ID 和历史文本。
+            return request.getLeaderUserId() == null || !request.getLeaderUserId().equals(dept.getLeaderUserId());
+        }
+        return request.getLeader() != null && !request.getLeader().equals(dept.getLeader());
+    }
+
+    private void assignLeader(SysDept dept, SysUser leader) {
+        dept.setLeaderUserId(leader == null ? null : leader.getId());
+        dept.setLeader(leader == null ? null : leader.getUsername());
     }
 
     private Long getWriteTenant() {
@@ -217,7 +273,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     /** 单条新增和 Excel 导入共用顶级部门及父链字段的构建方式。 */
     private SysDept buildDept(DeptRequest request, Long tenantId, SysDept parent) {
         SysDept dept = new SysDept();
-        BeanUtil.copyProperties(request, dept);
+        BeanUtil.copyProperties(request, dept, "leader", "leaderUserId");
         dept.setTenantId(tenantId);
         dept.setParentId(parent == null ? 0L : parent.getId());
         dept.setAncestors(parent == null ? "0" : parent.getAncestors() + "," + parent.getId());

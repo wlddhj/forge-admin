@@ -39,9 +39,14 @@ public class SysDept implements TransPojo {
     private String ancestors;
 
     /**
-     * 负责人
+     * 历史负责人文本。关联账号后保留登录名供旧接口读取。
      */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String leader;
+
+    /** 当前负责人账号 ID，未关联用户时为 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long leaderUserId;
 
     /**
      * 邮箱

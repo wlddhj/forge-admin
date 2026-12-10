@@ -310,6 +310,7 @@ CREATE TABLE IF NOT EXISTS sys_dept (
     parent_id BIGINT DEFAULT 0,
     ancestors VARCHAR(200),
     leader VARCHAR(50),
+    leader_user_id BIGINT,
     sort_order INT DEFAULT 0,
     deleted TINYINT DEFAULT 0
 );

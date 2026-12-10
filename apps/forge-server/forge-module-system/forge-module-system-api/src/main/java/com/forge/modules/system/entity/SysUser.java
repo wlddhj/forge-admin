@@ -5,6 +5,7 @@ import com.forge.framework.mybatis.annotation.EncryptField;
 import com.forge.framework.mybatis.handler.EncryptTypeHandler;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
+import org.dromara.core.trans.vo.TransPojo;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -16,7 +17,7 @@ import java.util.List;
  */
 @Data
 @TableName(value = "sys_user", autoResultMap = true)
-public class SysUser {
+public class SysUser implements TransPojo {
 
     @TableId(type = IdType.AUTO)
     private Long id;
