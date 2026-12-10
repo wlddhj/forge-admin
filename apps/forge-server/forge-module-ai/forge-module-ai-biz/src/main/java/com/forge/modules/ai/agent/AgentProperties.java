@@ -59,6 +59,9 @@ public class AgentProperties {
      */
     private int stepBatchSize = 8;
 
+    /** 对话、团队、定时任务及单次审批恢复的默认执行时限（秒）。等待人工期间不计时。 */
+    private int runTimeoutSeconds = 120;
+
     /**
      * 图片识别结果缓存 TTL（分钟，0=禁用；同图同模型追问不重复调用视觉模型）
      */

@@ -36,6 +36,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -292,7 +294,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         ChatRequest request = new ChatRequest();
         request.setContent(prompt);
         request.setTemperature(0.1);
-        ChatResponse response = llmClient.chatForDecision(request, model,
+        ChatResponse response = llmClient.chatForDecision(ctx.budgeted(request), model,
                 delta -> ctx.emit(AgentEvents.Type.THOUGHT, NODE_SUPERVISOR, "调度决策", Map.of("delta", delta)),
                 reasoning -> ctx.emit(AgentEvents.Type.REASONING, NODE_SUPERVISOR, "调度思考", Map.of("delta", reasoning)));
         if (!Boolean.TRUE.equals(response.getSuccess())) {
@@ -307,7 +309,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 retryRequest.setContent(prompt
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
-                ChatResponse retryResponse = llmClient.chatForDecision(retryRequest, model, null, null);
+                ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest), model, null, null);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = parseSupervisorDecision(index, retryResponse.getContent());
                     if (retryDecision != null) {
@@ -457,8 +459,16 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         TenantContextHolder.setTenantId(tenantSnapshot);
                     }
                     try {
-                        permits.acquire();
-                        return runExpertSubgraph(ctx, dispatch, threadKey, approval, state);
+                        long wait = ctx.limitWait(Duration.ofMinutes(EXPERT_SUBGRAPH_WAIT_MINUTES)).toNanos();
+                        if (!permits.tryAcquire(wait, TimeUnit.NANOSECONDS)) {
+                            throw new BusinessException(504, "Agent 专家等待超时");
+                        }
+                        try {
+                            ctx.remainingBudget();
+                            return runExpertSubgraph(ctx, dispatch, threadKey, approval, state);
+                        } finally {
+                            permits.release();
+                        }
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         return null;
@@ -472,16 +482,15 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         log.error("专家子图执行失败 threadKey={}: {}", threadKey, e.getMessage(), e);
                         return new SubResult(degradedReport(dispatch, "专家执行异常: " + e.getMessage()), null);
                     } finally {
-                        permits.release();
                         if (tenantSnapshot != null) {
                             TenantContextHolder.clear();
                         }
                     }
                 }, agentExecutor));
             }
-            // 专家子图整图等待上限（含多轮 LLM/工具）：10 分钟兜底，超时异常走本节点既有异常降级
+            // 专家子图和排队时间共用父运行预算，旧子图不能开启新的完整限时。
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                    .orTimeout(EXPERT_SUBGRAPH_WAIT_MINUTES, java.util.concurrent.TimeUnit.MINUTES).join();
+                    .orTimeout(ctx.limitWait(Duration.ofMinutes(EXPERT_SUBGRAPH_WAIT_MINUTES)).toNanos(), TimeUnit.NANOSECONDS).join();
             List<Map<String, Object>> reports = state.value(AgentGraphState.AGENT_REPORTS)
                     .map(v -> (List<Map<String, Object>>) v).orElse(new ArrayList<>());
             List<String> interruptDetails = new ArrayList<>();
@@ -579,7 +588,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 input = GraphInput.resume();
             }
             var iterator = app.stream(input, config).iterator();
-            while (iterator.hasNext()) {
+            while (true) {
+                ctx.remainingBudget();
+                if (!iterator.hasNext()) break;
                 var out = iterator.next();
                 if (out.isEND()) {
                     reachedEnd = true;
@@ -594,6 +605,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             }
             throw e;
         }
+        ctx.remainingBudget();
         if (!reachedEnd) {
             // 框架吞掉中断异常正常收流（动态中断）：本专家待审批，不写完成标记
             String reason = saver.lastInterruptReason(config)
@@ -758,7 +770,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         if (nativeToolCalling.enabled(model)) {
             try {
                 response = nativeToolCalling.call(buildExpertNativePrompt(ctx, state, agent, task, allowedTools),
-                        model, ctx.getToolRegistry(), allowedTools, onDelta);
+                        model, ctx.getToolRegistry(), allowedTools, onDelta, ctx.remainingBudget());
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
                 log.info("[team-expert] native 不支持，回退 JSON 协议: {}", e.getMessage());
             } catch (Exception e) {
@@ -769,7 +781,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             ChatRequest request = new ChatRequest();
             request.setContent(buildExpertPrompt(ctx, state, agent, task, allowedTools));
             request.setTemperature(0.1);
-            response = llmClient.chatForDecision(request, model, onDelta, onReasoning);
+            response = llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
         }
         if (!Boolean.TRUE.equals(response.getSuccess())) {
             throw new BusinessException("专家决策模型调用失败 [" + agentName + "]: " + response.getErrorMessage());
@@ -781,7 +793,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 retryRequest.setContent(buildExpertPrompt(ctx, state, agent, task, allowedTools)
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
-                ChatResponse retryResponse = llmClient.chatForDecision(retryRequest, model, onDelta, onReasoning);
+                ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest), model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
                     if (retryDecision != null) {
@@ -1033,10 +1045,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                             ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
                         }
                     })
-                    .blockLast(java.time.Duration.ofMillis(summaryTimeoutMs()));
+                    .blockLast(ctx.limitWait(Duration.ofMillis(summaryTimeoutMs())));
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
-                ChatResponse response = llmClient.chat(request, model);
+                ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
                 }

@@ -101,7 +101,8 @@ public class ToolParallelExecutor {
             List<Map<String, Object>> records = new ArrayList<>();
             for (FutureTask<ToolRecord> task : futures) {
                 var remaining = ctx.remainingBudget();
-                long nanos = remaining == null ? legacyDeadline - System.nanoTime() : remaining.toNanos();
+                long localNanos = legacyDeadline - System.nanoTime();
+                long nanos = remaining == null ? localNanos : Math.min(localNanos, remaining.toNanos());
                 var record = task.get(nanos, TimeUnit.NANOSECONDS).toMap();
                 if (agentCode != null) record.put("agentCode", agentCode);
                 records.add(record);
@@ -144,6 +145,7 @@ public class ToolParallelExecutor {
                 TenantContextHolder.setTenantId(tenantSnapshot);
             }
             try {
+                ctx.remainingBudget();
                 Supplier<ToolRecord> execute = () -> executeTool(ctx, nodeLabel, toolName, args, context, truncate,
                         business, invocation.allowedTools(), extra);
                 var journal = ctx.getApprovalToolJournal();

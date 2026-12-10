@@ -5,6 +5,7 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
@@ -70,7 +71,7 @@ public class AgentGraphContext {
     /** 仅审批恢复期间记录工具发出意图和结果，供进程重启后回放。 */
     private ApprovalToolJournal approvalToolJournal;
 
-    /** 业务运行与上游调用共用的单调时钟截止点，旧运行保持各自时限。 */
+    /** 本次执行或恢复与上游调用共用的单调时钟截止点。 */
     private long deadlineNanos;
 
     /** 该运行每轮可执行的工具数。 */
@@ -126,9 +127,9 @@ public class AgentGraphContext {
         return invocationScope == null ? ToolExecutionContext.of(userId) : invocationScope;
     }
 
-    /** 剩余总体预算。旧运行返回 null，已超时的业务运行终止当前节点。 */
+    /** 剩余总体预算。独立图测试可以不设截止点，此时返回 null。 */
     public Duration remainingBudget() {
-        if (invocationScope == null) {
+        if (deadlineNanos == 0L) {
             return null;
         }
         long remaining = deadlineNanos - System.nanoTime();
@@ -136,6 +137,19 @@ public class AgentGraphContext {
             throw new BusinessException(504, "Agent 运行超时");
         }
         return Duration.ofNanos(remaining);
+    }
+
+    /** 同时服从局部阶段限时和整轮预算。 */
+    public Duration limitWait(Duration localLimit) {
+        Duration remaining = remainingBudget();
+        return remaining != null && remaining.compareTo(localLimit) < 0 ? remaining : localLimit;
+    }
+
+    /** 将整轮截止点带给模型客户端，包括同一请求的模型重试。 */
+    public ChatRequest budgeted(ChatRequest request) {
+        remainingBudget();
+        request.setAgentDeadlineNanos(deadlineNanos);
+        return request;
     }
 
     /** 在预算内收集结构化结果，避免中止后的迟到工具结果进入业务响应。 */

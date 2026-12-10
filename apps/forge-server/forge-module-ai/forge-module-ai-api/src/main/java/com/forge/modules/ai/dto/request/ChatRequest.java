@@ -51,6 +51,10 @@ public class ChatRequest {
     @JsonIgnore
     private boolean jsonObjectOutput;
 
+    /** Agent 在服务端设置的单调时钟截止点，0 表示使用客户端原有时限。 */
+    @JsonIgnore
+    private long agentDeadlineNanos;
+
     /**
      * 关联的文档ID列表（可选）
      */

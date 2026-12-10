@@ -242,6 +242,8 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 流程终态诊断使用 JSON 决策协议，工具选择和证据结论都按结构化对象返回。其他业务 Agent 默认沿用运行时的工具协议策略。
 
+对话、团队、定时任务和单次审批恢复共用整轮预算，默认 120 秒，可通过 `forge.ai.agent.run-timeout-seconds` 调整。等待人工期间单独计算，每次恢复重新获得执行预算。
+
 ---
 
 ## 3. 前端页面

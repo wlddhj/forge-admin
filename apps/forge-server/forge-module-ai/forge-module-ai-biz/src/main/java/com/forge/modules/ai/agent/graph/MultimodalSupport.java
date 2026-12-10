@@ -86,7 +86,7 @@ public class MultimodalSupport {
             request.setContent("请识别并详细描述图片内容；若图片包含文字，请完整提取（OCR）。");
             request.setImages(images);
             request.setTemperature(0.2);
-            ChatResponse response = llmClient.chat(request, model);
+            ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
             if (!Boolean.TRUE.equals(response.getSuccess())) {
                 throw new BusinessException("图片理解失败: " + response.getErrorMessage());
             }

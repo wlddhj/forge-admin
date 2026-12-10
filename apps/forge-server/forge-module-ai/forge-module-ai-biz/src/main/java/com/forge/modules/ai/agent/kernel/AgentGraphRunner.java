@@ -340,9 +340,12 @@ public class AgentGraphRunner {
                                Consumer<AgentEvents.AgentEvent> sseEmitter, AiAgentTeam team,
                                List<AiAgentTeamMember> teamMembers, BusinessRun business, AgentApprovalQueue.Lease lease) {
         long started = System.nanoTime();
+        Integer configuredTimeout = agentConfig.getTimeoutSeconds();
+        int timeoutSeconds = Math.max(1, configuredTimeout == null ? agentProperties.getRunTimeoutSeconds() : configuredTimeout);
+        long deadline = business == null ? started + TimeUnit.SECONDS.toNanos(timeoutSeconds) : business.deadlineNanos;
         log.info("Agent 编排开始 runId={} agentCode={} graph={} trigger={} maxSteps={} timeoutSeconds={}",
                 run.getId(), agentConfig.getAgentCode(), agentConfig.getGraphKey(), run.getTriggerType(),
-                agentConfig.getMaxSteps(), agentConfig.getTimeoutSeconds());
+                agentConfig.getMaxSteps(), timeoutSeconds);
         StepRecorder stepRecorder = new StepRecorder(run.getId(),
                 run.getUserId() == null ? 0L : run.getUserId(),
                 runStepMapper, objectMapper, agentProperties.getStepBatchSize(), usageRecorder);
@@ -352,7 +355,7 @@ public class AgentGraphRunner {
         String status = AiAgentRun.STATUS_FAILED;
         try {
             AiAgentRun result = doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers,
-                    stepRecorder, saver, business, lease);
+                    stepRecorder, saver, business, lease, deadline);
             status = result.getStatus();
             return result;
         } finally {
@@ -375,7 +378,7 @@ public class AgentGraphRunner {
                                  Consumer<AgentEvents.AgentEvent> sseEmitter,
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
                                  StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business,
-                                 AgentApprovalQueue.Lease lease) {
+                                 AgentApprovalQueue.Lease lease, long deadline) {
         boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
                 && run.getUserId() != null && run.getUserId() > 0
                 && ConversationalAssistantGraph.isBuiltInAssistant(agentConfig);
@@ -408,6 +411,7 @@ public class AgentGraphRunner {
         AgentGraphContext ctx = new AgentGraphContext(
                 agentConfig, nodeModels,
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
+        ctx.setDeadlineNanos(deadline);
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
                 log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",
@@ -418,11 +422,10 @@ public class AgentGraphRunner {
             ctx.setJsonDecisions(business.profile != null && business.profile.decisionProtocol() == DecisionProtocol.JSON);
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
             ctx.setJsonObjectOutput(ctx.isDirectResult() && business.request.jsonObjectOutput());
-            ctx.setDeadlineNanos(business.deadlineNanos);
             ctx.setToolsPerStep(agentConfig.getToolsPerStep());
             ctx.setObservationConsumer(business.observations::add);
-            ctx.remainingBudget();
         }
+        ctx.remainingBudget();
         ctx.setRunCache(runCache);
         ctx.setRunId(run.getId());
         ctx.setUserId(run.getUserId());
@@ -472,8 +475,9 @@ public class AgentGraphRunner {
         String finalAnswer = null;
         try {
             Iterator<NodeOutput<AgentGraphState>> iterator = app.stream(graphInput, config).iterator();
-            while (iterator.hasNext()) {
+            while (true) {
                 ctx.remainingBudget();
+                if (!iterator.hasNext()) break;
                 NodeOutput<AgentGraphState> out = iterator.next();
                 if (out.isEND()) {
                     reachedEnd = true;
@@ -484,14 +488,15 @@ public class AgentGraphRunner {
                 }
             }
         } catch (RuntimeException streamError) {
+            ctx.remainingBudget();
             if (business == null && containsInterrupt(streamError)) {
                 return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, extractInterruptReason(streamError));
             }
             throw streamError;
         }
 
+        ctx.remainingBudget();
         if (business != null) {
-            ctx.remainingBudget();
             if (reachedEnd && business.complete != null && (finalAnswer == null || finalAnswer.isBlank())) {
                 run.setFailureCode(AgentFailureCode.INVALID_FORMAT.name());
                 return finishRun(run, AiAgentRun.STATUS_INVALID_OUTPUT, AgentFailureCode.INVALID_FORMAT.message());

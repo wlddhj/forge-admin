@@ -377,7 +377,7 @@ class AgentBusinessRuntimeTest {
     void firstDecisionDeltaIncludesTimeSpentBeforeProtocolFallback() {
         seedPersistence();
         when(nativeTools.enabled(model)).thenReturn(true);
-        when(nativeTools.call(any(), eq(model), any(), isNull(), any())).thenAnswer(call -> {
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class))).thenAnswer(call -> {
             Thread.sleep(25);
             throw new NativeToolCalling.ToolsUnsupportedException("端点不支持工具", null);
         });

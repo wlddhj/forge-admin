@@ -322,8 +322,8 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                                         java.util.function.Consumer<String> onDelta,
                                         java.util.function.Consumer<String> onReasoning) {
         var remaining = ctx.remainingBudget();
-        if (remaining == null) {
-            return llmClient.chatForDecision(request, model, onDelta, onReasoning);
+        if (ctx.getInvocationScope() == null) {
+            return llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
         }
         var response = llmClient.chatForDecision(request, model, onDelta, onReasoning, remaining);
         if ("TIMEOUT".equals(response.getErrorCode())) {
@@ -582,10 +582,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                             ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
                         }
                     })
-                    .blockLast(java.time.Duration.ofMillis(summaryTimeoutMs()));
+                    .blockLast(ctx.limitWait(java.time.Duration.ofMillis(summaryTimeoutMs())));
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
-                ChatResponse response = llmClient.chat(request, model);
+                ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
                 }

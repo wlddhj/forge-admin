@@ -3,6 +3,7 @@ package com.forge.modules.ai.client;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -39,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -160,6 +162,10 @@ public class SpringAiLlmClient implements LlmClient {
     }
 
     private ChatResponse doChat(ChatRequest request, AiModelConfig modelConfig) {
+        if (request.getAgentDeadlineNanos() != 0L) {
+            // 有整轮限时的视觉及总结回退使用可取消的模型通道。
+            return doDecisionChat(request, modelConfig, null, null, () -> false, remainingAgentBudget(request));
+        }
         ChatResponse response = new ChatResponse();
         response.setModelId(modelConfig.getId());
         response.setProvider(modelConfig.getProvider());
@@ -285,14 +291,22 @@ public class SpringAiLlmClient implements LlmClient {
         Consumer<String> gatedReasoning = onReasoning == null ? null
                 : delta -> { if (!settled.get()) { onReasoning.accept(delta); } };
         ChatResponse primary = skipPrimary ? null
-                : doDecisionChat(request, modelConfig, gatedDelta, gatedReasoning, () -> false, null);
+                : doDecisionChat(request, modelConfig, gatedDelta, gatedReasoning, () -> false, remainingAgentBudget(request));
         if (primary != null && Boolean.TRUE.equals(primary.getSuccess())) {
             settled.set(true);
             return primary;
         }
         return raceFailover(modelConfig, primary,
-                candidate -> doDecisionChat(request, candidate, gatedDelta, gatedReasoning, settled::get, null),
-                settled);
+                candidate -> doDecisionChat(request, candidate, gatedDelta, gatedReasoning, settled::get, remainingAgentBudget(request)),
+                settled, request);
+    }
+
+    /** 对话与团队仍可故障转移，每次模型尝试只获得同一整轮截止点的剩余时间。 */
+    private static Duration remainingAgentBudget(ChatRequest request) {
+        if (request.getAgentDeadlineNanos() == 0L) return null;
+        long remaining = request.getAgentDeadlineNanos() - System.nanoTime();
+        if (remaining <= 0) throw new BusinessException(504, "Agent 运行超时");
+        return Duration.ofNanos(remaining);
     }
 
     @Override
@@ -469,7 +483,7 @@ public class SpringAiLlmClient implements LlmClient {
      * 任一成功即返回，全败进入下一批；开关关闭/无候选/全败返回主模型原始失败。
      */
     private ChatResponse raceFailover(AiModelConfig primary, ChatResponse primaryResponse,
-                                      Function<AiModelConfig, ChatResponse> attempt, AtomicBoolean settled) {
+                                      Function<AiModelConfig, ChatResponse> attempt, AtomicBoolean settled, ChatRequest request) {
         try {
             if (!fallbackEnabled()) {
                 return finalResponse(primary, primaryResponse);
@@ -485,7 +499,7 @@ public class SpringAiLlmClient implements LlmClient {
             for (int start = 0; start < candidates.size(); start += parallelism) {
                 List<AiModelConfig> batch = candidates.subList(start,
                         Math.min(candidates.size(), start + parallelism));
-                ChatResponse outcome = raceBatch(primary, batch, attempt, settled);
+                ChatResponse outcome = raceBatch(primary, batch, attempt, settled, remainingAgentBudget(request));
                 if (outcome != null) {
                     return outcome;
                 }
@@ -502,7 +516,7 @@ public class SpringAiLlmClient implements LlmClient {
      * 全部失败返回 null（进入下一批）。其余未完成 future 不再等待（结果丢弃，竞速成本已接受）。
      */
     private ChatResponse raceBatch(AiModelConfig primary, List<AiModelConfig> batch,
-                                   Function<AiModelConfig, ChatResponse> attempt, AtomicBoolean settled) {
+                                   Function<AiModelConfig, ChatResponse> attempt, AtomicBoolean settled, Duration budget) {
         CompletableFuture<ChatResponse> firstSuccess = new CompletableFuture<>();
         AtomicInteger remaining =
                 new AtomicInteger(batch.size());
@@ -518,7 +532,8 @@ public class SpringAiLlmClient implements LlmClient {
                         }
                     });
         }
-        ChatResponse outcome = firstSuccess.join();
+        ChatResponse outcome = (budget == null ? firstSuccess
+                : firstSuccess.orTimeout(budget.toNanos(), TimeUnit.NANOSECONDS)).join();
         if (outcome != null) {
             log.warn("LLM 决策故障转移: 主模型 [{}] 失败，竞速切换成功", primary.getModelName());
             aiMetrics.failover("switched");
