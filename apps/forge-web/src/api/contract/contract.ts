@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import request, { request as typedRequest } from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 import type { ContractItem, PaperSizeCode } from '@/types/contract'
 import type { AgentTask } from '@/api/ai/agentTask'
@@ -69,6 +69,10 @@ export const contractApi = {
   reviewReport: (id: string, taskId: string, signal?: AbortSignal) =>
     request.get<ContractReviewReportView>(`/contract/contract/${id}/review-tasks/${taskId}/report`, { signal })
       .then(res => res.data),
+
+  /** 获取本人已完成的合同评审报告 PDF。 */
+  downloadReviewReport: (id: string, taskId: string, signal?: AbortSignal) =>
+    typedRequest.getBlob(`/contract/contract/${id}/review-tasks/${taskId}/report/pdf`, { signal }),
 
   /** 修改备注（任意状态可改，含审批中/已定稿） */
   updateRemark: (id: string, remark: string) =>

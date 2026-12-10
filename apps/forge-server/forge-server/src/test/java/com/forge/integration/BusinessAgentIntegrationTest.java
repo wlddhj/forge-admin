@@ -72,6 +72,8 @@ import com.forge.modules.contract.framework.ai.ContractReviewSource;
 import com.forge.modules.contract.framework.ai.ContractReviewTaskDefinition;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.contract.framework.ai.ContractTitleAgent;
+import com.forge.modules.contract.framework.pdf.ContractReviewReportPdf;
+import com.forge.modules.contract.framework.pdf.OpenHtmlToPdfClient;
 import com.forge.modules.contract.mapper.CtCategoryMapper;
 import com.forge.modules.contract.mapper.CtContractMapper;
 import com.forge.modules.contract.mapper.CtTemplateMapper;
@@ -279,7 +281,7 @@ public class BusinessAgentIntegrationTest {
         var reviewTask = new ContractReviewTaskDefinition(reviewSource, reviewAgent, runtime);
         tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask, reviewTask),
                 new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
-        reviewController = new ContractReviewController(reviewTask, tasks);
+        reviewController = new ContractReviewController(reviewTask, tasks, new ContractReviewReportPdf(new OpenHtmlToPdfClient()));
         sharedTasks = new AiAgentTaskController(tasks);
         workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);
         var draftTasks = new ContractDraftTaskService(tasks, contractTask);
@@ -422,12 +424,24 @@ public class BusinessAgentIntegrationTest {
         assertEquals("验收后付款", view.paragraphs().getLast().text());
         assertTrue(view.report().findings().stream().anyMatch(finding -> finding.evidence().size() == 2));
         assertEquals(0L, todos.selectCount(null));
+        var pdf = reviewController.downloadPdf(contractId, submitted.id());
+        assertEquals("application/pdf", pdf.getHeaders().getContentType().toString());
+        assertEquals("attachment", pdf.getHeaders().getContentDisposition().getType());
+        assertEquals("合同评审报告-" + submitted.id() + ".pdf", pdf.getHeaders().getContentDisposition().getFilename());
+        assertEquals("no-store", pdf.getHeaders().getCacheControl());
+        assertTrue(pdf.getBody().length > 0);
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> reviewController.downloadPdf(contractId + 1, submitted.id())).getCode());
 
         login(OWNER, TENANT, "contract:contract:list", "contract:contract:review");
         assertTrue(tasks.list(submitted.type(), submitted.scope(), null).isEmpty());
         assertEquals(404, assertThrows(BusinessException.class, () -> sharedTasks.result(submitted.id())).getCode());
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> reviewController.downloadPdf(contractId, submitted.id())).getCode());
         login(REQUESTER, TENANT + 1, "contract:contract:list", "contract:contract:review");
         assertEquals(404, assertThrows(BusinessException.class, () -> reviewController.report(contractId, submitted.id())).getCode());
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> reviewController.downloadPdf(contractId, submitted.id())).getCode());
         login(REQUESTER, TENANT, "contract:contract:list", "contract:contract:review");
         jdbc.update("UPDATE ct_contract SET title = '已修改草稿' WHERE id = ?", contractId);
         var stale = reviewController.report(contractId, submitted.id()).getBody().getData();

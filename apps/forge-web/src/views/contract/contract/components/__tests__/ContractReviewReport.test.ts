@@ -34,7 +34,7 @@ it('定位并高亮报告中的原文片段', async () => {
   })
   const scrollIntoView = vi.fn()
   Object.defineProperty(wrapper.get('[data-paragraph="2"]').element, 'scrollIntoView', { value: scrollIntoView })
-  await wrapper.get('button').trigger('click')
+  await wrapper.get('.review-finding button').trigger('click')
   await flushPromises()
   expect(wrapper.get('mark').text()).toBe('履行完毕后仍应保密')
   expect(scrollIntoView).toHaveBeenCalledOnce()

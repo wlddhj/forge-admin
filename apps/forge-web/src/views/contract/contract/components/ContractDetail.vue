@@ -55,7 +55,7 @@
     <PrintDialog v-model="printVisible" :contract-id="contractId" />
     <InstanceDetailDrawer v-model="processDrawerVisible" :instance-id="processInstanceId" />
     <ContractReviewDialog v-if="visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
-      :contract-id="contractId" :draft="detail.status === 0" />
+      :contract-id="contractId" :contract-title="detail.title" :draft="detail.status === 0" />
   </el-dialog>
 </template>
 
