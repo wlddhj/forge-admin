@@ -1,87 +1,72 @@
 <template>
-  <div class="chat-container">
-    <!-- 左侧：对话列表 -->
-    <div class="conversation-panel">
-      <div class="panel-header">
-        <div class="mode-row">
-          <span class="mode-label">Agent 模式</span>
-          <el-switch v-model="agentMode" v-permission="'ai:agent:run'" />
-        </div>
-        <el-select v-if="!agentMode" v-model="selectedModelId" placeholder="选择模型" style="width: 100%">
-          <el-option v-for="model in modelList" :key="model.id" :label="model.modelName" :value="model.id" />
-        </el-select>
-        <el-select v-else v-model="selectedAgentTarget" placeholder="选择 Agent / 团队" style="width: 100%">
-          <el-option-group label="单 Agent">
-            <el-option v-for="agent in agentList" :key="'a-' + agent.agentCode" :label="agent.agentName"
-              :value="'agent:' + agent.agentCode" />
-          </el-option-group>
-          <el-option-group v-if="teamList.length" label="团队协作（Supervisor 调度）">
-            <el-option v-for="team in teamList" :key="'t-' + team.teamCode" :label="`团队：${team.teamName}`"
-              :value="'team:' + team.teamCode" />
-          </el-option-group>
-        </el-select>
-      </div>
-      <div class="panel-actions">
-        <el-button type="primary" size="small" @click="agentMode ? handleNewAgentConversation() : handleNewConversation()">
-          <el-icon><Plus /></el-icon>
-          新对话
-        </el-button>
-      </div>
-      <!-- Agent 会话列表 -->
-      <div v-if="agentMode" class="conversation-list">
-        <div
-          v-for="conv in agentConversations"
-          :key="conv.conversationId"
-          :class="['conversation-item', { active: currentAgentConversationId === conv.conversationId }]"
-          @click="handleSelectAgentConversation(conv)"
-        >
-          <div class="conv-title">{{ conv.title || 'Agent 对话' }}</div>
-          <div class="conv-meta">
-            <span class="conv-model">{{ conv.runCount }} 次运行</span>
-            <div class="conv-actions">
-              <el-button type="primary" link size="small" @click.stop="handleRenameAgentConversation(conv)">
-                <el-icon><Edit /></el-icon>
-              </el-button>
-              <el-button type="danger" link size="small" @click.stop="handleDeleteAgentConversation(conv)">
-                <el-icon><Delete /></el-icon>
-              </el-button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <!-- 普通会话列表 -->
-      <div v-else class="conversation-list">
-        <div
-          v-for="conv in conversationList"
-          :key="conv.id"
-          :class="['conversation-item', { active: currentConversation?.id === conv.id }]"
-          @click="handleSelectConversation(conv)"
-        >
-          <div class="conv-title">{{ conv.title || '新对话' }}</div>
-          <div class="conv-meta">
-            <span class="conv-model">{{ conv.modelName }}</span>
-            <div class="conv-actions">
-              <el-button type="primary" link size="small" @click.stop="handleRenameConversation(conv)">
-                <el-icon><Edit /></el-icon>
-              </el-button>
-              <el-button type="danger" link size="small" @click.stop="handleDeleteConversation(conv)">
-                <el-icon><Delete /></el-icon>
-              </el-button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+  <div class="chat-workspace" :class="{ 'is-mobile': isMobile }">
+    <ChatHistory
+      v-show="!isMobile || mobileHistoryOpen"
+      ref="historyRef"
+      :conversations="agentMode ? agentConversations : conversationList"
+      :active-id="agentMode ? currentAgentConversationId : currentConversation?.id"
+      :agent-mode="agentMode"
+      :loading="agentMode ? agentHistoryLoading : chatHistoryLoading"
+      :creating="creatingConversation"
+      :show-back="isMobile"
+      @back="closeMobileHistory"
+      @create="handleCreateConversation"
+      @select="handleHistorySelect"
+      @rename="conversation => 'conversationId' in conversation
+        ? handleRenameAgentConversation(conversation) : handleRenameConversation(conversation)"
+      @delete="conversation => 'conversationId' in conversation
+        ? handleDeleteAgentConversation(conversation) : handleDeleteConversation(conversation)"
+    />
 
-    <!-- 右侧：对话内容 -->
-    <div class="chat-panel">
-      <!-- Agent 模式 -->
-      <template v-if="agentMode">
-        <div class="chat-header">
-          <span class="chat-title">{{ (selectedTeam && `团队：${selectedTeam.teamName}`) || selectedAgent?.agentName || 'Agent 对话' }}</span>
-          <el-tag size="small" type="warning">多步编排</el-tag>
+    <section v-show="!isMobile || !mobileHistoryOpen" class="chat-panel" aria-label="聊天">
+      <header class="chat-header">
+        <div class="chat-heading">
+          <button
+            v-if="isMobile"
+            ref="historyToggle"
+            type="button"
+            class="history-toggle"
+            aria-label="打开会话记录"
+            @click="openMobileHistory"
+          >
+            <el-icon><ChatLineRound /></el-icon>
+          </button>
+          <h1 class="chat-title" :title="chatTitle">{{ chatTitle }}</h1>
         </div>
-        <div ref="messageContainerRef" class="message-container">
+        <div class="chat-settings">
+          <el-select v-if="!agentMode" v-model="selectedModelId" class="chat-target" aria-label="模型" placeholder="选择模型">
+            <el-option v-for="model in modelList" :key="model.id" :label="model.modelName" :value="model.id" />
+          </el-select>
+          <el-select v-else v-model="selectedAgentTarget" class="chat-target" aria-label="Agent 或团队" placeholder="选择 Agent / 团队">
+            <el-option-group label="单 Agent">
+              <el-option v-for="agent in agentList" :key="agent.agentCode" :label="agent.agentName"
+                :value="'agent:' + agent.agentCode" />
+            </el-option-group>
+            <el-option-group v-if="teamList.length" label="团队协作（Supervisor 调度）">
+              <el-option v-for="team in teamList" :key="team.teamCode" :label="`团队：${team.teamName}`"
+                :value="'team:' + team.teamCode" />
+            </el-option-group>
+          </el-select>
+          <label v-permission="'ai:agent:run'" class="mode-control">
+            <span>Agent 模式</span>
+            <el-switch v-model="agentMode" aria-label="Agent 模式" />
+          </label>
+        </div>
+      </header>
+
+      <div ref="messageContainerRef" class="message-container">
+        <div v-if="showConversationEmpty" class="chat-empty">
+          <div class="empty-icon"><el-icon><ChatDotRound /></el-icon></div>
+          <h2>{{ emptyTitle }}</h2>
+          <p v-if="emptyDescription">{{ emptyDescription }}</p>
+          <el-button
+            v-if="!agentMode && !currentConversation && canCreateConversation"
+            type="primary" plain :icon="Plus" :loading="creatingConversation" @click="handleCreateConversation"
+          >
+            新建对话
+          </el-button>
+        </div>
+        <template v-if="agentMode">
           <div v-for="(item, index) in agentSessions" :key="index" :class="['message-item', item.role]">
             <div class="message-avatar">
               <el-avatar v-if="item.role === 'user'" :size="32">{{ userStore.userInfo?.nickname?.charAt(0) ?? "U" }}</el-avatar>
@@ -110,34 +95,8 @@
               </template>
             </div>
           </div>
-        </div>
-        <div class="input-area">
-          <div v-if="agentImages.length" class="agent-upload-preview">
-            <el-image v-for="(img, i) in agentImages" :key="i" :src="img" fit="cover"
-              style="width: 48px; height: 48px; border-radius: 4px; margin-right: 4px" />
-            <el-button link type="danger" size="small" @click="agentImages = []">清空</el-button>
-          </div>
-          <el-input
-            v-model="inputMessage" type="textarea" :rows="3"
-            :placeholder="agentMode ? '输入消息（Agent 将多步执行，可附图片）...' : '输入消息...'"
-            :disabled="isStreaming" @keydown.enter.ctrl="handleSend" />
-          <el-button v-if="agentMode" :disabled="isStreaming" @click="pickImages">图片</el-button>
-          <el-button type="primary" :loading="isStreaming" :disabled="!inputMessage.trim() || (agentMode && !selectedAgentTarget)" @click="handleSend">
-            发送
-          </el-button>
-          <input ref="imageInputRef" type="file" accept="image/*" multiple hidden @change="onImagesPicked" />
-        </div>
-      </template>
-      <template v-else>
-      <div v-if="!currentConversation" class="empty-state">
-        <el-empty description="请选择或创建对话" />
-      </div>
-      <template v-else>
-        <div class="chat-header">
-          <span class="chat-title">{{ currentConversation.title || '新对话' }}</span>
-          <el-tag size="small">{{ currentConversation.modelName }}</el-tag>
-        </div>
-        <div ref="messageContainerRef" class="message-container">
+        </template>
+        <template v-else>
           <div v-for="msg in messageList" :key="msg.id" :class="['message-item', msg.role]">
             <div class="message-avatar">
               <el-avatar v-if="msg.role === 'user'" :size="32">{{ userStore.userInfo?.nickname?.charAt(0) ?? "U" }}</el-avatar>
@@ -183,32 +142,51 @@
               </div>
             </div>
           </div>
-        </div>
-        <div class="input-area">
+        </template>
+      </div>
+
+      <div v-if="agentMode || (currentConversation && canCreateConversation)" class="composer-area">
+        <div class="composer">
+          <div v-if="agentMode && agentImages.length" class="agent-upload-preview">
+            <el-image v-for="(img, i) in agentImages" :key="i" :src="img" fit="cover" class="upload-image" />
+            <el-button link type="danger" size="small" @click="agentImages = []">清空</el-button>
+          </div>
           <el-input
             ref="inputRef"
             v-model="inputMessage"
             type="textarea"
-            :rows="3"
-            placeholder="输入消息..."
+            :autosize="{ minRows: 2, maxRows: 5 }"
+            aria-label="输入消息"
+            :placeholder="agentMode ? '给 Agent 或团队发送消息…' : '输入消息…'"
             :disabled="isStreaming"
             @keydown.enter.ctrl="handleSend"
           />
-          <el-button type="primary" :loading="isStreaming" :disabled="!inputMessage.trim()" @click="handleSend">
-            发送
-          </el-button>
+          <div class="composer-actions">
+            <el-button v-if="agentMode" :icon="Picture" :disabled="isStreaming" text @click="pickImages">
+              添加图片
+            </el-button>
+            <input v-if="agentMode" ref="imageInputRef" type="file" accept="image/*" multiple hidden @change="onImagesPicked" />
+            <span v-if="!isMobile" class="composer-shortcut">Ctrl + Enter 发送</span>
+            <span v-else class="composer-spacer" />
+            <el-button type="primary" :icon="Promotion" :loading="isStreaming"
+              :disabled="!inputMessage.trim() || (agentMode && !selectedAgentTarget)" @click="handleSend">
+              发送
+            </el-button>
+          </div>
         </div>
-      </template>
-      </template>
-    </div>
+      </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, onActivated, nextTick, watch } from 'vue'
+import { ChatDotRound, ChatLineRound, Picture, Plus, Promotion } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
+import { useResponsive } from '@/composables/useResponsive'
 import { useWebSocket } from '@/composables/useWebSocket'
+import { hasPermission } from '@/directives/permission'
 import { getModelList, AI_MODEL_TYPE_TEXT } from '@/api/ai/model'
 import { createConversation, getConversationList, getConversationMessages, deleteConversation, updateConversationTitle, generateConversationTitle } from '@/api/ai/chat'
 import { createSSE, parseSSEData } from '@/utils/sse'
@@ -217,16 +195,37 @@ import type { ConversationResponse, MessageResponse } from '@/api/ai/chat'
 import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
+import ChatHistory from './components/ChatHistory.vue'
 import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
 import type { AgentConfig, AgentEventFrame, AgentConversation } from '@/api/ai/agent'
 import { getAgentTeams } from '@/api/ai/agentTeam'
 import type { AgentTeam } from '@/api/ai/agentTeam'
 
 const userStore = useUserStore()
+const { isMobile } = useResponsive()
+const canCreateConversation = computed(() => hasPermission('ai:chat:create'))
+const historyRef = ref<InstanceType<typeof ChatHistory>>()
+const historyToggle = ref<HTMLButtonElement>()
+const mobileHistoryOpen = ref(false)
+const creatingConversation = ref(false)
+
+// 窄屏一次显示一个面板，切换后把键盘焦点移到当前可见的导航按钮。
+const openMobileHistory = () => {
+  mobileHistoryOpen.value = true
+  nextTick(() => historyRef.value?.focusBack())
+}
+
+const closeMobileHistory = () => {
+  if (!mobileHistoryOpen.value) return
+  mobileHistoryOpen.value = false
+  nextTick(() => historyToggle.value?.focus())
+}
 
 const modelList = ref<ModelConfigResponse[]>([])
 const selectedModelId = ref<number>()
 const conversationList = ref<ConversationResponse[]>([])
+const chatHistoryLoading = ref(true)
+let chatHistoryRequest = 0
 const currentConversation = ref<ConversationResponse | null>(null)
 const messageList = ref<MessageResponse[]>([])
 const inputRef = ref()
@@ -330,10 +329,52 @@ interface AgentSessionItem {
 }
 const agentSessions = ref<AgentSessionItem[]>([])
 const agentConversations = ref<AgentConversation[]>([])
+const agentHistoryLoading = ref(false)
 const currentAgentConversationId = ref<number>()
 
 const selectedAgent = computed(() => agentList.value.find(a => a.agentCode === selectedAgentCode.value))
 const selectedTeam = computed(() => teamList.value.find(t => t.teamCode === selectedTeamCode.value))
+const chatTitle = computed(() => {
+  if (!agentMode.value) return currentConversation.value ? currentConversation.value.title || '新对话' : '智能对话'
+  const active = agentConversations.value.find(item => item.conversationId === currentAgentConversationId.value)
+  return active?.title || (selectedTeam.value && `团队：${selectedTeam.value.teamName}`)
+    || selectedAgent.value?.agentName || 'Agent 对话'
+})
+const showConversationEmpty = computed(() => agentMode.value
+  ? !agentSessions.value.length
+  : !messageList.value.length && !(streamingConversationId.value && currentConversation.value?.id === streamingConversationId.value))
+const emptyTitle = computed(() => agentMode.value
+  ? '开始 Agent 对话'
+  : currentConversation.value ? '暂无消息' : '开始一段对话')
+const emptyDescription = computed(() => {
+  if (agentMode.value) return selectedAgentTarget.value ? '在下方输入消息，也可以附上图片。' : '先选择一个 Agent 或团队。'
+  if (!canCreateConversation.value) return currentConversation.value ? '' : '从会话记录中选择一段对话。'
+  if (currentConversation.value) return '在下方发送第一条消息。'
+  return selectedModelId.value ? '新建对话，或从会话记录中继续。' : '先选择一个模型，再新建对话。'
+})
+
+/** 历史面板只负责展示，打开或新建会话时由页面切回聊天区。 */
+const handleHistorySelect = (conversation: ConversationResponse | AgentConversation) => {
+  closeMobileHistory()
+  return 'conversationId' in conversation
+    ? handleSelectAgentConversation(conversation)
+    : handleSelectConversation(conversation)
+}
+
+const handleCreateConversation = async () => {
+  // 左栏和欢迎页共用提交状态，避免快速点击时重复创建会话。
+  if (creatingConversation.value) return
+  creatingConversation.value = true
+  try {
+    const created = agentMode.value ? await handleNewAgentConversation() : await handleNewConversation()
+    if (created) {
+      historyRef.value?.clearSearch()
+      closeMobileHistory()
+    }
+  } finally {
+    creatingConversation.value = false
+  }
+}
 
 /** WebSocket 实时消费审批恢复推送（轮询的秒级前置）：审批通过亮提示、完成立即回填 */
 const { onNotification } = useWebSocket()
@@ -370,12 +411,18 @@ onUnmounted(() => {
 })
 
 onMounted(async () => {
-  modelList.value = (await getModelList(AI_MODEL_TYPE_TEXT)).filter(model => model.status === 1)
-  const defaultModel = modelList.value.find(m => m.isDefault === 1) ?? modelList.value[0]
-  if (defaultModel) {
-    selectedModelId.value = defaultModel.id
+  try {
+    modelList.value = (await getModelList(AI_MODEL_TYPE_TEXT)).filter(model => model.status === 1)
+    const defaultModel = modelList.value.find(m => m.isDefault === 1) ?? modelList.value[0]
+    if (defaultModel) {
+      selectedModelId.value = defaultModel.id
+    } else {
+      loadConversations()
+    }
+  } catch {
+    // 请求错误由全局拦截器提示，保留可独立使用的 Agent 模式。
+    chatHistoryLoading.value = false
   }
-  loadConversations()
   getAgentConfigs(1).then(list => {
     agentList.value = list
     if (list.length && !selectedAgentTarget.value) {
@@ -486,10 +533,13 @@ const pollRunResult = (reply: AgentSessionItem, runId: number) => {
 
 /** Agent 会话列表 */
 const loadAgentConversations = async () => {
+  agentHistoryLoading.value = true
   try {
     agentConversations.value = await getAgentConversations()
   } catch {
     // 忽略，不影响新对话
+  } finally {
+    agentHistoryLoading.value = false
   }
 }
 
@@ -501,6 +551,7 @@ const handleNewAgentConversation = async () => {
   currentAgentConversationId.value = conv.id
   agentSessions.value = []
   loadAgentConversations()
+  return true
 }
 
 const handleSelectAgentConversation = async (conv: AgentConversation) => {
@@ -543,6 +594,8 @@ const loadAgentHistory = async (conversationId?: number) => {
       pageNum: 1,
       pageSize: 50
     })
+    // 用户可能在请求期间打开另一段会话。
+    if (currentAgentConversationId.value !== conversationId) return
     const runs = (result.records || []).slice().reverse()
     for (const run of runs) {
       agentSessions.value.push({
@@ -567,6 +620,7 @@ const loadAgentHistory = async (conversationId?: number) => {
       }
       agentSessions.value.push(reply)
     }
+    scrollToBottom()
   } catch {
     // 无权限或接口异常时保持空白，不打断新对话
   }
@@ -576,6 +630,7 @@ watch(agentMode, (enabled) => {
   if (enabled) {
     loadAgentConversations()
   }
+  scrollToBottom()
 })
 
 const handleAgentSend = async () => {
@@ -659,22 +714,33 @@ const maybeGenerateTitle = async (
 }
 
 const loadConversations = async () => {
-  const result = await getConversationList({ pageNum: 1, pageSize: 50, modelId: selectedModelId.value })
-  conversationList.value = result.list
+  const requestId = ++chatHistoryRequest
+  chatHistoryLoading.value = true
+  try {
+    const result = await getConversationList({ pageNum: 1, pageSize: 50, modelId: selectedModelId.value })
+    // 快速切换模型时，旧请求不能覆盖当前列表或提前结束加载状态。
+    if (requestId === chatHistoryRequest) conversationList.value = result.list
+  } catch {
+    // 全局拦截器提示请求错误。
+  } finally {
+    if (requestId === chatHistoryRequest) chatHistoryLoading.value = false
+  }
 }
 
 const handleNewConversation = async () => {
   if (!selectedModelId.value) {
     ElMessage.warning('请先选择模型')
-    return
+    return false
   }
   const model = modelList.value.find(m => m.id === selectedModelId.value)
   const conv = await createConversation({ modelId: selectedModelId.value, title: `与 ${model?.modelName} 的对话` })
   conversationList.value.unshift(conv)
   handleSelectConversation(conv)
+  return true
 }
 
 const handleSelectConversation = async (conv: ConversationResponse) => {
+  if (currentConversation.value?.id !== conv.id) messageList.value = []
   currentConversation.value = conv
   const messages = await getConversationMessages(conv.id)
   if (currentConversation.value?.id === conv.id) {
@@ -703,7 +769,7 @@ const handleDeleteConversation = (conv: ConversationResponse) => {
       messageList.value = []
     }
     ElMessage.success('删除成功')
-  })
+  }).catch(() => { /* 取消或接口错误，提示由拦截器处理 */ })
 }
 
 /** 流式请求始终绑定发起会话，收到提交确认后从服务端读取正式消息。 */
@@ -764,11 +830,13 @@ const handleSend = async () => {
       if (currentConversation.value?.id === conversation.id) messageList.value = messages
     }
     if (committed) {
-      maybeGenerateTitle(conversation.id, content, conversation.title, (title) => {
+      // 后台刷新最近活动顺序，再回填标题，避免列表响应覆盖刚生成的标题。
+      const refresh = selectedModelId.value === conversation.modelId ? loadConversations() : Promise.resolve()
+      void refresh.then(() => maybeGenerateTitle(conversation.id, content, conversation.title, (title) => {
         const item = conversationList.value.find(c => c.id === conversation.id)
         if (item) item.title = title
         if (currentConversation.value?.id === conversation.id) currentConversation.value.title = title
-      })
+      }))
     }
   } catch {
     ElMessage.error('读取会话失败，请重新打开会话')
@@ -797,285 +865,393 @@ onActivated(() => {
 })
 
 watch(selectedModelId, () => {
-  loadConversations()
+  conversationList.value = []
   currentConversation.value = null
   messageList.value = []
+  loadConversations()
 })
 </script>
 
 <style scoped lang="scss">
-.chat-container {
-  .mode-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 8px;
+.chat-workspace {
+  --chat-header-height: 60px;
+  --chat-gutter: clamp(18px, 3%, 36px);
+  // 用当前主题的背景色混合主色，让浅色和暗色模式下的正文都保持可读。
+  --chat-accent-bg: color-mix(in srgb, var(--el-color-primary) 11%, var(--el-bg-color));
+  --chat-accent-border: color-mix(in srgb, var(--el-color-primary) 23%, var(--el-bg-color));
+  display: grid;
+  grid-template-columns: clamp(210px, 24%, 272px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 14px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+}
 
-    .mode-label {
-      font-size: 13px;
-      color: var(--el-text-color-regular);
-    }
-  }
-
-  .agent-image {
-    margin-bottom: 6px;
-  }
-
-  .agent-upload-preview {
-    display: flex;
-    align-items: center;
-    margin-bottom: 6px;
-  }
-
+.chat-panel {
   display: flex;
-  height: calc(100vh - 100px);
-  background: #f5f7fa;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
 
-  .conversation-panel {
-    width: 280px;
-    background: #fff;
-    border-right: 1px solid #e4e7ed;
-    display: flex;
-    flex-direction: column;
+.chat-header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  min-height: var(--chat-header-height);
+  padding: 9px var(--chat-gutter);
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
 
-    .panel-header {
-      padding: 15px;
-      border-bottom: 1px solid #e4e7ed;
+.chat-heading {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chat-title {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-settings {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.chat-target {
+  width: clamp(130px, 15vw, 210px);
+  min-width: 0;
+
+  :deep(.el-select__wrapper) {
+    border-radius: 8px;
+    background: var(--el-bg-color);
+  }
+}
+
+.mode-control {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+}
+
+.history-toggle {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-fill-color-extra-light);
+  color: var(--el-text-color-primary);
+  font-size: 17px;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--el-color-primary);
+    outline-offset: 2px;
+  }
+}
+
+.message-container {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 22px var(--chat-gutter);
+  scrollbar-width: thin;
+}
+
+.chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 100%;
+  padding: 16px 0;
+  text-align: center;
+
+  h2 {
+    font-size: clamp(20px, 2vw, 26px);
+    font-weight: 650;
+    line-height: 1.3;
+  }
+
+  p {
+    color: var(--el-text-color-secondary);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+
+  .el-button {
+    margin-top: 6px;
+    border-radius: 8px;
+  }
+}
+
+.empty-icon {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  margin-bottom: 4px;
+  place-items: center;
+  border: 1px solid var(--chat-accent-border);
+  border-radius: 16px;
+  background: var(--chat-accent-bg);
+  color: var(--el-color-primary);
+  font-size: 28px;
+}
+
+.message-item,
+.composer {
+  max-width: 860px;
+  margin-inline: auto;
+}
+
+.message-item {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 22px;
+
+  &:last-child {
+    margin-bottom: 0;
+  }
+
+  .message-avatar {
+    flex: none;
+  }
+
+  .message-content {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  &.user {
+    flex-direction: row-reverse;
+
+    .message-content {
+      flex: 0 1 auto;
+      max-width: min(80%, 680px);
     }
 
-    .panel-actions {
-      padding: 10px 15px;
+    .message-bubble {
+      padding: 10px 14px;
+      border-radius: 13px 4px 13px 13px;
+      background: var(--chat-accent-bg);
     }
 
-    .conversation-list {
-      flex: 1;
-      overflow-y: auto;
-      padding: 10px;
-
-      .conversation-item {
-        padding: 12px;
-        border-radius: 8px;
-        cursor: pointer;
-        margin-bottom: 8px;
-        border: 1px solid #e4e7ed;
-        transition: all 0.3s;
-
-        &:hover {
-          background: #f5f7fa;
-        }
-
-        &.active {
-          background: #ecf5ff;
-          border-color: #409eff;
-        }
-
-        .conv-title {
-          font-weight: 500;
-          margin-bottom: 4px;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-
-        .conv-meta {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          font-size: 12px;
-          color: #909399;
-
-          .conv-model {
-            font-size: 12px;
-          }
-
-          .conv-actions {
-            display: flex;
-            align-items: center;
-
-            .el-button + .el-button {
-              margin-left: 4px;
-            }
-          }
-        }
-      }
+    .message-time {
+      text-align: end;
     }
   }
 
-  .chat-panel {
-    flex: 1;
+  .ai-avatar {
+    background: var(--chat-accent-border);
+    color: var(--el-text-color-primary);
+    font-weight: 650;
+  }
+
+  &.streaming .message-bubble {
+    opacity: 0.85;
+  }
+}
+
+.agent-image {
+  margin-bottom: 6px;
+}
+
+.approval-notice {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--el-color-success-light-9);
+  color: var(--el-color-success-dark-2);
+  font-size: 13px;
+}
+
+.model-connecting {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.reasoning-block {
+  margin-bottom: 8px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-extra-light);
+  overflow: hidden;
+
+  .reasoning-header {
     display: flex;
-    flex-direction: column;
-    background: #fff;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    font-size: 13px;
+    color: var(--el-text-color-secondary);
+    cursor: pointer;
+    user-select: none;
 
-    .empty-state {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
+    .caret {
+      font-size: 12px;
+      transition: transform 0.2s;
     }
 
-    .chat-header {
-      padding: 15px 20px;
-      border-bottom: 1px solid #e4e7ed;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-
-      .chat-title {
-        font-weight: 500;
-        font-size: 16px;
-      }
+    &:hover {
+      color: var(--el-text-color-primary);
     }
+  }
 
-    .message-container {
-      flex: 1;
-      overflow-y: auto;
-      padding: 20px;
+  .reasoning-body {
+    padding: 4px 12px 10px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--el-text-color-secondary);
+    word-break: break-word;
+    max-height: 320px;
+    overflow-y: auto;
+  }
 
-      .message-item {
-        display: flex;
-        gap: 12px;
-        margin-bottom: 20px;
+  &.collapsed .reasoning-header .caret {
+    transform: rotate(0deg);
+  }
 
-        .message-avatar {
-          flex-shrink: 0;
-        }
+  &:not(.collapsed) .reasoning-header .caret {
+    transform: rotate(90deg);
+  }
 
-        .message-content {
-          flex: 1;
-          max-width: 80%;
+  &.active .reasoning-header span::after {
+    content: ' …';
+    animation: reasoning-blink 1s infinite;
+  }
+}
 
-          .message-bubble {
-            padding: 12px 16px;
-            border-radius: 8px;
-          }
+@keyframes reasoning-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
 
-          .approval-notice {
-            display: flex;
-            align-items: center;
-            margin-bottom: 8px;
-            padding: 6px 10px;
-            border-radius: 4px;
-            background: #f0f9eb;
-            color: #67c23a;
-            font-size: 13px;
-          }
+.message-time {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-top: 4px;
+}
 
-          .model-connecting {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            margin-bottom: 8px;
-            padding: 6px 10px;
-            border-radius: 6px;
-            background: #f4f4f5;
-            color: #909399;
-            font-size: 13px;
-          }
+.composer-area {
+  flex: none;
+  padding: 0 var(--chat-gutter) 16px;
+  background: var(--el-bg-color);
+}
 
-          .reasoning-block {
-            margin-bottom: 8px;
-            border: 1px solid #e4e7ed;
-            border-radius: 6px;
-            background: #fafafa;
-            overflow: hidden;
+.composer {
+  display: grid;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 13px;
+  background: var(--el-bg-color);
 
-            .reasoning-header {
-              display: flex;
-              align-items: center;
-              gap: 4px;
-              padding: 6px 10px;
-              font-size: 13px;
-              color: #909399;
-              cursor: pointer;
-              user-select: none;
+  &:focus-within {
+    border-color: var(--el-color-primary);
+  }
 
-              .caret {
-                font-size: 12px;
-                transition: transform 0.2s;
-              }
+  :deep(.el-textarea__inner) {
+    padding: 6px 7px;
+    resize: none;
+    box-shadow: none;
+  }
+}
 
-              &:hover {
-                color: #606266;
-              }
-            }
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 
-            .reasoning-body {
-              padding: 4px 12px 10px;
-              font-size: 13px;
-              line-height: 1.6;
-              color: #909399;
-              word-break: break-word;
-              max-height: 320px;
-              overflow-y: auto;
-            }
+  .el-button {
+    margin: 0;
+    border-radius: 7px;
+  }
+}
 
-            &.collapsed .reasoning-header .caret {
-              transform: rotate(0deg);
-            }
+.composer-shortcut,
+.composer-spacer {
+  margin-inline-start: auto;
+}
 
-            &:not(.collapsed) .reasoning-header .caret {
-              transform: rotate(90deg);
-            }
+.composer-shortcut {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
 
-            &.active .reasoning-header span::after {
-              content: ' …';
-              animation: reasoning-blink 1s infinite;
-            }
-          }
+.agent-upload-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 0;
+}
 
-          @keyframes reasoning-blink {
-            0%, 100% { opacity: 1; }
-            50% { opacity: 0.2; }
-          }
+.upload-image {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+}
 
-          .message-time {
-            font-size: 12px;
-            color: #909399;
-            margin-top: 4px;
-          }
-        }
+.is-mobile {
+  --chat-gutter: 12px;
+  --chat-header-height: 54px;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: 10px;
 
-        &.user {
-          .message-content {
-            .message-bubble {
-              background: #ecf5ff;
-            }
-          }
-        }
+  .chat-history {
+    border-inline-end: 0;
+  }
 
-        &.assistant {
-          .message-content {
-            .message-bubble {
-              background: transparent;
-              padding: 0;
-            }
-          }
+  .chat-heading {
+    flex-basis: 100%;
+  }
 
-          .ai-avatar {
-            background: #67c23a;
-            color: #fff;
-          }
-        }
+  .chat-settings {
+    width: 100%;
+  }
 
-        &.streaming {
-          .message-bubble {
-            opacity: 0.8;
-          }
-        }
-      }
-    }
+  .chat-target {
+    flex: 1;
+    width: auto;
+  }
 
-    .input-area {
-      padding: 15px 20px;
-      border-top: 1px solid #e4e7ed;
-      display: flex;
-      gap: 10px;
+  .message-container {
+    padding-block: 15px;
+  }
 
-      .el-textarea {
-        flex: 1;
-      }
-    }
+  .composer-area {
+    padding-bottom: 10px;
   }
 }
 </style>
