@@ -150,7 +150,6 @@
             >
 发起
 </el-button>
-            <el-button type="primary" link size="small" @click.stop="handleViewJson(row)">JSON</el-button>
             <el-button
               v-if="row.processState === 1"
               v-permission="'workflow:process:edit'"
@@ -204,7 +203,6 @@
         >
 发起
 </el-button>
-        <el-button size="small" @click.stop="handleViewJson(item)">JSON</el-button>
         <el-button
           v-if="item.suspensionState === 1"
           v-permission="'workflow:process:edit'"
@@ -230,17 +228,6 @@
 </el-button>
       </template>
     </MobileBottomActions>
-
-    <!-- JSON预览对话框 -->
-    <el-dialog v-model="jsonDialogVisible" title="流程模型 JSON" width="700px">
-      <el-input
-        type="textarea"
-        :model-value="currentJson"
-        :rows="20"
-        readonly
-        style="font-family: monospace"
-      />
-    </el-dialog>
 
     <!-- 发起流程对话框 -->
     <el-dialog v-model="startDialogVisible" title="发起流程" width="600px" @close="handleStartDialogClose">
@@ -394,10 +381,6 @@ const activeConditionsCount = computed(() => {
   return count
 })
 
-// JSON预览
-const jsonDialogVisible = ref(false)
-const currentJson = ref('')
-
 // 关联工具栏与表格
 onMounted(() => {
   if (tableRef.value && toolbarRef.value) {
@@ -452,17 +435,6 @@ const handleSearchFromDrawer = () => {
 // 移动端抽屉重置
 const handleResetFromDrawer = () => {
   handleReset()
-}
-
-/** 查看JSON */
-const handleViewJson = async (row: ProcessDefinition) => {
-  cancelSelection()
-  try {
-    currentJson.value = await processDefinitionApi.getJson(row.id)
-    jsonDialogVisible.value = true
-  } catch (e) {
-    ElMessage.error('获取JSON失败')
-  }
 }
 
 /** 挂起 */
