@@ -141,7 +141,7 @@
               v-model="comment"
               type="textarea"
               :rows="4"
-              placeholder="请输入审批意见"
+              placeholder="通过时留空默认“同意”，驳回时请填写意见"
               maxlength="500"
               show-word-limit
             />
@@ -662,10 +662,6 @@ const getTaskDetail = async () => {
 
 // 通过
 const handleApprove = async () => {
-  if (!comment.value.trim()) {
-    ElMessage.warning('请输入审批意见')
-    return
-  }
   // 校验审批人自选节点
   for (const task of approveSelectTasks.value) {
     const users = selectedUsers[task.taskDefKey]
@@ -686,7 +682,8 @@ const handleApprove = async () => {
       variables[`NEXT_${task.taskDefKey}_candidateUsers`] = users.join(',')
     }
     await taskApi.approve(taskId.value, {
-      comment: comment.value,
+      // 通过和驳回共用输入框，仅在提交通过时补默认意见，保留手填原文。
+      comment: comment.value.trim() ? comment.value : '同意',
       attachmentIds: commentAttachmentIds.value.length > 0 ? commentAttachmentIds.value : undefined,
       variables: Object.keys(variables).length > 0 ? variables : undefined,
     })
