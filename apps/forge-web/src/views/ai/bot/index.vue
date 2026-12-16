@@ -78,7 +78,7 @@
         </template>
       </MobileBottomActions>
       <BotFormDialog v-model="editing" :row="editRow" @success="reset" />
-      <BotHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
+      <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
     </template>
   </div>
 </template>
@@ -100,7 +100,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import BotActions from './components/BotActions.vue'
 import BotFormDialog from './components/BotFormDialog.vue'
-import BotHistoryDrawer from './components/BotHistoryDrawer.vue'
+import ExecutionHistoryDrawer from '../components/ExecutionHistoryDrawer.vue'
 
 defineOptions({ name: 'AiBot' })
 const store = useUserStore()

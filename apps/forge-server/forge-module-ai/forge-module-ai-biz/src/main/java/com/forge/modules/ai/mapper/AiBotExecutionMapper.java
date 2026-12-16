@@ -24,7 +24,7 @@ public interface AiBotExecutionMapper extends BaseMapper<AiBotExecution> {
     Page<Execution> history(Page<Execution> page, @Param("tenant") long tenant,
                             @Param("owner") long owner, @Param("bot") long bot);
 
-    /** 用于后台领取和超时收尾，只投影三项路由编号。 */
+    /** 用于后台领取和超时收尾，只投影路由编号和截止时间。 */
     @InterceptorIgnore(tenantLine = "true")
     List<AiBotExecution> pending(@Param("now") LocalDateTime now);
 }

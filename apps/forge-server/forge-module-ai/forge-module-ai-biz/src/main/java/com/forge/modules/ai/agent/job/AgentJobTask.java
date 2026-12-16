@@ -1,106 +1,41 @@
 package com.forge.modules.ai.agent.job;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
-import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
-import com.forge.modules.ai.entity.AiAgentConfig;
-import com.forge.modules.ai.entity.AiAgentJob;
-import com.forge.modules.ai.entity.AiAgentRun;
-import com.forge.modules.ai.entity.AiAgentTeam;
-import com.forge.modules.ai.mapper.AiAgentConfigMapper;
-import com.forge.modules.ai.mapper.AiAgentJobMapper;
-import com.forge.modules.ai.service.AiAgentTeamService;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.schedule.ScheduleClock;
+import com.forge.modules.ai.agent.schedule.ScheduleDispatcher;
 import com.forge.modules.system.job.JobHandler;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.time.Instant;
 import java.util.Map;
 
-/**
- * Agent 定时任务执行器：sys_job.invokeTarget = agentJobTask
- * job_params = {"agentJobId": <ai_agent_job.id>}；Quartz 线程显式绑定租户上下文后执行编排。
- */
-@Slf4j
+/** 保留原 Quartz 任务名、参数和 Cron。回调只负责登记窗口，模型由统一调度器领取后执行。 */
 @Component("agentJobTask")
 @RequiredArgsConstructor
-public class AgentJobTask implements JobHandler {
+public class AgentJobTask implements JobHandler.Scheduled {
+    private final JobAccess access;
+    private final JobExecutionQueue queue;
 
-    private final AiAgentJobMapper agentJobMapper;
-    private final AiAgentConfigMapper agentConfigMapper;
-    private final AiAgentTeamService teamService;
-    private final AgentGraphRunner graphRunner;
-
+    /** 兼容旧执行器的 Map 回调，使用当前秒作为窗口。 */
     @Override
     public void execute(Map<String, Object> params) {
-        if (params == null || params.get("agentJobId") == null) {
-            throw new BusinessException("Agent 任务参数缺失: agentJobId");
-        }
-        long agentJobId = Long.parseLong(String.valueOf(params.get("agentJobId")));
-        run(agentJobId, "SCHEDULED");
+        register(params, null, Instant.now());
     }
 
-    /**
-     * 手动执行（trigger=MANUAL）与调度执行共用路径
-     */
-    public AiAgentRun run(long agentJobId, String triggerType) {
-        AiAgentJob job = agentJobMapper.selectById(agentJobId);
-        if (job == null) {
-            throw new BusinessException("Agent 任务不存在: " + agentJobId);
-        }
-        Long tenantId = job.getTenantId();
-        Long previousTenantId = TenantContextHolder.getTenantId();
-        boolean previousIgnore = TenantContextHolder.isIgnore();
-        if (tenantId == null) {
-            throw new BusinessException("Agent 任务未绑定租户");
-        }
-        try {
-            // Quartz 可跨租户定位任务。团队查询、运行和用量写入必须回到任务租户。
-            TenantContextHolder.setTenantId(tenantId);
-            TenantContextHolder.setIgnore(false);
-            AiAgentRun run = doRun(job, triggerType);
-            job.setLastRunId(run.getId());
-            agentJobMapper.updateById(job);
-            return run;
-        } finally {
-            TenantContextHolder.setTenantId(previousTenantId);
-            TenantContextHolder.setIgnore(previousIgnore);
-        }
+    /** Quartz 的计划时刻及系统任务编号来自调度上下文，忽略任务参数中的租户或身份。 */
+    @Override
+    public void executeAt(Map<String, Object> params, long systemJobId, Instant fireTime) {
+        register(params, systemJobId, fireTime);
     }
 
-    private AiAgentRun doRun(AiAgentJob job, String triggerType) {
-        String input = renderTemplate(job.getInputTemplate());
-        if (job.getTeamCode() != null && !job.getTeamCode().isBlank()) {
-            AiAgentTeam team = teamService.getEnabledByCode(job.getTeamCode());
-            teamService.loadEnabledMembers(team.getId());
-            return graphRunner.runTeamStream(team, null, 0L, triggerType, input, null, event -> { });
-        }
-        AiAgentConfig config = agentConfigMapper.selectOne(new LambdaQueryWrapper<AiAgentConfig>()
-                .eq(AiAgentConfig::getAgentCode, job.getAgentCode())
-                .eq(AiAgentConfig::getStatus, 1)
-                .eq(AiAgentConfig::getExecutionMode, AiAgentConfig.MODE_LEGACY)
-                .last("LIMIT 1"));
-        if (config == null) {
-            throw new BusinessException("Agent 不存在或未启用: " + job.getAgentCode());
-        }
-        return graphRunner.runStream(config, null, 0L, triggerType, input, null, event -> { });
-    }
-
-    /**
-     * 占位符：{date} 当日、{yesterday} 昨日、{datetime} 当前时刻
-     */
-    String renderTemplate(String template) {
-        if (template == null || template.isBlank()) {
-            return "请执行例行任务。";
-        }
-        LocalDate today = LocalDate.now();
-        return template
-                .replace("{date}", today.format(DateTimeFormatter.ISO_LOCAL_DATE))
-                .replace("{yesterday}", today.minusDays(1).format(DateTimeFormatter.ISO_LOCAL_DATE))
-                .replace("{datetime}", LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")));
+    private void register(Map<String, Object> params, Long systemId, Instant fireTime) {
+        if (params == null || params.get("agentJobId") == null) throw new BusinessException("缺少 Agent 任务编号");
+        long id = Long.parseLong(params.get("agentJobId").toString());
+        var job = access.route(id, systemId);
+        ScheduleDispatcher.isolated(job.getTenantId(), () -> {
+            queue.schedule(id, job.getTenantId(), job.getSysJobId(), ScheduleClock.at(fireTime));
+            return null;
+        });
     }
 }

@@ -85,7 +85,9 @@ forge-module-ai-biz/                    # 业务实现
 │   ├── kernel/                         # 编排内核：AgentGraphDefinition/Registry/Runner/State/Context + MysqlCheckpointSaver
 │   ├── graph/                          # 编排图：ConversationalAssistantGraph（单 Agent）/ SupervisorTeamGraph（团队协作）/ DecisionJsonParser
 │   ├── tools/                          # 工具：ToolRegistry + SqlQueryTool(高危) / HttpFetchTool / TableSchemaInspector
-│   ├── job/                            # 定时任务：AgentJobTask（Quartz 入口）/ AiAgentJobService / 数据清理
+│   ├── schedule/                       # 两种来源共用的调度器、窗口与状态流转
+│   ├── job/                            # 通用任务的 Quartz 入口、执行队列与无登录用户的工作线程
+│   ├── bot/                            # 本人岗位、周期、额度、执行与私有草稿
 │   └── lifecycle/                      # 运行数据生命周期清理
 └── controller/admin/                   # AiChatController / AiModelController / AiDocumentController / AiAgentController / AiAgentTeamController
 ```
@@ -377,6 +379,27 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 同一岗位同一分钟只登记一次首轮尝试，最多一条记录排队或执行。每次领取前持有岗位行锁，释放事务后调用 Agent。排队和领取后各有两分钟截止时间，Agent 自身的执行上限为 30 秒。超时后不自动重放。确认失败原因后，可对窗口的最后一条失败记录重试，沿用窗口并递增序号，按当前配置、权限和数据重新执行。重复点击返回同一尝试编号。
 
+### 2.17 统一调度与执行管理
+
+| 选择入口 | 执行内容 | 身份与可见范围 | 计时和限制 |
+| --- | --- | --- | --- |
+| Agent 任务 | 给通用 Agent 或团队一条固定指令，支持 `{date}`、`{yesterday}`、`{datetime}` | 所在租户的无登录用户运行，`userId=0`。手动执行也无法读取个人文档。同租户有查询权限的用户可看记录 | 原 Quartz Cron 和时区不变。按计划触发秒去重 |
+| BOT 巡检 | 按只读岗位模板核对流程积压，生成汇报草稿 | 以当前租户的负责人执行。本人可管理，草稿单独鉴权 | 上海时间，按分钟去重，保留静默时段与每日额度 |
+
+**操作**　在「Agent 任务」新增或编辑时选择一个已启用的通用 Agent，也可凭 `ai:team:query` 在下拉列表选择已启用的团队。菜单可见需要 `ai:agent:job:list`，任务查询需要 `ai:agent:query`。点击「执行」并确认后会打开记录抽屉，也可点击任务名或「记录」查看。抽屉打开时，排队与执行中的记录每 3 秒刷新，仅等待审批时每 10 秒刷新。拥有运行详情权限的用户可点运行编号查看步骤和结果。BOT 从「记录与草稿」打开同一组件。公共列表只含执行摘要，岗位额度和草稿仍由 BOT 接口管理。
+
+**触发和去重**　保留 `sys_job` 中的 `agentJobTask.execute`。Quartz 传入系统任务编号和计划时刻，校验关联后按任务所属租户登记。系统任务日志、统计和通知反映回调是否完成，Agent 的成败查执行记录。手动和周期共用首轮窗口，异步重复提交返回已有执行编号。通用任务的旧同步接口仍直接领取并返回运行对象，同秒重复请求或有其他尝试在途时返回业务冲突码 409。
+
+**排队和领取**　`ScheduleDispatcher` 交替分发两种 `ScheduleSource`。每个来源按租户、任务或岗位、窗口和尝试序号保证唯一，两个来源允许同号。`ScheduleLifecycle` 统一管理领取和终态。先锁任务或岗位，领取提交后释放事务，再运行模型与工具。每个实例最多一条排队或执行中的记录。工作池满时留待下轮，忙时其他周期窗口记为跳过。通用任务启动前核对租户，手动和重试还要重新核对触发人的执行权限，执行前清空登录身份。
+
+**停止和取消**　停止通用任务会取消排队中的周期执行，仍可手动执行。已启动的任务须在记录中单独取消。排队或运行期间禁止修改配置、删除任务。取消后拦截后续调用及迟到结果，已发出的模型请求、产生的费用和已执行的外部操作无法撤回。岗位暂停规则见[上一节](#216-bot-试点)。
+
+**超时和重试**　通用任务排队和领取后启动各限 2 分钟，关联运行后按执行时限加 60 秒作为调度收尾期限。启动时写入最近运行编号。过期时核对运行状态，不自动重放。先检查已执行的步骤，再对最后一次失败尝试点「重试」。重试沿用原窗口，序号加一，按当前配置重新执行。移交人工审批后由原待办负责恢复，调度入口不再允许取消或重试。
+
+**审批后的进度**　「执行记录」分别显示最近一轮人工审批结论和原运行的实时状态。办理后沿用同一个运行编号，可继续执行、再次等待审批或结束。等待和恢复中不显示结束时间。驳回后 Agent 可能正常结束并生成说明，被驳回的操作不会执行。
+
+数据库的调度流水保留 `WAITING_APPROVAL` 和移交时刻作为审计依据。记录接口以 `approvalHandoff` 标识已移交，`approvalStatus` 返回最近一轮待办状态，`state` 和 `finishTime` 来自同租户的关联运行。历史记录无需回填。原运行已清理时只提示无法核对，不推断成败。
+
 ---
 
 ## 3. 前端页面
@@ -394,7 +417,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试及查阅草稿 |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
-| Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
+| Agent 任务 | `views/ai/agent/job` | 单 Agent 或团队的 Cron、启停、异步提交、执行记录、取消、失败重试和运行详情 |
 
 前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`bot.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
 
@@ -469,7 +492,11 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | POST | `/ai/agent/todo/{id}/approve` | 业务候选人或通用待办的 `ai:agent:approve` | 通过并恢复执行 |
 | POST | `/ai/agent/todo/{id}/reject` | 业务候选人或通用待办的 `ai:agent:reject` | 驳回 |
 | POST | `/ai/agent/data-lifecycle/clean` | `ai:agent:data-clean` | 手动清理运行数据 |
-| GET/POST/PUT/DELETE | `/ai/agent/job/**` | `ai:agent:job:*` | Agent/团队定时任务 CRUD 与手动执行 |
+| GET | `/ai/agent/job/list`、`/ai/agent/job/{id}/executions` | `ai:agent:query` | 本租户任务列表、单个任务的执行记录分页 |
+| POST/PUT/DELETE | `/ai/agent/job`、`/{id}`、`/{id}/status`（相对任务根路径） | `ai:agent:job:config` | 新增、编辑、删除与启停 |
+| POST | `/ai/agent/job/{id}/executions` | `ai:agent:query`、`ai:agent:job:run` | 提交并返回执行编号 |
+| POST | `/ai/agent/job/{id}/executions/{executionId}/cancel`、同路径下的 `retry` | `ai:agent:query`、`ai:agent:job:run` | 取消或为失败记录创建唯一后继 |
+| POST | `/ai/agent/job/{id}/run` | `ai:agent:job:run` | 兼容同步调用，正常返回 Agent 运行对象 |
 
 ### 4.5 Agent 团队（AiAgentTeamController，5 个）
 
@@ -532,7 +559,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ## 5. 配置项
 
-`forge.ai.agent.bot-poll-ms` 控制 BOT 扫描间隔，默认 5000 毫秒，首次扫描延迟 15 秒。扫描只返回路由编号，执行复用 `agentTaskExecutor`。
+`forge.ai.agent.schedule-poll-ms` 控制两个来源的扫描间隔，未设置时兼容 `forge.ai.agent.bot-poll-ms`，默认 5000 毫秒，首次扫描延迟 15 秒。扫描只返回路由编号和截止时间。已过期记录在调度线程中加锁核对并收尾，不能启动模型。异步执行复用有界的 `agentTaskExecutor`。Quartz 继续按原 Cron 登记通用任务。
 
 `application.yml`（前缀 `ai`，绑定 `AiModuleConfig`）：
 
@@ -582,6 +609,7 @@ ai:
 | `ai_agent_approval_resume` | 对话和团队的工具审批恢复队列 | `todo_id`（恢复幂等键）、`run_id`、决定、租约和领取次数，执行或收尾完成后移除 |
 | `ai_agent_task` | 用户提交的后台长任务 | `task_type`、业务范围、发起人、活跃分组、进度、租约、输入、检查点、结果 |
 | `ai_agent_checkpoint` | 检查点（LangGraph4j） | `run_id`、`thread_id`、`checkpoint_id`、`state`（状态快照 JSON）——审批恢复依据 |
+| `ai_agent_job_execution` | 通用任务执行流水 | `tenant_id`、`job_id`、`window_time`、`attempt_no` 唯一，记录触发人、状态、运行编号和截止时间 |
 | `ai_agent_job` | Agent 定时任务 | `agent_code`/`team_code`（二选一）、`input_template`（{date} 等占位符）、`cron_expression`、`sys_job_id` |
 
 ---
@@ -621,6 +649,8 @@ ai:
 
 3A 在 2B 后、启动新版后端前，手动执行 [BOT 试点升级 SQL](../../sql/upgrade-20261216-bot-pilot.sql) 或等价的 `V2026121606__bot_pilot.sql`。两张新表都参与租户隔离。脚本写入 4 类字典及菜单 367 至 370，默认只关联角色 1，不创建岗位。升级所有节点后按需给套餐与角色分配权限，重新登录。确认工作流模块已启用、岗位 Agent 有可用的文本决策模型，再按[试点步骤](ai-upgrade-plan.md#3a-试点验收步骤)验证。
 
+3A+ 先备份并暂停相关 Cron 和岗位，待旧节点的在途工作结束后，手动执行[统一调度升级 SQL](../../sql/upgrade-20261216-schedule-execution.sql) 或等价的 `V2026121607__schedule_execution.sql`。新增租户表 `ai_agent_job_execution` 和两个字典 `ai_job_trigger`、`ai_job_execution_state`。保留原任务、最近运行编号、角色授权和 BOT 数据。旧运行仍在运行历史查看，不推算历史窗口。全部节点更新后部署管理端，按原启用清单恢复调度，避免旧节点直接执行与新节点入队并行。详见[升级计划](ai-upgrade-plan.md#4-验证发布与回退)。
+
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 
 ### 7.4 修改配置的生效方式
@@ -656,6 +686,7 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 模型调用超时 | 上游网络/代理；调大 `ai.client.read-timeout`（流式长回答需要更长的读超时） |
 | 流式响应中断且无 [DONE] | SSE 帧出现 `{"error":true,...}`；查看服务端日志上游报错（apiKey 无效、余额不足、模型编码错误） |
 | 文档上传报"仅支持 pdf/docx/txt" | `TikaDocumentParser` 扩展名白名单限制（`SUPPORTED_EXTENSIONS`） |
+| Quartz 成功但未得到回答 | 查「Agent 任务 → 记录」中的跳过原因、排队状态、审批移交和关联运行。持续排队时检查 `ai_agent_job_execution` 迁移、扫描日志和工作池。 |
 | BOT 未按时执行或没有草稿 | 先核对下一窗口、静默和今日额度，再查巡检记录。失败时查关联运行、负责人权限和岗位工具白名单。停用或撤权后重新启用需再次确认。没有模板时检查工作流模块是否已部署。 |
 | 文档管理有记录，个人知识库搜索不到 | 确认是本人在当前租户上传的文档，且 `ai_document.status = 1`（已完成）。处理中（0）和失败（2）的文档不能绑定或检索，管理员也不能绑定他人的文档。 |
 | 摘要生成失败 | 检查文档 `content` 是否解析成功（`ai_document.status`/`error_message`），以及默认模型可用性 |
@@ -664,11 +695,13 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 团队运行 FAILED，错误含"输出被 max_tokens 截断" | 思考类模型（如 GLM-4.7-FlashX）推理耗尽 token 预算，多轮后 prompt 变长更易触发；Supervisor/决策模型建议绑定非思考模型或调大 `max_tokens`，也可配置同类型备用模型走故障转移 |
 | 团队运行 FAILED，提示"决策模型未绑定" | 成员引用的 Agent 未配置 `model_bindings.decision`；在 Agent 管理页为该 Agent 绑定 text 模型 |
 | 团队对话不保存历史 | 发送时未归属会话（历史版本缺陷已修复）；确认前端为懒创建会话后的版本 |
-| 审批后前端无响应 | 检查持久化恢复队列中的租约和领取状态，再检查前端 WS 连接与轮询 |
+| 审批后前端无响应 | 先按同一运行编号核对「执行记录」中的审批状态与运行结果。若审批已办理且运行长期未结束，再检查持久化恢复队列的租约、领取状态和前端刷新情况 |
 
 ---
 
 ## 10. 测试运行说明
+
+在仓库根目录运行 `pnpm run check:backend` 可覆盖服务端集成、Quartz 分派和架构检查，`pnpm run check:frontend` 覆盖管理端组件测试、类型及静态检查。仅运行 AI 模块单元测试时使用下列命令。
 
 ```bash
 # 在 apps/forge-server 目录下
@@ -677,6 +710,8 @@ mvn test -pl forge-module-ai/forge-module-ai-biz -am -Dmaven.test.skip=false
 
 | 测试类 | 覆盖 |
 |--------|------|
+| `QuartzScheduleTest`、`ScheduleDispatcherTest` | 可信计划时刻、原回调兼容、来源轮换与池满后重新投递 |
+| `JobScheduleIntegrationTest`、`AgentJobTaskTenantTest` | 同步与异步、租户与身份、并发领取、超时、撤权、取消、审批恢复、团队目标切换及失败重试 |
 | `BotPilotIntegrationTest`（forge-server） | 真实工作流查询与模拟模型、租户与身份、窗口并发、额度、重试、取消及草稿鉴权 |
 | `OpenAiChatModelFactoryTest` | 模型实例构建与指纹缓存失效 |
 | `SpringAiLlmClientTest` | 门面非流式/流式调用 |
@@ -686,5 +721,5 @@ mvn test -pl forge-module-ai/forge-module-ai-biz -am -Dmaven.test.skip=false
 
 ---
 
-*文档版本：v1.2*
-*最后更新：2026-10-15*
+*文档版本：v1.3*
+*最后更新：2026-12-16*

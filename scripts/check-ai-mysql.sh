@@ -55,12 +55,12 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
-DROP TABLE ai_agent_access, ai_bot_execution, ai_bot;
+DROP TABLE ai_agent_access, ai_bot_execution, ai_bot, ai_agent_job_execution;
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
 DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 370;
 DELETE FROM sys_menu WHERE id BETWEEN 350 AND 370;
-DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state');
-DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state');
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_job_trigger','ai_job_execution_state');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_job_trigger','ai_job_execution_state');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
 ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
 INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
@@ -80,7 +80,7 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
-        sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql; do
+        sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -104,6 +104,19 @@ for database in agent_fresh agent_upgrade; do
     sql "$database" < "$ai_migrations/V2026121602__skill_center.sql"
     sql "$database" < "$ai_migrations/V2026121603__tenant_skills.sql"
     # 仅角色 1 有授权入口。重复升级不能清除显式禁用，也不能给既有用户绑定文档。
+    # 3A+ 重放迁移不得改写旧 Cron、最近运行和队列尝试。相同窗口只能有一条首轮尝试。
+    sql "$database" <<'SQL'
+INSERT INTO ai_agent_job(id,tenant_id,job_name,agent_code,cron_expression,last_run_id)
+VALUES (1,7,'旧任务','legacy','0 0 9 * * ?',801);
+INSERT IGNORE INTO ai_agent_job_execution(tenant_id,job_id,requester_id,window_time,attempt_no,trigger_type,state,deadline_time)
+VALUES (7,1,0,'2026-12-16 09:00:00',1,'SCHEDULE','QUEUED',NOW()),
+       (7,1,0,'2026-12-16 09:00:00',1,'SCHEDULE','QUEUED',NOW()),
+       (7,1,71,'2026-12-16 09:00:00',2,'RETRY','RUNNING',NOW());
+SQL
+    sql "$database" < "$ai_migrations/V2026121607__schedule_execution.sql"
+    assert_sql "$database" '0 0 9 * * ?:801' "SELECT CONCAT(cron_expression,':',last_run_id) FROM ai_agent_job WHERE id=1"
+    assert_sql "$database" 2 "SELECT COUNT(*) FROM ai_agent_job_execution WHERE tenant_id=7 AND job_id=1"
+    assert_sql "$database" 10 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_job_trigger','ai_job_execution_state')"
     # 3A 重跑保留原岗位、尝试和已预留额度，不自动创建任何人的巡检。
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_bot'
     sql "$database" <<'SQL'

@@ -193,6 +193,8 @@ public class ToolParallelExecutor {
             if (!registry.isAllowed(tool, allowedTools)) {
                 throw new BusinessException(403, allowedTools != null ? "工具不在该专家白名单内: " + tool : "工具未授权或不可用");
             }
+            // 已提交到并行池的任务可能在排队时被取消。业务工具另有自己的按次资源校验。
+            if (!business) ctx.checkModelAccess();
             Object raw = registry.execute(tool, args, context);
             if (business && !(raw instanceof AgentToolOutput)) {
                 throw new IllegalStateException("业务工具需要返回结构化结果");

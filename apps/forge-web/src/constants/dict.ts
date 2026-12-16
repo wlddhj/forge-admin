@@ -59,6 +59,9 @@ export const DICT_TYPE = {
   /** AI模型类型 */
   AI_AGENT_RUN_STATUS: 'ai_agent_run_status',
   AI_TOOL_RISK: 'ai_tool_risk',
+  /** 通用任务触发方式和调度执行状态。 */
+  AI_JOB_TRIGGER: 'ai_job_trigger',
+  AI_JOB_EXECUTION_STATE: 'ai_job_execution_state',
   /** 巡检岗位、触发、执行与预算流水。 */
   AI_BOT_STATE: 'ai_bot_state',
   AI_BOT_TRIGGER: 'ai_bot_trigger',

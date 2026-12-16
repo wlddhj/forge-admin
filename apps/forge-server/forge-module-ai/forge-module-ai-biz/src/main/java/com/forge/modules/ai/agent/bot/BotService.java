@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.PageResult;
 import com.forge.common.utils.UserContext;
+import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
 import com.forge.modules.ai.dto.agent.BotDtos.Execution;
 import com.forge.modules.ai.dto.agent.BotDtos.Job;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
@@ -105,7 +106,7 @@ public class BotService {
         var bot = access.owned(id, false);
         return access.asOwner(bot, false, template -> {
             var row = queue.get(bot, executionId);
-            if (!BotQueue.SUCCEEDED.equals(row.getState()) || row.getDraft() == null) {
+            if (!ScheduleLifecycle.SUCCEEDED.equals(row.getState()) || row.getDraft() == null) {
                 throw new BusinessException(404, "草稿不存在");
             }
             return row.getDraft();

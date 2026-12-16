@@ -25,7 +25,7 @@
     </select>
 
     <select id="pending" resultType="com.forge.modules.ai.entity.AiBotExecution">
-        SELECT id, tenant_id, bot_id FROM ai_bot_execution
+        SELECT id, tenant_id, bot_id, deadline_time FROM ai_bot_execution
         WHERE deleted = 0 AND (state = 'QUEUED' OR (state = 'RUNNING' AND deadline_time &lt;= #{now}))
         ORDER BY deadline_time, id LIMIT 16
     </select>

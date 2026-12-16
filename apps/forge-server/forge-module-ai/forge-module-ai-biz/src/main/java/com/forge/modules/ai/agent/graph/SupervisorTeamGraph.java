@@ -301,6 +301,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         ChatRequest request = new ChatRequest();
         request.setContent(prompt);
         request.setTemperature(0.1);
+        ctx.checkModelAccess();
         ChatResponse response = llmClient.chatForDecision(ctx.budgeted(request), model,
                 delta -> ctx.emit(AgentEvents.Type.THOUGHT, NODE_SUPERVISOR, "调度决策", Map.of("delta", delta)),
                 reasoning -> ctx.emit(AgentEvents.Type.REASONING, NODE_SUPERVISOR, "调度思考", Map.of("delta", reasoning)));
@@ -316,6 +317,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 retryRequest.setContent(prompt
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
+                ctx.checkModelAccess();
                 ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest), model, null, null);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = parseSupervisorDecision(index, retryResponse.getContent());
@@ -776,6 +778,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 "[" + agentName + "] 思考", Map.of("delta", reasoning));
         ChatResponse response = null;
         if (nativeToolCalling.enabled(model)) {
+            ctx.checkModelAccess();
             try {
                 response = nativeToolCalling.call(buildExpertNativePrompt(ctx, state, agent, task, allowedTools),
                         model, ctx.getToolRegistry(), allowedTools, onDelta, ctx.remainingBudget());
@@ -789,6 +792,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             ChatRequest request = new ChatRequest();
             request.setContent(buildExpertPrompt(ctx, state, agent, task, allowedTools));
             request.setTemperature(0.1);
+            ctx.checkModelAccess();
             response = llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
         }
         if (!Boolean.TRUE.equals(response.getSuccess())) {
@@ -801,6 +805,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 retryRequest.setContent(buildExpertPrompt(ctx, state, agent, task, allowedTools)
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
+                ctx.checkModelAccess();
                 ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest), model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
@@ -1052,6 +1057,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             request.setContent(sb.toString());
             request.setTemperature(0.5);
             StringBuilder answerBuf = new StringBuilder();
+            ctx.checkModelAccess();
             llmClient.stream(request, model)
                     .doOnNext(frame -> {
                         String delta = extractContentDelta(frame);
@@ -1063,6 +1069,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     .blockLast(ctx.limitWait(Duration.ofMillis(summaryTimeoutMs())));
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
+                ctx.checkModelAccess();
                 ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());

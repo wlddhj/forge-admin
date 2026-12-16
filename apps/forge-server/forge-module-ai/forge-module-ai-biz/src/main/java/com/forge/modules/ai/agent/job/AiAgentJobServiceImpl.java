@@ -29,11 +29,14 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
 
     private final AiAgentJobMapper agentJobMapper;
     private final SysJobApi sysJobApi;
-    private final AgentJobTask agentJobTask;
+    private final JobWorker worker;
+    private final JobAccess access;
+    private final JobExecutionQueue queue;
 
     @Override
     public Map<String, Object> pageJobs(String jobName, String agentCode, Integer status, int pageNum, int pageSize) {
         LambdaQueryWrapper<AiAgentJob> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(AiAgentJob::getTenantId, access.tenant());
         wrapper.like(jobName != null && !jobName.isBlank(), AiAgentJob::getJobName, jobName);
         wrapper.eq(agentCode != null && !agentCode.isBlank(), AiAgentJob::getAgentCode, agentCode);
         wrapper.eq(status != null, AiAgentJob::getStatus, status);
@@ -46,8 +49,15 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void addJob(AiAgentJob job) {
+        // 仅接受可编辑字段，系统任务、所属租户和运行编号均由服务端生成。
+        job.setTenantId(access.tenant());
+        job.setId(null);
+        job.setLastRunId(null);
+        job.setSysJobId(null);
+        job.setDeleted(0);
+        job.setStatus(job.getStatus() == null ? 1 : job.getStatus());
         validate(job);
         // 先插本地拿 id，sys_job.job_params 需引用 agentJobId；再回填 sys_job_id
         agentJobMapper.insert(job);
@@ -58,9 +68,10 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void updateJob(Long id, AiAgentJob job) {
-        AiAgentJob existing = requireJob(id);
+        AiAgentJob existing = access.require(id, true);
+        queue.requireIdle(existing);
         if (job.getJobName() != null) {
             existing.setJobName(job.getJobName());
         }
@@ -86,9 +97,11 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void changeStatus(Long id, Integer status) {
-        AiAgentJob existing = requireJob(id);
+        AiAgentJob existing = access.require(id, true);
+        if (status == null || status < 0 || status > 1) throw new BusinessException("任务状态无效");
+        if (status == 0) queue.stopQueued(existing);
         existing.setStatus(status);
         if (existing.getSysJobId() != null) {
             sysJobApi.changeStatus(existing.getSysJobId(), status);
@@ -97,9 +110,10 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
     }
 
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void deleteJob(Long id) {
-        AiAgentJob existing = requireJob(id);
+        AiAgentJob existing = access.require(id, true);
+        queue.requireIdle(existing);
         if (existing.getSysJobId() != null) {
             sysJobApi.deleteJobs(new Long[]{existing.getSysJobId()});
         }
@@ -108,21 +122,15 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
 
     @Override
     public AiAgentRun runOnce(Long id) {
-        requireJob(id);
-        return agentJobTask.run(id, "MANUAL");
-    }
-
-    private AiAgentJob requireJob(Long id) {
-        AiAgentJob job = agentJobMapper.selectById(id);
-        if (job == null) {
-            throw new BusinessException("Agent 任务不存在");
-        }
-        return job;
+        return worker.immediate(id);
     }
 
     private void validate(AiAgentJob job) {
         if (job.getJobName() == null || job.getJobName().isBlank()) {
             throw new BusinessException("任务名称不能为空");
+        }
+        if (job.getStatus() != null && (job.getStatus() < 0 || job.getStatus() > 1)) {
+            throw new BusinessException("任务状态无效");
         }
         boolean hasAgent = job.getAgentCode() != null && !job.getAgentCode().isBlank();
         boolean hasTeam = job.getTeamCode() != null && !job.getTeamCode().isBlank();

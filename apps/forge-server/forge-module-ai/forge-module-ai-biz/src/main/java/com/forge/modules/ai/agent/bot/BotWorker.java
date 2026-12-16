@@ -3,47 +3,34 @@ package com.forge.modules.ai.agent.bot;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.bot.BotQueue.Claim;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.agent.schedule.ScheduleSource;
 import com.forge.modules.ai.api.agent.AgentDefinition.RunGuard;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.api.agent.BotTemplate;
-import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.mapper.AiBotExecutionMapper;
 import com.forge.modules.ai.mapper.AiBotMapper;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.util.concurrent.Executor;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.List;
 
 /** 沿用 Agent 的数据库排队和有界任务池。扫描不携带系统用户，调用模型前已释放所有业务锁。 */
 @Slf4j
 @Component
-public class BotWorker {
+@RequiredArgsConstructor
+public class BotWorker implements ScheduleSource {
     private final AiBotMapper bots;
     private final AiBotExecutionMapper records;
     private final BotSchedule clock;
     private final BotQueue queue;
     private final BotAccess access;
     private final AgentRuntime runtime;
-    private final Executor executor;
 
-    public BotWorker(AiBotMapper bots, AiBotExecutionMapper records, BotSchedule clock, BotQueue queue,
-                     BotAccess access, AgentRuntime runtime, @Qualifier("agentTaskExecutor") Executor executor) {
-        this.bots = bots;
-        this.records = records;
-        this.clock = clock;
-        this.queue = queue;
-        this.access = access;
-        this.runtime = runtime;
-        this.executor = executor;
-    }
-
-    /** 多节点可以同时扫描，窗口唯一约束及行锁在各自租户内裁决。池满时不提前领取任务。 */
-    @Scheduled(fixedDelayString = "${forge.ai.agent.bot-poll-ms:5000}", initialDelay = 15000)
-    public void poll() {
+    /** 周期和静默仅由岗位决定，登记与推进窗口在同一事务完成。 */
+    @Override
+    public void registerDue() {
         for (var bot : bots.due(clock.now())) {
             try {
                 AgentApprovalQueue.withTenant(bot.getTenantId(), () -> {
@@ -54,26 +41,19 @@ public class BotWorker {
                 log.warn("巡检窗口登记失败 botId={} type={}", bot.getId(), failure.getClass().getSimpleName());
             }
         }
-        for (var row : records.pending(clock.now())) {
-            try {
-                executor.execute(() -> process(row));
-            } catch (RejectedExecutionException busy) {
-                break;
-            }
-        }
     }
 
-    private void process(AiBotExecution route) {
-        try {
-            AgentApprovalQueue.withTenant(route.getTenantId(), () -> {
-                Claim claim = queue.claim(route);
-                if (claim != null) run(claim);
-                return null;
-            });
-        } catch (RuntimeException failure) {
-            // 数据库暂不可用时保留原记录，由下一轮在截止后标记失败，不重放已领取尝试。
-            log.warn("巡检领取或收尾异常 executionId={} type={}", route.getId(), failure.getClass().getSimpleName());
-        }
+    @Override
+    public List<Route> pending() {
+        var now = clock.now();
+        return records.pending(now).stream()
+                .map(row -> Route.candidate(row.getBotId(), row, now)).toList();
+    }
+
+    @Override
+    public void process(Route route) {
+        Claim claim = queue.claim(route);
+        if (claim != null) run(claim);
     }
 
     private void run(Claim claim) {

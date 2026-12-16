@@ -7,12 +7,23 @@ import com.forge.modules.system.entity.SysJob;
 import com.forge.modules.system.service.SysJobService;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import lombok.extern.slf4j.Slf4j;
-import org.quartz.*;
+import org.quartz.DisallowConcurrentExecution;
+import org.quartz.Job;
+import org.quartz.JobDataMap;
+import org.quartz.JobExecutionContext;
+import org.quartz.JobExecutionException;
+import org.quartz.SchedulerContext;
 import org.springframework.context.ApplicationContext;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Map;
-import java.util.concurrent.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Quartz Job 执行类
@@ -58,7 +69,11 @@ public class QuartzJobExecution implements Job {
             ApplicationContext applicationContext = (ApplicationContext) schedulerContext.get("applicationContextKey");
 
             // 带超时和重试执行
-            success = executeWithRetryAndTimeout(applicationContext, job);
+            // 所有重试及超时子线程使用同一窗口，避免把线程开始时间误当成新一次调度。
+            var scheduled = context.getScheduledFireTime();
+            var actual = scheduled == null ? context.getFireTime() : scheduled;
+            var fireTime = actual == null ? Instant.now() : actual.toInstant();
+            success = executeWithRetryAndTimeout(applicationContext, job, fireTime);
 
             if (success) {
                 log.info("定时任务执行成功: {}", job.getJobName());
@@ -106,7 +121,7 @@ public class QuartzJobExecution implements Job {
     /**
      * 带重试和超时的任务执行
      */
-    private boolean executeWithRetryAndTimeout(ApplicationContext applicationContext, SysJob job) {
+    private boolean executeWithRetryAndTimeout(ApplicationContext applicationContext, SysJob job, Instant fireTime) {
         int retryCount = job.getRetryCount() != null ? job.getRetryCount() : 0;
         int retryInterval = job.getRetryInterval() != null ? job.getRetryInterval() : 60;
         int timeout = job.getTimeout() != null ? job.getTimeout() : 0;
@@ -117,10 +132,10 @@ public class QuartzJobExecution implements Job {
             try {
                 if (timeout > 0) {
                     // 带超时执行
-                    executeWithTimeout(applicationContext, job, timeout);
+                    executeWithTimeout(applicationContext, job, timeout, fireTime);
                 } else {
                     // 无超时限制
-                    executeInvokeTarget(applicationContext, job);
+                    executeInvokeTarget(applicationContext, job, fireTime);
                 }
                 return true;
             } catch (TimeoutException e) {
@@ -154,7 +169,7 @@ public class QuartzJobExecution implements Job {
     /**
      * 带超时的执行
      */
-    private void executeWithTimeout(ApplicationContext applicationContext, SysJob job, int timeoutSeconds)
+    private void executeWithTimeout(ApplicationContext applicationContext, SysJob job, int timeoutSeconds, Instant fireTime)
             throws Exception {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
@@ -162,7 +177,7 @@ public class QuartzJobExecution implements Job {
                 // 超时子线程不继承主线程 ThreadLocal,重新声明跨租户
                 TenantContextHolder.setIgnore(true);
                 try {
-                    executeInvokeTarget(applicationContext, job);
+                    executeInvokeTarget(applicationContext, job, fireTime);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 } finally {
@@ -194,7 +209,7 @@ public class QuartzJobExecution implements Job {
      * <p>如果 jobParams 非空且目标方法有接受 Map 参数的重载，优先使用 jobParams 调用。
      */
     @SuppressWarnings("unchecked")
-    private void executeInvokeTarget(ApplicationContext applicationContext, SysJob job) throws Exception {
+    private void executeInvokeTarget(ApplicationContext applicationContext, SysJob job, Instant fireTime) throws Exception {
         String invokeTarget = job.getInvokeTarget();
 
         if (invokeTarget == null || invokeTarget.trim().isEmpty()) {
@@ -230,6 +245,12 @@ public class QuartzJobExecution implements Job {
             throw new IllegalStateException("任务 Bean 未实现 JobHandler 接口: " + beanName);
         }
         Map<String, Object> jobParams = job.getJobParams();
+
+        // 仅显式实现该接口的标准 execute 入口接收可信计划时刻，其他处理器保持原调用协议。
+        if (bean instanceof JobHandler.Scheduled scheduled && "execute".equals(methodName)) {
+            scheduled.executeAt(jobParams, job.getId(), fireTime);
+            return;
+        }
 
         // 优先尝试：如果 jobParams 非空，精确查找接受 Map 参数的方法（避免同名气参方法的重载歧义）
         if (jobParams != null && !jobParams.isEmpty()) {

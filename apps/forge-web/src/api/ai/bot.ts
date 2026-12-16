@@ -1,7 +1,8 @@
 import request from '@/utils/request'
+import type { ExecutionSummary, ScheduleId } from './schedule'
 
 /** 主键保留服务端的长整数字符串，避免丢失精度。 */
-export type BotId = number | string
+export type BotId = ScheduleId
 
 /** 由已部署的业务 Agent 注册，时限为单次执行秒数上限。 */
 export interface BotTemplate {
@@ -35,20 +36,10 @@ export interface BotJob extends BotSettings {
 }
 
 /** 尝试记录。窗口、创建、完成时间均为秒级时间戳，草稿只在打开时拉取。 */
-export interface BotExecution {
-  id: BotId
-  windowTime: number
-  createTime: number
-  finishTime: number | null
-  attemptNo: number
-  /** 仅尚未产生下一次尝试的失败记录可重试，服务端跨页判断。 */
-  retryable: boolean
-  triggerType: 'SCHEDULE' | 'MANUAL' | 'RETRY'
-  state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'SKIPPED'
+export interface BotExecution extends ExecutionSummary {
+  state: Exclude<ExecutionSummary['state'], 'WAITING_APPROVAL'>
   budgetState: 'USED' | 'RESERVED' | 'RELEASED'
   dailyLimit: number
-  runId: BotId | null
-  message: string | null
   revision: number
 }
 

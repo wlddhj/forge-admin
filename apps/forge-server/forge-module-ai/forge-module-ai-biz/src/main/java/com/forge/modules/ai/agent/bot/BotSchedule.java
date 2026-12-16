@@ -1,13 +1,14 @@
 package com.forge.modules.ai.agent.bot;
 
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.schedule.ScheduleClock;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.entity.AiBot;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 
 /** 使用固定业务时区计算窗口和日额度，不依赖部署节点或浏览器时区。 */
@@ -15,7 +16,7 @@ import java.time.temporal.ChronoUnit;
 public class BotSchedule {
     /** 存储精度与 MySQL datetime 一致。 */
     public LocalDateTime now() {
-        return LocalDateTime.now(ZoneId.of("Asia/Shanghai")).withNano(0);
+        return ScheduleClock.at(Instant.now());
     }
 
     /** 接口已约束时间格式。空区间表示关闭，禁止只填一端或用相等端点表达全天。 */

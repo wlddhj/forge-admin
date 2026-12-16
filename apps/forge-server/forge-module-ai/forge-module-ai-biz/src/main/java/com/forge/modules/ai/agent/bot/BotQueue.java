@@ -3,6 +3,9 @@ package com.forge.modules.ai.agent.bot;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
+import com.forge.modules.ai.agent.schedule.ScheduleLifecycle.Window;
+import com.forge.modules.ai.agent.schedule.ScheduleSource.Route;
 import com.forge.modules.ai.entity.AiBot;
 import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.mapper.AiBotExecutionMapper;
@@ -16,6 +19,15 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.CANCELLED;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.FAILED;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.MANUAL;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.QUEUED;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.RUNNING;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.SCHEDULE;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.SKIPPED;
+import static com.forge.modules.ai.agent.schedule.ScheduleLifecycle.SUCCEEDED;
+
 /**
  * 触发记录同时是一次额度的流水。所有变更先锁岗位再读尝试，不以本机锁或定时器保证唯一。
  * 只有领取者运行 Agent，已领取的任务过期后明确失败，不能凭超时自动重复执行。
@@ -25,12 +37,6 @@ import java.util.Objects;
 public class BotQueue {
     static final String ACTIVE = "ACTIVE";
     static final String PAUSED = "PAUSED";
-    static final String SCHEDULE = "SCHEDULE";
-    static final String QUEUED = "QUEUED";
-    static final String RUNNING = "RUNNING";
-    static final String SUCCEEDED = "SUCCEEDED";
-    static final String FAILED = "FAILED";
-    static final String CANCELLED = "CANCELLED";
     static final String RESERVED = "RESERVED";
     static final String USED = "USED";
     static final String RELEASED = "RELEASED";
@@ -66,18 +72,12 @@ public class BotQueue {
         var bot = access.owned(id, true);
         version(bot, revision);
         var now = clock.now();
-        var window = now.truncatedTo(ChronoUnit.MINUTES);
-        int attempt = 1;
-        if (retryId != null) {
-            var previous = get(bot, retryId);
-            if (!FAILED.equals(previous.getState())) throw new BusinessException(409, "仅失败记录可重试");
-            window = previous.getWindowTime();
-            attempt = previous.getAttemptNo() + 1;
-        }
-        var existing = find(bot, window, attempt);
+        var window = retryId == null ? new Window(now.truncatedTo(ChronoUnit.MINUTES), 1, MANUAL)
+                : Window.retry(get(bot, retryId));
+        var existing = find(bot, window.time(), window.attempt());
         if (existing != null) return existing.getId();
         access.asOwner(bot, false, template -> true);
-        return reserve(bot, window, attempt, retryId == null ? "MANUAL" : "RETRY", now);
+        return reserve(bot, window, now);
     }
 
     /** 定时窗口与下一次触发时间原子提交。静默、忙碌和额度不足只记跳过，不调用模型。 */
@@ -92,7 +92,7 @@ public class BotQueue {
                 .set(AiBot::getNextFireTime, window.plusHours(bot.getIntervalHours()))) != 1) {
             throw new BusinessException(409, "巡检窗口发生变化");
         }
-        if (find(bot, window, 1) == null) reserve(bot, window, 1, SCHEDULE, now);
+        if (find(bot, window, 1) == null) reserve(bot, new Window(window, 1, SCHEDULE), now);
     }
 
     private AiBotExecution find(AiBot bot, LocalDateTime window, int attempt) {
@@ -100,9 +100,9 @@ public class BotQueue {
                 .eq(AiBotExecution::getAttemptNo, attempt));
     }
 
-    private long reserve(AiBot bot, LocalDateTime window, int attempt, String trigger, LocalDateTime now) {
+    private long reserve(AiBot bot, Window window, LocalDateTime now) {
         String skip = null;
-        if (SCHEDULE.equals(trigger) && (clock.quiet(bot, window) || clock.quiet(bot, now))) {
+        if (SCHEDULE.equals(window.trigger()) && (clock.quiet(bot, window.time()) || clock.quiet(bot, now))) {
             skip = "处于静默时段";
         } else if (active(bot) != null) {
             skip = "该岗位已有巡检在排队或执行";
@@ -110,48 +110,37 @@ public class BotQueue {
                 .in(AiBotExecution::getBudgetState, RESERVED, USED)) >= bot.getDailyLimit()) {
             skip = "今日额度已用完，次日恢复";
         }
-        if (skip != null && !SCHEDULE.equals(trigger)) throw new BusinessException(409, skip);
         var row = new AiBotExecution();
-        row.setTenantId(bot.getTenantId());
+        ScheduleLifecycle.enqueue(row, bot.getTenantId(), window, now, skip);
         row.setBotId(bot.getId());
         row.setOwnerId(bot.getOwnerId());
-        row.setWindowTime(window);
-        row.setAttemptNo(attempt);
-        row.setTriggerType(trigger);
         row.setRevision(bot.getRevision());
-        row.setState(skip == null ? QUEUED : "SKIPPED");
         row.setBudgetDay(now.toLocalDate());
         row.setBudgetState(skip == null ? RESERVED : RELEASED);
         row.setDailyLimit(bot.getDailyLimit());
-        row.setDeadlineTime(now.plusMinutes(2));
-        row.setCreateTime(now);
-        if (skip != null) {
-            row.setMessage(skip);
-            row.setFinishTime(now);
-        }
         records.insert(row);
         return row.getId();
     }
 
     /** 领取前复核队列截止、日期和调度状态，过期的运行不自动重放。 */
     @Transactional(rollbackFor = Exception.class)
-    public Claim claim(AiBotExecution route) {
-        var bot = access.locked(route.getBotId(), route.getTenantId());
-        var row = get(bot, route.getId());
+    public Claim claim(Route route) {
+        var bot = access.locked(route.targetId(), route.tenantId());
+        var row = get(bot, route.executionId());
         var now = clock.now();
         if (!List.of(QUEUED, RUNNING).contains(row.getState())) return null;
-        if (!row.getDeadlineTime().isAfter(now) || !row.getBudgetDay().equals(now.toLocalDate())) {
+        if (ScheduleLifecycle.expired(row, now) || !row.getBudgetDay().equals(now.toLocalDate())) {
             end(row, FAILED, "排队或执行超时，请核对运行记录后重试", null);
             return null;
         }
-        if (!QUEUED.equals(row.getState())) return null;
+        // 拿锁前其他线程可能已续期，收尾路由无权在调度线程领取模型执行。
+        if (route.expiryOnly() || !QUEUED.equals(row.getState())) return null;
         if (SCHEDULE.equals(row.getTriggerType()) && (!ACTIVE.equals(bot.getState()) || clock.quiet(bot, now))) {
-            end(row, "SKIPPED", "岗位已暂停或进入静默时段", null);
+            end(row, SKIPPED, "岗位已暂停或进入静默时段", null);
             return null;
         }
         if (!RESERVED.equals(row.getBudgetState())) throw new BusinessException("缺少预留额度");
-        row.setState(RUNNING);
-        row.setDeadlineTime(now.plusMinutes(2));
+        if (!ScheduleLifecycle.claim(row, now, 120)) return null;
         persist(row);
         return new Claim(bot, row);
     }
@@ -169,7 +158,7 @@ public class BotQueue {
         if (!RESERVED.equals(row.getBudgetState()) || !clock.now().toLocalDate().equals(row.getBudgetDay())) {
             throw new BusinessException("本次额度已过期");
         }
-        row.setRunId(runId);
+        ScheduleLifecycle.bind(row, runId, clock.now());
         row.setBudgetState(USED);
         persist(row);
     }
@@ -177,9 +166,7 @@ public class BotQueue {
     /** 工具执行前重读当前记录，不接受工作线程内的旧状态。 */
     AiBotExecution running(AiBot bot, long id) {
         var row = get(bot, id);
-        if (!RUNNING.equals(row.getState()) || !row.getDeadlineTime().isAfter(clock.now())) {
-            throw new BusinessException("本次巡检已停止");
-        }
+        ScheduleLifecycle.requireRunning(row, clock.now());
         return row;
     }
 
@@ -217,10 +204,8 @@ public class BotQueue {
     }
 
     private void end(AiBotExecution row, String state, String message, String draft) {
-        row.setState(state);
-        row.setMessage(message);
+        ScheduleLifecycle.finish(row, state, message, clock.now());
         row.setDraft(draft);
-        row.setFinishTime(clock.now());
         if (row.getRunId() == null) row.setBudgetState(RELEASED);
         persist(row);
     }

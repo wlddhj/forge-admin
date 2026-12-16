@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import type { ExecutionSummary, ScheduleId } from './schedule'
 
 /** Agent 事件帧（SSE） */
 export interface AgentEventFrame {
@@ -118,33 +119,57 @@ export interface AgentTodo {
 
 /** Agent 定时任务 */
 export interface AgentJob {
-  id: number
+  id: ScheduleId
   jobName: string
   agentCode: string | null
   teamCode?: string | null
-  sysJobId: number | null
+  sysJobId: ScheduleId | null
   inputTemplate: string | null
   cronExpression: string
   status: number
-  lastRunId: number | null
+  lastRunId: ScheduleId | null
   createTime: string
   updateTime: string
 }
 
+const attempts = (id: ScheduleId) => '/ai/agent/job/' + id + '/executions'
+
+/** 通用 Agent 任务与执行记录。所有运行均不附加登录用户身份。 */
 export const agentJobApi = {
+  /** 按当前租户查询任务。 */
   page: (params: { jobName?: string; agentCode?: string; status?: number; pageNum: number; pageSize: number }) =>
     request.get<{ records: AgentJob[]; total: number }>('/ai/agent/job/list', { params }),
 
+  /** 新建任务并关联系统调度。 */
   add: (data: Partial<AgentJob>) => request.post('/ai/agent/job', data),
 
-  update: (id: number, data: Partial<AgentJob>) => request.put(`/ai/agent/job/${id}`, data),
+  /** 更新空闲任务的调度和指令。 */
+  update: (id: ScheduleId, data: Partial<AgentJob>) => request.put(`/ai/agent/job/${id}`, data),
 
-  changeStatus: (id: number, status: number) =>
+  /** 停用时取消尚未启动的周期执行。 */
+  changeStatus: (id: ScheduleId, status: number) =>
     request.put(`/ai/agent/job/${id}/status`, null, { params: { status } }),
 
-  remove: (id: number) => request.delete(`/ai/agent/job/${id}`),
+  /** 删除任务及其调度，保留运行历史。 */
+  remove: (id: ScheduleId) => request.delete(`/ai/agent/job/${id}`),
 
-  runOnce: (id: number) => request.post<AgentRun>(`/ai/agent/job/${id}/run`)
+  /** 兼容旧客户端，同步等待执行结果。 */
+  runOnce: (id: ScheduleId) => request.post<AgentRun>(`/ai/agent/job/${id}/run`),
+
+  /** 手动提交并返回本窗口执行编号，结果通过记录查询。 */
+  submit: (id: ScheduleId) => request.post<ScheduleId>(attempts(id)).then(res => res.data),
+
+  /** 按提交倒序分页，不读取指令和模型输出。 */
+  history: (id: ScheduleId, pageNum: number, pageSize: number) =>
+    request.get<{ list: ExecutionSummary[]; total: number | string }>(attempts(id),
+      { params: { pageNum, pageSize } }).then(res => res.data),
+
+  /** 原窗口失败尝试按当前配置重试，重复提交复用同一后继。 */
+  retry: (id: ScheduleId, execution: ScheduleId) =>
+    request.post<ScheduleId>(attempts(id) + '/' + execution + '/retry').then(res => res.data),
+
+  /** 取消排队或执行中的任务，移交审批后由待办处理。 */
+  cancel: (id: ScheduleId, execution: ScheduleId) => request.post<void>(attempts(id) + '/' + execution + '/cancel')
 }
 
 export const agentApi = {

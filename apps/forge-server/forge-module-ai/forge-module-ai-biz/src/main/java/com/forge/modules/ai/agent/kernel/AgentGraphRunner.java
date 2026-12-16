@@ -93,13 +93,10 @@ public class AgentGraphRunner {
         private final BusinessRunProfile profile;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
-        private final RunGuard guard;
         private final BusinessCompletion complete;
 
         private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools,
-                            boolean preferFastResponse, BusinessRunProfile profile, RunGuard guard,
-                            BusinessCompletion complete) {
-            this.guard = guard;
+                            boolean preferFastResponse, BusinessRunProfile profile, BusinessCompletion complete) {
             this.complete = complete;
             this.preferFastResponse = preferFastResponse;
             this.profile = profile;
@@ -130,13 +127,13 @@ public class AgentGraphRunner {
                                boolean preferFastResponse, BusinessRunProfile profile, RunGuard guard,
                                BusinessCompletion complete) {
         BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()),
-                preferFastResponse, profile, guard, complete);
+                preferFastResponse, profile, complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
                 List.of(), event -> {
                     if (observer != null) {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
-                }, business);
+                }, business, guard);
         AgentFailureCode failure = run.getFailureCode() == null ? null : AgentFailureCode.valueOf(run.getFailureCode());
         return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg(), failure);
     }
@@ -149,12 +146,23 @@ public class AgentGraphRunner {
                                 Consumer<AgentEvents.AgentEvent> sseEmitter) {
         requireLegacy(agentConfig);
         requireConversationOwner(conversationId, userId);
-        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null);
+        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null, null);
+    }
+
+    /** 统一任务入口只允许通用 Agent 或团队。固定无会话、无个人身份，不能借用提交人权限。 */
+    public AiAgentRun runScheduled(AiAgentConfig config, AiAgentTeam team, String trigger, String input, RunGuard guard) {
+        if ((config == null) == (team == null) || guard == null
+                || !("SCHEDULED".equals(trigger) || "MANUAL".equals(trigger))) {
+            throw new BusinessException("任务执行目标或触发参数无效");
+        }
+        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard);
+        requireLegacy(config);
+        return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard);
     }
 
     private AiAgentRun runSingle(AiAgentConfig agentConfig, Long conversationId, Long userId,
                                  String triggerType, String input, List<String> images,
-                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business) {
+                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business, RunGuard guard) {
         AiAgentRun run = new AiAgentRun();
         run.setAgentId(agentConfig.getId());
         run.setConversationId(conversationId);
@@ -183,13 +191,13 @@ public class AgentGraphRunner {
 
         try {
             // 任务关联失败或已取消时走既有失败收尾，禁止继续调用模型。
-            if (business != null && business.guard != null) business.guard.started().accept(run.getId());
+            if (guard != null) guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) {
                 state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             }
-            return execute(run, agentConfig, GraphInput.args(state), emitter, null, null, business);
+            return execute(run, agentConfig, GraphInput.args(state), emitter, null, null, business, null, guard);
         } catch (Exception e) {
             if (business != null) {
                 var failure = businessFailureCode(e);
@@ -213,6 +221,12 @@ public class AgentGraphRunner {
     public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
                                     String triggerType, String input, List<String> images,
                                     Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null);
+    }
+
+    private AiAgentRun runTeam(AiAgentTeam team, Long conversationId, Long userId, String triggerType,
+                               String input, List<String> images, Consumer<AgentEvents.AgentEvent> sseEmitter,
+                               RunGuard guard) {
         requireConversationOwner(conversationId, userId);
         List<AiAgentTeamMember> members = teamMemberMapper.selectList(
                 new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -234,6 +248,7 @@ public class AgentGraphRunner {
         lifecycle.insertWithSkills(run, () -> skills.snapshotTeam(members, run, objectMapper));
         lifecycle.started(run);
         try {
+            if (guard != null) guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
             state.put(AgentGraphState.TEAM_ID, team.getId());
             state.put(AgentGraphState.AGENT_REPORTS, List.of());
@@ -242,7 +257,7 @@ public class AgentGraphRunner {
             state.put(AgentGraphState.EXPERT_ROUND, 0);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
-            return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null);
+            return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null, null, guard);
         } catch (Exception e) {
             log.error("Agent 团队运行失败 runId={} team={}", run.getId(), team.getTeamCode(), e);
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
@@ -314,7 +329,7 @@ public class AgentGraphRunner {
             } else {
                 resumeUpdate.put(AgentGraphState.APPROVAL, approved ? "APPROVED" : "REJECTED");
             }
-            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members, null, lease);
+            return execute(run, agentConfig, GraphInput.resume(resumeUpdate), sseEmitter, team, members, null, lease, null);
         } catch (Exception e) {
             if (lease != null) throw e;
             log.error("Agent 恢复失败 runId={}", run.getId(), e);
@@ -349,14 +364,9 @@ public class AgentGraphRunner {
     // ========== 内部 ==========
 
     private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
-                               Consumer<AgentEvents.AgentEvent> sseEmitter,
-                               AiAgentTeam team, List<AiAgentTeamMember> teamMembers, BusinessRun business) {
-        return execute(run, agentConfig, graphInput, sseEmitter, team, teamMembers, business, null);
-    }
-
-    private AiAgentRun execute(AiAgentRun run, AiAgentConfig agentConfig, GraphInput graphInput,
                                Consumer<AgentEvents.AgentEvent> sseEmitter, AiAgentTeam team,
-                               List<AiAgentTeamMember> teamMembers, BusinessRun business, AgentApprovalQueue.Lease lease) {
+                               List<AiAgentTeamMember> teamMembers, BusinessRun business, AgentApprovalQueue.Lease lease,
+                               RunGuard guard) {
         long started = System.nanoTime();
         Integer configuredTimeout = agentConfig.getTimeoutSeconds();
         int timeoutSeconds = Math.max(1, configuredTimeout == null ? agentProperties.getRunTimeoutSeconds() : configuredTimeout);
@@ -373,7 +383,7 @@ public class AgentGraphRunner {
         String status = AiAgentRun.STATUS_FAILED;
         try {
             AiAgentRun result = doExecute(run, agentConfig, graphInput, sseEmitter, team, teamMembers,
-                    stepRecorder, saver, business, lease, deadline);
+                    stepRecorder, saver, business, lease, deadline, guard);
             status = result.getStatus();
             return result;
         } finally {
@@ -396,7 +406,7 @@ public class AgentGraphRunner {
                                  Consumer<AgentEvents.AgentEvent> sseEmitter,
                                  AiAgentTeam team, List<AiAgentTeamMember> teamMembers,
                                  StepRecorder stepRecorder, MysqlCheckpointSaver saver, BusinessRun business,
-                                 AgentApprovalQueue.Lease lease, long deadline) {
+                                 AgentApprovalQueue.Lease lease, long deadline, RunGuard guard) {
         boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
                 && run.getUserId() != null && run.getUserId() > 0
                 && ConversationalAssistantGraph.isBuiltInAssistant(agentConfig);
@@ -434,6 +444,7 @@ public class AgentGraphRunner {
                 agentConfig, nodeModels,
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setDeadlineNanos(deadline);
+        if (guard != null) ctx.setBeforeModel(guard.beforeModel());
         // 审批可能跨越改绑或部署。只按原快照还原方法，团队图仍按成员原配置执行。
         if (team == null) {
             ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
@@ -452,7 +463,6 @@ public class AgentGraphRunner {
                         Integer.valueOf(1).equals(model.getThinkingDisabled()), model.getReasoningEffort()));
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
-            if (business.guard != null) ctx.setBeforeModel(business.guard.beforeModel());
             ctx.setJsonDecisions(business.profile != null && business.profile.decisionProtocol() == DecisionProtocol.JSON);
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
             ctx.setJsonObjectOutput(ctx.isDirectResult() && business.request.jsonObjectOutput());

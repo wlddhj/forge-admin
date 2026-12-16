@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotExecution, BotJob } from '@/api/ai/bot'
 import BotActions from '../BotActions.vue'
 import BotFormDialog from '../BotFormDialog.vue'
-import BotHistoryDrawer from '../BotHistoryDrawer.vue'
+import ExecutionHistoryDrawer from '../../../components/ExecutionHistoryDrawer.vue'
 
 const api = vi.hoisted(() => ({
   templates: vi.fn(), save: vi.fn(), history: vi.fn(), draft: vi.fn(),
   retry: vi.fn(), cancel: vi.fn(), hasPermission: vi.fn()
 }))
+vi.mock('@/api/ai/agent', () => ({ agentJobApi: {} }))
 vi.mock('@/api/ai/bot', () => ({ botApi: api }))
 vi.mock('@/directives/permission', () => ({ hasPermission: api.hasPermission }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { username: '本人' } }) }))
@@ -31,7 +32,7 @@ const global = {
   plugins: [ElementPlus],
   stubs: { ElDrawer: shell, ElDialog: shell, DictValue: true, TablePagination: true, ElTimePicker: true }
 }
-const open = () => mount(BotHistoryDrawer, { props: { modelValue: true, row: job }, global })
+const open = () => mount(ExecutionHistoryDrawer, { props: { modelValue: true, row: job }, global })
 const click = (wrapper: VueWrapper, label: string) =>
   wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
 
