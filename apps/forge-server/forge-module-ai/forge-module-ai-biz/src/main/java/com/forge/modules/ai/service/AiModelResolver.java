@@ -45,10 +45,15 @@ public class AiModelResolver {
         return scoped;
     }
 
+    /** 返回显式输出上限或模块默认值，供阶段裁剪和能力预览使用。 */
+    public Integer outputTokenLimit(AiModelConfig model) {
+        Integer configured = model.getMaxTokens();
+        return configured == null || configured < 1 ? aiModuleConfig.getModels().getDefaultMaxTokens() : configured;
+    }
+
     /** 阶段预算只能收紧模型的输出上限，租户共享的模型配置保持独立。 */
     public AiModelConfig withOutputTokenLimit(AiModelConfig model, int limit) {
-        Integer configured = model.getMaxTokens();
-        if (configured == null || configured < 1) configured = aiModuleConfig.getModels().getDefaultMaxTokens();
+        Integer configured = outputTokenLimit(model);
         if (configured != null && configured > 0 && configured <= limit) return model;
         var scoped = new AiModelConfig();
         BeanUtils.copyProperties(model, scoped);

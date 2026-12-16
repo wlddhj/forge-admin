@@ -151,8 +151,9 @@ export const agentApi = {
   listConfigs: (status?: number) =>
     request.get<AgentConfig[]>('/ai/agent/config/list', { params: status ? { status } : {} }),
 
-  updateConfig: (id: number, data: Partial<AgentConfig>) =>
-    request.put(`/ai/agent/config/${id}`, data),
+  /** 预览后保存携带原配置摘要，兼容直接启停。 */
+  updateConfig: (id: number, data: Partial<AgentConfig>, expectedRevision?: string) =>
+    request.put(`/ai/agent/config/${id}`, data, { params: { expectedRevision } }),
 
   /** 读取当前 Agent 的技能绑定与可用目录，要求全局配置编辑权限。 */
   getSkills: (id: string | number) =>

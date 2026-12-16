@@ -31,7 +31,7 @@ private static final Spec SPEC = new Spec(
 ### 2.2 构造输入并验收输出
 
 1. **定义 DTO。** `I` 表示已经授权的输入，`R` 表示可对业务接口公开的类型化结果。流程进度摘要的 `Facts` 只包含实际阶段和当前节点，`Summary` 在 record 构造器中校验阶段必填、摘要非空且不超过 100 字符。`resultType()` 返回 `Summary.class`，运行时据此生成 JSON Schema 并解析模型答案。
-2. **准备本轮输入。** `prepare` 将所需字段组装成 `Input`，同时返回本次授权的工具。纯生成场景用 `List.of()`，可通过 `jsonObjectOutput` 请求模型原生 JSON 输出。把随代码发布的规则放在 `requiredInstructions()` 或 `Input.phase` 中，阶段还可设定超时及输出 token 上限。任务指导和业务输入分别来自管理配置与本轮授权数据。
+2. **准备本轮输入。** `prepare` 将所需字段组装成 `Input`，同时返回本次授权的工具。纯生成场景用 `List.of()`，可通过 `jsonObjectOutput` 请求模型原生 JSON 输出。把随代码发布的规则放在 `requiredInstructions()` 或 `Input.phase` 中，阶段还可设定超时及输出 token 上限。任务指导和业务输入分别来自管理配置与本轮授权数据。需要在[能力预览](../modules/ai-module.md#214-agent-能力配置)展示阶段时，覆写 `phases()` 并复用 `prepare` 的静态 `Phase` 定义，使用唯一的阶段编码。不要在此方法访问资源、执行工具或填入业务数据。未声明时只显示 Agent 级预算。
 3. **核验业务结论。** `verifyResult` 在结构校验后执行。流程进度摘要比较结果与真实阶段。依据工具证据生成的结论还要核对引用和规则。验收函数保持只读，返回的历史摘要和拒绝说明只含可公开内容。[WorkflowProgressAgent](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowProgressAgent.java) · [AgentDefinition](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/AgentDefinition.java)
 
 ```java

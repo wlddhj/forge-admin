@@ -1,0 +1,95 @@
+package com.forge.modules.ai.service;
+
+import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Trial;
+import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialRequest;
+import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.dto.response.ChatResponse;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+
+/** 只读样例调用。独立于正式编排、工具执行及业务命令，模型的响应只作为纯文本返回当前请求。 */
+@Service
+@RequiredArgsConstructor
+public class AgentCapabilityTrialService {
+    private static final int MAX_SECONDS = 12;
+    private static final int MAX_TOKENS = 512;
+    private static final int OUTPUT_CHARS = 2400;
+    private final AgentCapabilityService capabilities;
+    private final AiModelResolver models;
+    private final LlmClient llm;
+
+    /** 挂起调用方事务，仅调用一次决策模型。禁止创建会话、运行、待办、用量记录或通知。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Trial run(long id, boolean scheduled, TrialRequest request) {
+        var plan = capabilities.resolve(id, request.draft(), scheduled);
+        var view = plan.view();
+        if (!view.fingerprint().equals(request.fingerprint())) {
+            throw new BusinessException(409, "生效配置或授权已变化，请刷新预览后再试跑");
+        }
+        if (!view.issues().isEmpty()) throw new BusinessException(view.issues().getFirst());
+        var phases = plan.definition() == null ? List.<AgentDefinition.Phase>of() : plan.definition().phases();
+        AgentDefinition.Phase phase = null;
+        if (!phases.isEmpty() || request.phase() != null) {
+            phase = phases.stream().filter(item -> item.code().equals(request.phase())).findFirst()
+                    .orElseThrow(() -> new BusinessException("请选择当前业务定义中的阶段"));
+        }
+        int seconds = Math.min(MAX_SECONDS, view.budget().timeoutSeconds());
+        if (phase != null && phase.timeoutSeconds() != null) seconds = Math.min(seconds, phase.timeoutSeconds());
+        int limit = phase == null || phase.maxOutputTokens() == null ? MAX_TOKENS : Math.min(MAX_TOKENS, phase.maxOutputTokens());
+        var model = models.withOutputTokenLimit(plan.decision(), limit);
+        var message = new ChatRequest.MessageItem();
+        message.setRole("system");
+        message.setContent(instructions(plan, phase));
+        var input = ConversationalAssistantGraph.applyTemplate(plan.config().getUserPromptTemplate(),
+                request.input(), view.business());
+        if (input.length() + message.getContent().length() > 32000) throw new BusinessException("试跑内容过长，请精简提示词或模板");
+        var chat = new ChatRequest();
+        chat.setContent(input);
+        chat.setMessages(List.of(message));
+        chat.setMaxTokens(models.outputTokenLimit(model));
+        chat.setTemperature(0.0);
+        long start = System.nanoTime();
+        chat.setAgentDeadlineNanos(start + TimeUnit.SECONDS.toNanos(seconds));
+        ChatResponse answer;
+        try {
+            // 不传工具定义或回调，模型即使生成工具调用文本也不会被解析和执行。
+            answer = llm.chatForDecision(chat, model, null, null, Duration.ofSeconds(seconds));
+        } catch (RuntimeException failure) {
+            throw new BusinessException("试跑模型请求失败，请检查模型状态或超时设置");
+        }
+        long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        if (answer == null || !Boolean.TRUE.equals(answer.getSuccess())
+                || answer.getContent() == null || answer.getContent().isBlank()) {
+            throw new BusinessException("试跑未获得有效的文本回答");
+        }
+        String output = answer.getContent();
+        return new Trial(view.fingerprint(), output.substring(0, Math.min(output.length(), OUTPUT_CHARS)),
+                output.length() > OUTPUT_CHARS, answer.getInputTokens(), answer.getOutputTokens(), millis,
+                seconds, models.outputTokenLimit(model));
+    }
+
+    /** 仅使用静态指导和虚构样例，不调用 prepare、verifyResult 或任何资源加载器。 */
+    private String instructions(AgentCapabilityService.Resolved plan, AgentDefinition.Phase phase) {
+        var text = new StringBuilder(plan.skillPrompt())
+                .append(Objects.toString(plan.config().getSystemPrompt(), "")).append('\n');
+        if (plan.definition() != null) {
+            text.append("以下业务规则和输出约束优先。\n").append(plan.definition().requiredInstructions()).append('\n');
+            if (phase != null) text.append(phase.instructions()).append('\n');
+            text.append("结果须符合 JSON Schema。\n").append(AgentJson.resultSchema(plan.definition().resultType())).append('\n');
+        }
+        return text.append("本次仅作虚构样例的只读试跑，没有任何工具、业务数据或操作权限。"
+                + "请只根据样例回答，信息不足时如实说明。禁止声称已查询、修改或通知。").toString();
+    }
+}

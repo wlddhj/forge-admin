@@ -290,6 +290,10 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
+    @Override public List<AgentDefinition.Phase> phases() { return List.of(PREVIEW, OUTLINE, CHAPTER); }
+
     @Override public Class<Draft> resultType() { return Draft.class; }
     @Override public String requiredInstructions() { return REQUIRED; }
     /** 文本草拟使用单次生成，采用支持的快速模型选项减少等待。 */

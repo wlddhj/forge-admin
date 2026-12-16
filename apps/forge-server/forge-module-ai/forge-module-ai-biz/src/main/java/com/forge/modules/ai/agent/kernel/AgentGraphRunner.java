@@ -41,7 +41,6 @@ import org.bsc.langgraph4j.GraphInput;
 import org.bsc.langgraph4j.NodeOutput;
 import org.bsc.langgraph4j.RunnableConfig;
 import org.springframework.stereotype.Component;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
@@ -415,7 +414,8 @@ public class AgentGraphRunner {
         };
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
-        var nodeModels = resolveNodeModels(agentConfig, runCache, business != null && business.preferFastResponse, assistantChat);
+        var nodeModels = runCache.resolveNodeModels(agentConfig, objectMapper,
+                business != null && business.preferFastResponse, assistantChat).models();
         if (business != null && business.profile != null && business.profile.maxOutputTokens() != null) {
             nodeModels.replaceAll((node, model) -> modelResolver.withOutputTokenLimit(model, business.profile.maxOutputTokens()));
         }
@@ -873,39 +873,4 @@ public class AgentGraphRunner {
         }
     }
 
-    /**
-     * 解析 model_bindings：{"节点":{"modelId":1}|{"modelType":"text"}}（经 run 级缓存取模型）
-     */
-    private Map<String, AiModelConfig> resolveNodeModels(AiAgentConfig agentConfig, RunScopedCache runCache,
-                                                        boolean preferFastResponse, boolean assistantChat) {
-        Map<String, AiModelConfig> nodeModels = new HashMap<>();
-        if (agentConfig.getModelBindings() == null || agentConfig.getModelBindings().isBlank()) {
-            return nodeModels;
-        }
-        try {
-            JsonNode bindings = objectMapper.readTree(agentConfig.getModelBindings());
-            bindings.properties().forEach(entry -> {
-                String node = entry.getKey();
-                JsonNode binding = entry.getValue();
-                AiModelConfig model = null;
-                if (binding.has("modelId")) {
-                    model = runCache.model(binding.get("modelId").asLong());
-                } else if (binding.has("modelType")) {
-                    model = runCache.modelByType(binding.get("modelType").asText());
-                }
-                if (model != null) {
-                    boolean fastDecision = assistantChat && ConversationalAssistantGraph.NODE_DECISION.equals(node)
-                            && binding.path("fastResponse").asBoolean(true);
-                    if (fastDecision) {
-                        // 总结节点缺省时原本继承决策模型，保留其原始设置，仅决策节点使用快速模式。
-                        nodeModels.putIfAbsent(ConversationalAssistantGraph.NODE_SUMMARY, model);
-                    }
-                    nodeModels.put(node, preferFastResponse || fastDecision ? modelResolver.forFastResponse(model) : model);
-                }
-            });
-        } catch (Exception e) {
-            log.warn("解析 model_bindings 失败: {}", e.getMessage());
-        }
-        return nodeModels;
-    }
 }

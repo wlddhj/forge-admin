@@ -64,6 +64,10 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     public record Rename(String previous, String title, String revision, long owner) {}
 
     @Override public Spec spec() { return SPEC; }
+
+    /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
+    @Override public List<Phase> phases() { return List.of(TITLE); }
+
     @Override public Class<Title> resultType() { return Title.class; }
     /** 单行标题可直接生成，节省交互请求的模型等待时间。 */
     @Override public boolean preferFastResponse() { return true; }

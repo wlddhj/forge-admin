@@ -26,6 +26,15 @@ public interface AiAgentConfigService {
     /** 按提交顺序替换全局绑定。原绑定已变化时拒绝覆盖，空数组清空绑定。 */
     void updateSkills(Long id, AgentSkillUpdateRequest request);
 
+    /** 仅在内存副本应用与保存一致的校验。多租户部署仅平台管理员可预览未保存的全局变更。 */
+    AiAgentConfig preview(AiAgentConfig current, AiAgentConfig patch);
+
+    /** 可编辑配置和全局绑定的版本摘要，用于保存前检测并发修改。 */
+    String revision(AiAgentConfig config);
+
+    /** 有预览摘要时，在行锁内校验后更新。兼容未传摘要的原配置入口。 */
+    void update(Long id, AiAgentConfig config, String expectedRevision);
+
     /**
      * 更新全局可配置项，多租户部署时仅允许平台管理员修改。
      */

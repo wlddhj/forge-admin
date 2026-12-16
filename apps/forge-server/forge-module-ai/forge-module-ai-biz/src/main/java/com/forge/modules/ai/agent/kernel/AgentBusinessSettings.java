@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.kernel;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +25,24 @@ public record AgentBusinessSettings(Set<String> sources, Set<String> tools) {
             throw new BusinessException("业务 Agent 至少需要一个允许的调用来源");
         }
         return new AgentBusinessSettings(sources, readCodes(config.getAllowedTools(), mapper, "工具范围"));
+    }
+
+    /** 实际执行的轮数、每轮工具数和整轮时限（秒），静态预览与运行使用同一规则。 */
+    public record Budget(int steps, int toolsPerStep, int seconds) {}
+
+    /** 管理员预算只能收窄代码上限，具体阶段还能进一步缩短时限。兼容入口没有静态定义。 */
+    public static Budget budget(AiAgentConfig config, AgentDefinition.Spec spec, AgentDefinition.Phase phase) {
+        validateBudget(config);
+        int steps = config.getMaxSteps();
+        int tools = config.getToolsPerStep();
+        int seconds = config.getTimeoutSeconds();
+        if (spec != null) {
+            steps = Math.min(steps, spec.maxSteps());
+            tools = Math.min(tools, spec.toolsPerStep());
+            seconds = Math.min(seconds, spec.timeoutSeconds());
+        }
+        if (phase != null && phase.timeoutSeconds() != null) seconds = Math.min(seconds, phase.timeoutSeconds());
+        return new Budget(steps, tools, seconds);
     }
 
     /** 所有业务模式在使用配置预算前统一校验。 */

@@ -51,6 +51,10 @@ public class WorkflowProgressAgent implements AgentDefinition<WorkflowProgressAg
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
+    @Override public List<Phase> phases() { return List.of(SUMMARY); }
+
     @Override public Class<Summary> resultType() { return Summary.class; }
     @Override public boolean preferFastResponse() { return true; }
 

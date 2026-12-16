@@ -80,7 +80,6 @@ public class AgentRuntimeImpl implements AgentRuntime {
         }
         var request = new AgentRunRequest(spec.code(), prepared.prompt(), scope, prepared.tools(), prepared.jsonObjectOutput());
         validateInputAndTools(request);
-        AgentBusinessSettings.validateBudget(config);
         // 必须遵守的代码指令和管理员指导分别版本化，业务事实仅进入本次模型输入。
         var phase = prepared.phase();
         String required = definition.requiredInstructions().strip() + "\n" + phase.instructions().strip()
@@ -88,10 +87,10 @@ public class AgentRuntimeImpl implements AgentRuntime {
                 + AgentJson.resultSchema(definition.resultType());
         String admin = Objects.toString(config.getSystemPrompt(), "");
         config.setSystemPrompt("管理员任务指导：\n" + admin + "\n\n下列业务规则和输出约束优先：\n" + required);
-        config.setMaxSteps(Math.min(spec.maxSteps(), config.getMaxSteps()));
-        config.setToolsPerStep(Math.min(spec.toolsPerStep(), config.getToolsPerStep()));
-        config.setTimeoutSeconds(Math.min(spec.timeoutSeconds(), config.getTimeoutSeconds()));
-        if (phase.timeoutSeconds() != null) config.setTimeoutSeconds(Math.min(config.getTimeoutSeconds(), phase.timeoutSeconds()));
+        var budget = AgentBusinessSettings.budget(config, spec, phase);
+        config.setMaxSteps(budget.steps());
+        config.setToolsPerStep(budget.toolsPerStep());
+        config.setTimeoutSeconds(budget.seconds());
         var profile = BusinessRunProfile.of(phase, required, admin, config.getUserPromptTemplate(), config.getTimeoutSeconds());
         var value = new AtomicReference<R>();
         var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), profile, (run, answer, observations) -> {

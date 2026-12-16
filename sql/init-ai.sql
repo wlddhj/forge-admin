@@ -829,3 +829,9 @@ SELECT 1, id FROM sys_menu WHERE id BETWEEN 356 AND 363 AND deleted = 0
     AND (permission = 'ai:skill:grant' OR permission LIKE 'ai:tenant-skill:%');
 
 SELECT 'AI模块初始化完成!' AS message;
+
+INSERT IGNORE INTO sys_menu (id, menu_name, parent_id, route_path, component_path, icon, sort_order, menu_type, permission, status, visible, is_external, is_cached) VALUES
+(364, 'Agent 只读试跑', 331, '', '', '', 3, 2, 'ai:agent:trial', 1, 1, 0, 0);
+
+INSERT IGNORE INTO sys_role_menu (role_id, menu_id)
+SELECT 1, id FROM sys_menu WHERE id = 364 AND parent_id = 331 AND deleted = 0 AND permission = 'ai:agent:trial';

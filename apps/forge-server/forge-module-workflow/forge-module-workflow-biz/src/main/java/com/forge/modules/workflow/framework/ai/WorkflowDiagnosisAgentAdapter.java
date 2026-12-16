@@ -66,6 +66,10 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
+    @Override public List<Phase> phases() { return List.of(DIAGNOSIS, PROGRESS); }
+
     @Override public Class<Answer> resultType() { return Answer.class; }
 
     @Override

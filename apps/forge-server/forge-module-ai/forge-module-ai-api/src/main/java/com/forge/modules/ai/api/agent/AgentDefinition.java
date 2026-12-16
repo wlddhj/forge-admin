@@ -21,6 +21,9 @@ public interface AgentDefinition<I, R> {
     /** 随代码发布的业务约束。管理员的任务提示词可独立调整。 */
     default String requiredInstructions() { return ""; }
 
+    /** 管理端可预览的静态阶段。复用 prepare 选择的预算，不装载业务对象或动态提示。未声明时只展示定义上限。 */
+    default List<Phase> phases() { return List.of(); }
+
     /** 简单生成任务可优先响应速度。适配的模型在本次运行中降低推理开销，默认沿用模型配置。 */
     default boolean preferFastResponse() { return false; }
 

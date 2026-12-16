@@ -63,6 +63,10 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
+    @Override public List<Phase> phases() { return List.of(SECTION, COMPACT_SECTION, WHOLE, COMPACT_WHOLE); }
+
     @Override public Class<Reply> resultType() { return Reply.class; }
 
     /** 后台只读取完整结构化结果，沿用底座对 GLM 快速生成档位的适配。 */

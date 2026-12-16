@@ -373,9 +373,13 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
     private String userInput(AgentGraphContext ctx, AgentGraphState state) {
         String input = state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("");
-        String template = ctx.getAgentConfig().getUserPromptTemplate();
+        return applyTemplate(ctx.getAgentConfig().getUserPromptTemplate(), input, ctx.getInvocationScope() != null);
+    }
+
+    /** 只读试跑与正式调用共用用户模板规则，业务任务即使未写占位符也须保留本次输入。 */
+    public static String applyTemplate(String template, String input, boolean business) {
         if (template == null || template.isBlank()) return input;
-        if (ctx.getInvocationScope() != null && !template.contains("{input}")) return template + "\n\n" + input;
+        if (business && !template.contains("{input}")) return template + "\n\n" + input;
         return template.replace("{input}", input);
     }
 

@@ -3,7 +3,7 @@
     <el-card shadow="never" class="table-card">
       <vxe-toolbar ref="toolbarRef" custom>
         <template #buttons>
-          <el-button type="info" @click="getList">
+          <el-button v-if="!isMobile" type="info" @click="getList">
             <el-icon><Refresh /></el-icon>
             刷新
           </el-button>
@@ -13,13 +13,28 @@
             清理运行数据
           </el-button>
         </template>
+        <template #tools>
+          <vxe-button v-if="isMobile" circle icon="vxe-icon-refresh" aria-label="刷新" @click="getList" />
+        </template>
       </vxe-toolbar>
 
       <!-- spec-guard-disable-r4: Agent 运行参数配置为小数据量全量加载,无需分页 -->
       <vxe-table id="agentConfigTable" ref="tableRef" :data="tableData" :height="tableHeight" :loading="loading"
-        :row-config="{ isHover: true }" stripe show-overflow="tooltip">
+        :row-config="{ isHover: true, isCurrent: isMobile }" stripe show-overflow="tooltip" @current-change="currentChange">
         <vxe-column type="seq" title="序号" width="60" />
         <vxe-column field="agentName" title="Agent 名称" min-width="160" />
+        <vxe-column v-if="!isMobile" title="能力与工具" width="150">
+          <template #default="{ row }">
+            <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:query'"
+              type="primary" link size="small" @click="openCapabilities(row)">
+              查看能力
+            </el-button>
+            <el-button v-permission="'ai:agent:query'" type="primary" link size="small"
+              @click="toolDirectory?.open(row.id)">
+              工具
+            </el-button>
+          </template>
+        </vxe-column>
         <vxe-column field="agentCode" title="编码" min-width="170" />
         <vxe-column field="graphKey" title="编排图" width="170" />
         <vxe-column field="description" title="描述" min-width="220" />
@@ -29,15 +44,7 @@
             <el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag>
           </template>
         </vxe-column>
-        <vxe-column title="工具" width="90">
-          <template #default="{ row }">
-            <el-button v-permission="'ai:agent:query'" type="primary" link size="small"
-              @click="toolDirectory?.open(row.id)">
-              查看
-            </el-button>
-          </template>
-        </vxe-column>
-        <vxe-column v-if="canBindTenant" title="当前租户" width="106" fixed="right">
+        <vxe-column v-if="!isMobile && canBindTenant" title="当前租户" width="106" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.graphKey === 'conversational-assistant'" link type="primary" size="small"
               @click="openSkills(row, true)">
@@ -46,7 +53,7 @@
           </template>
         </vxe-column>
         <!-- 多租户部署下，共享配置由平台管理员维护。 -->
-        <vxe-column v-if="canEditGlobalConfig" title="全局操作" width="186" fixed="right">
+        <vxe-column v-if="!isMobile && canEditGlobalConfig" title="全局操作" width="186" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:config'"
@@ -61,8 +68,34 @@
       </vxe-table>
     </el-card>
 
+    <!-- 窄屏用选中行操作，避免固定列遮住 Agent 名称与能力入口。 -->
+    <MobileBottomActions :show="isMobile && !!selected" :item="selected" :item-title="selected?.agentName"
+      @cancel="cancelSelection">
+      <template #actions="{ item }">
+        <el-button v-if="item.graphKey === 'conversational-assistant'" v-permission="'ai:agent:query'"
+          size="small" type="primary" @click="openCapabilities(item)">
+          查看能力
+        </el-button>
+        <el-button v-permission="'ai:agent:query'" size="small" @click="toolDirectory?.open(item.id)">工具</el-button>
+        <el-button v-if="canBindTenant && item.graphKey === 'conversational-assistant'"
+          size="small" @click="openSkills(item, true)">
+          租户技能
+        </el-button>
+        <template v-if="canEditGlobalConfig && hasPermission('ai:agent:config')">
+          <el-button size="small" @click="handleEdit(item)">编辑</el-button>
+          <el-button v-if="item.graphKey === 'conversational-assistant'"
+            size="small" @click="openSkills(item)">
+            全局技能
+          </el-button>
+          <el-button size="small" :type="item.status === 1 ? 'danger' : 'success'" @click="handleToggle(item)">
+            {{ item.status === 1 ? '禁用' : '启用' }}
+          </el-button>
+        </template>
+      </template>
+    </MobileBottomActions>
     <AgentConfigForm ref="formRef" @success="getList" />
     <AgentSkillDrawer v-model="skillVisible" :row="skillRow" :team-id="tenantSkills ? 0 : undefined" @success="getList" />
+    <AgentCapabilityDrawer v-model="capabilityVisible" :row="capabilityRow" />
     <AgentToolDirectory ref="toolDirectory" />
   </div>
 </template>
@@ -73,10 +106,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentConfigs, agentApi } from '@/api/ai/agent'
 import type { AgentConfig } from '@/api/ai/agent'
+import MobileBottomActions from '@/components/MobileBottomActions.vue'
+import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { hasPermission } from '@/directives/permission'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
+import AgentCapabilityDrawer from './components/AgentCapabilityDrawer.vue'
 import AgentConfigForm from './components/AgentConfigForm.vue'
 import AgentSkillDrawer from './components/AgentSkillDrawer.vue'
 import AgentToolDirectory from './components/AgentToolDirectory.vue'
@@ -93,6 +129,12 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof AgentConfigForm>>()
+const capabilityVisible = ref(false)
+const capabilityRow = ref<AgentConfig>()
+const openCapabilities = (row: AgentConfig) => {
+  capabilityRow.value = row
+  capabilityVisible.value = true
+}
 const tenantSkills = ref(false)
 const canBindTenant = computed(() => tenantConfigReady.value && (!tenantEnabled.value || !!userStore.tenantId) &&
   hasPermission('ai:tenant-skill:query') && hasPermission('ai:tenant-skill:bind'))
@@ -108,7 +150,18 @@ onMounted(() => {
   void loadTenantConfig().then(() => { tenantConfigReady.value = true })
 })
 
+const { isMobile } = useResponsive()
+const selected = ref<AgentConfig>()
+function currentChange({ row }: { row: AgentConfig }) {
+  if (isMobile.value) selected.value = row
+}
+function cancelSelection() {
+  selected.value = undefined
+  tableRef.value?.clearCurrentRow()
+}
+
 const getList = async () => {
+  cancelSelection()
   loading.value = true
   try {
     tableData.value = await getAgentConfigs()
@@ -143,3 +196,8 @@ const handleCleanData = async () => {
   )
 }
 </script>
+
+<style scoped>
+:deep(.mobile-bottom-actions .actions) { flex-wrap: wrap; }
+:deep(.mobile-bottom-actions .actions .el-button) { flex: 1 0 23%; margin: 0; }
+</style>

@@ -56,8 +56,8 @@ ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
-DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 363;
-DELETE FROM sys_menu WHERE id BETWEEN 350 AND 363;
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 364;
+DELETE FROM sys_menu WHERE id BETWEEN 350 AND 364;
 DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action');
 DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
@@ -78,7 +78,8 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
-        sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql; do
+        sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
+        sql/upgrade-20261216-agent-capabilities.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -101,6 +102,11 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_config WHERE skill_bindings IS NOT NULL'
     sql "$database" < "$ai_migrations/V2026121602__skill_center.sql"
     sql "$database" < "$ai_migrations/V2026121603__tenant_skills.sql"
+    # 首次安装与旧库升级均须只给角色 1 增加单独的模型试跑权限，模块迁移重复执行不新增关联。
+    for pass in 1 2; do
+        assert_sql "$database" '1:331:1' "SELECT CONCAT(COUNT(*),':',MIN(m.parent_id),':',MIN(r.role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission='ai:agent:trial' AND m.deleted=0"
+        sql "$database" < "$ai_migrations/V2026121604__agent_capabilities.sql"
+    done
     assert_sql "$database" 5 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ai_tenant_skill','ai_tenant_skill_version','ai_tenant_skill_audit','ai_skill_grant','ai_tenant_skill_binding')"
     assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=1 AND m.permission LIKE 'ai:tenant-skill:%'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_skill_grant"

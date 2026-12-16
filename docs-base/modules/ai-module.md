@@ -163,7 +163,7 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 - 专家为"逻辑子图"：复用单 Agent 的审批中断（专用 `expertApproval` 状态键，驳回不污染后续专家）、检查点恢复、SSE 事件（payload 附 `agentCode/agentName`）
 - 护栏三层：团队 `max_rounds`（主管轮次）→ 成员 `max_steps`（专家内循环）→ recursionLimit 按成员步数动态估算
 
-对话和团队可使用 `sql_query`（需人工确认）、`http_fetch` 和 `document_search`。进入「AI 管理 → Agent 管理 → 工具目录」可查看工具所属模块、参数、审批要求及关联 Agent。Agent 每行的「工具 → 查看」显示该配置的工具范围与来源。
+对话和团队可使用 `sql_query`（需人工确认）、`http_fetch` 和 `document_search`。进入「AI 管理 → Agent 管理 → 工具目录」可查看工具所属模块、参数、审批要求及关联 Agent。Agent 每行「能力与工具」中的「工具」显示该配置的工具目录和来源，「查看能力」展示具体入口下的生效范围。
 
 在 AI 对话选择「智能对话助手(Agent)」，可以问「我的待办有哪些」或「近 7 天哪些流程积压最多」。两个工具均无需审批。
 
@@ -312,6 +312,30 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ---
 
+### 2.14 Agent 能力配置
+
+进入「AI 管理 → Agent 管理」，点击「查看能力」。手机上先点选一行，在底部选择操作。入口适用于使用 `conversational-assistant` 图的独立 Agent。主管和专家仍通过[团队角色技能](#213-租户与团队技能)分别配置。
+
+**核对生效范围**
+
+| 核对项 | 如何判断 |
+| --- | --- |
+| 调用来源 | 通用 Agent 可切换「用户对话」和「定时任务」。定时入口按无登录用户的工具范围预览，不创建任务。业务 Agent 显示服务端声明的来源、资源类型和审批要求 |
+| 预算 | 查看步数、每轮工具数和总时限。业务定义给出代码上限，管理员只能收窄。业务阶段另列生效时限、输出上限和决策协议。通用图未设置独立的每轮工具数限制时显示「—」 |
+| 模型 | 查看各节点实际选中的模型、类型、编号、输出限制和选择依据。缺少总结模型时可继承决策模型。内置助手优先快速决策时，总结仍保留原始设置。决策模型不可用时无法试跑 |
+| 工具 | 对话按当前用户、部署开关和入口筛选。业务工具只列候选范围，具体资源、调用时实际授权的子集和工具返回均不在预览中 |
+| 技能 | 按注入顺序显示版本引用及指纹，标明平台默认或租户独立配置。看不到受限版本详情或技能已失效时禁止试跑。平台管理员尚未选择租户时仅能核对全局默认值和编辑配置 |
+
+**比较并保存**　平台管理员或单租户部署的配置编辑者点击「编辑」，调整任务指导、模型或预算后点击「预览变更」。「当前」显示数据库中的值，「拟保存」显示本次草稿的值。提示词和模板只展示长度与摘要。切到「生效能力」核对草稿最终效果，点击「返回编辑」可继续调整。只有点击「确认保存」才修改全局配置。基准变更时必须刷新后重新核对。已运行和待审批的技能快照继续按原规则处理。
+
+**只读试跑**　切到「只读试跑」，若存在业务阶段先选择其一。输入脱敏文本或填入虚构样例，检查模型和预算，点击「开始试跑」并确认。每次调用一次决策模型，使用当前生效技能、任务指导、用户模板以及业务静态规则和结果 Schema。最长 12 秒、最多输出 512 token，受模型和阶段更小限制约束。页面仅展示前 2,400 个字符、耗时和模型返回的用量。
+
+- 输入和提示内容会发往配置的模型服务，可能产生费用。禁止填写真实合同、个人信息、凭据或内部业务材料。预览和比较本身不调用模型。
+- 试跑不装载业务对象，不执行工具、审批写入、通知或任务调度，不会创建运行历史、会话和用量记录。工具请求即使出现在回答中，也只按文本展示。刷新或关闭后结果清空。
+- 试跑用于核对模型回答与指导是否相符。动态业务事实、资源授权、工具证据和业务结果校验须在实际业务入口另行验收。授权、模型或配置发生变化时请先刷新预览。
+
+---
+
 ## 3. 前端页面
 
 | 页面 | 路径 | 功能 |
@@ -320,7 +344,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 会话管理 | `views/ai/conversation` | 对话列表：分页查询、改名、删除；首轮对话标题由 AI 自动生成，手动改名后不再覆盖 |
 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 模型管理 | `views/ai/model` | 模型配置：新增/编辑、启停、默认模型切换、状态探测刷新 |
-| Agent 管理 | `views/ai/agent/config` | 编辑提示词、模型绑定和步数上限，管理技能版本与顺序，启停 Agent |
+| Agent 管理 | `views/ai/agent/config` | 查看生效能力、比较配置差异、只读试跑、编辑模型与预算、管理技能、启停 Agent |
 | 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
 | 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、影响范围和本租户引用调整 |
 | Agent 团队 | `views/ai/agent-team` | 角色技能绑定、团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
@@ -328,7 +352,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
 
-前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
+前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
 
 ---
 
@@ -382,7 +406,10 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 |------|------|--------|------|
 | POST | `/ai/agent/chat/stream` | `ai:agent:run` | Agent/团队对话（SSE，`agentCode` 与 `teamCode` 二选一） |
 | GET | `/ai/agent/config/list` | `ai:agent:query` | Agent 配置列表（可按 status 过滤） |
-| PUT | `/ai/agent/config/{id}` | `ai:agent:config` | 更新 Agent 配置 |
+| PUT | `/ai/agent/config/{id}` | `ai:agent:config` | 更新全局配置，预览后以查询参数 `expectedRevision` 核对原值 |
+| GET | `/ai/agent/config/{id}/capabilities` | `ai:agent:query` | 生效能力，通用入口可指定 `scheduled=true` |
+| POST | `/ai/agent/config/{id}/capabilities/preview` | `ai:agent:query`、`ai:agent:config` | 请求体为草稿，返回生效配置、差异、基准版本和试跑指纹 |
+| POST | `/ai/agent/config/{id}/capabilities/trial` | `ai:agent:query`、`ai:agent:run`、`ai:agent:trial` | 提交 `fingerprint`、至多 1,200 字符的 `input` 及已声明的 `phase`。试跑草稿时另传 `draft` 并校验全局编辑权限 |
 | GET | `/ai/agent/config/{id}/skills` | `ai:agent:config` | 读取当前有序引用、可用版本目录和绑定上限 |
 | PUT | `/ai/agent/config/{id}/skills` | `ai:agent:config` | 原引用放入 `expected`，新引用放入 `bindings`。二者均为有序数组，传空的新数组表示全部解绑 |
 | GET | `/ai/agent/run/list` | `ai:agent:query` | 运行记录分页（团队运行带 teamName） |
@@ -518,6 +545,8 @@ ai:
 在此基础上执行 [平台技能中心升级 SQL](../../sql/upgrade-20261216-skill-center.sql) 或等价的 `V2026121602__skill_center.sql`。脚本创建三张全局表、两个字典和菜单权限（编号 350 至 355），默认授权角色 1。自定义租户配置覆盖全局表名单时，保留 `ai_skill`、`ai_skill_version`、`ai_skill_audit`。先升级数据库，再更新全部后端节点和管理端。按职责分配查询、编辑、试跑、审核、发布和撤回权限，重新登录后验证菜单和字典。待所有节点完成升级后再开始绑定平台技能。
 
 继续执行 [租户与团队升级 SQL](../../sql/upgrade-20261216-tenant-skills.sql) 或等价的 `V2026121603__tenant_skills.sql`。新库使用 `sql/init-ai.sql`。新增五张表都参与租户隔离，切勿放入全局表名单。菜单 356 为平台分发，357 至 363 为租户技能及操作，脚本仅为角色 1 建立关联。按租户套餐和角色分配租户菜单与[操作权限](#47-租户技能与角色绑定)，重新登录后核对。升级不会自动授权技能或改写已有绑定。数据库和所有后端节点升级完成后再开放管理端入口。
+
+2A 执行 [Agent 能力配置升级 SQL](../../sql/upgrade-20261216-agent-capabilities.sql) 或模块迁移 `V2026121604__agent_capabilities.sql`。脚本只在 Agent 管理下新增按钮 364，并为角色 1 建立关联，不改表、不改绑定。需要试跑的人员须具备查询、运行和试跑权限。多租户部署还需在套餐和角色中开放相应菜单，重新登录后验证。
 
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 

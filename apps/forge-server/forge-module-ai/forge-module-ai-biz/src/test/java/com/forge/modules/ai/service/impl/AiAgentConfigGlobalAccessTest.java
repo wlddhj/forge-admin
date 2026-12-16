@@ -18,6 +18,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -71,7 +72,7 @@ class AiAgentConfigGlobalAccessTest {
         var previous = new AiAgentConfig();
         previous.setId(10L);
         previous.setStatus(1);
-        when(mapper.selectById(10L)).thenReturn(previous);
+        when(mapper.selectOne(any())).thenReturn(previous);
         var update = new AiAgentConfig();
         update.setStatus(0);
         service.update(10L, update);

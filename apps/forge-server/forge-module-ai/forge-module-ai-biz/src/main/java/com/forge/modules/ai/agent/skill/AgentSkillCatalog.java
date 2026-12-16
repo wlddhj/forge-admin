@@ -4,6 +4,7 @@ import cn.hutool.crypto.digest.DigestUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.dto.agent.AgentCapabilityDtos;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
@@ -50,6 +51,17 @@ public final class AgentSkillCatalog {
             return Optional.empty();
         }
         return tenantCatalog.standalone(config.getId());
+    }
+
+    /** 仅供服务端试跑。返回给管理端时只投影版本引用和摘要，方法正文只能进入模型。 */
+    public record Preview(boolean inherited, List<AgentCapabilityDtos.Skill> versions, String prompt) {}
+
+    /** 复用新运行的优先级和版本校验。只读解析不加写锁、不插入运行，显式空绑定不会继承默认。 */
+    public Preview preview(AiAgentConfig config, boolean globalOnly) {
+        var override = globalOnly ? Optional.<List<String>>empty() : override(config);
+        var resolved = override.isPresent() ? tenantCatalog.resolve(override.get(), false, false) : resolve(bindings(config));
+        var versions = resolved.stream().map(skill -> new AgentCapabilityDtos.Skill(skill.ref(), digest(skill))).toList();
+        return new Preview(override.isEmpty(), versions, resolved.isEmpty() ? "" : render(resolved));
     }
 
     /** 按需加载一次，未绑定技能的运行无需读取任何资源文件。 */

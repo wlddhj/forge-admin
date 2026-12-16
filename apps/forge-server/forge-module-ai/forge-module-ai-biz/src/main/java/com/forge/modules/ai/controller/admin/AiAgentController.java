@@ -73,13 +73,14 @@ public class AiAgentController {
                 : agentConfigService.listAll());
     }
 
-    /** 更新共享的 Agent 配置，多租户部署下由服务校验平台管理员身份。 */
+    /** 更新共享配置。编辑预览可传 expectedRevision 防止覆盖并发修改，多租户部署仍校验平台身份。 */
     @Operation(summary = "更新全局 Agent 配置")
     @PutMapping("/config/{id}")
     @PreAuthorize("hasAuthority('ai:agent:config')")
     @OperationLog(title = "AI Agent配置", businessType = OperationLog.BusinessType.UPDATE)
-    public Result<Void> updateConfig(@PathVariable Long id, @RequestBody AiAgentConfig config) {
-        agentConfigService.update(id, config);
+    public Result<Void> updateConfig(@PathVariable Long id, @RequestBody AiAgentConfig config,
+                                     @RequestParam(required = false) String expectedRevision) {
+        agentConfigService.update(id, config, expectedRevision);
         return Result.success();
     }
 
