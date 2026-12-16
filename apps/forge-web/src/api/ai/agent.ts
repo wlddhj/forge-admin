@@ -37,7 +37,7 @@ export interface AgentConfig {
   updateTime: string
 }
 
-/** 应用发布的内置技能。ref 固定到具体版本，instructions 只按纯文本展示。 */
+/** 内置或平台发布的固定版本。instructions 按纯文本展示，无正文权限时为空。 */
 export interface AgentSkill {
   ref: string
   name: string
@@ -149,12 +149,12 @@ export const agentApi = {
   updateConfig: (id: number, data: Partial<AgentConfig>) =>
     request.put(`/ai/agent/config/${id}`, data),
 
-  /** 读取当前 Agent 的技能绑定与内置目录，要求全局配置编辑权限。 */
-  getSkills: (id: number) =>
+  /** 读取当前 Agent 的技能绑定与可用目录，要求全局配置编辑权限。 */
+  getSkills: (id: string | number) =>
     request.get<AgentSkills>(`/ai/agent/config/${id}/skills`),
 
   /** 以打开时的 expected 校验并发变更，按传入顺序替换技能，bindings 为空数组时全部解绑。 */
-  updateSkills: (id: number, expected: string[], bindings: string[]) =>
+  updateSkills: (id: string | number, expected: string[], bindings: string[]) =>
     request.put(`/ai/agent/config/${id}/skills`, { expected, bindings }),
 
   pageRuns: (params: { agentId?: number; status?: string; triggerType?: string; conversationId?: number; pageNum: number; pageSize: number }) =>

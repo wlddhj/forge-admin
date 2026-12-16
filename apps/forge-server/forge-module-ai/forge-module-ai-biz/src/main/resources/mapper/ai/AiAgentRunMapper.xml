@@ -2,6 +2,14 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.ai.mapper.AiAgentRunMapper">
 
+    <select id="findSkillRuns" resultType="com.forge.modules.ai.entity.AiAgentRun">
+        SELECT id, tenant_id, status, execution_profile
+        FROM ai_agent_run
+        WHERE deleted = 0 AND status IN ('RUNNING', 'WAITING_APPROVAL')
+          AND execution_profile LIKE CONCAT('%"', #{ref}, '"%')
+        ORDER BY id
+    </select>
+
     <select id="selectAgentConversations" resultType="com.forge.modules.ai.dto.response.AgentConversationResponse">
         SELECT r.conversation_id AS conversationId,
                c.title AS title,

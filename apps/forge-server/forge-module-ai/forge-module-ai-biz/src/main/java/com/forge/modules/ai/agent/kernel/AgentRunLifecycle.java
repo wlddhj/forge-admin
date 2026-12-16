@@ -27,6 +27,14 @@ public class AgentRunLifecycle {
     private final TransactionTemplate transaction;
     private final Map<Long, Identity> live = new ConcurrentHashMap<>();
 
+    /** 锁定平台技能发布行和插入运行在同一事务内完成，避免停用时漏掉刚启动的运行。 */
+    void insertWithSkills(AiAgentRun run, Runnable capture) {
+        transaction.executeWithoutResult(status -> {
+            capture.run();
+            runs.insert(run);
+        });
+    }
+
     void started(AiAgentRun run) {
         Long tenantId = run.getTenantId() == null ? TenantContextHolder.getTenantId() : run.getTenantId();
         live.put(run.getId(), new Identity(tenantId));

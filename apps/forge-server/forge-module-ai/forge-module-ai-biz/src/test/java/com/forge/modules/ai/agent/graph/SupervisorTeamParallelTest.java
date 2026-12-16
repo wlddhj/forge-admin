@@ -1,5 +1,7 @@
 package com.forge.modules.ai.agent.graph;
 
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -152,7 +154,8 @@ class SupervisorTeamParallelTest {
                 agentConfigMapper, runMapper, mock(AiAgentRunStepMapper.class),
                 todoMapper, checkpointMapper, modelConfigMapper,
                 teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()),
-                new AgentRunLifecycle(runMapper, todoMapper, new TransactionTemplate(mock(PlatformTransactionManager.class))));
+                new AgentRunLifecycle(runMapper, todoMapper, new TransactionTemplate(mock(PlatformTransactionManager.class))),
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class)));
         lenient().when(runMapper.update(any(), any())).thenReturn(1);
 
         // 无记忆、无表白名单

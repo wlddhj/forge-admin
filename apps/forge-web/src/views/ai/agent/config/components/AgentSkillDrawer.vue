@@ -1,7 +1,7 @@
 <template>
   <el-drawer v-model="visible" :title="`技能绑定 · ${row?.agentName || ''}`"
     :size="isMobile ? '100%' : '560px'" :close-on-click-modal="false" :close-on-press-escape="!saving"
-    :show-close="!saving" destroy-on-close>
+    :show-close="!saving" append-to-body destroy-on-close>
     <div v-loading="loading" class="skills">
       <el-alert title="这是所有租户共用的配置" type="warning" :closable="false" show-icon
         description="保存后，该 Agent 下次独立运行时生效，包括定时调用。团队运行和待审批的运行保持原样。技能不会授予工具或数据权限。" />
@@ -24,7 +24,8 @@
             </div>
           </li>
         </ol>
-        <h3>内置技能</h3>
+        <el-alert v-if="missing" title="存在不可用版本，请移除或改绑后再保存。" type="error" :closable="false" />
+        <h3>可用技能</h3>
         <article v-for="skill in data.catalog" :key="skill.ref">
           <div class="skill-line">
             <strong>{{ skill.name }} <small>{{ skill.ref }}</small></strong>
@@ -35,17 +36,18 @@
             </el-button>
           </div>
           <p>{{ skill.description }}</p>
-          <details>
+          <details v-if="skill.instructions">
             <summary>预览方法说明</summary>
             <p>{{ skill.instructions }}</p>
           </details>
+          <small v-else>查看平台技能正文需要技能中心查询权限。</small>
         </article>
       </template>
     </div>
     <template #footer>
       <el-button v-if="saveFailed" link type="primary" :disabled="saving" @click="load">放弃修改并刷新</el-button>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!changed" @click="save">保存绑定</el-button>
+      <el-button type="primary" :loading="saving" :disabled="!changed || missing" @click="save">保存绑定</el-button>
     </template>
   </el-drawer>
 </template>
@@ -53,11 +55,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { agentApi, type AgentConfig, type AgentSkills } from '@/api/ai/agent'
+import { agentApi, type AgentSkills } from '@/api/ai/agent'
 import { useResponsive } from '@/composables/useResponsive'
 
 /** 由配置页传入当前行。打开时加载最新绑定，关闭即丢弃未提交的修改。 */
-const props = defineProps<{ modelValue: boolean; row?: AgentConfig }>()
+const props = defineProps<{ modelValue: boolean; row?: { id: string | number; agentName: string } }>()
 /** 仅在有序引用保存成功后通知配置页刷新。 */
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; success: [] }>()
 const visible = computed({
@@ -72,6 +74,7 @@ const saving = ref(false)
 const failed = ref(false)
 const saveFailed = ref(false)
 const byRef = computed(() => new Map(data.value?.catalog.map(skill => [skill.ref, skill])))
+const missing = computed(() => selected.value.some(id => !byRef.value.has(id)))
 // 已发布的旧版会留在目录中，替换版本时仍须显式选定目标版本。
 const selectedCodes = computed(() => new Set(selected.value.map(id => id.split('@')[0])))
 const hasVersion = (id: string) => selectedCodes.value.has(id.split('@')[0])
@@ -112,7 +115,7 @@ function move(index: number, offset: number) {
 }
 
 async function save() {
-  if (!data.value || !props.row || !changed.value || saving.value) return
+  if (!data.value || !props.row || !changed.value || missing.value || saving.value) return
   const current = generation
   saving.value = true
   try {

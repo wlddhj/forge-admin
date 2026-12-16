@@ -1,5 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -140,7 +142,8 @@ class AgentBusinessRuntimeTest {
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of(legacyTool, documents, restricted)),
                 properties, null, configs, runs, steps, todos, checkpoints, models,
                 mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
-                mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()), new AgentRunLifecycle(runs, todos, null));
+                mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()), new AgentRunLifecycle(runs, todos, null),
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class)));
         runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper, new AgentCatalog(List.of(), configs, mapper), null);
     }
 

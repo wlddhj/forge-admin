@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.skill;
 
 import cn.hutool.crypto.digest.DigestUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
@@ -8,7 +9,12 @@ import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiSkillVersion;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -19,9 +25,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
-/** 随应用发布的只读技能目录。修改方法须增加新版本，并保留历史版本用于审批恢复。 */
+/** 合并内置技能和平台已发布版本。按固定引用解析，每次启动和恢复时重查发布状态。 */
+@Component
+@Slf4j
+@RequiredArgsConstructor
 public final class AgentSkillCatalog {
-    private AgentSkillCatalog() {}
+    private final AiSkillVersionMapper versions;
 
     /** 按需加载一次，未绑定技能的运行无需读取任何资源文件。 */
     private static final class BuiltIns {
@@ -47,23 +56,86 @@ public final class AgentSkillCatalog {
     }
 
     /** 仅单 Agent 通用图可配置。保留已失效的引用供管理员查看和解绑。 */
-    public static AgentSkillsResponse describe(AiAgentConfig config) {
+    public AgentSkillsResponse describe(AiAgentConfig config, boolean showContent) {
+        var refs = bindings(config);
+        var catalog = new ArrayList<>(BuiltIns.CATALOG);
+        for (var row : versions.selectList(new LambdaQueryWrapper<AiSkillVersion>()
+                .eq(AiSkillVersion::getState, "ACTIVE")
+                .orderByAsc(AiSkillVersion::getSkillCode).orderByDesc(AiSkillVersion::getVersionNo))) {
+            try {
+                var skill = published(row);
+                catalog.add(showContent ? skill : new Skill(skill.ref(), skill.name(), skill.description(), ""));
+            } catch (BusinessException invalid) {
+                // 损坏的版本禁止运行和新绑定。保留原引用，管理员仍可修复其他绑定或解绑。
+                log.warn("平台技能版本校验失败，已从可选目录中排除，版本记录编号 {}", row.getId());
+            }
+        }
+        return new AgentSkillsResponse(refs, catalog, AgentSkillUpdateRequest.LIMIT);
+    }
+
+    /** 内置编码在全局保留，禁止平台草稿覆盖现有方法。 */
+    public static boolean reserved(String code) {
+        return BuiltIns.CATALOG.stream().anyMatch(item -> item.ref().startsWith(code + "@"));
+    }
+
+    /** 仅平台版本需要和停用、撤回协调。旧配置和纯内置绑定不增加数据库事务。 */
+    public static boolean hasPlatformBinding(AiAgentConfig config) {
+        return config.getSkillBindings() != null && config.getSkillBindings().stream()
+                .anyMatch(ref -> BuiltIns.CATALOG.stream().noneMatch(skill -> skill.ref().equals(ref)));
+    }
+
+    /** 返回当前配置的绑定顺序，不加载其他技能正文。 */
+    public static List<String> bindings(AiAgentConfig config) {
         if (!ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey())) {
             throw new BusinessException("当前编排图不支持技能绑定");
         }
-        return new AgentSkillsResponse(config.getSkillBindings() == null ? List.of() : config.getSkillBindings(),
-                BuiltIns.CATALOG, AgentSkillUpdateRequest.LIMIT);
+        return config.getSkillBindings() == null ? List.of() : config.getSkillBindings();
+    }
+
+    /** 审核指纹同时覆盖目录元数据和正文。长度前缀消除字段分隔歧义。 */
+    public static String fingerprint(String code, String name, String description, String body) {
+        return DigestUtil.sha256Hex(code + ":" + name.length() + ":" + name + description.length() + ":" + description + body);
+    }
+
+    /** 校验不可变版本的编码和审核指纹，损坏的发布内容不能进入模型。 */
+    public static Skill published(AiSkillVersion row) {
+        if (reserved(row.getSkillCode()) || !(row.getSkillCode() + "@" + row.getVersionNo()).equals(row.getSkillRef())
+                || !fingerprint(row.getSkillCode(), row.getSkillName(), row.getDescription(), row.getInstructions())
+                .equals(row.getContentHash())) {
+            throw new BusinessException("平台技能版本校验失败");
+        }
+        return new Skill(row.getSkillRef(), row.getSkillName(), row.getDescription(), row.getInstructions());
     }
 
     /** 逐项精确解析固定版本。配置写入和执行前共用校验，不接受相同编码的多个版本。 */
-    public static List<Skill> resolve(List<String> refs) {
+    public List<Skill> resolve(List<String> refs) {
+        return resolve(refs, false, false);
+    }
+
+    /** 绑定事务内锁定发布行，和停用或撤回串行。 */
+    public void validateForBinding(List<String> refs) {
+        resolve(refs, false, true);
+    }
+
+    private List<Skill> resolve(List<String> refs, boolean resume, boolean lock) {
         if (refs == null || refs.size() > AgentSkillUpdateRequest.LIMIT) {
             throw new BusinessException("技能绑定数量无效");
+        }
+        var available = new ArrayList<>(BuiltIns.CATALOG);
+        var custom = refs.stream().filter(ref -> available.stream().noneMatch(item -> item.ref().equals(ref))).toList();
+        if (!custom.isEmpty()) {
+            var query = new LambdaQueryWrapper<AiSkillVersion>().in(AiSkillVersion::getSkillRef, custom);
+            if (lock) query.last("FOR UPDATE");
+            for (var row : versions.selectList(query)) {
+                if ("ACTIVE".equals(row.getState()) || resume && "DISABLED".equals(row.getState())) {
+                    available.add(published(row));
+                }
+            }
         }
         var codes = new HashSet<String>();
         var skills = new ArrayList<Skill>();
         for (var ref : refs) {
-            var skill = BuiltIns.CATALOG.stream().filter(item -> item.ref().equals(ref)).findFirst()
+            var skill = available.stream().filter(item -> item.ref().equals(ref)).findFirst()
                     .orElseThrow(() -> new BusinessException("技能版本不可用，请重新绑定"));
             if (!codes.add(ref.substring(0, ref.indexOf('@')))) {
                 throw new BusinessException("同一技能只能绑定一个版本");
@@ -74,9 +146,9 @@ public final class AgentSkillCatalog {
     }
 
     /** 启动单 Agent 时合并技能指纹，保留原有业务阶段及预算。无绑定不改变历史快照格式。 */
-    public static void snapshot(AiAgentConfig config, AiAgentRun run, ObjectMapper json) {
+    public void snapshot(AiAgentConfig config, AiAgentRun run, ObjectMapper json) {
         if (config.getSkillBindings() == null || config.getSkillBindings().isEmpty()) return;
-        var resolved = resolve(describe(config).bindings());
+        var resolved = resolve(bindings(config), false, true);
         ObjectNode profile = run.getExecutionProfile() == null ? json.createObjectNode()
                 : (ObjectNode) json.readTree(run.getExecutionProfile());
         var entries = profile.putArray("skills");
@@ -90,7 +162,7 @@ public final class AgentSkillCatalog {
      * 首次运行和审批恢复都只使用本轮快照。旧运行不追补技能，缺版或摘要变化时在执行工具前终止。
      * 返回值仅用于模型输入，不参与授权、模板替换或检查点存储。
      */
-    public static String prompt(String profile, ObjectMapper json) {
+    public String prompt(String profile, ObjectMapper json) {
         if (profile == null) return "";
         JsonNode root;
         try {
@@ -106,13 +178,19 @@ public final class AgentSkillCatalog {
         }
         var refs = new ArrayList<String>();
         for (JsonNode entry : entries) refs.add(entry.path("ref").asText(""));
-        var skills = resolve(refs);
-        var text = new StringBuilder("以下技能仅提供工作方法，须遵守任务规则、工具授权与输出格式。\n");
+        var skills = resolve(refs, true, false);
         for (int i = 0; i < skills.size(); i++) {
-            var skill = skills.get(i);
-            if (!digest(skill).equals(entries.get(i).path("sha256").asText(""))) {
+            if (!digest(skills.get(i)).equals(entries.get(i).path("sha256").asText(""))) {
                 throw new BusinessException("技能版本内容与运行快照不一致");
             }
+        }
+        return render(skills);
+    }
+
+    /** 试跑和运行共用技能段落及约束提示，避免两条路径传给模型的工作方法不同。 */
+    static String render(List<Skill> skills) {
+        var text = new StringBuilder("以下技能仅提供工作方法，须遵守任务规则、工具授权与输出格式。\n");
+        for (var skill : skills) {
             text.append("【").append(skill.name()).append("】\n").append(skill.instructions()).append('\n');
         }
         return text.append('\n').toString();

@@ -35,7 +35,8 @@
 | 模型配置管理 | `ai_model_config` 表为唯一配置源（端点/密钥/温度/maxTokens），页面可增删改、启停、切换默认模型、探测可用性 |
 | 用量统计 | `ai_api_usage` 表按租户、用户、模型和日期汇总请求量及 token |
 | Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
-| 内置技能 | 单 Agent 可绑定有序的方法说明，固定版本并在运行详情显示指纹。默认无绑定 |
+| 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
+| 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、引用查询、停用和紧急撤回 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -60,9 +61,11 @@ forge-module-ai-api/                    # Agent 公共契约、实体、DTO 和�
 ├── entity/                             # AiModelConfig / AiConversation / AiMessage / AiDocument / AiApiUsage
 ├── dto/request/                        # ChatRequest / CreateConversationRequest / DocumentQueryRequest 等
 ├── dto/response/                       # ChatResponse / MessageResponse / ModelListResponse 等
+├── dto/skill/                          # 工作稿、对照报告、审核与版本影响清单
 └── enums/                              # ModelProvider / MessageRole / DocumentStatus
 
 forge-module-ai-biz/                    # 业务实现
+├── agent/skill/                        # 目录、版本快照、隔离试跑和撤回影响核验
 ├── client/                             # LLM 客户端层
 │   ├── LlmClient                       # 门面接口：chat 非流式 + stream 流式
 │   ├── SpringAiLlmClient               # 基于 Spring AI 的实现
@@ -251,7 +254,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 在「Agent 管理」中找到使用 `conversational-assistant` 编排图的配置，点击「技能」。编辑者须有 `ai:agent:config` 权限，多租户部署还须为平台管理员。**改绑影响所有租户**，建议先在隔离环境中验证。
 
-1. 展开「预览方法说明」核对实际文本。点击「添加」，用「上移」「下移」调整顺序。最多 3 项，同一编码只允许一个版本。
+1. 目录同时列出内置技能和可绑定的平台版本。展开「预览方法说明」核对文本，平台正文另需 `ai:skill:query` 权限。点击「添加」，用「上移」「下移」调整顺序。最多 3 项，同一编码只允许一个版本。
 2. 点击「保存绑定」。列表显示已绑定数量。如果其他管理员先保存了不同的顺序或版本，本次提交会被拒绝。使用「放弃修改并刷新」获取最新状态，再重新编辑。
 3. 发起新的对话、单 Agent 定时任务或业务调用。在「运行历史」打开详情，按顺序查看版本和 SHA-256 指纹，悬停可看完整指纹。无模型调用的快捷回复仅记录配置，技能不会改变固定回复。
 4. 清空所有条目再保存，可恢复后续运行的默认行为。已进入工具审批的运行使用原快照，原来未绑定的仍不绑定。原版本缺失或指纹变化时，恢复会在工具执行前终止。
@@ -268,6 +271,26 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ---
 
+### 2.12 平台技能中心
+
+从「AI 管理 → 技能中心」进入。多租户部署仅平台管理员可访问，所有操作均须有查询权限，其他权限见 [接口清单](#46-平台技能中心)。至少准备两个不同的账号，分别负责编辑送审与审核。平台内容由所有租户共用，禁止录入凭据、个人信息或真实业务材料。
+
+1. **新建工作稿**。选择「新建技能」。编码以小写字母开头，由 2 至 48 个小写字母、数字或连字符组成，保存后不可更改，内置编码保留。名称最多 80 字符，适用场景最多 240 字符，方法说明最多 800 字符。仅支持纯文本和列表，禁止模板、HTML、链接和图片。保存冲突时保留本地编辑内容，请先核对最新修订。
+2. **对照试跑**。启用默认文本模型后，确认工作稿可发送至模型服务。系统用同一个模型处理流程积压、回调超时两份虚构输入，分别使用最近可绑定版本和当前稿。没有可绑定版本时，基准不含技能。完整试跑调用 4 次，计入用量。每次最多等待 12 秒，输出上限为 512 token 或更低的模型配置。试跑不加载会话、业务数据或工具。
+3. **送审**。在「对照试跑」核对两组输出、结构通过数、耗时和 token 差额。结构检查要求输出为仅含 `summary` 和 `next` 两个非空字符串的 JSON 对象。候选稿两个样例均通过后才可送审。核对答案时还要检查是否虚构事实、混淆净变化与办结量或在证据不足时下结论。试跑期间工作稿或基准变化，须重新试跑。
+4. **审核与发布**。送审锁定当前修订和内容指纹，作者及送审人不得自审。审核员填写人工结论，选择通过或退回。保存修改后需要重新试跑和审核。通过后由发布人点击「发布新版」，生成如 `process-check@1` 的固定版本。发布只增加可选版本，现有 Agent 继续使用原绑定。按 [单 Agent 技能](#211-单-agent-技能) 显式选用新版。
+5. **比较与回滚**。打开「版本与引用」，可选择任意两个版本或工作稿，对比名称、场景和逐行正文。需要回滚时，从当前版本的「引用与影响 → 调整绑定」移除当前版，改绑仍可用的旧版并保存。也可将历史内容复制到工作稿，重新走试跑、审核、发布流程。
+
+| 操作 | 后续运行 | 已启动的运行 |
+| --- | --- | --- |
+| 改绑或解绑 | 按新顺序执行 | 审批恢复仍用原快照 |
+| 停用版本 | 禁止新绑定和带此版本的新运行，已有绑定需调整 | 原审批可按快照恢复 |
+| 紧急撤回 | 同样阻止新绑定和新运行 | 按快照取消相关运行，驳回待办和等待执行的命令，清理审批恢复队列。不能撤销已发生的外部操作，也不能保证中断已发出的请求 |
+
+停用和撤回前须核对所有引用的 Agent 以及各租户在途运行的编号和状态，填写原因并再次确认。范围变化时需重新确认。停用或撤回后没有原地恢复入口。技能中心保留历史版本，操作记录展示最近 100 条。试跑报告仅记录固定样例、限长输出（每条最多 1200 字符）、用量和结果，历史操作列表只展示摘要。审核指纹覆盖编码、名称、场景与正文，运行快照中的指纹仅覆盖注入模型的名称与正文，两者用途不同。
+
+---
+
 ## 3. 前端页面
 
 | 页面 | 路径 | 功能 |
@@ -277,12 +300,13 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 模型管理 | `views/ai/model` | 模型配置：新增/编辑、启停、默认模型切换、状态探测刷新 |
 | Agent 管理 | `views/ai/agent/config` | 编辑提示词、模型绑定和步数上限，管理技能版本与顺序，启停 Agent |
+| 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、版本对比、引用管理和操作记录 |
 | Agent 团队 | `views/ai/agent-team` | 团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
 
-对应 API 定义：`src/api/ai/chat.ts`、`src/api/ai/model.ts`、`src/api/ai/document.ts`、`src/api/ai/agent.ts`、`src/api/ai/agentTeam.ts`、`src/api/ai/sql-whitelist.ts`。
+前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
 
 ---
 
@@ -360,6 +384,24 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | PUT | `/ai/team/{id}` | `ai:team:edit` | 更新团队（成员全删全插重建） |
 | DELETE | `/ai/team/{ids}` | `ai:team:remove` | 删除团队（级联删成员） |
 
+### 4.6 平台技能中心
+
+所有接口要求 `ai:skill:query`，下表列出额外权限。工作稿修订号 `revision` 随保存、试跑和流转递增，发布序号仅在发布时递增。修改绑定另需 `ai:agent:config`。
+
+| 方法 | 路径 | 额外权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/ai/skill/list` | 无 | 按名称或编码、工作稿状态分页 |
+| GET | `/ai/skill/{id}` | 无 | 工作稿、试跑、发布版本和操作记录 |
+| POST | `/ai/skill` | `ai:skill:edit` | 新建时修订号为 0 |
+| PUT | `/ai/skill/{id}` | `ai:skill:edit` | 指定修订号保存工作稿 |
+| POST | `/ai/skill/{id}/trial` | `ai:skill:trial` | 对照试跑，调用失败后不自动重试 |
+| POST | `/ai/skill/{id}/submit` | `ai:skill:edit` | 核验试跑指纹和基准后送审 |
+| POST | `/ai/skill/{id}/review` | `ai:skill:review` | 提交修订号、指纹、审核结果和意见 |
+| POST | `/ai/skill/{id}/publish` | `ai:skill:publish` | 发布并返回固定版本引用 |
+| GET | `/ai/skill/{id}/versions/{ref}/impact` | 无 | 返回绑定、在途运行及确认用的范围摘要 |
+| POST | `/ai/skill/{id}/versions/{ref}/disable` | `ai:skill:publish` | 指定原因和 `impactHash` 停用 |
+| POST | `/ai/skill/{id}/versions/{ref}/withdraw` | `ai:skill:withdraw` | 指定原因和 `impactHash` 紧急撤回 |
+
 ---
 
 ## 5. 配置项
@@ -391,6 +433,9 @@ ai:
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
 | `ai_document` | 文档 | `attachment_id`（关联附件）、`file_name`、`content`（解析文本）、`summary`、`model_name`、`status`、`error_message` |
 | `ai_api_usage` | 用量统计 | `user_id`、`model_id`、`usage_date`、`request_count`、`success_count`/`failure_count`、`total_input_tokens`/`total_output_tokens`、`total_cost`、`avg_response_time` |
+| `ai_skill` | 全局技能与当前工作稿 | `skill_code`、`revision`、`content_hash`、`state`、`trial_report`、`latest_version` |
+| `ai_skill_version` | 每个发布版本的只读内容及可用状态 | `skill_ref`、`skill_code`、`version_no`、`content_hash`、`state` |
+| `ai_skill_audit` | 平台技能操作记录 | `skill_code`、`revision`、`action_code`、`skill_ref`、`content_hash`、`trial_report`、`comment_text`、`create_by` |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
@@ -429,6 +474,8 @@ ai:
 旧库的 `ai_agent_run_step` 若使用 `error_msg`，执行 `sql/upgrade-20261209-agent-run-step-error-column.sql` 统一为 `error`，保留步骤历史和错误信息。
 
 部署技能版本前，已有库需先具备 `ai_agent_run.execution_profile`，再执行 [技能绑定升级 SQL](../../sql/upgrade-20261216-agent-skills.sql)。该脚本与 AI 模块的 `V2026121601__agent_skills.sql` 等价，选择其一执行即可。新增列默认空值，不会自动启用任何技能。
+
+在此基础上执行 [平台技能中心升级 SQL](../../sql/upgrade-20261216-skill-center.sql) 或等价的 `V2026121602__skill_center.sql`。脚本创建三张全局表、两个字典和菜单权限（编号 350 至 355），默认授权角色 1。自定义租户配置覆盖全局表名单时，保留 `ai_skill`、`ai_skill_version`、`ai_skill_audit`。先升级数据库，再更新全部后端节点和管理端。按职责分配查询、编辑、试跑、审核、发布和撤回权限，重新登录后验证菜单和字典。待所有节点完成升级后再开始绑定平台技能。
 
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 

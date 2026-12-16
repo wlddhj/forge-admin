@@ -25,6 +25,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -54,6 +55,7 @@ import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -137,7 +139,7 @@ class AgentApprovalRecoveryIntegrationTest {
         var manager = new DataSourceTransactionManager(data);
         transaction = new TransactionTemplate(manager);
         var tenants = new TenantProperties();
-        tenants.setIgnoreTables(Set.of("ai_agent_config"));
+        tenants.setIgnoreTables(Set.of("ai_agent_config", "ai_skill", "ai_skill_version", "ai_skill_audit"));
         var plugins = new MybatisPlusInterceptor();
         plugins.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
         var factory = new MybatisSqlSessionFactoryBean();
@@ -147,6 +149,7 @@ class AgentApprovalRecoveryIntegrationTest {
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"), new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
+        session.getConfiguration().addMapper(AiSkillVersionMapper.class);
         for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
@@ -219,7 +222,8 @@ class AgentApprovalRecoveryIntegrationTest {
         when(members.selectList(any())).thenReturn(List.of(member));
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 new ToolRegistry(List.of(new TestTool())), props, null, configs, runs, steps, todos, restartableSaver,
-                models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction));
+                models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
+                new AgentSkillCatalog(session.getMapper(AiSkillVersionMapper.class)));
     }
 
     @AfterEach
@@ -278,6 +282,28 @@ class AgentApprovalRecoveryIntegrationTest {
             assertEquals(initiallyBound, prompt.contains("【证据核对】"));
             assertFalse(prompt.contains("【行动清单】"));
         }
+    }
+
+    @Test
+    void platformSkillStaysPinnedWhenDisabledBetweenApprovalAndRecovery() {
+        stubDecisions(false);
+        var hash = AgentSkillCatalog.fingerprint("review-flow", "核验步骤", "核对", "保持证据原始顺序");
+        jdbc.update("INSERT INTO ai_skill_version (skill_code,skill_name,description,instructions,content_hash,"
+                + "skill_ref,version_no,state,author_id,reviewer_id) VALUES ('review-flow','核验步骤','核对',"
+                + "'保持证据原始顺序',?,'review-flow@1',1,'ACTIVE',1,2)", hash);
+        config.setSkillBindings(List.of("review-flow@1", "evidence-check@1"));
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, waiting.getStatus());
+        jdbc.update("UPDATE ai_skill_version SET state = 'DISABLED' WHERE skill_ref = 'review-flow@1'");
+        assertThrows(BusinessException.class, () -> start(false));
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertEquals(2, prompts.size());
+        assertTrue(prompts.stream().allMatch(text -> text.contains("保持证据原始顺序")
+                && text.indexOf("核验步骤") < text.indexOf("【证据核对】")));
     }
 
     @Test

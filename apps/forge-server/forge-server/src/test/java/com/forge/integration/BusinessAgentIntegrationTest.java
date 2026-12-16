@@ -29,6 +29,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.lifecycle.AiDataCleanupMapper;
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -53,6 +54,7 @@ import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTaskMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import com.forge.modules.ai.service.AiModelResolver;
@@ -177,6 +179,7 @@ public class BusinessAgentIntegrationTest {
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private AiAgentConfigMapper configs;
+    private AgentSkillCatalog skills;
     private AiAgentOperationMapper operations;
     private AiAgentRunMapper runs;
     private AiAgentTodoMapper todos;
@@ -223,7 +226,7 @@ public class BusinessAgentIntegrationTest {
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql")).execute(ds);
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
-        tenants.setIgnoreTables(Set.of("ai_agent_config"));
+        tenants.setIgnoreTables(Set.of("ai_agent_config", "ai_skill", "ai_skill_version", "ai_skill_audit"));
         var plugin = new MybatisPlusInterceptor();
         plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
         plugin.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
@@ -234,6 +237,7 @@ public class BusinessAgentIntegrationTest {
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"), new ClassPathResource("mapper/ai/AiDataCleanupMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
+        session.getConfiguration().addMapper(AiSkillVersionMapper.class);
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
                 AiAgentTodoMapper.class, AiAgentRunStepMapper.class, WfCallbackRecordMapper.class, WfBusinessCallbackMapper.class)) {
@@ -245,6 +249,7 @@ public class BusinessAgentIntegrationTest {
         todos = session.getMapper(AiAgentTodoMapper.class);
         runs = session.getMapper(AiAgentRunMapper.class);
         configs = session.getMapper(AiAgentConfigMapper.class);
+        skills = new AgentSkillCatalog(session.getMapper(AiSkillVersionMapper.class));
         var steps = session.getMapper(AiAgentRunStepMapper.class);
         var attachments = mock(SysAttachmentService.class);
         // 和真实服务一样，每次更新取得新的 Wrapper，避免连续保存累积上次的 SQL 条件。
@@ -325,7 +330,8 @@ public class BusinessAgentIntegrationTest {
         when(models.selectOne(any())).thenReturn(model);
         return new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of()), props,
                 null, configs, runs, steps, todos, null, models, null, null, json, null, new AiModelResolver(models, module),
-                new AgentRunLifecycle(runs, todos, tx));
+                new AgentRunLifecycle(runs, todos, tx),
+                skills);
     }
 
     private <T> T transactional(T target) {
@@ -1618,7 +1624,7 @@ public class BusinessAgentIntegrationTest {
 
     @Test
     void toolCatalogPublishesBusinessToolsAndKeepsTitleSuggestionScoped() {
-        var configService = new AiAgentConfigServiceImpl(configs, json, tenants, catalog);
+        var configService = new AiAgentConfigServiceImpl(configs, json, tenants, catalog, skills);
         var tools = new AgentToolCatalogService(new ToolRegistry(List.of()), catalog, configService, json);
 
         var directory = tools.list();
@@ -1633,7 +1639,7 @@ public class BusinessAgentIntegrationTest {
 
     @Test
     void skillEditorChecksStaleWritesAndKeepsBusinessRulesAndApproval() {
-        var service = transactional(new AiAgentConfigServiceImpl(configs, json, tenants, catalog));
+        var service = transactional(new AiAgentConfigServiceImpl(configs, json, tenants, catalog, skills));
         var config = configs.selectOne(new LambdaQueryWrapper<AiAgentConfig>().eq(AiAgentConfig::getAgentCode, agent.spec().code()));
         var id = config.getId();
         var selected = List.of("action-list@1", "evidence-check@1");
@@ -1678,7 +1684,7 @@ public class BusinessAgentIntegrationTest {
     @Test
     void registrationPreservesAdminSettingsAndRestoresDeclaredTools() {
         var config = configs.selectOne(new LambdaQueryWrapper<AiAgentConfig>().eq(AiAgentConfig::getAgentCode, agent.spec().code()));
-        var service = new AiAgentConfigServiceImpl(configs, json, tenants, catalog);
+        var service = new AiAgentConfigServiceImpl(configs, json, tenants, catalog, skills);
         UserContext.get().setAccountType(2);
         var invalid = new AiAgentConfig();
         invalid.setAllowedTools("[\"sql_query\"]");

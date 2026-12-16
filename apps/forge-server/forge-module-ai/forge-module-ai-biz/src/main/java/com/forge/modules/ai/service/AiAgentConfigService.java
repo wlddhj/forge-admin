@@ -20,7 +20,7 @@ public interface AiAgentConfigService {
     /** 根据全局配置 ID 查询，缺失时返回 null。 */
     AiAgentConfig getById(Long id);
 
-    /** 返回共享配置的内置技能目录与当前绑定。多租户部署仅平台管理员可查。 */
+    /** 返回共享配置的可用技能目录与当前绑定。多租户部署仅平台管理员可查。 */
     AgentSkillsResponse getSkills(Long id);
 
     /** 按提交顺序替换全局绑定。原绑定已变化时拒绝覆盖，空数组清空绑定。 */

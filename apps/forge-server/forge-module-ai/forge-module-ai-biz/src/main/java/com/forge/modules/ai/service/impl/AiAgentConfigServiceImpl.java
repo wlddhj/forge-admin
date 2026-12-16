@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
+import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
@@ -30,6 +31,7 @@ public class AiAgentConfigServiceImpl implements AiAgentConfigService {
     private final ObjectMapper objectMapper;
     private final TenantProperties tenantProperties;
     private final AgentCatalog catalog;
+    private final AgentSkillCatalog skills;
 
     @Override
     public List<AiAgentConfig> listEnabled() {
@@ -63,19 +65,23 @@ public class AiAgentConfigServiceImpl implements AiAgentConfigService {
         requireGlobalEditor();
         var config = agentConfigMapper.selectById(id);
         if (config == null) throw new BusinessException(404, "Agent 配置不存在");
-        return AgentSkillCatalog.describe(config);
+        // 仅有绑定权限时可以选择平台版本，但不可借此读取平台正文。
+        var authentication = SecurityHelper.getAuthentication();
+        boolean showContent = authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(auth -> "ai:skill:query".equals(auth.getAuthority()));
+        return skills.describe(config, showContent);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateSkills(Long id, AgentSkillUpdateRequest request) {
         requireGlobalEditor();
-        AgentSkillCatalog.resolve(request.bindings());
+        skills.validateForBinding(request.bindings());
         // 锁内比较打开抽屉时的有序引用，避免两个管理员基于同一旧值互相覆盖。
         var config = agentConfigMapper.selectOne(new LambdaQueryWrapper<AiAgentConfig>()
                 .eq(AiAgentConfig::getId, id).last("FOR UPDATE"));
         if (config == null) throw new BusinessException(404, "Agent 配置不存在");
-        var current = AgentSkillCatalog.describe(config).bindings();
+        var current = AgentSkillCatalog.bindings(config);
         if (!current.equals(request.expected())) {
             throw new BusinessException(409, "技能绑定已变化，请重新加载后再保存");
         }

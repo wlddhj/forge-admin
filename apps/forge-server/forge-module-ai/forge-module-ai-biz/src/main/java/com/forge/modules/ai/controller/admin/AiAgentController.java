@@ -83,7 +83,7 @@ public class AiAgentController {
         return Result.success();
     }
 
-    /** 为全局配置编辑者返回单 Agent 当前绑定及可选技能的纯文本预览。 */
+    /** 返回单 Agent 当前绑定及内置和平台技能目录。平台正文另需技能查询权限。 */
     @Operation(summary = "查询 Agent 技能绑定与目录")
     @GetMapping("/config/{id}/skills")
     @PreAuthorize("hasAuthority('ai:agent:config')")

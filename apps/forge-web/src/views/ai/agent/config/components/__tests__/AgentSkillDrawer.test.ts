@@ -85,4 +85,20 @@ describe('AgentSkillDrawer', () => {
     expect(updateSkills).toHaveBeenCalledWith(2, ['a@1'], [])
     wrapper.unmount()
   })
+
+  it('停用的版本仍可解绑，缺少查询权限时不渲染正文预览', async () => {
+    getSkills.mockResolvedValueOnce({ data: {
+      bindings: ['retired@1'], limit: 3, catalog: [{ ...catalog[0], instructions: '' }]
+    } })
+    const wrapper = openDrawer()
+    await flushPromises()
+    expect(wrapper.get('li').text()).toContain('retired@1')
+    expect(wrapper.find('details').exists()).toBe(false)
+    await wrapper.get('article button').trigger('click')
+    expect(wrapper.get('footer button:last-child').attributes('disabled')).toBeDefined()
+    await wrapper.get('li button:last-child').trigger('click')
+    await wrapper.get('footer button:last-child').trigger('click')
+    expect(updateSkills).toHaveBeenCalledWith(1, ['retired@1'], ['a@1'])
+    wrapper.unmount()
+  })
 })

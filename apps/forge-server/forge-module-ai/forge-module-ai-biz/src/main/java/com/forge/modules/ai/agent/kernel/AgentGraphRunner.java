@@ -81,6 +81,7 @@ public class AgentGraphRunner {
     private final AiConversationMapper conversationMapper;
     private final AiModelResolver modelResolver;
     private final AgentRunLifecycle lifecycle;
+    private final AgentSkillCatalog skills;
 
     /** 模型原文和工具领域对象仅供本次业务调用验证。 */
     private static final class BusinessRun {
@@ -162,9 +163,14 @@ public class AgentGraphRunner {
             run.setInputSummary(agentConfig.getAgentName());
             if (business.profile != null) run.setExecutionProfile(objectMapper.writeValueAsString(business.profile));
         }
-        AgentSkillCatalog.snapshot(agentConfig, run, objectMapper);
         run.setStartTime(LocalDateTime.now());
-        runMapper.insert(run);
+        if (AgentSkillCatalog.hasPlatformBinding(agentConfig)) {
+            // 发布行锁在插入后立即释放，模型调用不进入此事务。
+            lifecycle.insertWithSkills(run, () -> skills.snapshot(agentConfig, run, objectMapper));
+        } else {
+            skills.snapshot(agentConfig, run, objectMapper);
+            runMapper.insert(run);
+        }
         lifecycle.started(run);
 
         try {
@@ -415,7 +421,7 @@ public class AgentGraphRunner {
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setDeadlineNanos(deadline);
         // 审批可能跨越改绑或部署。只按原快照还原方法，团队图仍按成员原配置执行。
-        if (team == null) ctx.setSkillPrompt(AgentSkillCatalog.prompt(run.getExecutionProfile(), objectMapper));
+        if (team == null) ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
                 log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",

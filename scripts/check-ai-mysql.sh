@@ -54,6 +54,11 @@ sql agent_upgrade <<'SQL'
 DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
+DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 355;
+DELETE FROM sys_menu WHERE id BETWEEN 350 AND 355;
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
 ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
 INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
@@ -72,7 +77,7 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
-        sql/upgrade-20261216-agent-skills.sql; do
+        sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -93,6 +98,10 @@ assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',complete
 # 两条安装路径默认不绑定技能，重复升级须保留已配置的版本与顺序。
 for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_config WHERE skill_bindings IS NOT NULL'
+    sql "$database" < "$ai_migrations/V2026121602__skill_center.sql"
+    assert_sql "$database" 6 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=1 AND m.permission LIKE 'ai:skill:%'"
+    assert_sql "$database" 16 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action')"
+    assert_sql "$database" 3 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ai_skill','ai_skill_version','ai_skill_audit')"
     sql "$database" -e "UPDATE ai_agent_config SET skill_bindings=JSON_ARRAY('evidence-check@1','action-list@1') WHERE agent_code='conversational-assistant'"
     sql "$database" < "$ai_migrations/V2026121601__agent_skills.sql"
     assert_sql "$database" 'evidence-check@1,action-list@1' "SELECT CONCAT(skill_bindings->>'\$[0]', ',', skill_bindings->>'\$[1]') FROM ai_agent_config WHERE agent_code='conversational-assistant'"
