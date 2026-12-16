@@ -22,6 +22,7 @@ import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.controller.admin.AiAgentController;
 import com.forge.modules.ai.controller.admin.AiAgentJobController;
 import com.forge.modules.ai.dto.agent.BotDtos.Version;
 import com.forge.modules.ai.dto.agent.JobExecution;
@@ -77,6 +78,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
     private JobWorker jobSource;
     private AgentJobTask quartz;
     private AiAgentJobController tasks;
+    private AiAgentController details;
     private AiAgentJobServiceImpl configs;
     private AiAgentJobMapper jobMapper;
 
@@ -85,7 +87,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         doAnswer(call -> now).when(time).now();
         jobMapper = session.getMapper(AiAgentJobMapper.class);
         var records = session.getMapper(AiAgentJobExecutionMapper.class);
-        access = new JobAccess(jobMapper, tenants, mock(TenantApi.class), new AgentTaskActor(users, auth, tenants));
+        access = new JobAccess(jobMapper, records, tenants, mock(TenantApi.class), new AgentTaskActor(users, auth, tenants));
         jobs = transactional(new JobExecutionQueue(access, jobMapper, records, runs, todos, time));
         quartz = new AgentJobTask(access, jobs);
         jobSource = new JobWorker(jobs, access, time, records, session.getMapper(AiAgentConfigMapper.class),
@@ -96,6 +98,12 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         secured.setProxyTargetClass(true);
         secured.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         tasks = (AiAgentJobController) secured.getProxy();
+        var runService = new AiAgentRunServiceImpl(runs, session.getMapper(AiAgentRunStepMapper.class), todos,
+                null, null, null, null, tenants, access);
+        var runApi = new ProxyFactory(new AiAgentController(null, runService, null, runner, json, null, null));
+        runApi.setProxyTargetClass(true);
+        runApi.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        details = (AiAgentController) runApi.getProxy();
         jdbc.update("INSERT INTO ai_agent_config(agent_code,agent_name,graph_key,model_bindings) "
                 + "VALUES ('scheduled','常规任务','conversational-assistant',?)", """
                 {"decision":{"modelType":"text"}}
@@ -106,6 +114,79 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
 
     private JobExecution latest() {
         return tasks.history(id, 1, 20).getData().getList().getFirst();
+    }
+
+    private AiAgentJob listedJob() {
+        var rows = (List<?>) tasks.list(null, null, null, 1, 10).getData().get("records");
+        return (AiAgentJob) rows.getFirst();
+    }
+
+    private void assertHidden(long runId) {
+        assertEquals(404, assertThrows(BusinessException.class, () -> details.getRun(runId)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class, () -> details.getSteps(runId)).getCode());
+    }
+
+    /** 历史运行和最近一次共享同一授权规则，详情与步骤分别复核，保留系统执行身份。 */
+    @Test
+    void requesterCanOpenBothHistoricalAndLatestRunButOtherUsersCannot() {
+        answer();
+        tasks.submit(id);
+        worker.poll();
+        long first = latest().runId();
+        now = now.plusMinutes(1);
+        tasks.submit(id);
+        worker.poll();
+        long second = latest().runId();
+        assertTrue(first != second);
+        assertEquals(second, listedJob().getLastRunId());
+        assertTrue(listedJob().isLastRunReadable());
+        assertTrue(tasks.history(id, 1, 20).getData().getList().stream().allMatch(JobExecution::runReadable));
+        for (var runId : List.of(first, second)) {
+            var detail = details.getRun(runId).getData();
+            assertEquals(0L, detail.getUserId());
+            assertEquals("受控任务结果", detail.getFinalAnswer());
+            var steps = details.getSteps(runId).getData();
+            assertFalse(steps.isEmpty());
+            assertTrue(steps.stream().allMatch(step -> runId.equals(step.getRunId()) && TENANT == step.getTenantId()));
+        }
+        login(72, TENANT, "ai:agent:query", "ai:agent:job:run");
+        assertFalse(latest().runReadable());
+        assertFalse(listedJob().isLastRunReadable());
+        assertHidden(first);
+        assertHidden(second);
+        login(REQUESTER, TENANT, "ai:agent:job:run");
+        assertThrows(AccessDeniedException.class, () -> details.getRun(first));
+        assertThrows(AccessDeniedException.class, () -> details.getSteps(first));
+    }
+
+    /** 周期任务没有发起人。平台管理身份以当前业务租户为准，不扩大至其他运行。 */
+    @Test
+    void platformAdministratorOnlySeesVerifiedRunsInSelectedTenant() {
+        answer();
+        jobs.schedule(id, TENANT, 871L, now);
+        worker.poll();
+        long runId = latest().runId();
+        assertFalse(latest().runReadable());
+        assertHidden(runId);
+        login(73, 8, "ai:agent:query");
+        UserContext.get().setAccountType(2);
+        assertHidden(runId);
+        TenantContextHolder.setTenantId(TENANT);
+        assertTrue(latest().runReadable());
+        assertTrue(listedJob().isLastRunReadable());
+        assertEquals("SCHEDULED", details.getRun(runId).getData().getTriggerType());
+        assertFalse(details.getSteps(runId).getData().isEmpty());
+        jdbc.update("UPDATE ai_agent_run SET user_id=71 WHERE id=?", runId);
+        assertHidden(runId);
+        assertFalse(listedJob().isLastRunReadable());
+        jdbc.update("UPDATE ai_agent_run SET user_id=0,trigger_type='BUSINESS' WHERE id=?", runId);
+        assertHidden(runId);
+        jdbc.update("UPDATE ai_agent_run SET trigger_type='SCHEDULED',conversation_id=12 WHERE id=?", runId);
+        assertHidden(runId);
+        jdbc.update("UPDATE ai_agent_run SET conversation_id=NULL WHERE id=?", runId);
+        jdbc.update("UPDATE ai_agent_job_execution SET deleted=1 WHERE run_id=?", runId);
+        assertHidden(runId);
+        assertFalse(listedJob().isLastRunReadable());
     }
 
     private void answer() {
@@ -344,7 +425,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
                 agents, mock(AiAgentTeamService.class), graph, new AgentProperties());
         var approvals = new AgentApprovalQueue(session.getMapper(AiAgentApprovalResumeMapper.class),
                 event -> {}, tx.getTransactionManager());
-        var inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, approvals, null, tenants);
+        var inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, approvals, null, tenants, access);
         var notices = mock(NotificationService.class);
         var resumer = new AgentApprovalResumer(approvals, graph, new AgentRunEventBridge(notices, json),
                 runs, notices, mock(AgentTaskActor.class), Runnable::run);
@@ -356,6 +437,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         var waiting = latest();
         assertEquals("WAITING_APPROVAL", waiting.state());
         assertEquals("PENDING", waiting.approvalStatus());
+        assertTrue(waiting.runReadable());
         assertNull(waiting.finishTime());
         assertEquals(0, calls.get());
         var todo = todos.selectOne(new LambdaQueryWrapper<AiAgentTodo>().eq(AiAgentTodo::getRunId, waiting.runId()));
@@ -379,6 +461,11 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         assertEquals(waiting.runId(), finished.runId());
         assertEquals(runs.selectById(waiting.runId()).getEndTime(), finished.finishTime());
         assertNotNull(finished.finishTime());
+        // 平台账号点击审批后的运行编号，仍从原任务读取详情与恢复后的步骤。
+        UserContext.get().setAccountType(2);
+        assertTrue(finished.runReadable());
+        assertEquals(finished.runId(), details.getRun(finished.runId()).getData().getId());
+        assertFalse(details.getSteps(finished.runId()).getData().isEmpty());
         assertFalse(json.writeValueAsString(finished).contains("内部办理意见"));
         assertFalse(json.writeValueAsString(finished).contains("模拟巡检结果"));
         assertEquals(1, tasks.history(id, 1, 20).getData().getTotal());

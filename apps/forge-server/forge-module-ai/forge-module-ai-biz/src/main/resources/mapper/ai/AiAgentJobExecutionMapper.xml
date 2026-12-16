@@ -7,12 +7,35 @@
         ORDER BY deadline_time, id LIMIT 16
     </select>
 
+    <!-- 任务来源必须与无会话的系统运行一一对应。仅凭 user_id=0 或最近运行编号不能确认归属。 -->
+    <sql id="jobRun">
+        r.id = e.run_id AND r.tenant_id = e.tenant_id AND r.deleted = 0
+        AND r.user_id = 0 AND r.conversation_id IS NULL
+        AND ((e.trigger_type IN ('MANUAL', 'RETRY') AND e.requester_id &gt; 0 AND r.trigger_type = 'MANUAL')
+          OR (e.trigger_type = 'SCHEDULE' AND e.requester_id = 0 AND r.trigger_type = 'SCHEDULED'))
+    </sql>
+
+    <!-- 手动执行和重试仅向该次发起人及当前租户内的管理员开放明细。 -->
+    <sql id="canRead">
+        (#{reader.administrator} = TRUE OR e.requester_id = #{reader.userId})
+    </sql>
+
+    <select id="readableRuns" resultType="com.forge.modules.ai.dto.agent.JobExecution$RunLink">
+        SELECT e.job_id, e.run_id
+        FROM ai_agent_job_execution e
+        JOIN ai_agent_job j ON j.id = e.job_id AND j.tenant_id = e.tenant_id AND j.deleted = 0
+        JOIN ai_agent_run r ON <include refid="jobRun"/>
+        WHERE e.tenant_id = #{reader.tenantId} AND e.deleted = 0 AND <include refid="canRead"/>
+          AND e.run_id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
     <select id="history" resultType="com.forge.modules.ai.dto.agent.JobExecution">
         <!-- 移交时刻只用于调度审计。对已移交的尝试，按原租户、来源和无登录身份读取同一运行。
              仅读取最近一轮通用待办的状态，不读取审批意见、办理人、模型输出或异常。 -->
         SELECT e.id, e.window_time, e.attempt_no, e.trigger_type,
-               COALESCE(r.status, e.state) AS state,
-               CASE WHEN e.state = 'WAITING_APPROVAL' THEN r.id ELSE e.run_id END AS run_id,
+               CASE WHEN e.state = 'WAITING_APPROVAL' THEN COALESCE(r.status, e.state) ELSE e.state END AS state,
+               r.id AS run_id,
                e.create_time,
                CASE WHEN e.state = 'WAITING_APPROVAL' THEN r.end_time ELSE e.finish_time END AS finish_time,
                e.message,
@@ -23,13 +46,13 @@
                ) THEN 1 ELSE 0 END AS retryable,
                CASE WHEN e.state = 'WAITING_APPROVAL' THEN 1 ELSE 0 END AS approval_handoff,
                (SELECT t.status FROM ai_agent_todo t
-                WHERE t.run_id = r.id AND t.tenant_id = e.tenant_id AND t.deleted = 0 AND t.approver_ids IS NULL
-                ORDER BY t.id DESC LIMIT 1) AS approval_status
+                WHERE e.state = 'WAITING_APPROVAL' AND t.run_id = r.id AND t.tenant_id = e.tenant_id
+                  AND t.deleted = 0 AND t.approver_ids IS NULL
+                ORDER BY t.id DESC LIMIT 1) AS approval_status,
+               CASE WHEN r.id IS NOT NULL AND <include refid="canRead"/> THEN 1 ELSE 0 END AS run_readable
         FROM ai_agent_job_execution e
-        LEFT JOIN ai_agent_run r ON e.state = 'WAITING_APPROVAL' AND r.id = e.run_id
-             AND r.tenant_id = e.tenant_id AND r.deleted = 0 AND r.user_id = 0
-             AND r.trigger_type = CASE WHEN e.trigger_type = 'SCHEDULE' THEN 'SCHEDULED' ELSE 'MANUAL' END
-        WHERE e.tenant_id = #{tenant} AND e.job_id = #{job} AND e.deleted = 0
+        LEFT JOIN ai_agent_run r ON <include refid="jobRun"/>
+        WHERE e.tenant_id = #{reader.tenantId} AND e.job_id = #{job} AND e.deleted = 0
         ORDER BY e.id DESC
     </select>
 </mapper>

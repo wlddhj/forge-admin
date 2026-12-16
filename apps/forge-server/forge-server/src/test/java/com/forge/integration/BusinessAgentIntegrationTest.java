@@ -281,7 +281,7 @@ public class BusinessAgentIntegrationTest {
         catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent, creator), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json));
-        inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
+        inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
         var runner = graph(configs, steps);
         runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
         beans.addBean("runtime", runtime);

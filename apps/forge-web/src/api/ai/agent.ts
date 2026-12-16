@@ -128,6 +128,8 @@ export interface AgentJob {
   cronExpression: string
   status: number
   lastRunId: ScheduleId | null
+  /** 当前用户可以查看最近一次运行的详情和步骤，后端会在打开时再次校验。 */
+  lastRunReadable?: boolean
   createTime: string
   updateTime: string
 }

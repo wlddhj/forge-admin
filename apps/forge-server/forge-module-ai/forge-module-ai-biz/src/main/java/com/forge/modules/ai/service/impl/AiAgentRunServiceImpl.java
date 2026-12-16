@@ -8,6 +8,7 @@ import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.command.AgentOperationService;
+import com.forge.modules.ai.agent.job.JobAccess;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -42,6 +43,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     private final AgentApprovalQueue approvals;
     private final AgentOperationService commands;
     private final TenantProperties tenants;
+    private final JobAccess jobAccess;
 
     /** 业务待办只在当前租户内授权，平台的跨租户视图不能替代候选人身份。 */
     private Long approvalUser() {
@@ -124,30 +126,33 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     @Override
     public List<AiAgentRunStep> getSteps(Long runId) {
         // 步骤含工具调用入参/出参（可含 SQL 查询结果）：随运行记录一并做归属校验
-        requireOwnedRun(runId);
+        var run = requireReadableRun(runId);
         return runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
                 .eq(AiAgentRunStep::getRunId, runId)
+                .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
                 .orderByAsc(AiAgentRunStep::getId));
     }
 
     @Override
     public AiAgentRun getRun(Long id) {
-        AiAgentRun run = requireOwnedRun(id);
+        AiAgentRun run = requireReadableRun(id);
         fillTeamNames(List.of(run));
         return run;
     }
 
     /**
-     * 运行记录归属校验：非管理员仅可查看本人运行；不存在/无权统一按 404 拒绝。
+     * 个人运行沿用本人和租户管理员规则。任务固定使用 userId 0，必须通过执行流水验证发起人
+     * 或当前租户的管理身份。平台用户不能据此读取他人的对话、业务运行或 BOT 记录。
      */
-    private AiAgentRun requireOwnedRun(Long runId) {
-        AiAgentRun run = runMapper.selectById(runId);
-        if (run == null
-                || !(SecurityHelper.isAdmin()
-                        || Objects.equals(run.getUserId(), SecurityHelper.getCurrentUserId()))) {
-            throw new BusinessException(404, "运行记录不存在");
+    private AiAgentRun requireReadableRun(Long runId) {
+        var run = runMapper.selectById(runId);
+        if (run != null) {
+            if (SecurityHelper.isAdmin()) return run;
+            Long userId = SecurityHelper.getCurrentUserId();
+            if (userId != null && userId > 0 && Objects.equals(run.getUserId(), userId)) return run;
+            if (hasAuthority("ai:agent:query") && jobAccess.canReadRun(run)) return run;
         }
-        return run;
+        throw new BusinessException(404, "运行记录不存在");
     }
 
     @Override

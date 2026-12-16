@@ -52,9 +52,11 @@
         </vxe-column>
         <vxe-column field="lastRunId" title="最近运行" width="110">
           <template #default="{ row }">
-            <el-button v-if="row.lastRunId" type="primary" link size="small" @click="viewRunResult(row.lastRunId)">
+            <el-button v-if="row.lastRunId && row.lastRunReadable" type="primary" link size="small"
+              @click="runDrawer?.open(row.lastRunId)">
               #{{ row.lastRunId }} 结果
             </el-button>
+            <span v-else-if="row.lastRunId" title="仅可查看执行摘要">#{{ row.lastRunId }}</span>
             <span v-else>-</span>
           </template>
         </vxe-column>
@@ -78,13 +80,13 @@
     </el-card>
 
     <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
+    <RunDetailDrawer ref="runDrawer" />
     <AgentJobForm ref="formRef" @success="getList" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { agentJobApi } from '@/api/ai/agent'
@@ -94,6 +96,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useResponsive } from '@/composables/useResponsive'
 import ExecutionHistoryDrawer from '../../components/ExecutionHistoryDrawer.vue'
+import RunDetailDrawer from '../run/components/RunDetailDrawer.vue'
 import AgentJobForm from './components/AgentJobForm.vue'
 
 defineOptions({ name: 'AiAgentJob' })
@@ -111,6 +114,7 @@ const loading = ref(false)
 const runningId = ref<AgentJob['id']>()
 const { isMobile } = useResponsive()
 const historyRow = ref<AgentJob>()
+const runDrawer = ref<InstanceType<typeof RunDetailDrawer>>()
 const viewing = ref(false)
 let generation = 0
 const tableData = ref<AgentJob[]>([])
@@ -138,11 +142,6 @@ const getList = async () => {
   } finally {
     if (generation === current) loading.value = false
   }
-}
-
-const router = useRouter()
-const viewRunResult = (runId: number | string) => {
-  router.push({ path: '/ai/agent/run', query: { runId: String(runId) } })
 }
 
 const handleQuery = () => { queryParams.pageNum = 1; getList() }

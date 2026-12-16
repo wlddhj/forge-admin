@@ -1,5 +1,5 @@
 <template>
-  <el-drawer v-model="visible" :title="`运行 #${run?.id} 步骤明细`" :size="isMobile ? '100%' : '62%'" destroy-on-close>
+  <el-drawer v-model="visible" :title="`运行 #${run?.id} 步骤明细`" :size="isMobile ? '100%' : '62%'" append-to-body destroy-on-close>
     <div v-if="run" class="run-summary">
       <div>
         <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="run.status" />
@@ -66,7 +66,7 @@ import type { KnowledgeCitation, ToolRisk } from '@/api/ai/agentAccess'
 import { useResponsive } from '@/composables/useResponsive'
 import AgentCitations from './AgentCitations.vue'
 import { ref, computed } from 'vue'
-import { getAgentSteps } from '@/api/ai/agent'
+import { getAgentRun, getAgentSteps } from '@/api/ai/agent'
 import type { AgentRun, AgentRunStep } from '@/api/ai/agent'
 
 defineOptions({ name: 'RunDetailDrawer' })
@@ -105,16 +105,27 @@ const profile = computed<RunProfile | undefined>(() => {
   }
 })
 
-/** 打开记录或按编号读取完整详情，再加载步骤。 */
+let requestId = 0
+
+/** 详情与步骤均通过授权后再展示。快速切换运行编号时不混用两次请求的结果。 */
 const open = async (target: AgentRun | number | string) => {
-  if (typeof target !== 'object') {
-    const { getAgentRun } = await import('@/api/ai/agent')
-    run.value = await getAgentRun(target)
-  } else {
-    run.value = target
+  const current = ++requestId
+  const id = typeof target === 'object' ? target.id : target
+  try {
+    const detail = typeof target === 'object' ? target : await getAgentRun(id)
+    if (current !== requestId) return
+    const rows = await getAgentSteps(id)
+    if (current !== requestId) return
+    run.value = detail
+    steps.value = rows
+    visible.value = true
+  } catch {
+    // 两次请求之间可能撤权或清理了历史。统一拦截器已提示，清空旧详情。
+    if (current !== requestId) return
+    visible.value = false
+    run.value = null
+    steps.value = []
   }
-  steps.value = await getAgentSteps(run.value.id)
-  visible.value = true
 }
 
 defineExpose({ open })

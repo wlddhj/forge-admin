@@ -65,8 +65,8 @@ public class JobExecutionQueue {
 
     /** 仅返回当前租户的摘要。审批后展示关联运行的实时状态，控制权限以原调度流水为准。 */
     public PageResult<JobExecution> history(long id, long page, long size) {
-        var job = access.require(id, false);
-        var result = records.history(new Page<>(page, size), job.getTenantId(), id);
+        access.require(id, false);
+        var result = records.history(new Page<>(page, size), access.reader(), id);
         return PageResult.of(result.getRecords(), result.getTotal(), page, size);
     }
 

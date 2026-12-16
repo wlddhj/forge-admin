@@ -8,19 +8,26 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.schedule.ScheduleDispatcher;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.dto.agent.JobExecution.Reader;
+import com.forge.modules.ai.dto.agent.JobExecution.RunLink;
 import com.forge.modules.ai.entity.AiAgentJob;
+import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.mapper.AiAgentJobExecutionMapper;
 import com.forge.modules.ai.mapper.AiAgentJobMapper;
 import com.forge.modules.system.api.tenant.TenantApi;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** 任务由同租户有权用户管理。后台仅使用库内租户，触发人的授权不传递给模型或工具。 */
 @Component
 @RequiredArgsConstructor
 public class JobAccess {
     private final AiAgentJobMapper jobs;
+    private final AiAgentJobExecutionMapper records;
     private final TenantProperties tenants;
     private final TenantApi tenantApi;
     private final AgentTaskActor actor;
@@ -36,6 +43,31 @@ public class JobAccess {
             throw new BusinessException(403, "请选择有效的任务租户");
         }
         return tenant;
+    }
+
+    /** 查询入口的 ai:agent:query 由控制器校验，执行人 0 不能作为访问者身份。 */
+    Reader reader() {
+        long tenant = tenant();
+        var user = UserContext.get();
+        return new Reader(tenant, user.getUserId(), user.isAdmin() || user.isPlatformAdmin());
+    }
+
+    /** 按页批量判断最近运行的可见性，需同时匹配任务和运行，避免误用其他任务的结果。 */
+    void fillRunAccess(List<AiAgentJob> page) {
+        var ids = page.stream().map(AiAgentJob::getLastRunId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return;
+        var links = Set.copyOf(records.readableRuns(reader(), ids));
+        for (var job : page) {
+            job.setLastRunReadable(job.getLastRunId() != null && links.contains(new RunLink(job.getId(), job.getLastRunId())));
+        }
+    }
+
+    /** 仅针对无登录用户的任务补充归属校验。每次打开详情或步骤均重新核验当前租户与执行流水。 */
+    public boolean canReadRun(AiAgentRun run) {
+        if (!Long.valueOf(0).equals(run.getUserId()) || run.getConversationId() != null) return false;
+        var reader = reader();
+        return Objects.equals(run.getTenantId(), reader.tenantId())
+                && !records.readableRuns(reader, List.of(run.getId())).isEmpty();
     }
 
     /** 先锁任务后读尝试，避免编辑、删除、领取和取消并发覆盖。 */

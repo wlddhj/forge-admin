@@ -42,6 +42,7 @@ public class AiAgentJobServiceImpl implements AiAgentJobService {
         wrapper.eq(status != null, AiAgentJob::getStatus, status);
         wrapper.orderByDesc(AiAgentJob::getId);
         Page<AiAgentJob> page = agentJobMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
+        access.fillRunAccess(page.getRecords());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("records", page.getRecords());
         result.put("total", page.getTotal());

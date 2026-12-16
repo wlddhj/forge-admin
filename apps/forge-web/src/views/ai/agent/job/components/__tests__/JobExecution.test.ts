@@ -8,14 +8,15 @@ import AgentJobForm from '../AgentJobForm.vue'
 
 const jobs = vi.hoisted(() => ({
   history: vi.fn(), retry: vi.fn(), cancel: vi.fn(), update: vi.fn(), getAgentTeams: vi.fn(),
-  getAgentConfigs: vi.fn(), hasPermission: vi.fn()
+  getAgentConfigs: vi.fn(), hasPermission: vi.fn(), getAgentRun: vi.fn(), getAgentSteps: vi.fn()
 }))
 const bots = vi.hoisted(() => ({ history: vi.fn(), draft: vi.fn(), cancel: vi.fn(), retry: vi.fn() }))
-vi.mock('@/api/ai/agent', () => ({ agentJobApi: jobs, getAgentConfigs: jobs.getAgentConfigs }))
+vi.mock('@/api/ai/agent', () => ({ agentJobApi: jobs, getAgentConfigs: jobs.getAgentConfigs,
+  getAgentRun: jobs.getAgentRun, getAgentSteps: jobs.getAgentSteps }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: jobs.getAgentTeams }))
 vi.mock('@/api/ai/bot', () => ({ botApi: bots }))
 vi.mock('@/directives/permission', () => ({ hasPermission: jobs.hasPermission }))
-vi.mock('@/views/ai/agent/run/components/RunDetailDrawer.vue', () => ({ default: { template: '<span />' } }))
+vi.mock('@/views/ai/agent/run/components/AgentCitations.vue', () => ({ default: { template: '<span />' } }))
 
 const job: AgentJob = {
   id: '9007199254740999', jobName: '团队日报', agentCode: null, teamCode: 'daily', sysJobId: 8,
@@ -28,7 +29,7 @@ const bot: BotJob = {
 }
 const record = {
   id: '9007199254740998', triggerType: 'MANUAL', windowTime: 1797360000, createTime: 1797360001,
-  attemptNo: 1, retryable: false, runId: '9007199254740997', state: 'SUCCEEDED', message: '已完成'
+  attemptNo: 1, retryable: false, runReadable: true, runId: '9007199254740997', state: 'SUCCEEDED', message: '已完成'
 }
 
 const shell = { template: '<div><slot /><footer><slot name="footer" /></footer></div>' }
@@ -44,6 +45,8 @@ describe('调度执行记录', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     jobs.hasPermission.mockReturnValue(true)
+    jobs.getAgentRun.mockResolvedValue({ id: record.runId, status: 'SUCCEEDED', finalAnswer: '模拟巡检结论' })
+    jobs.getAgentSteps.mockResolvedValue([])
     jobs.history.mockResolvedValue({ list: [record], total: 1 })
     jobs.getAgentTeams.mockResolvedValue([{ teamCode: 'daily', teamName: '日报团队' }])
     jobs.getAgentConfigs.mockResolvedValue([{ agentCode: 'common', agentName: '通用' },
@@ -65,6 +68,52 @@ describe('调度执行记录', () => {
     expect(drawer.text()).toContain('不使用个人身份')
     expect(drawer.text()).not.toContain('私有草稿')
     expect(button(drawer, '查看草稿')).toBeUndefined()
+    drawer.unmount()
+  })
+
+  it('按授权打开审批后的运行，详情和步骤使用相同的长整型编号', async () => {
+    jobs.history.mockResolvedValue({ list: [{ ...record, approvalHandoff: true, approvalStatus: 'APPROVED' }], total: 1 })
+    const drawer = open()
+    await flushPromises()
+    await button(drawer, '运行 #' + record.runId)!.trigger('click')
+    await flushPromises()
+    expect(jobs.getAgentRun).toHaveBeenCalledWith(record.runId)
+    expect(jobs.getAgentSteps).toHaveBeenCalledWith(record.runId)
+    expect(drawer.text()).toContain('模拟巡检结论')
+    drawer.unmount()
+  })
+
+  it('切换记录时忽略迟到的步骤，撤权后不显示旧结论', async () => {
+    const next = { ...record, id: 7, runId: '191' }
+    jobs.history.mockResolvedValue({ list: [next, record], total: 2 })
+    jobs.getAgentRun.mockImplementation(async (id: string) => ({ id, status: 'SUCCEEDED', finalAnswer: '结论 #' + id }))
+    let resolveSteps!: (value: []) => void
+    jobs.getAgentSteps.mockImplementationOnce(() => new Promise<[]>(resolve => { resolveSteps = resolve }))
+    const drawer = open()
+    await flushPromises()
+    await button(drawer, '运行 #' + record.runId)!.trigger('click')
+    await flushPromises()
+    await button(drawer, '运行 #191')!.trigger('click')
+    await flushPromises()
+    resolveSteps([])
+    await flushPromises()
+    expect(drawer.text()).toContain('结论 #191')
+    expect(drawer.text()).not.toContain('结论 #' + record.runId)
+    jobs.getAgentSteps.mockRejectedValueOnce(new Error('不可查看'))
+    await button(drawer, '运行 #' + record.runId)!.trigger('click')
+    await flushPromises()
+    expect(drawer.text()).not.toContain('结论 #')
+    drawer.unmount()
+  })
+
+  it('有查询权限但无该次明细权限时只展示编号，不发起详情或步骤请求', async () => {
+    jobs.history.mockResolvedValue({ list: [{ ...record, runReadable: false }], total: 1 })
+    const drawer = open()
+    await flushPromises()
+    expect(button(drawer, '运行 #' + record.runId)).toBeUndefined()
+    expect(drawer.text()).toContain('运行 #' + record.runId + ' · 仅摘要')
+    expect(jobs.getAgentRun).not.toHaveBeenCalled()
+    expect(jobs.getAgentSteps).not.toHaveBeenCalled()
     drawer.unmount()
   })
 

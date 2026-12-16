@@ -13,7 +13,7 @@
       <el-button :loading="loading" :disabled="acting" @click="load()">刷新</el-button>
     </div>
     <p v-if="bot" class="note">按时间倒序展示。重试沿用原窗口，重新查询当前数据。排队时预留 1 次，启动后计入当日额度。</p>
-    <p v-else class="note">按提交时间倒序。需要审批时请在人工待办处理，审批后这里会自动更新。点击运行编号查看详情。</p>
+    <p v-else class="note">按提交时间倒序。需要审批时请在人工待办处理，审批后这里会自动更新。有明细权限时可点击运行编号查看结果。</p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <div v-loading="loading" class="log">
       <el-empty v-if="!loading && !error && !items.length" :description="bot ? '还没有巡检记录，可先手动试跑' : '暂无执行记录，升级前的结果可在运行历史查看'" />
@@ -39,10 +39,11 @@
         <p v-if="item.message" :class="{ error: item.state === 'FAILED' }">{{ item.message }}</p>
         <div class="line">
           <span class="meta">#{{ item.id }} · {{ formatDateTime(item.createTime, true) }} 提交</span>
-          <el-button v-if="item.runId && hasPermission('ai:agent:query')" type="primary" link
+          <el-button v-if="item.runId && (bot || item.runReadable) && hasPermission('ai:agent:query')" type="primary" link
             @click="runDrawer?.open(item.runId)">
             运行 #{{ item.runId }}
           </el-button>
+          <span v-else-if="!bot && item.runId" class="meta">运行 #{{ item.runId }} · 仅摘要</span>
           <el-button v-if="bot && item.state === 'SUCCEEDED' && canRun" type="primary" link
             :loading="draftLoading === item.id" @click="view(item)">
             {{ expanded === item.id ? '收起草稿' : '查看草稿' }}

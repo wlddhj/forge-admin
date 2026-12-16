@@ -214,7 +214,7 @@ class AgentApprovalRecoveryIntegrationTest {
         }).when(restartableSaver).upsert(any());
         // 忽略提交后通知，模拟提交成功后进程立即退出。
         queue = new AgentApprovalQueue(resumeRows, event -> {}, manager);
-        inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, queue, null, tenants);
+        inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, queue, null, tenants, null);
 
         var props = new AgentProperties();
         var parser = new DecisionJsonParser(json);

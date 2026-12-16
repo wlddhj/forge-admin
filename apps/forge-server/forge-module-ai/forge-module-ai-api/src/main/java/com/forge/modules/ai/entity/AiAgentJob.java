@@ -1,6 +1,7 @@
 package com.forge.modules.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -35,6 +36,10 @@ public class AiAgentJob extends TenantBaseDO {
     private Integer status;
 
     private Long lastRunId;
+
+    /** 查询时批量核验当前用户能否打开最近运行，仅用于展示，不能作为后端授权依据。 */
+    @TableField(exist = false)
+    private boolean lastRunReadable;
 
     @TableLogic
     private Integer deleted;

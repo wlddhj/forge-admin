@@ -17,5 +17,7 @@ export interface ExecutionSummary {
   triggerType: 'SCHEDULE' | 'MANUAL' | 'RETRY'
   state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'SKIPPED' | 'WAITING_APPROVAL'
   runId: ScheduleId | null
+  /** 通用任务按每次执行单独核验明细权限。BOT 继续按个人归属查看。 */
+  runReadable?: boolean
   message: string | null
 }

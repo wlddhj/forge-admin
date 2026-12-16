@@ -77,7 +77,7 @@ class AiAgentTodoHandleCasTest {
     @BeforeEach
     void setUp() {
         service = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
-                aiChatService, approvals, null, singleTenant());
+                aiChatService, approvals, null, singleTenant(), null);
         securityHelper = mockStatic(SecurityHelper.class);
     }
 

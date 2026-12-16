@@ -29,8 +29,10 @@ public interface AiAgentRunService {
      */
     void deleteConversation(Long conversationId);
 
+    /** 按运行归属或任务执行授权独立校验，步骤中可能含有工具输入输出。 */
     List<AiAgentRunStep> getSteps(Long runId);
 
+    /** 按编号读取获授权的运行详情。定时任务须核验原执行记录，不接受前端声明的权限。 */
     AiAgentRun getRun(Long id);
 
     /**
