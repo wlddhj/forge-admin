@@ -12,6 +12,7 @@ import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition.DecisionProtocol;
+import com.forge.modules.ai.api.agent.AgentDefinition.RunGuard;
 import com.forge.modules.ai.api.agent.AgentFailureCode;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
@@ -92,10 +93,13 @@ public class AgentGraphRunner {
         private final BusinessRunProfile profile;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
+        private final RunGuard guard;
         private final BusinessCompletion complete;
 
         private BusinessRun(AgentRunRequest request, Integer timeoutSeconds, ToolRegistry tools,
-                            boolean preferFastResponse, BusinessRunProfile profile, BusinessCompletion complete) {
+                            boolean preferFastResponse, BusinessRunProfile profile, RunGuard guard,
+                            BusinessCompletion complete) {
+            this.guard = guard;
             this.complete = complete;
             this.preferFastResponse = preferFastResponse;
             this.profile = profile;
@@ -118,14 +122,15 @@ public class AgentGraphRunner {
     /** 业务入口复用单 Agent 图、统一运行和步骤记录。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request,
                                Consumer<AgentRunEvent> observer) {
-        return runBusiness(config, request, observer, false, null, null);
+        return runBusiness(config, request, observer, false, null, null, null);
     }
 
     /** 结构校验和业务提议在运行被记为成功之前处理。待审批状态由提议事务写入。 */
     AgentRunResult runBusiness(AiAgentConfig config, AgentRunRequest request, Consumer<AgentRunEvent> observer,
-                               boolean preferFastResponse, BusinessRunProfile profile, BusinessCompletion complete) {
+                               boolean preferFastResponse, BusinessRunProfile profile, RunGuard guard,
+                               BusinessCompletion complete) {
         BusinessRun business = new BusinessRun(request, config.getTimeoutSeconds(), toolRegistry.businessRun(request.tools()),
-                preferFastResponse, profile, complete);
+                preferFastResponse, profile, guard, complete);
         AiAgentRun run = runSingle(config, null, request.scope().userId(), "BUSINESS", request.input(),
                 List.of(), event -> {
                     if (observer != null) {
@@ -177,6 +182,8 @@ public class AgentGraphRunner {
         lifecycle.started(run);
 
         try {
+            // 任务关联失败或已取消时走既有失败收尾，禁止继续调用模型。
+            if (business != null && business.guard != null) business.guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) {
@@ -445,6 +452,7 @@ public class AgentGraphRunner {
                         Integer.valueOf(1).equals(model.getThinkingDisabled()), model.getReasoningEffort()));
         if (business != null) {
             ctx.setInvocationScope(business.request.scope());
+            if (business.guard != null) ctx.setBeforeModel(business.guard.beforeModel());
             ctx.setJsonDecisions(business.profile != null && business.profile.decisionProtocol() == DecisionProtocol.JSON);
             ctx.setDirectResult(business.complete != null && business.request.tools().isEmpty());
             ctx.setJsonObjectOutput(ctx.isDirectResult() && business.request.jsonObjectOutput());

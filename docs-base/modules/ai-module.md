@@ -38,6 +38,7 @@
 | 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
 | 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、按租户分发、引用查询、停用和紧急撤回 |
 | 租户与团队技能 | 租户发布私有版本，独立 Agent 可覆盖平台默认绑定，团队主管和每名专家分别选版 |
+| BOT 巡检 | 当前租户内本人负责的只读岗位，手动或定时检查流程积压，按日控制次数并生成汇报草稿 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -360,6 +361,22 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 - 如 `[D18:content:41-44]` 表示第 18 号文档解析正文的第 41 至 44 个 UTF-16 位置，首尾均计入。`fileName` 与 `summary` 分别指文件名和摘要。定位依据解析文本，不能对应 PDF 页码。来源表示实际检索命中，仍须核对回答与原文是否相符。
 - 只有文档检索且无有效命中时，系统明确提示缺失。工具结果和审批凭据只保存坐标及来源字段指纹。模型收到片段前、团队主管复用汇报前、用户打开引用时都会重新校验。解绑、删除、原文变更或权限撤销后，旧定位不可再取出原文。检索过文档的运行不自动加入下一轮对话记忆。已经发送的内容和已生成的历史回答仍保留，撤权不会改写历史。
 
+### 2.16 BOT 试点
+
+在「AI 管理 → BOT 巡检」新建「流程积压巡检」。创建人同时是负责人和执行人。新建后保持暂停，建议先试跑，再启用周期。编辑前需暂停并结束尚在执行的手动巡检。多租户部署须切换到具体租户，同租户的其他人也看不到本人的岗位和记录。
+
+**统计口径**　工作流模块注册业务 Agent `workflow-backlog-inspection` 和只读工具 `bot_workflow_backlog`，复用流程积压查询。统计当前租户近 7 天发起且查询时未结束的流程，按流程编码合并版本，取件数最多的前 10 项。结果不包含更早发起的流程，也不能用前十项推算全部积压量。
+
+**草稿与证据**　模型只接收排名中的件数数组，核对首项并选择跟进建议。Java 校验本次工具证据、首位件数、并列或空结果，使用查询返回的流程名和件数生成纯文本。缺少证据或结论不符时标记失败。该岗位不读取个人文档，不修改流程，也不自动发送汇报。点击「记录与草稿」可按需查看正文和关联的 Agent 运行。
+
+**权限**　提交、后台执行、调用工具、继续请求模型和发布草稿时使用负责人当前权限。须有 `ai:bot:query`、`ai:bot:run`、`ai:agent:run`、`workflow:instance:list`，周期执行还需要 `ai:bot:toggle`。岗位 Agent 必须启用，租户工具策略须允许岗位工具。执行时身份或授权失效会停止该次巡检并暂停相应调度，恢复后由负责人重新启用。重新打开历史草稿也会校验当前权限。
+
+**周期与静默**　使用上海时间，启用后从下一个指定时刻开始，每隔 1 至 24 小时执行。静默时段含起点、不含终点，可跨午夜，只影响自动巡检。调度中断恢复时仅处理最近一个到期窗口。静默、岗位忙或额度不足时留下跳过原因。暂停同时取消尚未完成的周期巡检，手动试跑和显式重试仍可使用。
+
+**额度与去重**　每日每个岗位限 1 至 100 次，表单默认 3 次。手动、周期及重试共用，上海时间零点重置。排队时预留 1 次，关联 Agent 运行后计为已用。此前取消或失败释放预留，此后失败或取消仍计一次。一次运行可能包含多轮模型请求，实际费用以模型用量为准。取消无法收回已发出的请求，后续调用和迟到的草稿会被拦截。
+
+同一岗位同一分钟只登记一次首轮尝试，最多一条记录排队或执行。每次领取前持有岗位行锁，释放事务后调用 Agent。排队和领取后各有两分钟截止时间，Agent 自身的执行上限为 30 秒。超时后不自动重放。确认失败原因后，可对窗口的最后一条失败记录重试，沿用窗口并递增序号，按当前配置、权限和数据重新执行。重复点击返回同一尝试编号。
+
 ---
 
 ## 3. 前端页面
@@ -374,11 +391,12 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
 | 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、影响范围和本租户引用调整 |
 | Agent 团队 | `views/ai/agent-team` | 角色技能绑定、团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
+| BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试及查阅草稿 |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
 
-前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
+前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`bot.ts`、`skill.ts`、`agentTeam.ts` 和 `sql-whitelist.ts`。
 
 ---
 
@@ -495,9 +513,26 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | GET | `/ai/tenant-skill/bindings/{teamId}/{agentId}` | 返回继承状态、已选引用、当前可选目录和数量上限 |
 | PUT | `/ai/tenant-skill/bindings/{teamId}/{agentId}` | 提交原状态 `expectedInherited`、`expected` 和新值 `inherit`、`bindings`。原状态或顺序变化时返回冲突，刷新后重试 |
 
+### 4.8 BOT 巡检
+
+所有接口均需 `ai:bot:query`，记录和实例同时校验租户及负责人。执行权限包括 `ai:bot:run`、`ai:agent:run` 和 2.16 所列的业务授权。打开关联运行详情另需 `ai:agent:query`。
+
+| 方法 | 路径 | 额外权限和行为 |
+| --- | --- | --- |
+| GET | `/ai/bot/templates`、`/ai/bot/list` | 模板目录、本人岗位分页。岗位支持 `keyword`、`state` 筛选 |
+| POST / PUT | `/ai/bot`、`/ai/bot/{id}` | `ai:bot:edit`。新建 `revision=0`，编辑须传当前版本 |
+| PUT | `/ai/bot/{id}/schedule` | `ai:bot:toggle`。提交 `revision`、`enabled`。仅启用时另需执行权限 |
+| POST | `/ai/bot/{id}/trial` | 执行权限。传 `revision`，返回尝试编号 |
+| GET | `/ai/bot/{id}/executions` | 按提交倒序分页返回窗口、尝试、额度及关联运行，不含草稿 |
+| GET | `/ai/bot/{id}/executions/{executionId}/draft` | 执行权限。仅返回已成功记录的正文 |
+| POST | `/ai/bot/{id}/executions/{executionId}/cancel` | `ai:bot:run`。可取消排队或在途巡检 |
+| POST | `/ai/bot/{id}/executions/{executionId}/retry` | 执行权限。传当前 `revision`，仅允许失败记录生成后继 |
+
 ---
 
 ## 5. 配置项
+
+`forge.ai.agent.bot-poll-ms` 控制 BOT 扫描间隔，默认 5000 毫秒，首次扫描延迟 15 秒。扫描只返回路由编号，执行复用 `agentTaskExecutor`。
 
 `application.yml`（前缀 `ai`，绑定 `AiModuleConfig`）：
 
@@ -534,6 +569,8 @@ ai:
 | `ai_tenant_skill_audit` | 租户操作与审核记录 | `tenant_id`、`skill_code`、`action_code`、`create_by` |
 | `ai_skill_grant` | 平台固定版本的分发记录 | `tenant_id`、`skill_ref`、`granted` |
 | `ai_tenant_skill_binding` | 独立 Agent、团队主管和专家的选择 | `tenant_id`、`team_id`、`agent_id` 联合唯一，`bindings` 存有序引用 |
+| `ai_bot` | 本人巡检岗位 | 租户、负责人、固定模板、名称、调度状态、首个时刻、周期、静默区间、额度、下一窗口及配置版本 |
+| `ai_bot_execution` | 触发尝试和额度流水 | `tenant_id`、`bot_id`、`window_time`、`attempt_no` 联合唯一。记录触发方式、配置版本、预算日与占用状态、运行编号、截止时间、终态及私有草稿 |
 | `ai_agent_access` | 租户工具白名单与个人文档集合 | `tenant_id`、`agent_id`、`user_id` 联合唯一。用户编号 0 存工具编码，正数存本人文档编号。`revision` 防止并发覆盖 |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
@@ -582,6 +619,8 @@ ai:
 
 2B 在 2A 后执行[知识与工具升级 SQL](../../sql/upgrade-20261216-agent-knowledge.sql) 或模块迁移 `V2026121605__agent_knowledge.sql`。新增 `ai_agent_access`、`ai_tool_risk` 字典以及角色 1 的按钮 365、366。先完成所有节点升级，再按需分配套餐与角色权限。旧版服务不会检查白名单，避免新旧节点混用。上线前处理使用旧文档工具的在途审批。
 
+3A 在 2B 后、启动新版后端前，手动执行 [BOT 试点升级 SQL](../../sql/upgrade-20261216-bot-pilot.sql) 或等价的 `V2026121606__bot_pilot.sql`。两张新表都参与租户隔离。脚本写入 4 类字典及菜单 367 至 370，默认只关联角色 1，不创建岗位。升级所有节点后按需给套餐与角色分配权限，重新登录。确认工作流模块已启用、岗位 Agent 有可用的文本决策模型，再按[试点步骤](ai-upgrade-plan.md#3a-试点验收步骤)验证。
+
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 
 ### 7.4 修改配置的生效方式
@@ -617,6 +656,7 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 模型调用超时 | 上游网络/代理；调大 `ai.client.read-timeout`（流式长回答需要更长的读超时） |
 | 流式响应中断且无 [DONE] | SSE 帧出现 `{"error":true,...}`；查看服务端日志上游报错（apiKey 无效、余额不足、模型编码错误） |
 | 文档上传报"仅支持 pdf/docx/txt" | `TikaDocumentParser` 扩展名白名单限制（`SUPPORTED_EXTENSIONS`） |
+| BOT 未按时执行或没有草稿 | 先核对下一窗口、静默和今日额度，再查巡检记录。失败时查关联运行、负责人权限和岗位工具白名单。停用或撤权后重新启用需再次确认。没有模板时检查工作流模块是否已部署。 |
 | 文档管理有记录，个人知识库搜索不到 | 确认是本人在当前租户上传的文档，且 `ai_document.status = 1`（已完成）。处理中（0）和失败（2）的文档不能绑定或检索，管理员也不能绑定他人的文档。 |
 | 摘要生成失败 | 检查文档 `content` 是否解析成功（`ai_document.status`/`error_message`），以及默认模型可用性 |
 | 修改配置后行为未变 | 调 `POST /ai/model/refresh` 主动失效模型实例缓存 |
@@ -637,6 +677,7 @@ mvn test -pl forge-module-ai/forge-module-ai-biz -am -Dmaven.test.skip=false
 
 | 测试类 | 覆盖 |
 |--------|------|
+| `BotPilotIntegrationTest`（forge-server） | 真实工作流查询与模拟模型、租户与身份、窗口并发、额度、重试、取消及草稿鉴权 |
 | `OpenAiChatModelFactoryTest` | 模型实例构建与指纹缓存失效 |
 | `SpringAiLlmClientTest` | 门面非流式/流式调用 |
 | `AiModelResolverTest` | 三级回退解析逻辑 |

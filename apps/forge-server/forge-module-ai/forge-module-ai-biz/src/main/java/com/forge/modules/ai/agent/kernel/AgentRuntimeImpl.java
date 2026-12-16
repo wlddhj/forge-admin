@@ -93,7 +93,8 @@ public class AgentRuntimeImpl implements AgentRuntime {
         config.setTimeoutSeconds(budget.seconds());
         var profile = BusinessRunProfile.of(phase, required, admin, config.getUserPromptTemplate(), config.getTimeoutSeconds());
         var value = new AtomicReference<R>();
-        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), profile, (run, answer, observations) -> {
+        var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), profile,
+                definition.guard(input), (run, answer, observations) -> {
             R decoded;
             try {
                 decoded = Objects.requireNonNull(AgentJson.readResult(answer, definition.resultType()));

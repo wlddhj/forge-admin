@@ -1,0 +1,30 @@
+<template>
+  <el-button type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'" @click="emit('history')">
+    {{ mobile ? '记录' : '记录与草稿' }}
+  </el-button>
+  <el-button v-if="canRun" type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'"
+    :disabled="busy || row.occupied >= row.dailyLimit" @click="emit('trial')">
+    试跑
+  </el-button>
+  <el-button v-if="hasPermission('ai:bot:toggle') && (active || canRun)" :link="!mobile"
+    :type="active ? 'warning' : 'success'" :size="mobile ? 'small' : 'default'"
+    :disabled="busy" @click="emit('toggle')">
+    {{ active ? '暂停' : '启用' }}
+  </el-button>
+  <el-button v-if="!active && hasPermission('ai:bot:edit')" :link="!mobile" :size="mobile ? 'small' : 'default'"
+    :disabled="busy" @click="emit('edit')">
+    编辑
+  </el-button>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { BotJob } from '@/api/ai/bot'
+import { hasPermission } from '@/directives/permission'
+
+// 桌面行和移动底栏共享权限。失去运行权限时仍可暂停，启用时后端还会校验业务权限。
+const props = defineProps<{ row: BotJob; busy: boolean; mobile?: boolean }>()
+const emit = defineEmits<{ history: []; trial: []; toggle: []; edit: [] }>()
+const active = computed(() => props.row.state === 'ACTIVE')
+const canRun = computed(() => hasPermission('ai:bot:run') && hasPermission('ai:agent:run'))
+</script>

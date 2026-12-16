@@ -1,0 +1,228 @@
+<template>
+  <div class="app-container bot-page">
+    <el-result v-if="ready && !allowed" icon="warning" title="请先切换到具体租户" />
+    <template v-else-if="ready">
+      <el-card shadow="never" class="search-card">
+        <el-form :model="query" inline @submit.prevent="search">
+          <el-form-item label="岗位名称">
+            <el-input v-model="query.keyword" clearable maxlength="80" placeholder="按名称搜索" @clear="search" />
+          </el-form-item>
+          <el-form-item label="调度状态">
+            <el-select v-model="query.state" clearable placeholder="全部状态" style="width: 145px" @clear="resetState">
+              <el-option v-for="item in dictData" :key="item.dictValue" :value="item.dictValue" :label="item.dictLabel" />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" native-type="submit">搜索</el-button>
+            <el-button @click="reset">重置</el-button>
+          </el-form-item>
+        </el-form>
+      </el-card>
+      <el-card shadow="never" class="table-card">
+        <vxe-toolbar ref="toolbarRef" custom>
+          <template #buttons>
+            <el-button v-permission="'ai:bot:edit'" type="primary" :icon="Plus" @click="edit()">新建巡检岗位</el-button>
+            <span v-if="!isMobile" class="hint">仅本人负责的岗位 · 上海时间 · 只生成草稿，不自动发送</span>
+          </template>
+          <template #tools>
+            <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
+          </template>
+        </vxe-toolbar>
+        <vxe-table id="aiBotTable" ref="tableRef" :data="rows" :loading="loading" :height="tableHeight"
+          :custom-config="{ mode: 'modal' }" :row-config="{ isCurrent: true, isHover: true }"
+          :column-config="{ resizable: true }" border="none" stripe show-overflow="tooltip" show-header-overflow="tooltip"
+          @current-change="currentChange">
+          <vxe-column type="seq" title="序号" width="52" :seq-method="seqMethod" />
+          <vxe-column field="botName" title="岗位名称" min-width="145">
+            <template #default="{ row }">
+              <el-button link type="primary" @click.stop="history(row)">{{ row.botName }}</el-button>
+            </template>
+          </vxe-column>
+          <vxe-column field="state" title="调度状态" width="88">
+            <template #default="{ row }"><dict-value :dict-type="DICT_TYPE.AI_BOT_STATE" :value="row.state" /></template>
+          </vxe-column>
+          <vxe-column field="templateName" title="岗位模板" min-width="115" />
+          <vxe-column field="ownerName" title="负责人" min-width="88" />
+          <vxe-column field="intervalHours" title="执行周期" width="104">
+            <template #default="{ row }">每 {{ row.intervalHours }} 小时</template>
+          </vxe-column>
+          <vxe-column field="quietStart" title="静默时段" width="116">
+            <template #default="{ row }">{{ row.quietStart ? row.quietStart + ' – ' + row.quietEnd : '不限' }}</template>
+          </vxe-column>
+          <vxe-column field="occupied" title="今日占用 / 额度" width="124">
+            <template #default="{ row }">
+              <span :class="{ exhausted: row.occupied >= row.dailyLimit }">
+                {{ row.occupied }} / {{ row.dailyLimit }} 次
+              </span>
+            </template>
+          </vxe-column>
+          <vxe-column field="nextFireTime" title="下一窗口" width="148">
+            <template #default="{ row }">{{ row.nextFireTime ? formatDateTime(row.nextFireTime) : '—' }}</template>
+          </vxe-column>
+          <vxe-column v-if="!isMobile" title="操作" width="238" fixed="right">
+            <template #default="{ row }">
+              <BotActions :row="row" :busy="busy" @history="history(row)" @trial="execute(row, true)"
+                @toggle="execute(row, false)" @edit="edit(row)" />
+            </template>
+          </vxe-column>
+          <template #empty>
+            <el-empty :image-size="72" :description="query.keyword || query.state ? '没有匹配的岗位' : '还没有巡检岗位'" />
+          </template>
+        </vxe-table>
+        <TablePagination v-model:page-num="query.pageNum" v-model:page-size="query.pageSize" :total="total" @change="getList" />
+      </el-card>
+      <MobileBottomActions :show="!!selected" :item="selected" :item-title="selected?.botName" @cancel="unselect">
+        <template #actions="{ item }">
+          <BotActions :row="item" mobile :busy="busy" @history="history(item)" @trial="execute(item, true)"
+            @toggle="execute(item, false)" @edit="edit(item)" />
+        </template>
+      </MobileBottomActions>
+      <BotFormDialog v-model="editing" :row="editRow" @success="reset" />
+      <BotHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { Plus } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
+import { botApi, type BotJob } from '@/api/ai/bot'
+import { DICT_TYPE } from '@/constants/dict'
+import { useDict } from '@/composables/useDict'
+import { useResponsive } from '@/composables/useResponsive'
+import { useTableHeight } from '@/composables/useTableHeight'
+import { useTableSeq } from '@/composables/useTableSeq'
+import { useTenantConfig } from '@/composables/useTenantConfig'
+import { useUserStore } from '@/stores/user'
+import { formatDateTime } from '@/utils/dateFormat'
+import MobileBottomActions from '@/components/MobileBottomActions.vue'
+import BotActions from './components/BotActions.vue'
+import BotFormDialog from './components/BotFormDialog.vue'
+import BotHistoryDrawer from './components/BotHistoryDrawer.vue'
+
+defineOptions({ name: 'AiBot' })
+const store = useUserStore()
+const { enabled, loadIfNeeded } = useTenantConfig()
+const ready = ref(false)
+const allowed = computed(() => !enabled.value || !!store.tenantId)
+const { isMobile } = useResponsive()
+const { dictData } = useDict(DICT_TYPE.AI_BOT_STATE)
+const query = reactive({ keyword: '', state: '', pageNum: 1, pageSize: 20 })
+const { tableHeight } = useTableHeight()
+const { seqMethod } = useTableSeq({ currentPage: computed(() => query.pageNum), pageSize: computed(() => query.pageSize) })
+const tableRef = ref<VxeTableInstance>()
+const toolbarRef = ref<VxeToolbarInstance>()
+const loading = ref(false)
+const busy = ref(false)
+const total = ref(0)
+const rows = ref<BotJob[]>([])
+const selected = ref<BotJob>()
+const editRow = ref<BotJob>()
+const historyRow = ref<BotJob>()
+const editing = ref(false)
+const viewing = ref(false)
+let requestId = 0
+
+function unselect() {
+  selected.value = undefined
+  tableRef.value?.clearCurrentRow()
+}
+
+// 切换桌面行操作与手机底栏时清除旧高亮，否则再次点同一行不会触发 current-change。
+watch(isMobile, unselect)
+
+function currentChange({ row }: { row: BotJob }) {
+  if (isMobile.value) selected.value = row
+}
+
+async function getList() {
+  if (!allowed.value || !ready.value) return
+  const token = ++requestId
+  unselect()
+  loading.value = true
+  try {
+    const data = await botApi.list({ ...query })
+    if (token !== requestId) return
+    rows.value = data.list
+    total.value = Number(data.total)
+    // 运行期间可能因身份撤销而自动暂停，重试时要带最新读取的配置版本。
+    const latest = rows.value.find(row => row.id === historyRow.value?.id)
+    if (latest) historyRow.value = latest
+  } finally {
+    if (token === requestId) loading.value = false
+  }
+}
+
+function search() {
+  query.pageNum = 1
+  void getList()
+}
+
+function resetState() {
+  query.state = ''
+  search()
+}
+
+function reset() {
+  query.keyword = ''
+  resetState()
+}
+
+function edit(row?: BotJob) {
+  unselect()
+  editRow.value = row
+  editing.value = true
+}
+
+function history(row: BotJob) {
+  unselect()
+  historyRow.value = row
+  viewing.value = true
+}
+
+async function execute(row: BotJob, trial: boolean) {
+  if (busy.value) return
+  busy.value = true
+  const enable = row.state === 'PAUSED'
+  const title = trial ? '手动试跑' : enable ? '启用周期巡检' : '暂停周期巡检'
+  const prompt = trial
+    ? '将按本人当前权限读取近 7 天流程积压，调用模型并占用 1 次额度。仅生成草稿，可能产生模型费用。同一分钟重复触发不会重复执行。'
+    : enable
+      ? '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次，可能产生模型费用。'
+      : '暂停后不再定时执行，同时取消本次尚未完成的周期巡检。手动试跑不受影响。'
+  try {
+    const confirmed = await ElMessageBox.confirm(prompt, title, { confirmButtonText: title, cancelButtonText: '取消' })
+      .then(() => true, () => false)
+    if (!confirmed) return
+    if (trial) {
+      await botApi.trial(row)
+      history(row)
+    } else {
+      await botApi.toggle(row, enable)
+      ElMessage.success(enable ? '周期巡检已启用' : '周期巡检已暂停')
+    }
+    await getList()
+  } catch {
+    await getList()
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(async () => {
+  await loadIfNeeded()
+  ready.value = true
+  await nextTick()
+  if (tableRef.value && toolbarRef.value) tableRef.value.connect(toolbarRef.value)
+  await getList()
+})
+</script>
+
+<style scoped>
+.hint { margin-left: 14px; color: var(--el-text-color-secondary); font-size: 13px; }
+.exhausted { color: var(--el-color-warning); font-weight: 600; }
+/* 手机底栏最多五个动作，按钮均分剩余空间，保留末尾的取消。 */
+.bot-page :deep(.mobile-bottom-actions .actions .el-button) { flex: 1; min-width: 0; margin: 0; padding: 6px 4px; }
+</style>

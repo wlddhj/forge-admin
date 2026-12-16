@@ -8,6 +8,7 @@ import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongConsumer;
 import java.util.stream.Collectors;
 
 /** 业务模块注册为 Spring Bean。I 可以携带进程内授权查询，只有准备好的 prompt 会发给模型。 */
@@ -26,6 +27,17 @@ public interface AgentDefinition<I, R> {
 
     /** 简单生成任务可优先响应速度。适配的模型在本次运行中降低推理开销，默认沿用模型配置。 */
     default boolean preferFastResponse() { return false; }
+
+    /** 可选的外层任务约束，只在本次运行中保留，普通业务无需提供。 */
+    default RunGuard guard(I input) { return null; }
+
+    /** started 在运行入库后关联任务，beforeModel 在每轮及格式重试前重新鉴权，抛错即终止。 */
+    record RunGuard(LongConsumer started, Runnable beforeModel) {
+        public RunGuard {
+            Objects.requireNonNull(started);
+            Objects.requireNonNull(beforeModel);
+        }
+    }
 
     /** 从业务输入构造模型可见文本和本次授权的只读工具。 */
     Input prepare(I input, ToolExecutionContext scope);

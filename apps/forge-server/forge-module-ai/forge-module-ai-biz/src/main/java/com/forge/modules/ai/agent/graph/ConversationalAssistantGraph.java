@@ -237,6 +237,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             // 业务审批只消费校验后的完整结果，无须逐帧回传正文和思考过程。
             response = callDecisionModel(ctx, buildDirectResultRequest(ctx, state), model, null, null);
         } else if (!ctx.isJsonDecisions() && nativeToolCalling.enabled(model)) {
+            ctx.checkModelAccess();
             var remaining = ctx.remainingBudget();
             try {
                 response = remaining == null
@@ -321,6 +322,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     private ChatResponse callDecisionModel(AgentGraphContext ctx, ChatRequest request, AiModelConfig model,
                                         java.util.function.Consumer<String> onDelta,
                                         java.util.function.Consumer<String> onReasoning) {
+        ctx.checkModelAccess();
         var remaining = ctx.remainingBudget();
         if (ctx.getInvocationScope() == null) {
             return llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
@@ -589,6 +591,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             request.setTemperature(0.5);
             // 流式总结：token 级 CONTENT 增量事件，前端打字机渲染
             StringBuilder answerBuf = new StringBuilder();
+            ctx.checkModelAccess();
             llmClient.stream(request, model)
                     .doOnNext(frame -> {
                         String delta = extractContentDelta(frame);
@@ -601,6 +604,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                     .blockLast(ctx.limitWait(java.time.Duration.ofMillis(summaryTimeoutMs())));
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
+                ctx.checkModelAccess();
                 ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());

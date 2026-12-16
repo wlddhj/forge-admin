@@ -21,7 +21,7 @@ public class AssistantToolAccess {
     private final TenantProperties tenants;
 
     /** 在限定的租户上下文执行查询，退出时恢复线程原有的认证、用户和租户。 */
-    <T> T asCaller(ToolExecutionContext scope, Supplier<T> action) {
+    public <T> T asCaller(ToolExecutionContext scope, Supplier<T> action) {
         Long tenantId = TenantContextHolder.getTenantId();
         boolean ignoreTenant = TenantContextHolder.isIgnore();
         if (scope == null || !scope.hasUser() || !Objects.equals(scope.tenantId(), tenantId)

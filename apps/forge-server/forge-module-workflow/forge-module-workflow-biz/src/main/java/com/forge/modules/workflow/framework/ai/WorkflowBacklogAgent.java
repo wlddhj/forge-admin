@@ -1,0 +1,98 @@
+package com.forge.modules.workflow.framework.ai;
+
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.modules.ai.api.agent.AssistantReadTool;
+import com.forge.modules.ai.api.agent.BotTemplate;
+import com.forge.modules.ai.api.agent.TypedReadTool;
+import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
+import com.forge.modules.workflow.framework.ai.WorkflowBacklogTool.Result;
+import com.forge.modules.workflow.framework.instance.WorkflowBacklogRow;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Objects;
+
+/** 流程积压巡检岗位。工作流库提供事实，模型只选择核对方向，流程名和统计值始终从证据生成。 */
+@Component
+@RequiredArgsConstructor
+public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Conclusion> {
+    private static final TypedReadTool<NoArguments, Result> BACKLOG = new TypedReadTool<>(
+            "bot_workflow_backlog", "流程积压统计", "workflow",
+            "读取近七天发起且未结束的流程，返回排名前十的各项实例数，按数量降序排列。", NoArguments.class, Result.class);
+    private static final Spec SPEC = new Spec("workflow-backlog-inspection", "流程积压巡检",
+            "bot.workflow.backlog", "bot-execution", "核验近七天流程积压排名，选择一项后续核对建议。",
+            List.of(BACKLOG.definition()), 1, 1, 30);
+    private static final Phase INSPECT = new Phase("inspect", "核对积压排名", """
+            必须先调用一次 bot_workflow_backlog，无参数。工具只返回按排名排列的数量数组。
+            最终结果中 peak 为数组首项，空数组时为 0。空数组的 next 必须为 MONITOR。
+            有数据时，头部多项并列可选 CHECK_CAPACITY，否则选 CHECK_OLDEST。
+            不得推测原因、责任人、办结量或发送状态。没有工具结果不得给出结论。
+            """, 30, 768, DecisionProtocol.JSON);
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+    private final WorkflowBacklogTool backlog;
+
+    /** 可建议核对最长等待、并列流程分工，或在没有积压时继续观察。 */
+    public enum Next { CHECK_OLDEST, CHECK_CAPACITY, MONITOR }
+
+    /** peak 必须复述证据中的最高积压数，不能用排名内的数字推算全租户总量。 */
+    public record Conclusion(long peak, Next next) {
+        public Conclusion { Objects.requireNonNull(next); }
+    }
+
+    @Override public Spec spec() { return SPEC; }
+    @Override public List<Phase> phases() { return List.of(INSPECT); }
+    @Override public Class<Conclusion> resultType() { return Conclusion.class; }
+    @Override public boolean preferFastResponse() { return true; }
+    @Override public AssistantReadTool sourceTool() { return backlog; }
+
+    @Override
+    public Input prepare(Access access, ToolExecutionContext scope) {
+        var tool = BACKLOG.bindOnce(scope, ignored -> {
+            // 复用对话助手的真实统计，仅把数值投影交给模型，名称不参与提示或决策。
+            var output = access.read().get();
+            var data = (Result) output.modelData();
+            var counts = data.ranking().stream().map(WorkflowBacklogRow::instanceCount).toList();
+            return new TypedReadTool.Output<>(counts, data, output.summary());
+        });
+        return new Input("查询本租户近七天的积压排名并核对首项。", List.of(tool), false, INSPECT);
+    }
+
+    @Override
+    public Completion verifyResult(Access access, Conclusion result, List<ToolObservation> observations) {
+        var evidence = evidence(observations);
+        if (evidence == null) return Completion.reject("缺少本次流程积压统计");
+        var rows = evidence.ranking();
+        long peak = rows.isEmpty() ? 0 : rows.getFirst().instanceCount();
+        if (result.peak() != peak || (result.next() == Next.MONITOR) != rows.isEmpty()
+                || (result.next() == Next.CHECK_CAPACITY && (rows.size() < 2 || rows.get(1).instanceCount() != peak))) {
+            return Completion.reject("结论与本次积压排名不一致");
+        }
+        return Completion.accept("已核对流程积压排名");
+    }
+
+    private Result evidence(List<ToolObservation> observations) {
+        return observations.size() == 1 ? BACKLOG.evidence(observations.getFirst()) : null;
+    }
+
+    @Override
+    public String draft(AgentOutcome<Conclusion> outcome) {
+        var evidence = Objects.requireNonNull(evidence(outcome.observations()));
+        var text = new StringBuilder("流程积压巡检 · 汇报草稿\n")
+                .append(TIME.format(evidence.from())).append(" 至 ").append(TIME.format(evidence.through()))
+                .append(" 发起且统计时仍未结束的流程，按流程编码合并，最多列出前十项。\n\n");
+        int rank = 0;
+        for (var row : evidence.ranking()) {
+            String name = Objects.toString(row.processName(), row.processKey()).replaceAll("\\p{C}", " ");
+            text.append(++rank).append(". ").append(name).append("　").append(row.instanceCount()).append(" 件\n");
+        }
+        return text.append(switch (outcome.value().next()) {
+            case MONITOR -> "本次未发现符合条件的积压。建议按原周期继续观察。";
+            case CHECK_CAPACITY -> "\n建议核对并列首位流程的待办分布及人员安排。";
+            case CHECK_OLDEST -> "\n建议先核对排名首位流程中等待最久的待办和当前节点。";
+        }).toString();
+    }
+}

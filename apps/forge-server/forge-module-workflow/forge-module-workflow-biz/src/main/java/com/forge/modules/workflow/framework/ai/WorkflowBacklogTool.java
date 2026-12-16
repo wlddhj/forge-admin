@@ -15,7 +15,7 @@ import java.util.List;
 /** 统计当前租户在近七天发起且当前尚未结束的流程实例。 */
 @Component
 @RequiredArgsConstructor
-class WorkflowBacklogTool implements AssistantReadTool {
+public class WorkflowBacklogTool implements AssistantReadTool {
 
     private static final int DAYS = 7;
     private static final int LIMIT = 10;

@@ -29,6 +29,14 @@ public class AgentGraphContext {
 
     private final AiAgentConfig agentConfig;
 
+    /** 可选的业务任务取消与授权检查，不进入图状态或检查点。 */
+    private Runnable beforeModel;
+
+    /** 在调用模型的实际线程执行，检查失败不能走协议降级或格式重试。 */
+    public void checkModelAccess() {
+        if (beforeModel != null) beforeModel.run();
+    }
+
     /** 单 Agent 本轮使用的有序技能说明。只在内存中拼接，避免修改全局配置或团队成员提示。 */
     private String skillPrompt = "";
 
