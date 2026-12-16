@@ -75,10 +75,10 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @DataPermission(enable = false) // 禁用数据权限，避免循环依赖
     public SysUser getByUsername(Long tenantId, String username) {
-        log.info("[用户查询] 查询租户: {}, 用户名: '{}'", tenantId, username);
+//        log.info("[用户查询] 查询租户: {}, 用户名: '{}'", tenantId, username);
         // 使用原生 SQL 查询，避免 MyBatis-Plus 拦截器问题
         SysUser user = sysUserMapper.selectByUsernameSimple(tenantId, username);
-        log.info("[用户查询] 查询结果: {}", user != null ? "找到用户: " + user.getUsername() + " (ID: " + user.getId() + ")" : "用户不存在");
+//        log.info("[用户查询] 查询结果: {}", user != null ? "找到用户: " + user.getUsername() + " (ID: " + user.getId() + ")" : "用户不存在");
         if (user != null) {
             // 加载用户角色并设置 deptIds
             loadUserRolesWithDataScope(user);
