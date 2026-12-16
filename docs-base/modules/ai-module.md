@@ -6,6 +6,8 @@
 
 新增业务 Agent、后台长任务或对话编排的实现步骤和代码示例见 [Agent 开发指南](../development/agent-development-guide.md)。
 
+分阶段升级范围、权限边界、验收与回退步骤见 [AI 底座升级计划](ai-upgrade-plan.md)。
+
 ## 目录
 
 - [1. 模块概述](#1-模块概述)
@@ -33,6 +35,7 @@
 | 模型配置管理 | `ai_model_config` 表为唯一配置源（端点/密钥/温度/maxTokens），页面可增删改、启停、切换默认模型、探测可用性 |
 | 用量统计 | `ai_api_usage` 表按租户、用户、模型和日期汇总请求量及 token |
 | Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
+| 内置技能 | 单 Agent 可绑定有序的方法说明，固定版本并在运行详情显示指纹。默认无绑定 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -244,6 +247,25 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 对话、团队、定时任务和单次审批恢复共用整轮预算，默认 120 秒，可通过 `forge.ai.agent.run-timeout-seconds` 调整。等待人工期间单独计算，每次恢复重新获得执行预算。
 
+### 2.11 单 Agent 技能
+
+在「Agent 管理」中找到使用 `conversational-assistant` 编排图的配置，点击「技能」。编辑者须有 `ai:agent:config` 权限，多租户部署还须为平台管理员。**改绑影响所有租户**，建议先在隔离环境中验证。
+
+1. 展开「预览方法说明」核对实际文本。点击「添加」，用「上移」「下移」调整顺序。最多 3 项，同一编码只允许一个版本。
+2. 点击「保存绑定」。列表显示已绑定数量。如果其他管理员先保存了不同的顺序或版本，本次提交会被拒绝。使用「放弃修改并刷新」获取最新状态，再重新编辑。
+3. 发起新的对话、单 Agent 定时任务或业务调用。在「运行历史」打开详情，按顺序查看版本和 SHA-256 指纹，悬停可看完整指纹。无模型调用的快捷回复仅记录配置，技能不会改变固定回复。
+4. 清空所有条目再保存，可恢复后续运行的默认行为。已进入工具审批的运行使用原快照，原来未绑定的仍不绑定。原版本缺失或指纹变化时，恢复会在工具执行前终止。
+
+| 固定版本 | 方法 | 示例 |
+| --- | --- | --- |
+| `evidence-check@1` | 证据核对 | 对比不同日期的流程积压时核对统计范围，区分查询失败和零积压 |
+| `action-list@1` | 行动清单 | 将异常整理为下一步和完成条件，标明哪些仍需审批 |
+| `incident-analysis@1` | 异常归因 | 按流程实例还原异常时间线，给出区分可能原因的核验方法 |
+
+技能只提供方法说明，不执行脚本、不替换变量、不新增工具或授予数据权限。单 Agent 的原始配置、Java 业务规则、结果 Schema 和审批路径保留。团队主管与成员不继承单 Agent 的技能。通用 AI 对话未选 Agent 时也不应用技能。
+
+**维护内置版本**　正文位于 AI 业务模块的 [技能资源目录](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/resources/ai/skills)，按 `编码/版本号/SKILL.md` 存放。每份正文使用 UTF-8，去除首尾空白后为 1 至 800 个 Java 字符。通过 [AgentSkillCatalog](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/skill/AgentSkillCatalog.java) 声明编码、版本、名称和说明。新增版本时保留原目录和注册项，在 `AgentSkillCatalogTest` 中追加名称和正文的指纹。完整部署后再显式改绑。
+
 ---
 
 ## 3. 前端页面
@@ -254,7 +276,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 会话管理 | `views/ai/conversation` | 对话列表：分页查询、改名、删除；首轮对话标题由 AI 自动生成，手动改名后不再覆盖 |
 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 模型管理 | `views/ai/model` | 模型配置：新增/编辑、启停、默认模型切换、状态探测刷新 |
-| Agent 管理 | `views/ai/agent/config` | Agent 配置：提示词/模型绑定/步数上限编辑、启停 |
+| Agent 管理 | `views/ai/agent/config` | 编辑提示词、模型绑定和步数上限，管理技能版本与顺序，启停 Agent |
 | Agent 团队 | `views/ai/agent-team` | 团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
@@ -315,6 +337,8 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | POST | `/ai/agent/chat/stream` | `ai:agent:run` | Agent/团队对话（SSE，`agentCode` 与 `teamCode` 二选一） |
 | GET | `/ai/agent/config/list` | `ai:agent:query` | Agent 配置列表（可按 status 过滤） |
 | PUT | `/ai/agent/config/{id}` | `ai:agent:config` | 更新 Agent 配置 |
+| GET | `/ai/agent/config/{id}/skills` | `ai:agent:config` | 读取当前有序引用、可用版本目录和绑定上限 |
+| PUT | `/ai/agent/config/{id}/skills` | `ai:agent:config` | 原引用放入 `expected`，新引用放入 `bindings`。二者均为有序数组，传空的新数组表示全部解绑 |
 | GET | `/ai/agent/run/list` | `ai:agent:query` | 运行记录分页（团队运行带 teamName） |
 | GET | `/ai/agent/run/{id}` | `ai:agent:query` | 运行详情（含最终回答） |
 | GET | `/ai/agent/run/{id}/steps` | `ai:agent:query` | 运行步骤明细（团队步骤含专家标识） |
@@ -367,10 +391,10 @@ ai:
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
 | `ai_document` | 文档 | `attachment_id`（关联附件）、`file_name`、`content`（解析文本）、`summary`、`model_name`、`status`、`error_message` |
 | `ai_api_usage` | 用量统计 | `user_id`、`model_id`、`usage_date`、`request_count`、`success_count`/`failure_count`、`total_input_tokens`/`total_output_tokens`、`total_cost`、`avg_response_time` |
-| `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
+| `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
-| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`final_answer` |
+| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
@@ -403,6 +427,8 @@ ai:
 全新安装使用 `sql/init-ai.sql`。存量库按版本执行增量脚本。此次升级须先确认 `ai_api_usage.tenant_id` 已存在，再执行 `V2026120801__ai_usage_tenant_key.sql` 与 `V2026120802__ai_model_health.sql`。旧状态 2 的模型迁移为停用且连接异常，平台管理员可探测后手动启用。业务 Agent 审批需要随后执行 `V2026120803__agent_approved_operations.sql`。旧租户用量已经合并的计数保留在原记录。
 
 旧库的 `ai_agent_run_step` 若使用 `error_msg`，执行 `sql/upgrade-20261209-agent-run-step-error-column.sql` 统一为 `error`，保留步骤历史和错误信息。
+
+部署技能版本前，已有库需先具备 `ai_agent_run.execution_profile`，再执行 [技能绑定升级 SQL](../../sql/upgrade-20261216-agent-skills.sql)。该脚本与 AI 模块的 `V2026121601__agent_skills.sql` 等价，选择其一执行即可。新增列默认空值，不会自动启用任何技能。
 
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 

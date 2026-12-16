@@ -7,6 +7,7 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition.DecisionProtocol;
@@ -161,6 +162,7 @@ public class AgentGraphRunner {
             run.setInputSummary(agentConfig.getAgentName());
             if (business.profile != null) run.setExecutionProfile(objectMapper.writeValueAsString(business.profile));
         }
+        AgentSkillCatalog.snapshot(agentConfig, run, objectMapper);
         run.setStartTime(LocalDateTime.now());
         runMapper.insert(run);
         lifecycle.started(run);
@@ -412,6 +414,8 @@ public class AgentGraphRunner {
                 agentConfig, nodeModels,
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setDeadlineNanos(deadline);
+        // 审批可能跨越改绑或部署。只按原快照还原方法，团队图仍按成员原配置执行。
+        if (team == null) ctx.setSkillPrompt(AgentSkillCatalog.prompt(run.getExecutionProfile(), objectMapper));
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
                 log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",

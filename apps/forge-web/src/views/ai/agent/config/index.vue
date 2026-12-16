@@ -38,9 +38,13 @@
           </template>
         </vxe-column>
         <!-- 多租户部署下，共享配置由平台管理员维护。 -->
-        <vxe-column v-if="canEditGlobalConfig" title="操作" width="140" fixed="right">
+        <vxe-column v-if="canEditGlobalConfig" title="操作" width="186" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
+            <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:config'"
+              type="primary" link size="small" @click="openSkills(row)">
+              {{ row.skillCount ? `技能 (${row.skillCount})` : '技能' }}
+            </el-button>
             <el-button v-permission="'ai:agent:config'" :type="row.status === 1 ? 'danger' : 'success'" link size="small" @click="handleToggle(row)">
               {{ row.status === 1 ? '禁用' : '启用' }}
             </el-button>
@@ -50,6 +54,7 @@
     </el-card>
 
     <AgentConfigForm ref="formRef" @success="getList" />
+    <AgentSkillDrawer v-model="skillVisible" :row="skillRow" @success="getList" />
     <AgentToolDirectory ref="toolDirectory" />
   </div>
 </template>
@@ -64,6 +69,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
 import AgentConfigForm from './components/AgentConfigForm.vue'
+import AgentSkillDrawer from './components/AgentSkillDrawer.vue'
 import AgentToolDirectory from './components/AgentToolDirectory.vue'
 
 defineOptions({ name: 'AiAgentConfig' })
@@ -78,6 +84,8 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof AgentConfigForm>>()
+const skillVisible = ref(false)
+const skillRow = ref<AgentConfig>()
 const toolDirectory = ref<InstanceType<typeof AgentToolDirectory>>()
 const loading = ref(false)
 const tableData = ref<AgentConfig[]>([])
@@ -98,6 +106,11 @@ const getList = async () => {
 }
 
 const handleEdit = (row: AgentConfig) => formRef.value?.open(row)
+
+const openSkills = (row: AgentConfig) => {
+  skillRow.value = row
+  skillVisible.value = true
+}
 
 const handleToggle = async (row: AgentConfig) => {
   await agentApi.updateConfig(row.id, { status: row.status === 1 ? 0 : 1 })

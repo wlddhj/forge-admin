@@ -18,6 +18,8 @@ export interface AgentConfig {
   systemPrompt: string | null
   userPromptTemplate: string | null
   modelBindings: string | null
+  /** 已绑定技能总数，只读。完整版本仅允许全局配置编辑者查看。 */
+  skillCount?: number
   /** 执行入口类型。BUSINESS 由已授权的业务服务发起。 */
   executionMode?: 'LEGACY' | 'BUSINESS'
   /** 业务入口来源编码的非空 JSON 数组。 */
@@ -35,6 +37,21 @@ export interface AgentConfig {
   updateTime: string
 }
 
+/** 应用发布的内置技能。ref 固定到具体版本，instructions 只按纯文本展示。 */
+export interface AgentSkill {
+  ref: string
+  name: string
+  description: string
+  instructions: string
+}
+
+/** 单 Agent 当前有序引用、可用版本目录和允许绑定的最大数量。 */
+export interface AgentSkills {
+  bindings: string[]
+  catalog: AgentSkill[]
+  limit: number
+}
+
 /** Agent 运行记录 */
 export interface AgentRun {
   id: number
@@ -49,7 +66,7 @@ export interface AgentRun {
   errorMsg: string | null
   /** 业务运行的失败分类，旧运行可能省略。 */
   failureCode?: string | null
-  /** 本轮阶段、提示词指纹和预算 JSON，旧运行可以为空。 */
+  /** 本轮技能指纹、业务阶段、提示词指纹和预算 JSON，旧运行可以为空。 */
   executionProfile?: string | null
   inputSummary: string | null
   finalAnswer: string | null
@@ -131,6 +148,14 @@ export const agentApi = {
 
   updateConfig: (id: number, data: Partial<AgentConfig>) =>
     request.put(`/ai/agent/config/${id}`, data),
+
+  /** 读取当前 Agent 的技能绑定与内置目录，要求全局配置编辑权限。 */
+  getSkills: (id: number) =>
+    request.get<AgentSkills>(`/ai/agent/config/${id}/skills`),
+
+  /** 以打开时的 expected 校验并发变更，按传入顺序替换技能，bindings 为空数组时全部解绑。 */
+  updateSkills: (id: number, expected: string[], bindings: string[]) =>
+    request.put(`/ai/agent/config/${id}/skills`, { expected, bindings }),
 
   pageRuns: (params: { agentId?: number; status?: string; triggerType?: string; conversationId?: number; pageNum: number; pageSize: number }) =>
     request.get<{ records: AgentRun[]; total: number }>('/ai/agent/run/list', { params }),

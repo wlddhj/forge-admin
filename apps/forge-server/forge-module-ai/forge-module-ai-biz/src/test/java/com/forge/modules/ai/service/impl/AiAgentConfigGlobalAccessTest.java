@@ -4,11 +4,14 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
+import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -35,6 +38,15 @@ class AiAgentConfigGlobalAccessTest {
         login(1);
         assertEquals(403, assertThrows(BusinessException.class,
                 () -> service.update(10L, new AiAgentConfig())).getCode());
+        verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void skillDirectoryAndBindingsAreRestrictedToGlobalEditors() {
+        login(1);
+        assertEquals(403, assertThrows(BusinessException.class, () -> service.getSkills(10L)).getCode());
+        var change = new AgentSkillUpdateRequest(List.of(), List.of("action-list@1"));
+        assertEquals(403, assertThrows(BusinessException.class, () -> service.updateSkills(10L, change)).getCode());
         verifyNoInteractions(mapper);
     }
 

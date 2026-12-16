@@ -8,6 +8,8 @@ import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
+import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
+import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.CleanupResultResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -78,6 +80,25 @@ public class AiAgentController {
     @OperationLog(title = "AI Agent配置", businessType = OperationLog.BusinessType.UPDATE)
     public Result<Void> updateConfig(@PathVariable Long id, @RequestBody AiAgentConfig config) {
         agentConfigService.update(id, config);
+        return Result.success();
+    }
+
+    /** 为全局配置编辑者返回单 Agent 当前绑定及可选技能的纯文本预览。 */
+    @Operation(summary = "查询 Agent 技能绑定与目录")
+    @GetMapping("/config/{id}/skills")
+    @PreAuthorize("hasAuthority('ai:agent:config')")
+    public Result<AgentSkillsResponse> getSkills(@PathVariable Long id) {
+        return Result.success(agentConfigService.getSkills(id));
+    }
+
+    /** 全量替换有序技能版本。提交时校验原绑定，空数组表示解除全部绑定。 */
+    @Operation(summary = "更新 Agent 技能绑定")
+    @PutMapping("/config/{id}/skills")
+    @PreAuthorize("hasAuthority('ai:agent:config')")
+    @OperationLog(title = "AI Agent技能绑定", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Void> updateSkills(@PathVariable Long id, @Valid @RequestBody AgentSkillUpdateRequest request) {
+        agentConfigService.updateSkills(id, request);
         return Result.success();
     }
 

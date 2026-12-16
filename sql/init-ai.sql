@@ -186,6 +186,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_config` (
   `system_prompt` text COMMENT '系统提示词',
   `user_prompt_template` text COMMENT '用户提示词模板',
   `model_bindings` json DEFAULT NULL COMMENT '步骤模型绑定(节点→modelId/modelType)',
+  `skill_bindings` json DEFAULT NULL COMMENT '单Agent有序技能版本引用(JSON数组，空值表示未绑定)',
   `execution_mode` varchar(16) NOT NULL DEFAULT 'LEGACY' COMMENT '执行入口(LEGACY:通用 BUSINESS:业务)',
   `allowed_sources` json DEFAULT NULL COMMENT '允许的业务入口(JSON数组)',
   `allowed_tools` json DEFAULT NULL COMMENT '业务工具范围(JSON数组)',

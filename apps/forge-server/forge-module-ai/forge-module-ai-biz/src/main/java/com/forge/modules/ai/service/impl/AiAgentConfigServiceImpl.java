@@ -1,11 +1,15 @@
 package com.forge.modules.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
+import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.service.AiAgentConfigService;
@@ -46,14 +50,46 @@ public class AiAgentConfigServiceImpl implements AiAgentConfigService {
         return agentConfigMapper.selectById(id);
     }
 
-    @Override
-    @Transactional(rollbackFor = Exception.class)
-    public void update(Long id, AiAgentConfig config) {
-        // 配置修改影响所有租户。单租户部署沿用管理接口已有的编辑权限。
+    /** 配置影响所有租户，单租户部署沿用管理接口已有的编辑权限。 */
+    private void requireGlobalEditor() {
         UserContext user = UserContext.get();
         if (Boolean.TRUE.equals(tenantProperties.getEnable()) && (user == null || !user.isPlatformAdmin())) {
             throw new BusinessException(403, "仅平台管理员可修改全局 Agent 配置");
         }
+    }
+
+    @Override
+    public AgentSkillsResponse getSkills(Long id) {
+        requireGlobalEditor();
+        var config = agentConfigMapper.selectById(id);
+        if (config == null) throw new BusinessException(404, "Agent 配置不存在");
+        return AgentSkillCatalog.describe(config);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateSkills(Long id, AgentSkillUpdateRequest request) {
+        requireGlobalEditor();
+        AgentSkillCatalog.resolve(request.bindings());
+        // 锁内比较打开抽屉时的有序引用，避免两个管理员基于同一旧值互相覆盖。
+        var config = agentConfigMapper.selectOne(new LambdaQueryWrapper<AiAgentConfig>()
+                .eq(AiAgentConfig::getId, id).last("FOR UPDATE"));
+        if (config == null) throw new BusinessException(404, "Agent 配置不存在");
+        var current = AgentSkillCatalog.describe(config).bindings();
+        if (!current.equals(request.expected())) {
+            throw new BusinessException(409, "技能绑定已变化，请重新加载后再保存");
+        }
+        if (current.equals(request.bindings())) return;
+        agentConfigMapper.update(null, new LambdaUpdateWrapper<AiAgentConfig>()
+                .eq(AiAgentConfig::getId, id)
+                .set(AiAgentConfig::getSkillBindings, objectMapper.writeValueAsString(request.bindings()))
+                .set(AiAgentConfig::getUpdateBy, UserContext.getCurrentUserId()));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void update(Long id, AiAgentConfig config) {
+        requireGlobalEditor();
         AiAgentConfig existing = agentConfigMapper.selectById(id);
         if (existing == null) {
             throw new BusinessException("Agent 配置不存在");

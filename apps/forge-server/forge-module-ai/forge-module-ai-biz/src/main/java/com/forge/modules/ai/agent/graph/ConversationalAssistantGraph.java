@@ -335,7 +335,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     /** native 轨提示词：不含 JSON 协议说明与工具清单文本（由 tools API 结构化传递），保留表清单/记忆/历史 */
     private ChatRequest buildNativeRequest(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
-        if (ctx.getInvocationScope() == null) sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        appendLegacyPrompt(ctx, sb);
         appendAssistantQueryRules(ctx, sb);
         appendBusinessToolBudget(ctx, sb);
         String tables = ctx.getToolRegistry().isAllowed("sql_query", null) ? promptBudgeter.renderTables(
@@ -379,12 +379,20 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         return template.replace("{input}", input);
     }
 
-    /** 业务规则走系统消息，模型接收的业务事实和工具投影留在用户消息。 */
+    /** 两种决策协议共用技能顺序。业务入口由系统消息携带方法，避免在用户输入中重复。 */
+    private void appendLegacyPrompt(AgentGraphContext ctx, StringBuilder prompt) {
+        if (ctx.getInvocationScope() == null) {
+            prompt.append(ctx.getSkillPrompt()).append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        }
+    }
+
+    /** 业务入口先提供技能，再保留原任务指导、强制规则和结果约束，业务事实留在用户消息。 */
     private void setBusinessSystemPrompt(AgentGraphContext ctx, ChatRequest request) {
         if (ctx.getInvocationScope() == null) return;
         var system = new ChatRequest.MessageItem();
         system.setRole("system");
-        system.setContent(ctx.getAgentConfig().getSystemPrompt());
+        String instructions = ctx.getAgentConfig().getSystemPrompt();
+        system.setContent(ctx.getSkillPrompt().isEmpty() ? instructions : ctx.getSkillPrompt() + Objects.toString(instructions, ""));
         request.setMessages(List.of(system));
     }
 
@@ -417,7 +425,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
 
     private String buildDecisionPrompt(AgentGraphContext ctx, AgentGraphState state) {
         StringBuilder sb = new StringBuilder();
-        if (ctx.getInvocationScope() == null) sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        appendLegacyPrompt(ctx, sb);
         appendAssistantQueryRules(ctx, sb);
         appendBusinessToolBudget(ctx, sb);
         sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools()).append('\n');
@@ -548,7 +556,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             long start = System.currentTimeMillis();
             ctx.emit(AgentEvents.Type.STEP_START, NODE_SUMMARY, "总结回答", Map.of(
                     "seq", seq, "model", model.getModelName()));
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(ctx.getSkillPrompt());
             appendAssistantQueryRules(ctx, sb);
             sb.append("用户问题：").append(state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("")).append('\n');
             state.value(AgentGraphState.IMAGE_TEXT)

@@ -29,6 +29,9 @@ public class AgentGraphContext {
 
     private final AiAgentConfig agentConfig;
 
+    /** 单 Agent 本轮使用的有序技能说明。只在内存中拼接，避免修改全局配置或团队成员提示。 */
+    private String skillPrompt = "";
+
     /** 节点名 → 模型配置（model_bindings 解析结果） */
     private final Map<String, AiModelConfig> nodeModels;
 

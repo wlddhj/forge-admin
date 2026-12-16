@@ -53,6 +53,7 @@ sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
 sql agent_upgrade <<'SQL'
 DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
+ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
 ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
 INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
@@ -70,7 +71,8 @@ for pass in 1 2; do
     for script in "$migrations/V2026120803__agent_approved_operations.sql" \
         sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
-        sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql"; do
+        sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
+        sql/upgrade-20261216-agent-skills.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -87,6 +89,14 @@ assert_sql() {
 assert_sql agent_upgrade legacy-error 'SELECT `error` FROM ai_agent_run_step WHERE run_id=101 AND tenant_id=7'
 assert_sql agent_upgrade '201:1' "SELECT CONCAT(todo_id,':',legacy_unverified) FROM ai_agent_approval_resume WHERE run_id=101 AND status='QUEUED'"
 assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',completed_count,':',JSON_UNQUOTE(JSON_EXTRACT(checkpoint_json,'$.chapters[0]'))) FROM ai_agent_task WHERE id=301 AND active_key IS NULL"
+
+# 两条安装路径默认不绑定技能，重复升级须保留已配置的版本与顺序。
+for database in agent_fresh agent_upgrade; do
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_config WHERE skill_bindings IS NOT NULL'
+    sql "$database" -e "UPDATE ai_agent_config SET skill_bindings=JSON_ARRAY('evidence-check@1','action-list@1') WHERE agent_code='conversational-assistant'"
+    sql "$database" < "$ai_migrations/V2026121601__agent_skills.sql"
+    assert_sql "$database" 'evidence-check@1,action-list@1' "SELECT CONCAT(skill_bindings->>'\$[0]', ',', skill_bindings->>'\$[1]') FROM ai_agent_config WHERE agent_code='conversational-assistant'"
+done
 
 # 两条安装路径使用相同列执行步骤读写、审批入队与从检查点重试。
 for database in agent_fresh agent_upgrade; do

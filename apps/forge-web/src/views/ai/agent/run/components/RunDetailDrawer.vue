@@ -6,12 +6,19 @@
         <el-tag v-if="run.triggerType" size="small" type="info" style="margin-left: 6px">{{ triggerLabel(run.triggerType) }}</el-tag>
       </div>
       <span>输入：{{ run.inputSummary || '-' }}</span>
-      <div v-if="profile" class="run-profile">
+      <div v-if="profile?.requiredPromptVersion && profile.adminPromptVersion" class="run-profile">
         <span>阶段 {{ profile.phase }}</span>
         <span>时限 {{ profile.timeoutSeconds }} 秒</span>
         <span v-if="profile.maxOutputTokens">每轮输出上限 {{ profile.maxOutputTokens }} token</span>
         <span :title="profile.requiredPromptVersion">规则版本 {{ profile.requiredPromptVersion.slice(0, 12) }}</span>
         <span :title="profile.adminPromptVersion">管理配置版本 {{ profile.adminPromptVersion.slice(0, 12) }}</span>
+      </div>
+      <!-- 单独对话仅有技能快照，审批后也要显示最初生效的顺序和指纹。 -->
+      <div v-if="profile?.skills?.length" class="run-profile">
+        <span>本轮技能</span>
+        <span v-for="(skill, index) in profile.skills" :key="skill.ref" :title="skill.sha256">
+          {{ index + 1 }}. {{ skill.ref }} · {{ skill.sha256.slice(0, 12) }}
+        </span>
       </div>
       <el-alert v-if="run.errorMsg" :title="run.errorMsg" :description="run.failureCode || undefined"
         type="error" :closable="false" show-icon />
@@ -55,19 +62,25 @@ const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
 
-/** 本轮运行只保存提示词指纹和预算。旧记录可以没有阶段快照。 */
+/** 运行按需保存技能指纹和业务阶段。历史记录可能仅有其中一项或没有快照。 */
 interface RunProfile {
-  phase: string
-  timeoutSeconds: number
+  phase?: string
+  timeoutSeconds?: number
   maxOutputTokens?: number
-  requiredPromptVersion: string
-  adminPromptVersion: string
+  requiredPromptVersion?: string
+  adminPromptVersion?: string
+  skills?: { ref: string; sha256: string }[]
 }
 const profile = computed<RunProfile | undefined>(() => {
   if (!run.value?.executionProfile) return
   try {
     const parsed = JSON.parse(run.value.executionProfile) as RunProfile | null
-    return parsed?.requiredPromptVersion && parsed.adminPromptVersion ? parsed : undefined
+    if (!parsed || typeof parsed !== 'object') return
+    const skills = Array.isArray(parsed.skills)
+      ? parsed.skills.filter(skill => typeof skill?.ref === 'string' && typeof skill?.sha256 === 'string')
+      : []
+    return typeof parsed.requiredPromptVersion === 'string' && typeof parsed.adminPromptVersion === 'string'
+      ? { ...parsed, skills } : { skills }
   } catch {
     return undefined
   }

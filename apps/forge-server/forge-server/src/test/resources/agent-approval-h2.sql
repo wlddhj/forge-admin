@@ -11,6 +11,7 @@ CREATE TABLE ai_agent_config (
     system_prompt text,
     user_prompt_template text,
     model_bindings VARCHAR DEFAULT NULL,
+    skill_bindings VARCHAR DEFAULT NULL,
     execution_mode varchar(16) NOT NULL DEFAULT 'LEGACY',
     allowed_sources VARCHAR DEFAULT NULL,
     allowed_tools VARCHAR DEFAULT NULL,

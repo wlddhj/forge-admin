@@ -78,10 +78,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -103,6 +105,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private final AtomicInteger toolCalls = new AtomicInteger();
     private final AtomicInteger decisions = new AtomicInteger();
     private final AtomicInteger supervisorCalls = new AtomicInteger();
+    private final List<String> prompts = new CopyOnWriteArrayList<>();
     private JdbcTemplate jdbc;
     private TransactionTemplate transaction;
     private AiAgentRunMapper runs;
@@ -254,6 +257,53 @@ class AgentApprovalRecoveryIntegrationTest {
         assertNotNull(finished.getFinalAnswer());
         assertEquals(1, toolCalls.get());
         assertNull(resumeRows.selectById(todo.getId()));
+    }
+
+    /** 初始无技能时也要保持空快照，避免恢复旧审批时套用刚绑定的新方法。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void approvalResumesWithOriginalSkillsEvenAfterRebinding(boolean initiallyBound) {
+        stubDecisions(false);
+        if (initiallyBound) config.setSkillBindings(List.of("evidence-check@1"));
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        assertEquals(0, toolCalls.get());
+        jdbc.update("UPDATE ai_agent_config SET skill_bindings = ? WHERE id = ?", "[\"action-list@1\"]", config.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals("SUCCEEDED", runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertEquals(2, prompts.size());
+        for (var prompt : prompts) {
+            assertEquals(initiallyBound, prompt.contains("【证据核对】"));
+            assertFalse(prompt.contains("【行动清单】"));
+        }
+    }
+
+    @Test
+    void approvalWithMismatchedSkillDigestStopsBeforeCallingTheTool() {
+        stubDecisions(false);
+        config.setSkillBindings(List.of("evidence-check@1"));
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        jdbc.update("UPDATE ai_agent_run SET execution_profile = ? WHERE id = ?",
+                "{\"skills\":[{\"ref\":\"evidence-check@1\",\"sha256\":\"changed\"}]}", waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(0, toolCalls.get());
+        assertEquals(1, decisions.get());
+    }
+
+    @Test
+    void teamDoesNotInheritSkillsFromStandaloneConfiguration() {
+        stubDecisions(false);
+        jdbc.update("UPDATE ai_agent_config SET skill_bindings = ? WHERE id = ?", "[\"action-list@1\"]", config.getId());
+        var waiting = start(true);
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, waiting.getStatus());
+        assertNull(waiting.getExecutionProfile());
+        assertTrue(prompts.size() >= 2);
+        assertTrue(prompts.stream().noneMatch(prompt -> prompt.contains("【行动清单】")));
     }
 
     @Test
@@ -408,6 +458,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private void stubDecisions(boolean twice) {
         when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
             ChatRequest request = inv.getArgument(0);
+            prompts.add(request.getContent());
             if (request.getContent().contains("团队专家清单")) {
                 if (supervisorCalls.incrementAndGet() == 1) {
                     return response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"approval-test\",\"task\":\"核验\"}]}");

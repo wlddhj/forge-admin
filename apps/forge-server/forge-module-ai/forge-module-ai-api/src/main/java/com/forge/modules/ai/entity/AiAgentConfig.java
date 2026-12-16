@@ -1,20 +1,25 @@
 package com.forge.modules.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.FieldFill;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 全局共享的 Agent 配置。每个编码对应一份配置，由各租户的运行共同引用。
  */
 @Data
-@TableName("ai_agent_config")
+@TableName(value = "ai_agent_config", autoResultMap = true)
 public class AiAgentConfig {
 
     /** 对话、团队成员、定时触发及审批恢复使用的模式。 */
@@ -40,6 +45,17 @@ public class AiAgentConfig {
 
     /** 按节点指定 modelId 或 modelType。内置通用助手的 decision.fastResponse 默认为 true，false 沿用所选模型的思考设置。 */
     private String modelBindings;
+
+    /** 单 Agent 按顺序使用的技能版本。仅专用接口读写，普通配置更新不能覆盖并发改绑。 */
+    @JsonIgnore
+    @TableField(typeHandler = Jackson3TypeHandler.class, updateStrategy = FieldStrategy.NEVER)
+    private List<String> skillBindings;
+
+    /** 配置列表只显示数量，具体版本及方法正文由受限的技能接口提供。 */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public int getSkillCount() {
+        return skillBindings == null ? 0 : skillBindings.size();
+    }
 
     /** 执行模式，现有对话、团队和调度配置默认使用 LEGACY。 */
     private String executionMode = MODE_LEGACY;

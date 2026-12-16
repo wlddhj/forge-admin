@@ -40,6 +40,7 @@ import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.controller.admin.AiAgentTaskController;
+import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -1628,6 +1629,50 @@ public class BusinessAgentIntegrationTest {
         assertEquals("contract-template-draft", directory.getLast().agents().getFirst().code());
         var title = configService.listAll().stream().filter(config -> agent.spec().code().equals(config.getAgentCode())).findFirst().orElseThrow();
         assertTrue(tools.get(title.getId()).tools().isEmpty());
+    }
+
+    @Test
+    void skillEditorChecksStaleWritesAndKeepsBusinessRulesAndApproval() {
+        var service = transactional(new AiAgentConfigServiceImpl(configs, json, tenants, catalog));
+        var config = configs.selectOne(new LambdaQueryWrapper<AiAgentConfig>().eq(AiAgentConfig::getAgentCode, agent.spec().code()));
+        var id = config.getId();
+        var selected = List.of("action-list@1", "evidence-check@1");
+        UserContext.get().setAccountType(2);
+        assertTrue(service.getSkills(id).bindings().isEmpty());
+        service.updateSkills(id, new AgentSkillUpdateRequest(List.of(), selected));
+        var stale = new AgentSkillUpdateRequest(List.of(), List.of("incident-analysis@1"));
+        assertEquals(409, assertThrows(BusinessException.class, () -> service.updateSkills(id, stale)).getCode());
+        assertThrows(BusinessException.class, () -> service.updateSkills(id,
+                new AgentSkillUpdateRequest(selected, List.of("missing@42"))));
+
+        // 普通配置更新和重新注册都不能绕过技能校验或覆盖先前的改绑。
+        config.setSkillBindings(List.of("incident-analysis@1"));
+        configs.updateById(config);
+        catalog.run(null);
+        assertEquals(selected, service.getSkills(id).bindings());
+        var summary = json.readTree(json.writeValueAsString(configs.selectById(id)));
+        assertFalse(summary.has("skillBindings"));
+        assertEquals(2, summary.path("skillCount").asInt());
+
+        UserContext.get().setAccountType(1);
+        var todo = pending();
+        assertEquals("原合同", title());
+        var prompt = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llm).chatForDecision(prompt.capture(), any(), any(), any(), any(Duration.class));
+        var rules = prompt.getValue().getMessages().getFirst().getContent();
+        assertTrue(rules.contains("【行动清单】"));
+        assertTrue(rules.indexOf("【行动清单】") < rules.indexOf("【证据核对】"));
+        assertTrue(rules.indexOf("【证据核对】") < rules.indexOf("JSON Schema"));
+        assertFalse(prompt.getValue().getContent().contains("【证据核对】"));
+        var profile = json.readTree(runs.selectById(todo.getRunId()).getExecutionProfile());
+        assertEquals("action-list@1", profile.path("skills").get(0).path("ref").asText());
+        assertEquals(64, profile.path("skills").get(0).path("sha256").asText().length());
+        assertTrue(profile.has("requiredPromptVersion"));
+        assertTrue(profile.has("timeoutSeconds"));
+
+        UserContext.get().setAccountType(2);
+        service.updateSkills(id, new AgentSkillUpdateRequest(selected, List.of()));
+        assertTrue(service.getSkills(id).bindings().isEmpty());
     }
 
     @Test

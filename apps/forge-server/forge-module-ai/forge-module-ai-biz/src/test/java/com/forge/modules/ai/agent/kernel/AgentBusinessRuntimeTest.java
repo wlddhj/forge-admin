@@ -232,10 +232,14 @@ class AgentBusinessRuntimeTest {
     void rejectsNativeDecisionForToolExcludedByGlobalConfig() {
         seedPersistence();
         var config = businessConfig();
+        config.setSkillBindings(List.of("evidence-check@1"));
         config.setAllowedTools("[\"read_state\"]");
         when(configs.selectOne(any())).thenReturn(config);
         when(nativeTools.enabled(model)).thenReturn(true);
         when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class))).thenAnswer(invocation -> {
+            ChatRequest request = invocation.getArgument(0);
+            assertTrue(request.getMessages().getFirst().getContent().contains("【证据核对】"));
+            assertFalse(request.getContent().contains("【证据核对】"));
             ToolRegistry registry = invocation.getArgument(2);
             assertTrue(registry.isAllowed("read_state", null));
             assertFalse(registry.isAllowed("read_settings", null));
@@ -392,6 +396,32 @@ class AgentBusinessRuntimeTest {
                 && "decision".equals(event.node())).findFirst().orElseThrow().payload();
         long first = (long) timing.get("firstDeltaMs");
         assertTrue(first >= 25 && first <= (long) timing.get("durationMs"));
+    }
+
+    @Test
+    void scheduledRunAppliesSkillsOncePerProtocolAndDoesNotMutateSharedConfig() {
+        seedPersistence();
+        var config = chatAssistant();
+        var original = config.getSystemPrompt();
+        config.setSkillBindings(List.of("incident-analysis@1"));
+        var prompts = new ArrayList<String>();
+        when(nativeTools.enabled(model)).thenReturn(true);
+        when(nativeTools.call(any(), eq(model), any(), isNull(), any(), any(Duration.class))).thenAnswer(call -> {
+            prompts.add(call.<ChatRequest>getArgument(0).getContent());
+            throw new NativeToolCalling.ToolsUnsupportedException("端点不支持工具", null);
+        });
+        when(llm.chatForDecision(any(), eq(model), any(), any())).thenAnswer(call -> {
+            prompts.add(call.<ChatRequest>getArgument(0).getContent());
+            return response("{\"action\":\"final\",\"answer\":\"已核验\"}");
+        });
+        var run = runner.runStream(config, null, 0L, "SCHEDULED", "例行检查", null, event -> {});
+        assertEquals("SUCCEEDED", run.getStatus());
+        assertEquals(original, config.getSystemPrompt());
+        assertEquals(2, prompts.size());
+        for (var prompt : prompts) {
+            assertTrue(prompt.contains("【异常归因】"));
+            assertEquals(prompt.indexOf("【异常归因】"), prompt.lastIndexOf("【异常归因】"));
+        }
     }
 
     @Test
