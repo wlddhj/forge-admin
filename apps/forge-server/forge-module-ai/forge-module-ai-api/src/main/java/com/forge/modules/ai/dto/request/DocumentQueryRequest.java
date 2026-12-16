@@ -12,6 +12,7 @@ public class DocumentQueryRequest {
     private Long pageSize = 10L;
     private String fileName;
     private String fileType;
+    /** 按解析状态筛选，0 处理中，1 已完成，2 失败。为空时查询所有状态。 */
     private Integer status;
     private Long userId;
 

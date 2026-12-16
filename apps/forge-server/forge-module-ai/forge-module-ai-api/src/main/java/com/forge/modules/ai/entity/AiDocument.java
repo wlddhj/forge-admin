@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.forge.modules.ai.enums.DocumentStatus;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -34,6 +35,7 @@ public class AiDocument {
 
     private String modelName;
 
+    /** 解析状态，取值见 {@link DocumentStatus}，仅已完成的文档允许绑定到个人知识库。 */
     private Integer status;
 
     private String errorMessage;

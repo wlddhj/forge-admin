@@ -20,7 +20,15 @@ class TikaDocumentParserTest {
     @Test
     void 解析txt内容() {
         String content = parser.parse("你好，文档内容".getBytes(StandardCharsets.UTF_8), "a.txt");
-        assertThat(content).contains("你好").contains("文档内容");
+        assertThat(content).isEqualTo("你好，文档内容");
+    }
+
+    @Test
+    void 空白文档不能仅凭元数据通过解析() {
+        byte[] bytes = "  \n\t  ".getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> parser.parse(bytes, "blank.txt"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("未能从文档中提取到文本内容");
     }
 
     @Test

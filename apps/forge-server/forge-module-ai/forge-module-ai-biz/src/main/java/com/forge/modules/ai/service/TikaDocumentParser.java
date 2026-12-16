@@ -25,6 +25,7 @@ public class TikaDocumentParser implements DocumentParser {
         return SUPPORTED_EXTENSIONS.contains(extension(fileName));
     }
 
+    /** 只返回可检索的正文，未提取到文本的文档按解析失败处理。 */
     @Override
     public String parse(byte[] bytes, String fileName) {
         if (bytes == null || bytes.length == 0) {
@@ -42,7 +43,8 @@ public class TikaDocumentParser implements DocumentParser {
             List<Document> documents = reader.read();
             StringBuilder content = new StringBuilder();
             for (Document document : documents) {
-                String text = document.getFormattedContent();
+                // 格式化内容会混入字节流资源的来源信息，导致空白文件被判为已解析，引用也会包含无关文本。
+                String text = document.getText();
                 if (text != null && !text.isBlank()) {
                     if (content.length() > 0) {
                         content.append("\n\n");

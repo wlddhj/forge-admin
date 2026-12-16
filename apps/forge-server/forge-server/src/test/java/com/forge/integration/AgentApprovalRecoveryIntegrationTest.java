@@ -49,6 +49,7 @@ import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.dto.request.DocumentQueryRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentCheckpoint;
@@ -77,6 +78,13 @@ import com.forge.modules.ai.service.AgentCitationService;
 import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiModelResolver;
+import com.forge.modules.ai.service.AiModelService;
+import com.forge.modules.ai.service.DocumentSummarizer;
+import com.forge.modules.ai.service.TikaDocumentParser;
+import com.forge.modules.ai.service.impl.AiDocumentServiceImpl;
+import com.forge.modules.system.constant.AttachmentBizTypes;
+import com.forge.modules.system.dto.attachment.AttachmentResponse;
+import com.forge.modules.system.service.SysAttachmentService;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
@@ -94,11 +102,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -142,6 +152,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private AgentAccessService access;
     private AgentCitationService citations;
     private ToolRegistry tools;
+    private AiDocumentMapper documents;
     private final AtomicBoolean canReadDocuments = new AtomicBoolean(true);
     private AiAgentRunServiceImpl inbox;
     private AiAgentConfig config;
@@ -258,7 +269,7 @@ class AgentApprovalRecoveryIntegrationTest {
         var roles = session.getMapper(AiAgentTeamMemberMapper.class);
         roles.insert(member);
         var bindings = session.getMapper(AiAgentAccessMapper.class);
-        var documents = session.getMapper(AiDocumentMapper.class);
+        documents = session.getMapper(AiDocumentMapper.class);
         doAnswer(call -> {
             SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:run"));
             return null;
@@ -564,10 +575,14 @@ class AgentApprovalRecoveryIntegrationTest {
     private void seedKnowledge() {
         jdbc.update("""
                 INSERT INTO ai_document(id,tenant_id,user_id,file_name,content,status,deleted) VALUES
-                (1,7,71,'准则.md','样本证据仅供核验',2,0),(2,7,72,'他人.md','样本证据不能泄露',2,0),
-                (3,8,71,'其他租户.md','样本证据不能跨租户',2,0),(4,7,71,'解析中.md','样本证据未完成',1,0),
-                (5,7,71,'已删除.md','样本证据已删除',2,1),(6,7,71,'未绑定.md','样本证据未授权',2,0)
+                (1,7,71,'准则.md','样本证据仅供核验',1,0),(2,7,72,'他人.md','样本证据不能泄露',1,0),
+                (3,8,71,'其他租户.md','样本证据不能跨租户',1,0),(4,7,71,'解析中.md','样本证据未完成',0,0),
+                (5,7,71,'已删除.md','样本证据已删除',1,1),(6,7,71,'未绑定.md','样本证据未授权',1,0)
                 """);
+        authorizeDocuments();
+    }
+
+    private void authorizeDocuments() {
         doAnswer(call -> {
             String[] permissions = canReadDocuments.get()
                     ? new String[]{"ai:agent:run", "ai:document:query", "ai:agent:knowledge"}
@@ -575,6 +590,49 @@ class AgentApprovalRecoveryIntegrationTest {
             SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, permissions));
             return null;
         }).when(actor).restore(USER, TENANT);
+    }
+
+    /** 通过真实解析服务落库，避免用手工写入的状态值掩盖文档管理和知识库的差异。 */
+    @Test
+    void uploadedDocumentIsSearchableOnlyAfterSuccessfulParsing() {
+        authorizeDocuments();
+        var attachments = mock(SysAttachmentService.class);
+        var service = new AiDocumentServiceImpl(new TikaDocumentParser(), mock(DocumentSummarizer.class),
+                mock(AiModelResolver.class), documents, attachments, mock(AiModelService.class));
+        var file = new MockMultipartFile("file", "upload.txt", "text/plain",
+                "FORGE_SAMPLE_TEXT".getBytes(StandardCharsets.UTF_8));
+        var empty = new MockMultipartFile("file", "empty.txt", "text/plain", " \n".getBytes(StandardCharsets.UTF_8));
+        when(attachments.upload(file, AttachmentBizTypes.AI_DOCUMENT, null)).thenReturn(attachment(91L, file));
+        when(attachments.upload(empty, AttachmentBizTypes.AI_DOCUMENT, null)).thenReturn(attachment(92L, empty));
+
+        var parsed = transaction.execute(status -> service.parseDocumentFile(null, file));
+        var failed = transaction.execute(status -> service.parseDocumentFile(null, empty));
+        assertEquals(1, parsed.getStatus());
+        assertEquals(2, failed.getStatus());
+        assertEquals(2, service.pageDocument(new DocumentQueryRequest()).getRecords().size());
+
+        long id = config.getId();
+        assertEquals(List.of(parsed.getId()), access.search(id, "").stream().map(doc -> doc.id()).toList());
+        assertEquals(parsed.getId(), access.search(id, "upload").getFirst().id());
+        assertTrue(access.search(id, "empty").isEmpty());
+        assertThrows(BusinessException.class,
+                () -> access.updateKnowledge(id, new KnowledgeUpdate(0, List.of(failed.getId()))));
+        transaction.executeWithoutResult(status ->
+                access.updateKnowledge(id, new KnowledgeUpdate(0, List.of(parsed.getId()))));
+
+        stubSearch("FORGE_SAMPLE_TEXT", false);
+        var run = start(false);
+        assertEquals("SUCCEEDED", run.getStatus(), run.getErrorMsg());
+        var step = jdbc.queryForObject("SELECT id FROM ai_agent_run_step WHERE run_id=? AND tool_name='document_search'",
+                Long.class, run.getId());
+        assertEquals("FORGE_SAMPLE_TEXT", citations.get(id, step, 0).snippet());
+    }
+
+    private AttachmentResponse attachment(long id, MockMultipartFile file) {
+        var attachment = new AttachmentResponse();
+        attachment.setId(id);
+        attachment.setOriginalName(file.getOriginalFilename());
+        return attachment;
     }
 
     @Test

@@ -617,6 +617,7 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 模型调用超时 | 上游网络/代理；调大 `ai.client.read-timeout`（流式长回答需要更长的读超时） |
 | 流式响应中断且无 [DONE] | SSE 帧出现 `{"error":true,...}`；查看服务端日志上游报错（apiKey 无效、余额不足、模型编码错误） |
 | 文档上传报"仅支持 pdf/docx/txt" | `TikaDocumentParser` 扩展名白名单限制（`SUPPORTED_EXTENSIONS`） |
+| 文档管理有记录，个人知识库搜索不到 | 确认是本人在当前租户上传的文档，且 `ai_document.status = 1`（已完成）。处理中（0）和失败（2）的文档不能绑定或检索，管理员也不能绑定他人的文档。 |
 | 摘要生成失败 | 检查文档 `content` 是否解析成功（`ai_document.status`/`error_message`），以及默认模型可用性 |
 | 修改配置后行为未变 | 调 `POST /ai/model/refresh` 主动失效模型实例缓存 |
 | 运行状态 WAITING_APPROVAL | 专家/Agent 要执行高危工具（如 `sql_query`）被中断，去「人工待办」审批；通过后自动恢复执行 |

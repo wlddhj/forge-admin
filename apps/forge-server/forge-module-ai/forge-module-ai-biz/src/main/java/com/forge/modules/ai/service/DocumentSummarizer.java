@@ -6,6 +6,7 @@ import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.dto.response.DocumentResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.enums.DocumentStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +32,7 @@ public class DocumentSummarizer {
     private final AiUsageRecorder usageRecorder;
 
     /**
-     * 生成摘要；失败时返回 status=2 + errorMessage
+     * 在文档响应中返回摘要生成结果，失败时附带错误信息，不更改原文档的解析状态。
      */
     public DocumentResponse summarize(String text, String style, Integer maxLength, AiModelConfig modelConfig) {
         DocumentResponse response = new DocumentResponse();
@@ -59,11 +60,11 @@ public class DocumentSummarizer {
         }
         if (chatResponse != null && Boolean.TRUE.equals(chatResponse.getSuccess())
                 && chatResponse.getContent() != null && !chatResponse.getContent().isBlank()) {
-            response.setStatus(1);
+            response.setStatus(DocumentStatus.COMPLETED.getCode());
             response.setSummary(chatResponse.getContent());
             response.setModelName(chatResponse.getModelName() == null ? modelConfig.getModelName() : chatResponse.getModelName());
         } else {
-            response.setStatus(2);
+            response.setStatus(DocumentStatus.FAILED.getCode());
             response.setErrorMessage(chatResponse != null && chatResponse.getErrorMessage() != null
                     ? chatResponse.getErrorMessage() : "摘要生成失败");
         }

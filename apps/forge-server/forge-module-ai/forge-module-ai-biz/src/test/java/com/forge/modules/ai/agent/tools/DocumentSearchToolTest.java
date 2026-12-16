@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.tools;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.entity.AiDocument;
+import com.forge.modules.ai.enums.DocumentStatus;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -179,7 +180,7 @@ class DocumentSearchToolTest {
         doc.setFileName(fileName);
         doc.setSummary(summary);
         doc.setContent(content);
-        doc.setStatus(2);
+        doc.setStatus(DocumentStatus.COMPLETED.getCode());
         return doc;
     }
 }

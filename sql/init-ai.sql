@@ -134,7 +134,7 @@ CREATE TABLE `ai_document` (
   `content` longtext COMMENT '提取的文本内容',
   `summary` text COMMENT 'AI生成的摘要',
   `model_name` varchar(100) DEFAULT NULL COMMENT '使用的模型名称',
-  `status` tinyint NOT NULL DEFAULT '0' COMMENT '状态(0:待处理 1:处理中 2:已完成 3:失败)',
+  `status` tinyint NOT NULL DEFAULT '0' COMMENT '解析状态(0:处理中 1:已完成 2:失败)',
   `error_message` varchar(500) DEFAULT NULL COMMENT '错误信息',
   `model_provider` varchar(50) DEFAULT NULL COMMENT '处理模型提供商',
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',

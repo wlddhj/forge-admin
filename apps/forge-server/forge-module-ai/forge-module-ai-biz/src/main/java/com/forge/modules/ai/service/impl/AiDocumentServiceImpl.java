@@ -14,6 +14,7 @@ import com.forge.modules.system.dto.attachment.AttachmentResponse;
 import com.forge.modules.ai.dto.response.DocumentResponse;
 import com.forge.modules.ai.entity.AiDocument;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.enums.DocumentStatus;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.ai.service.AiDocumentService;
 import com.forge.modules.ai.service.AiModelResolver;
@@ -84,18 +85,19 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         });
     }
 
+    /** 重新解析已有附件，解析期间及失败后均不允许知识库读取。 */
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public DocumentResponse parseDocument(Long documentId, String filePath) {
         AiDocument document = documentId != null ? documentMapper.selectById(documentId) : null;
         if (document == null) {
             DocumentResponse response = new DocumentResponse();
-            response.setStatus(2);
+            response.setStatus(DocumentStatus.FAILED.getCode());
             response.setErrorMessage("文档不存在");
             return response;
         }
 
-        document.setStatus(0);
+        document.setStatus(DocumentStatus.PROCESSING.getCode());
         documentMapper.updateById(document);
 
         // 优先取附件本地文件；入参 filePath 作为兜底（兼容历史调用）
@@ -111,8 +113,9 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         return toDocumentResponse(document, attachment);
     }
 
+    /** 新上传的文件立即解析，已有文档则仅重置为处理中。 */
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public DocumentResponse parseDocumentFile(Long documentId, MultipartFile file) {
         AiDocument document = null;
 
@@ -123,7 +126,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
             document.setUserId(SecurityHelper.getCurrentUserId());
             document.setAttachmentId(attachment.getId());
             document.setFileName(attachment.getOriginalName());
-            document.setStatus(0);
+            document.setStatus(DocumentStatus.PROCESSING.getCode());
             documentMapper.insert(document);
             documentId = document.getId();
 
@@ -135,7 +138,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         } else {
             document = documentMapper.selectById(documentId);
             if (document != null) {
-                document.setStatus(0);
+                document.setStatus(DocumentStatus.PROCESSING.getCode());
                 documentMapper.updateById(document);
             }
         }
@@ -160,7 +163,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
 
         DocumentResponse response = documentSummarizer.summarize(document.getContent(), "brief", 500, defaultModel);
 
-        if (!Integer.valueOf(1).equals(response.getStatus())) {
+        if (!DocumentStatus.COMPLETED.getCode().equals(response.getStatus())) {
             throw new BusinessException(response.getErrorMessage());
         }
         saveSummary(document, response);
@@ -179,7 +182,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         AiModelConfig modelConfig = modelResolver.resolve(resolveRequest);
         if (modelConfig == null) {
             DocumentResponse response = new DocumentResponse();
-            response.setStatus(2);
+            response.setStatus(DocumentStatus.FAILED.getCode());
             response.setErrorMessage("没有可用的模型配置，请先在模型管理中启用模型");
             return response;
         }
@@ -187,7 +190,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         DocumentResponse response = documentSummarizer.summarize(
                 request.getText(), request.getStyle(), request.getMaxLength(), modelConfig);
 
-        if (document != null && Integer.valueOf(1).equals(response.getStatus())) {
+        if (document != null && DocumentStatus.COMPLETED.getCode().equals(response.getStatus())) {
             saveSummary(document, response);
         }
 
@@ -245,20 +248,22 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         document.setModelName(response.getModelName());
     }
 
+    /** 解析成功后才标记为已完成，知识库的绑定、检索和引用校验均依赖该状态。 */
     private void applyParseResult(AiDocument document, byte[] bytes) {
         try {
             String content = documentParser.parse(bytes, document.getFileName());
-            document.setStatus(1);
+            document.setStatus(DocumentStatus.COMPLETED.getCode());
             document.setContent(content);
             document.setErrorMessage(null);
         } catch (IllegalArgumentException e) {
             markParseFailure(document, e.getMessage());
+            return;
         }
         documentMapper.updateById(document);
     }
 
     private void markParseFailure(AiDocument document, String errorMessage) {
-        document.setStatus(2);
+        document.setStatus(DocumentStatus.FAILED.getCode());
         document.setErrorMessage(errorMessage);
         documentMapper.updateById(document);
     }
