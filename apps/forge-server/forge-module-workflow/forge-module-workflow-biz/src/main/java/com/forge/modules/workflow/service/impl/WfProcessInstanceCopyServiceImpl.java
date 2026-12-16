@@ -10,9 +10,9 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.SecurityUtils;
-import com.forge.common.utils.UserContext;
 import com.forge.modules.workflow.entity.WfProcessExt;
 import com.forge.modules.workflow.framework.FlowCreatorFactory;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.framework.copy.AutoCopyUserResolver;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
 import com.forge.modules.workflow.mapper.WfProcessExtMapper;
@@ -37,8 +37,6 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class WfProcessInstanceCopyServiceImpl implements WfProcessInstanceCopyService {
-
-    private static final String[] ADMIN_ROLE_CODES = {"admin", "workflow_admin"};
 
     private final FlowLongEngine flowLongEngine;
     private final QueryService queryService;
@@ -110,7 +108,7 @@ public class WfProcessInstanceCopyServiceImpl implements WfProcessInstanceCopySe
 
         // 仅发起人或工作流管理员可对实例手动抄送
         boolean isInitiator = String.valueOf(currentUserId).equals(instance.getCreateId());
-        if (!isInitiator && !hasAdminRole()) {
+        if (!isInitiator && !WorkflowPermissionSupport.hasWorkflowAdminRole()) {
             throw new BusinessException(403, "只有流程发起人或工作流管理员才能手动抄送");
         }
 
@@ -208,22 +206,6 @@ public class WfProcessInstanceCopyServiceImpl implements WfProcessInstanceCopySe
         } catch (NumberFormatException e) {
             return null;
         }
-    }
-
-    private boolean hasAdminRole() {
-        UserContext context = UserContext.get();
-        if (context == null) {
-            return false;
-        }
-        if (context.isAdmin()) {
-            return true;
-        }
-        if (context.getRoles() == null) {
-            return false;
-        }
-        return context.getRoles().stream()
-                .map(role -> role.getRoleCode() == null ? "" : role.getRoleCode().toLowerCase())
-                .anyMatch(code -> Arrays.stream(ADMIN_ROLE_CODES).anyMatch(code::equals));
     }
 
     private record InstanceSnapshot(Long startUserId, Map<String, Object> variables) {

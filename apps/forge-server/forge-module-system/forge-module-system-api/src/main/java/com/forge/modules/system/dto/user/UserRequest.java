@@ -48,7 +48,8 @@ public class UserRequest {
     @Schema(description = "岗位ID列表", example = "[1, 2]")
     private List<Long> positionIds;
 
-    @Schema(description = "账户类型（0:普通用户 1:管理员）", example = "0")
+    /** 省略时新增为 0、更新保留原值。仅平台管理员可变更为 0 或 2，不再新授历史类型 1。 */
+    @Schema(description = "账户类型（0 角色授权，1 历史管理员，2 平台超管）。只有平台管理员可修改为 0 或 2", example = "0")
     private Integer accountType;
 
     @Schema(description = "状态（0:禁用 1:启用）", example = "1")

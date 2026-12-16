@@ -3,11 +3,11 @@ package com.forge.modules.ai.service.checker;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.modules.ai.entity.AiDocument;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
+import com.forge.modules.ai.service.AiPersonalAccess;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.entity.SysAttachment;
 import com.forge.modules.system.service.spi.AttachmentRefChecker;
 import com.forge.modules.system.service.spi.AttachmentAccessChecker;
-import com.forge.framework.security.utils.SecurityHelper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -34,9 +34,11 @@ public class AiDocumentAttachmentRefChecker implements AttachmentRefChecker, Att
 
     @Override
     public String checkReadDenied(SysAttachment attachment, Long userId) {
+        // 文档原件与详情使用相同归属规则，不能仅凭管理身份下载附件。
+        if (userId == null || userId <= 0) return "无权查看文档附件";
         LambdaQueryWrapper<AiDocument> query = new LambdaQueryWrapper<AiDocument>()
                 .eq(AiDocument::getAttachmentId, attachment.getId())
-                .eq(!SecurityHelper.isAdmin(), AiDocument::getUserId, userId);
+                .eq(!AiPersonalAccess.hasLegacyAccess(), AiDocument::getUserId, userId);
         return aiDocumentMapper.exists(query) ? null : "无权查看文档附件";
     }
 }

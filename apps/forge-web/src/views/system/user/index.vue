@@ -351,6 +351,8 @@ import { getAllPositions } from '@/api/system'
 import { getDeptTree } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useUserStore } from '@/stores/user'
+import { canAssignRole } from '@/utils/adminIdentity'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 const { tableHeight } = useTableHeight()
@@ -365,6 +367,7 @@ import { DICT_TYPE } from '@/constants/dict'
 import DictValue from '@/components/DictValue.vue'
 import { useDict } from '@/composables/useDict'
 
+const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
 
@@ -563,7 +566,8 @@ const handleEdit = async (row: User) => {
   resetForm()
   // 获取用户详情（包含角色ID）
   const userDetail = await getUser(row.id)
-  Object.assign(form, userDetail)
+  // 账户类型由服务端维护，禁止把上一次编辑的身份带入新增表单。
+  Object.assign(form, userDetail, { accountType: undefined })
   dialogVisible.value = true
 }
 
@@ -735,7 +739,7 @@ onMounted(async () => {
   deptTree.value = await getDeptTree()
   nextTick(() => deptTreeRef.value?.setCurrentKey(0))
   // 获取角色列表
-  roleList.value = await getAllRoles()
+  roleList.value = (await getAllRoles()).filter(role => canAssignRole(userStore.userInfo, role.roleCode))
   // 获取岗位列表
   positionList.value = await getAllPositions()
 })

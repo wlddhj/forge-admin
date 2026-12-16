@@ -1,7 +1,6 @@
 package com.forge.modules.workflow.framework.ai;
 
 import com.forge.common.exception.BusinessException;
-import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
@@ -60,9 +59,8 @@ public class WorkflowBatchDiagnosisTask implements AgentTaskDefinition<WorkflowB
 
     @Override
     public void authorize(String scope) {
-        var user = UserContext.get();
-        if (!WorkflowPermissionSupport.hasWorkflowAdminRole() && (user == null || !user.isPlatformAdmin())) {
-            throw new BusinessException(403, "仅工作流管理员可排查流程异常");
+        if (!WorkflowPermissionSupport.canDiagnose()) {
+            throw new BusinessException(403, "仅工作流、租户或平台管理员可排查流程异常");
         }
         if (Boolean.TRUE.equals(tenants.getEnable())
                 && (TenantContextHolder.getTenantId() == null || TenantContextHolder.isIgnore())) {

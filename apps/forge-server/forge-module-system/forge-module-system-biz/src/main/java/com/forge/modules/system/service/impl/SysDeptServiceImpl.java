@@ -163,6 +163,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     @Override
     public Long requireDeptImportTenant() {
         UserContext user = UserContext.get();
+        // 平台部门导入是显式的业务授权，不能据此推导通用查询拥有全部数据范围。
         if (user == null || !(user.isPlatformAdmin() || user.hasAllDataScope())) {
             throw new BusinessException(ResultCode.FORBIDDEN, "部门导入需要当前租户的全部数据权限");
         }

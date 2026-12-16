@@ -74,7 +74,7 @@ public class UserInfoResponse {
     private Long tenantId;
 
     /**
-     * 账户类型：0=普通用户 1=管理员 2=平台超管
+     * 账户类型。0 为角色授权账户（含 TENANT_ADMIN），1 为历史管理员，2 为平台超管。
      */
     private Integer accountType;
 }

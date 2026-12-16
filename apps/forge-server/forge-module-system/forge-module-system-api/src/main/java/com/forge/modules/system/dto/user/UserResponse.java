@@ -29,6 +29,8 @@ public class UserResponse implements TransPojo {
     private String deptName;
     private List<Long> positionIds;
     private List<String> positionNames;
+    /** 账户类型。租户管理员通常是类型 0 且持有 TENANT_ADMIN 角色。 */
+    @Schema(description = "账户类型（0 角色授权，1 历史管理员，2 平台超管）")
     private Integer accountType;
     private Integer status;
     private LocalDateTime lastLoginTime;

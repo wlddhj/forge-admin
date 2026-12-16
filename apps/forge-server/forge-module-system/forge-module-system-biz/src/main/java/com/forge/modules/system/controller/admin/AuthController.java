@@ -354,11 +354,17 @@ public class AuthController {
             TenantContextHolder.setIgnore(prevIgnore);
         }
 
-        // SQL 权限迁移不会触发应用的缓存失效钩子。权限列表发给前端前，淘汰与其不一致的 JWT 认证快照。
+        // SQL 调整可能只改变管理身份而保持权限码不变。按账号归属租户失效，不用平台切换后的租户。
+        var current = UserContext.get();
+        var cachedRoles = current.getRoles() == null ? Set.<String>of() : current.getRoles().stream()
+                .map(UserContext.DataScopeRoleInfo::getRoleCode).collect(Collectors.toSet());
         Authentication authentication = SecurityHelper.getAuthentication();
-        if (authentication != null && !Set.copyOf(permissions).equals(authentication.getAuthorities().stream()
-                .map(GrantedAuthority::getAuthority).collect(Collectors.toSet()))) {
+        if (authentication != null && (!Objects.equals(current.getAccountType(), user.getAccountType())
+                || !cachedRoles.equals(Set.copyOf(roles))
+                || !Set.copyOf(permissions).equals(authentication.getAuthorities().stream()
+                        .map(GrantedAuthority::getAuthority).collect(Collectors.toSet())))) {
             userAuthCacheService.evictUser(userTenantId, username);
+            userAuthCacheService.evictUserMenu(user.getId());
         }
 
         // 密码过期检查

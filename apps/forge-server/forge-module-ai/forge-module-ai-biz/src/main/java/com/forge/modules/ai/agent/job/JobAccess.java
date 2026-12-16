@@ -49,7 +49,7 @@ public class JobAccess {
     Reader reader() {
         long tenant = tenant();
         var user = UserContext.get();
-        return new Reader(tenant, user.getUserId(), user.isAdmin() || user.isPlatformAdmin());
+        return new Reader(tenant, user.getUserId(), user.isAdmin());
     }
 
     /** 按页批量判断最近运行的可见性，需同时匹配任务和运行，避免误用其他任务的结果。 */

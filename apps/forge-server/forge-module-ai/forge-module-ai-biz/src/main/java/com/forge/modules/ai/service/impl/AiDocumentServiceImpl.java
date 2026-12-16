@@ -19,6 +19,7 @@ import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.ai.service.AiDocumentService;
 import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.AiModelService;
+import com.forge.modules.ai.service.AiPersonalAccess;
 import com.forge.modules.ai.service.DocumentParser;
 import com.forge.modules.ai.service.DocumentSummarizer;
 import com.forge.modules.system.entity.SysAttachment;
@@ -33,7 +34,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -65,11 +65,7 @@ public class AiDocumentServiceImpl implements AiDocumentService {
         }
 
         // 列表与详情采用相同的归属口径。普通用户提交的筛选值不得扩大查询范围。
-        boolean administrator = SecurityHelper.isAdmin();
-        Long queryUserId = administrator ? request.getUserId() : SecurityHelper.getCurrentUserId();
-        if (!administrator && queryUserId == null) {
-            throw new BusinessException(403, "缺少文档查询身份");
-        }
+        Long queryUserId = AiPersonalAccess.hasLegacyAccess() ? request.getUserId() : AiPersonalAccess.requireUserId();
         wrapper.eq(queryUserId != null, AiDocument::getUserId, queryUserId);
         wrapper.select(AiDocument::getId, AiDocument::getAttachmentId, AiDocument::getFileName,
                 AiDocument::getStatus, AiDocument::getErrorMessage, AiDocument::getCreateTime,
@@ -222,13 +218,11 @@ public class AiDocumentServiceImpl implements AiDocumentService {
     }
 
     /**
-     * 文档归属校验：非管理员仅可读/删/摘要本人上传的文档；不存在/无权统一按 404 拒绝。
+     * 除历史豁免外，仅能操作本人上传的文档。不存在或无权统一按 404 拒绝。
      */
     private AiDocument requireOwnedDocument(Long documentId) {
         AiDocument document = documentMapper.selectById(documentId);
-        if (document == null
-                || !(SecurityHelper.isAdmin()
-                        || Objects.equals(document.getUserId(), SecurityHelper.getCurrentUserId()))) {
+        if (document == null || !AiPersonalAccess.canAccess(document.getUserId())) {
             throw new BusinessException(404, "文档不存在");
         }
         return document;

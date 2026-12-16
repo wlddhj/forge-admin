@@ -35,7 +35,7 @@ public class AgentTaskActor {
         }
         boolean tenantEnabled = Boolean.TRUE.equals(tenants.getEnable());
         if (user == null || !Integer.valueOf(1).equals(user.getStatus()) || (tenantEnabled
-                && !Integer.valueOf(2).equals(user.getAccountType()) && !Objects.equals(user.getTenantId(), taskTenantId))) {
+                && !UserContext.isPlatformAccount(user.getAccountType()) && !Objects.equals(user.getTenantId(), taskTenantId))) {
             throw new BusinessException(403, "发起人已无后台任务执行权限");
         }
 

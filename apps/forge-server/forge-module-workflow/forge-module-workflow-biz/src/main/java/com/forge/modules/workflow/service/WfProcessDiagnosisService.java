@@ -6,7 +6,7 @@ import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 public interface WfProcessDiagnosisService {
 
     /**
-     * 排查工作流管理员或平台超管在当前租户内看到的实例。
+     * 排查工作流、租户或平台管理员在当前租户内看到的实例。
      * 调用方须同时校验实例查询和回调查询权限。
      *
      * @param instanceId 当前流程实例 ID

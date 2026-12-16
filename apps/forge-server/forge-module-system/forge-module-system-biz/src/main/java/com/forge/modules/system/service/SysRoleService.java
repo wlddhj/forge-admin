@@ -38,7 +38,7 @@ public interface SysRoleService extends IService<SysRole> {
     void addRole(RoleRequest request);
 
     /**
-     * 更新角色
+     * 更新共享角色，内置管理角色的定义仅平台管理员可维护。
      */
     void updateRole(RoleRequest request);
 
@@ -63,7 +63,7 @@ public interface SysRoleService extends IService<SysRole> {
     List<Long> getRoleMenuIds(Long roleId);
 
     /**
-     * 分配菜单权限
+     * 覆盖共享角色的菜单，内置管理角色限平台管理员操作。
      */
     void assignMenus(Long roleId, List<Long> menuIds);
 
@@ -73,7 +73,7 @@ public interface SysRoleService extends IService<SysRole> {
     List<Long> getUserIdsByRoleId(Long roleId);
 
     /**
-     * 分配用户（覆盖式重写该角色的用户关联）
+     * 覆盖当前操作租户内的角色成员，空列表表示清空。写入前校验角色及新增、移除的成员。
      */
     void assignUsers(Long roleId, List<Long> userIds);
 

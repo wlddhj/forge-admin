@@ -57,11 +57,9 @@ public class WfProcessDiagnosisServiceImpl implements WfProcessDiagnosisService 
 
     @Override
     public InstanceDiagnosisResponse diagnose(String instanceId) {
-        // 平台超管使用独立账户类型和 SUPER_ADMIN 角色。诊断仍在当前选定的租户内执行。
-        UserContext user = UserContext.get();
-        boolean platformAdmin = user != null && user.isPlatformAdmin();
-        if (!platformAdmin && !WorkflowPermissionSupport.hasWorkflowAdminRole()) {
-            throw new BusinessException(403, "仅工作流管理员可排查流程异常");
+        // 管理身份仅用于只读排查，查询仍限定在当前业务租户。
+        if (!WorkflowPermissionSupport.canDiagnose()) {
+            throw new BusinessException(403, "仅工作流、租户或平台管理员可排查流程异常");
         }
         if (Boolean.TRUE.equals(tenantProperties.getEnable())
                 && (TenantContextHolder.getTenantId() == null || TenantContextHolder.isIgnore())) {

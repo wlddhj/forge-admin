@@ -3,6 +3,7 @@ package com.forge.modules.ai.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.client.LlmClient;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
@@ -41,7 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,7 +70,6 @@ class AiChatServiceOwnershipTest {
     private AiUsageRecorder usageRecorder;
 
     private AiChatServiceImpl service;
-    private MockedStatic<SecurityHelper> securityHelper;
 
     @BeforeAll
     static void initTableInfo() {
@@ -85,14 +83,15 @@ class AiChatServiceOwnershipTest {
     void setUp() {
         service = new AiChatServiceImpl(llmClient, modelResolver, conversationMapper,
                 messageMapper, usageRecorder, transactions, new ObjectMapper());
-        securityHelper = mockStatic(SecurityHelper.class);
-        securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
-        securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);
+        UserContext user = new UserContext();
+        user.setUserId(OUTSIDER);
+        user.setAccountType(0);
+        UserContext.set(user);
     }
 
     @AfterEach
     void tearDown() {
-        securityHelper.close();
+        UserContext.clear();
     }
 
     private AiConversation ownedConversation() {
@@ -236,10 +235,10 @@ class AiChatServiceOwnershipTest {
     }
 
     @Test
-    @DisplayName("管理员豁免可读任意会话")
+    @DisplayName("历史类型 1 豁免可读任意会话")
     void getConversation_shouldAllowAdmin() {
         ownedConversation();
-        securityHelper.when(SecurityHelper::isAdmin).thenReturn(true);
+        UserContext.get().setAccountType(1);
         when(messageMapper.selectList(any())).thenReturn(List.of());
         var response = service.getConversation(CONV_ID);
         assertTrue(response != null);
@@ -251,5 +250,19 @@ class AiChatServiceOwnershipTest {
         when(conversationMapper.selectById(CONV_ID)).thenReturn(null);
         BusinessException ex = assertThrows(BusinessException.class, () -> service.getConversation(CONV_ID));
         assertEquals(404, ex.getCode());
+    }
+
+    @Test
+    void administratorsCannotReadOthersConversations() {
+        var conversation = ownedConversation();
+        var role = new UserContext.DataScopeRoleInfo();
+        role.setRoleCode("TENANT_ADMIN");
+        UserContext.get().setRoles(List.of(role));
+        for (int type : List.of(0, 2)) {
+            UserContext.get().setAccountType(type);
+            assertTrue(SecurityHelper.isAdmin());
+            assertEquals(404, assertThrows(BusinessException.class,
+                    () -> service.getConversation(conversation.getId())).getCode());
+        }
     }
 }

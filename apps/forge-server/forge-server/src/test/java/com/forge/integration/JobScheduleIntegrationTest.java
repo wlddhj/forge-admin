@@ -159,6 +159,31 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         assertThrows(AccessDeniedException.class, () -> details.getSteps(first));
     }
 
+    /** 类型 0 的租户管理员可读本租户任务。撤销角色后摘要仍在，详情和步骤立即拒绝。 */
+    @Test
+    void tenantAdminCanReadScheduledDetailsUntilTheRoleIsRemoved() {
+        answer();
+        jobs.schedule(id, TENANT, 871L, now);
+        worker.poll();
+        long runId = latest().runId();
+        login(74, TENANT, "ai:agent:query");
+        UserContext.get().setAccountType(0);
+        var role = new UserContext.DataScopeRoleInfo();
+        role.setRoleCode("TENANT_ADMIN");
+        UserContext.get().setRoles(List.of(role));
+        assertTrue(latest().runReadable());
+        assertTrue(listedJob().isLastRunReadable());
+        assertEquals(runId, details.getRun(runId).getData().getId());
+        assertFalse(details.getSteps(runId).getData().isEmpty());
+        TenantContextHolder.setTenantId(8L);
+        assertHidden(runId);
+        TenantContextHolder.setTenantId(TENANT);
+        UserContext.get().setRoles(List.of());
+        assertFalse(latest().runReadable());
+        assertFalse(listedJob().isLastRunReadable());
+        assertHidden(runId);
+    }
+
     /** 周期任务没有发起人。平台管理身份以当前业务租户为准，不扩大至其他运行。 */
     @Test
     void platformAdministratorOnlySeesVerifiedRunsInSelectedTenant() {

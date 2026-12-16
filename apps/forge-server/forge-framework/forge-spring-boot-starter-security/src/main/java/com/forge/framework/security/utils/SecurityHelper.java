@@ -102,14 +102,28 @@ public class SecurityHelper {
                 && !"anonymousUser".equals(authentication.getPrincipal());
     }
 
-    /**
-     * 判断是否为管理员
-     *
-     * 从UserContext获取账户类型判断
-     */
+    /** 判断当前用户是否为平台超管。无上下文时返回 false，不通过用户名或角色推断。 */
+    public static boolean isPlatformAdmin() {
+        UserContext context = UserContext.get();
+        return context != null && context.isPlatformAdmin();
+    }
+
+    /** 判断当前用户是否为租户管理员，包括历史类型 1。平台超管不属于此类。 */
+    public static boolean isTenantAdmin() {
+        UserContext context = UserContext.get();
+        return context != null && context.isTenantAdmin();
+    }
+
+    /** 判断当前用户是否具备任一管理身份。仅用于同时允许两类管理员的场景。 */
     public static boolean isAdmin() {
         UserContext context = UserContext.get();
         return context != null && context.isAdmin();
+    }
+
+    /** 判断有效角色是否授予当前租户内的全部数据范围。缺少上下文或授权时返回 false。 */
+    public static boolean hasAllDataScope() {
+        UserContext context = UserContext.get();
+        return context != null && context.hasAllDataScope();
     }
 
     /**

@@ -89,7 +89,7 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
     }
 
     @Override
-    @Cacheable(value = "menu", key = "'user:' + #userId", unless = "#result == null || #result.isEmpty()")
+    @Cacheable(value = "menu", key = "'" + UserAuthCacheService.MENU_KEY_PREFIX + "' + #userId", unless = "#result == null || #result.isEmpty()")
     public List<MenuTreeResponse> getUserMenuTree(Long userId) {
         List<SysMenu> menus = sysMenuMapper.selectMenusByUserId(userId);
         UserContext userContext = UserContext.get();

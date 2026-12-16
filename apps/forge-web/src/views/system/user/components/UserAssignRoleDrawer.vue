@@ -51,6 +51,8 @@ import { ref, computed, nextTick, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getAllRoles, getUserRoles, assignUserRoles, batchAssignUserRoles } from '@/api/system'
 import { useResponsive } from '@/composables/useResponsive'
+import { useUserStore } from '@/stores/user'
+import { canAssignRole } from '@/utils/adminIdentity'
 import { useDrawerTableHeight } from '@/composables/useDrawerTableHeight'
 import type { User, Role } from '@/types/system'
 
@@ -67,6 +69,7 @@ const emit = defineEmits<{
   closed: []
 }>()
 
+const userStore = useUserStore()
 const { isMobile } = useResponsive()
 
 const containerRef = ref<HTMLElement>()
@@ -107,7 +110,7 @@ const handleOpen = async () => {
   selectedRoleIds.value = []
   fetching.value = true
   try {
-    roles.value = (await getAllRoles()) || []
+    roles.value = ((await getAllRoles()) || []).filter(role => canAssignRole(userStore.userInfo, role.roleCode))
     if (props.mode === 'single' && props.user) {
       const roleIds = (await getUserRoles(props.user.id)) || []
       await nextTick()

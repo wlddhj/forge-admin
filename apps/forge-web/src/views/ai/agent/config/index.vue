@@ -123,6 +123,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { hasPermission } from '@/directives/permission'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
+import { isPlatformAdmin } from '@/utils/adminIdentity'
 import AgentAccessDrawer from './components/AgentAccessDrawer.vue'
 import AgentCapabilityDrawer from './components/AgentCapabilityDrawer.vue'
 import AgentConfigForm from './components/AgentConfigForm.vue'
@@ -135,7 +136,7 @@ const userStore = useUserStore()
 const { enabled: tenantEnabled, loadIfNeeded: loadTenantConfig } = useTenantConfig()
 const tenantConfigReady = ref(false)
 const canEditGlobalConfig = computed(() => tenantConfigReady.value &&
-  (!tenantEnabled.value || userStore.userInfo?.accountType === 2))
+  (!tenantEnabled.value || isPlatformAdmin(userStore.userInfo)))
 
 const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)

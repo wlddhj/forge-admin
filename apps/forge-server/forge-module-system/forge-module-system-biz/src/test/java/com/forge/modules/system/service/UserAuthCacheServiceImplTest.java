@@ -26,6 +26,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -89,10 +90,12 @@ class UserAuthCacheServiceImplTest {
         when(sysUserMapper.selectRoleIdsByUserId(100L)).thenReturn(List.of(1L, 2L));
 
         SysRole allScope = new SysRole();
+        allScope.setStatus(1);
         allScope.setId(1L);
         allScope.setRoleCode("admin");
         allScope.setDataScope("1");
         SysRole customScope = new SysRole();
+        customScope.setStatus(1);
         customScope.setId(2L);
         customScope.setRoleCode("custom");
         customScope.setDataScope("2");
@@ -101,11 +104,54 @@ class UserAuthCacheServiceImplTest {
     }
 
     @Test
+    @DisplayName("停用租户管理员不进入认证快照，也不赋予全部数据范围")
+    void disabledAdminIsExcluded() {
+        var user = activeUser();
+        var disabled = new SysRole();
+        disabled.setStatus(0);
+        disabled.setRoleCode("TENANT_ADMIN");
+        disabled.setDataScope("1");
+        when(sysUserMapper.selectRoleIdsByUserId(100L)).thenReturn(List.of(3L));
+        when(sysRoleService.listByIds(List.of(3L))).thenReturn(List.of(disabled));
+
+        var auth = service.loadFresh(user);
+
+        assertThat(auth.getRoles()).isEmpty();
+        assertThat(auth.getMaxDataScope()).isEqualTo(DataScope.SELF);
+    }
+
+    @Test
+    void invalidScopeNeverGrantsAllDataOrBreaksAuthentication() {
+        var user = activeUser();
+        var invalid = new SysRole();
+        invalid.setStatus(1);
+        invalid.setRoleCode("EMPLOYEE");
+        invalid.setDataScope("INVALID");
+        when(sysUserMapper.selectRoleIdsByUserId(100L)).thenReturn(List.of(8L));
+        when(sysRoleService.listByIds(List.of(8L))).thenReturn(List.of(invalid));
+
+        var auth = service.loadFresh(user);
+
+        assertThat(auth.getRoles().getFirst().getDataScope()).isEqualTo(DataScope.SELF);
+        assertThat(auth.getMaxDataScope()).isEqualTo(DataScope.SELF);
+    }
+
+    @Test
+    void userMenuEvictionWaitsForCommit() {
+        when(cacheManager.getCache("menu")).thenReturn(cache);
+        TransactionSynchronizationManager.initSynchronization();
+        service.evictUserMenu(21L);
+        verify(cache, never()).evict(anyString());
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(cache).evict("v2:user:21");
+    }
+
+    @Test
     @DisplayName("缓存命中：直接返回缓存值，不查 DB")
     void getAuth_cacheHit_skipsDb() {
         mockCachePresent();
         CachedUserAuth cached = CachedUserAuth.builder().userId(100L).username("zhangsan").build();
-        when(cache.get("1:zhangsan")).thenReturn(new SimpleValueWrapper(cached));
+        when(cache.get("v2:1:zhangsan")).thenReturn(new SimpleValueWrapper(cached));
 
         CachedUserAuth result = service.getAuth(1L, "zhangsan");
 
@@ -117,7 +163,7 @@ class UserAuthCacheServiceImplTest {
     @DisplayName("缓存 miss：合并加载并回写缓存，二次调用不再查 DB")
     void getAuth_miss_loadsAndWritesBack() {
         mockCachePresent();
-        when(cache.get("1:zhangsan")).thenReturn(null);
+        when(cache.get("v2:1:zhangsan")).thenReturn(null);
         SysUser user = activeUser();
         when(sysUserMapper.selectByUsernameSimple(1L, "zhangsan")).thenReturn(user);
         stubFreshLoad(user);
@@ -135,10 +181,10 @@ class UserAuthCacheServiceImplTest {
         assertThat(first.getRoles().stream().filter(r -> r.getDataScope() == DataScope.CUSTOM).findFirst())
                 .hasValueSatisfying(r -> assertThat(r.getDeptIds()).containsExactly(10L, 11L));
 
-        verify(cache).put("1:zhangsan", first);
+        verify(cache).put("v2:1:zhangsan", first);
 
         // 回写后命中
-        when(cache.get("1:zhangsan")).thenReturn(new SimpleValueWrapper(first));
+        when(cache.get("v2:1:zhangsan")).thenReturn(new SimpleValueWrapper(first));
         CachedUserAuth second = service.getAuth(1L, "zhangsan");
         assertThat(second).isSameAs(first);
         verify(sysUserMapper, times(1)).selectByUsernameSimple(1L, "zhangsan");
@@ -148,7 +194,7 @@ class UserAuthCacheServiceImplTest {
     @DisplayName("用户不存在：返回 null 且不写缓存")
     void getAuth_userNotFound_noCacheWrite() {
         mockCachePresent();
-        when(cache.get("1:ghost")).thenReturn(null);
+        when(cache.get("v2:1:ghost")).thenReturn(null);
         when(sysUserMapper.selectByUsernameSimple(1L, "ghost")).thenReturn(null);
 
         assertThat(service.getAuth(1L, "ghost")).isNull();
@@ -159,7 +205,7 @@ class UserAuthCacheServiceImplTest {
     @DisplayName("用户已禁用：返回 null 且不写缓存")
     void getAuth_userDisabled_noCacheWrite() {
         mockCachePresent();
-        when(cache.get("1:zhangsan")).thenReturn(null);
+        when(cache.get("v2:1:zhangsan")).thenReturn(null);
         SysUser user = activeUser();
         user.setStatus(0);
         when(sysUserMapper.selectByUsernameSimple(1L, "zhangsan")).thenReturn(user);
@@ -188,7 +234,7 @@ class UserAuthCacheServiceImplTest {
 
         service.evictUser(1L, "zhangsan");
 
-        verify(cache).evict("1:zhangsan");
+        verify(cache).evict("v2:1:zhangsan");
     }
 
     @Test
@@ -206,7 +252,7 @@ class UserAuthCacheServiceImplTest {
         assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
         TransactionSynchronizationManager.getSynchronizations().forEach(s -> s.afterCommit());
 
-        verify(cache).evict("1:zhangsan");
+        verify(cache).evict("v2:1:zhangsan");
     }
 
     @Test
@@ -215,10 +261,14 @@ class UserAuthCacheServiceImplTest {
         mockCachePresent();
         TransactionSynchronizationManager.initSynchronization();
 
+        Cache menu = mock(Cache.class);
+        when(cacheManager.getCache("menu")).thenReturn(menu);
         service.evictAll();
+        verify(menu, never()).clear();
 
         verify(cache, never()).clear();
         TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
         verify(cache).clear();
+        verify(menu).clear();
     }
 }

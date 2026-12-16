@@ -75,6 +75,17 @@ class AuthControllerPermissionCacheTest {
         verifyNoInteractions(cache);
     }
 
+    @Test
+    void roleChangeWithSamePermissionsAlsoInvalidatesIdentityAndMenus() {
+        setCachedAuthorities("system:dept:list", "system:dept:import");
+        when(users.getUserRoleCodes(10L)).thenReturn(List.of("TENANT_ADMIN"));
+
+        controller.getUserInfo();
+
+        verify(cache).evictUser(1L, "admin");
+        verify(cache).evictUserMenu(10L);
+    }
+
     private static void setCachedAuthorities(String... codes) {
         var authorities = List.of(codes).stream().map(SimpleGrantedAuthority::new).toList();
         SecurityContextHolder.getContext().setAuthentication(

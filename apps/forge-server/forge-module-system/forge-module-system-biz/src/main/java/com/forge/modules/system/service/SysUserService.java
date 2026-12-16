@@ -31,12 +31,12 @@ public interface SysUserService extends IService<SysUser> {
     UserResponse getUserDetail(Long id);
 
     /**
-     * 新增用户
+     * 在操作租户内新增用户，默认类型 0，校验拟分配角色。
      */
     void addUser(UserRequest request);
 
     /**
-     * 更新用户
+     * 更新当前租户的用户。省略账户类型时保留原值，变更类型须有平台身份。
      */
     void updateUser(UserRequest request);
 
@@ -46,7 +46,7 @@ public interface SysUserService extends IService<SysUser> {
     void deleteUser(Long id);
 
     /**
-     * 批量删除用户
+     * 批量删除前先校验每个目标的租户和管理身份，有任一无权用户则整批拒绝。
      */
     void deleteUsers(List<Long> ids);
 
@@ -148,12 +148,12 @@ public interface SysUserService extends IService<SysUser> {
     List<Long> getUserRoleIds(Long userId);
 
     /**
-     * 分配用户角色（覆盖式）
+     * 覆盖用户角色。校验当前账户和目标角色权限，提交后失效认证及菜单缓存。
      */
     void assignUserRoles(Long userId, List<Long> roleIds);
 
     /**
-     * 批量分配用户角色（覆盖式，所选用户统一覆盖为同一角色集合）
+     * 批量覆盖角色。所有用户与目标角色通过校验后才开始替换。
      */
     void batchAssignUserRoles(UserRoleAssignRequest request);
 }

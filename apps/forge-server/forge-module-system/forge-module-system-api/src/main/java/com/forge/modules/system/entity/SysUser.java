@@ -72,7 +72,7 @@ public class SysUser implements TransPojo {
     private Long positionId;
 
     /**
-     * 账户类型(0:普通用户 1:管理员)
+     * 账户类型。0 为角色授权账户，1 为历史管理员，2 为平台超管。
      */
     private Integer accountType;
 

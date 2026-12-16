@@ -102,10 +102,15 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
         List<Long> roleIds = sysUserMapper.selectRoleIdsByUserId(user.getId());
         List<SysRole> roles = (roleIds == null || roleIds.isEmpty())
                 ? Collections.emptyList()
-                : sysRoleService.listByIds(roleIds);
+                : sysRoleService.listByIds(roleIds).stream()
+                        // 角色绑定可保留，但停用时不得进入身份判断、数据范围或后台任务恢复。
+                        .filter(role -> Integer.valueOf(1).equals(role.getStatus()))
+                        .toList();
 
-        DataScope maxDataScope = calculateMaxDataScope(roles);
         List<UserContext.DataScopeRoleInfo> roleInfos = toRoleInfos(roles);
+        // 范围级别越小覆盖越广。快照与逐角色信息共用同一次解析，避免异常值在二次解析时使登录失败。
+        DataScope maxDataScope = roleInfos.stream().map(UserContext.DataScopeRoleInfo::getDataScope)
+                .min(Comparator.comparing(DataScope::getLevel)).orElse(DataScope.SELF);
 
         return CachedUserAuth.builder()
                 .userId(user.getId())
@@ -134,6 +139,14 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
     }
 
     @Override
+    public void evictUserMenu(Long userId) {
+        doEvictAfterCommit(() -> {
+            Cache menu = cacheManager.getCache("menu");
+            if (menu != null) menu.evict(MENU_KEY_PREFIX + userId);
+        });
+    }
+
+    @Override
     public void evictAll() {
         doEvictAfterCommit(() -> {
             Cache cache = cacheManager.getCache(CACHE_NAME);
@@ -141,6 +154,9 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
                 cache.clear();
                 log.debug("[认证缓存] 全量失效（角色/菜单/部门级变更）");
             }
+            // 角色和授权关系变动后，用户菜单与认证快照必须同时重算。
+            Cache menu = cacheManager.getCache("menu");
+            if (menu != null) menu.clear();
         });
     }
 
@@ -162,26 +178,8 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
 
     private String buildKey(Long tenantId, String username) {
         long tenantSegment = tenantId != null ? tenantId : NULL_TENANT_KEY_SEGMENT;
-        return tenantSegment + ":" + username;
-    }
-
-    private DataScope calculateMaxDataScope(List<SysRole> roles) {
-        if (roles == null || roles.isEmpty()) {
-            return DataScope.SELF;
-        }
-        // DataScope 约定数值越小权限越大（ALL=1…SELF=5），
-        // 取 level 最小者即最大权限（修正原过滤器 .max 的取向反转）
-        return roles.stream()
-                .map(r -> {
-                    try {
-                        return DataScope.fromCode(r.getDataScope());
-                    } catch (Exception e) {
-                        log.warn("[认证缓存] 无效的数据权限值: {}", r.getDataScope());
-                        return DataScope.SELF;
-                    }
-                })
-                .min(Comparator.comparing(DataScope::getLevel))
-                .orElse(DataScope.SELF);
+        // 旧认证快照没有角色状态，升级后必须重新加载，避免停用角色被解释为管理身份。
+        return "v2:" + tenantSegment + ":" + username;
     }
 
     private List<UserContext.DataScopeRoleInfo> toRoleInfos(List<SysRole> roles) {
@@ -190,7 +188,12 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
                     UserContext.DataScopeRoleInfo info = new UserContext.DataScopeRoleInfo();
                     info.setRoleId(r.getId());
                     info.setRoleCode(r.getRoleCode());
-                    info.setDataScope(DataScope.fromCode(r.getDataScope()));
+                    try {
+                        info.setDataScope(DataScope.fromCode(r.getDataScope()));
+                    } catch (IllegalArgumentException e) {
+                        log.warn("[认证缓存] 角色 {} 的数据范围无效，限制为本人", r.getId());
+                        info.setDataScope(DataScope.SELF);
+                    }
                     if (DataScope.CUSTOM.equals(info.getDataScope())) {
                         info.setDeptIds(sysRoleDeptMapper.selectDeptIdsByRoleId(r.getId()));
                     }

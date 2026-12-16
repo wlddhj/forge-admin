@@ -22,6 +22,7 @@ import com.forge.modules.system.mapper.SysRoleMapper;
 import com.forge.modules.system.mapper.SysRoleMenuMapper;
 import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
+import com.forge.modules.system.service.AdminAccess;
 import com.forge.modules.system.service.SysRoleService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +51,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     private final SysUserMapper sysUserMapper;
     private final com.forge.modules.system.service.SysMenuService sysMenuService;
     private final UserAuthCacheService userAuthCacheService;
+    private final AdminAccess adminAccess;
 
     @Override
     public Page<RoleResponse> pageRoles(RoleQueryRequest request) {
@@ -96,6 +98,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addRole(RoleRequest request) {
+        AdminAccess.checkDefinition(request.getRoleCode());
         // 检查角色编码是否存在
         if (lambdaQuery().eq(SysRole::getRoleCode, request.getRoleCode()).exists()) {
             throw new BusinessException(ResultCode.ROLE_EXISTS);
@@ -119,6 +122,9 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
             throw new BusinessException("角色不存在");
         }
 
+        // 定义和角色菜单跨租户共享。修改前同时校验原编码和拟写入的编码。
+        AdminAccess.checkDefinition(role.getRoleCode());
+        AdminAccess.checkDefinition(request.getRoleCode());
         // 固定角色只能修改部分字段
         if (role.getIsFixed() != null && role.getIsFixed() == 1) {
             // 固定角色只能修改：数据权限、状态、描述
@@ -150,8 +156,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteRole(Long id) {
-        // 检查是否分配给用户
-        // 这里简化处理，实际需要检查关联
+        checkRoleDefinition(id);
         removeById(id);
         sysRoleMenuMapper.deleteByRoleId(id);
         userAuthCacheService.evictAll();
@@ -160,17 +165,20 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteRoles(List<Long> ids) {
+        ids.forEach(this::checkRoleDefinition);
         removeByIds(ids);
         ids.forEach(sysRoleMenuMapper::deleteByRoleId);
         userAuthCacheService.evictAll();
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void updateStatus(Long id, Integer status) {
         SysRole role = getById(id);
         if (role == null) {
             throw new BusinessException("角色不存在");
         }
+        AdminAccess.checkDefinition(role.getRoleCode());
         role.setStatus(status);
         updateById(role);
         // 角色启停影响权限码与数据权限，全量失效（提交后生效）
@@ -188,6 +196,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Transactional(rollbackFor = Exception.class)
     @CacheEvict(value = "menu", allEntries = true)
     public void assignMenus(Long roleId, List<Long> menuIds) {
+        checkRoleDefinition(roleId);
         // 非平台超管只能保存租户套餐边界内的菜单，越界部分静默剔除（allowed 含祖先目录，不影响正常父目录勾选）
         UserContext userContext = UserContext.get();
         if (userContext == null || !userContext.isPlatformAdmin()) {
@@ -229,25 +238,20 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void assignUsers(Long roleId, List<Long> userIds) {
-        List<Long> distinctUserIds = (userIds == null) ? new ArrayList<>()
-                : userIds.stream().distinct().collect(Collectors.toList());
-
+        adminAccess.checkGrants(List.of(roleId));
+        List<Long> distinctUserIds = userIds == null ? List.of() : userIds.stream().distinct().toList();
         if (!distinctUserIds.isEmpty()) {
-            // 存在性校验（数量不符说明含不存在或已删除的用户）
-            List<SysUser> users = sysUserMapper.selectBatchIds(distinctUserIds);
+            List<SysUser> users = sysUserMapper.selectByIds(distinctUserIds);
             if (users.size() != distinctUserIds.size()) {
                 throw new BusinessException(ResultCode.USER_NOT_FOUND);
             }
-            // 租户越权校验（与用户侧分配角色同规则：平台超管放行）
-            UserContext currentUser = UserContext.get();
-            Long currentTenantId = currentUser != null ? currentUser.getTenantId() : null;
-            boolean isPlatformAdmin = currentUser != null && currentUser.isPlatformAdmin();
-            for (SysUser user : users) {
-                if (currentTenantId != null && !isPlatformAdmin && !currentTenantId.equals(user.getTenantId())) {
-                    throw new BusinessException("无权修改其他租户的用户");
-                }
-            }
+            adminAccess.checkUsers(users);
         }
+        // 空集也会撤销成员。覆盖写入前把即将移除的用户纳入同样的保护范围。
+        Set<Long> retained = Set.copyOf(distinctUserIds);
+        var removed = sysUserRoleMapper.selectUserIdsByRoleId(roleId).stream()
+                .filter(id -> !retained.contains(id)).toList();
+        if (!removed.isEmpty()) adminAccess.checkUsers(sysUserMapper.selectByIds(removed));
 
         // 覆盖式重写关联（空集=清空该角色全部用户）
         sysUserRoleMapper.deleteByRoleId(roleId);
@@ -262,6 +266,13 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         }
         // 覆盖式重写会移除旧持有者的角色绑定（无法穷举旧持有者），全量失效（提交后生效）
         userAuthCacheService.evictAll();
+    }
+
+    /** 写共享配置前读取真实角色，不能信任客户端提供的编码。 */
+    private void checkRoleDefinition(Long roleId) {
+        SysRole role = getById(roleId);
+        if (role == null) throw new BusinessException("角色不存在");
+        AdminAccess.checkDefinition(role.getRoleCode());
     }
 
     private RoleResponse convertToResponse(SysRole role) {

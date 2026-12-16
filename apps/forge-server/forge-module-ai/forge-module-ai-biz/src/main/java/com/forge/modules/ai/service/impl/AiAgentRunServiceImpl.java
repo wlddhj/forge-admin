@@ -17,6 +17,7 @@ import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.service.AiAgentRunService;
+import com.forge.modules.ai.service.AiPersonalAccess;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -26,7 +27,6 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -64,9 +64,9 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     public Map<String, Object> pageRuns(Long agentId, String status, String triggerType, Long conversationId,
                                          int pageNum, int pageSize) {
         LambdaQueryWrapper<AiAgentRun> wrapper = new LambdaQueryWrapper<>();
-        // 运行记录含用户 prompt 摘要与工具入出参：非管理员仅可见本人运行
-        if (!SecurityHelper.isAdmin()) {
-            wrapper.eq(AiAgentRun::getUserId, SecurityHelper.getCurrentUserId());
+        // 运行记录含个人指令和工具入出参。任务明细可按编号单独授权，不扩大个人列表。
+        if (!AiPersonalAccess.hasLegacyAccess()) {
+            wrapper.eq(AiAgentRun::getUserId, AiPersonalAccess.requireUserId());
         }
         wrapper.eq(agentId != null, AiAgentRun::getAgentId, agentId);
         wrapper.eq(status != null && !status.isBlank(), AiAgentRun::getStatus, status);
@@ -141,15 +141,13 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     }
 
     /**
-     * 个人运行沿用本人和租户管理员规则。任务固定使用 userId 0，必须通过执行流水验证发起人
+     * 个人运行沿用本人和历史类型 1 的归属规则。任务固定使用 userId 0，必须通过执行流水验证发起人
      * 或当前租户的管理身份。平台用户不能据此读取他人的对话、业务运行或 BOT 记录。
      */
     private AiAgentRun requireReadableRun(Long runId) {
         var run = runMapper.selectById(runId);
         if (run != null) {
-            if (SecurityHelper.isAdmin()) return run;
-            Long userId = SecurityHelper.getCurrentUserId();
-            if (userId != null && userId > 0 && Objects.equals(run.getUserId(), userId)) return run;
+            if (AiPersonalAccess.canAccess(run.getUserId())) return run;
             if (hasAuthority("ai:agent:query") && jobAccess.canReadRun(run)) return run;
         }
         throw new BusinessException(404, "运行记录不存在");

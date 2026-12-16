@@ -669,7 +669,17 @@ BusinessType 类型：`INSERT`、`UPDATE`、`DELETE`、`EXPORT`、`IMPORT`、`OT
 @DataPermission(deptAlias = "d", userAlias = "u")
 ```
 
-适用于需要按部门/用户数据范围过滤的查询。
+适用于需要按部门或用户数据范围过滤的查询。当前用户与岗位表由 [DeptDataPermissionRule](../../apps/forge-server/forge-module-system/forge-module-system-biz/src/main/java/com/forge/common/permission/DeptDataPermissionRule.java) 处理。其他表须有对应规则，标注后用真实 Mapper 校验分页、总数和导出。
+
+管理员身份、菜单权限、租户范围、数据范围和资源归属分别校验。身份从登录上下文获取，缺失时拒绝。具体口径见[管理员身份和数据范围](../guide/data-permission-guide.md#管理员身份和数据范围)。
+
+| 用途 | 使用方法 |
+| --- | --- |
+| 仅平台管理、切换业务租户 | `SecurityHelper.isPlatformAdmin()` |
+| 仅租户管理身份（兼容历史类型 1） | `SecurityHelper.isTenantAdmin()` |
+| 允许两类管理员的租户内操作 | `SecurityHelper.isAdmin()`，并核对当前业务租户和所需的权限码 |
+| 判断部门数据范围是否为全部 | `SecurityHelper.hasAllDataScope()` |
+| 当前资源可读写、可办理 | 按所属用户、关联任务、候选人或业务明确授权的角色校验 |
 
 ### 4.3 接口限流
 
@@ -690,7 +700,7 @@ BusinessType 类型：`INSERT`、`UPDATE`、`DELETE`、`EXPORT`、`IMPORT`、`OT
 
 ### 4.5 资源归属与防泄露
 
-- 按 id 直查的资源（会话/文档/运行记录/任务等），操作前必须走 **`requireOwnedXxx(id)` 归属校验**：不存在或（非管理员且非本人）→ **404**（不泄露存在性）；列表查询非管理员强制追加 userId 条件。管理员豁免统一 `SecurityHelper.isAdmin()` / `workflow_admin` 角色。
+- 按 id 直查会话、文档、运行记录、任务等资源时，操作前必须做 **`requireOwnedXxx(id)` 归属校验**。不存在或无权统一返回 **404**，列表、详情、附件和写操作使用同一归属规则。不可用通用 `isAdmin()` 跳过个人数据或审批候选人校验。业务豁免要有独立入口和反向测试。
 - 错误响应**不回传 `e.getMessage()`/内部异常细节**——固定友好文案 + 服务端日志留详情。
 - 敏感字段出参走**类型级脱敏**（如 `hasSecret` 布尔替代明文，参照 `ImChannelConfigResponse`），禁在 Controller 散点 mask。
 - 引擎/框架内部键（`__` 前缀变量、节流标记等）不得随接口出参。

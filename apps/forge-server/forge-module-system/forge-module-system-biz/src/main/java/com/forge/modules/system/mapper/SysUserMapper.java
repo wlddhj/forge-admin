@@ -33,12 +33,12 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
     java.util.List<SysUser> selectUserRangeById(@Param("lastId") Long lastId, @Param("batchSize") int batchSize);
 
     /**
-     * 根据用户ID查询角色编码列表
+     * 按用户 ID 查询启用角色的编码，用于当前用户信息
      */
     List<String> selectRoleCodesByUserId(@Param("userId") Long userId);
 
     /**
-     * 根据用户ID查询权限编码列表；menuIds 非空时仅统计套餐边界内的菜单（租户套餐过滤）；
+     * 仅由启用角色和菜单返回用户的权限编码列表；menuIds 非空时仅统计套餐边界内的菜单（租户套餐过滤）；
      * excludeMenuIds 非空时排除未启用插件的菜单（插件启停过滤，PluginMenuFilter 提供）
      */
     List<String> selectPermissionCodesByUserId(@Param("userId") Long userId,
@@ -46,7 +46,7 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
                                                @Param("excludeMenuIds") List<Long> excludeMenuIds);
 
     /**
-     * 根据用户ID查询角色ID列表
+     * 按用户 ID 查询已绑定的角色 ID，包含停用角色，仅用于管理回显或加载后筛选
      */
     List<Long> selectRoleIdsByUserId(@Param("userId") Long userId);
 

@@ -4,6 +4,7 @@ import com.aizuda.bpm.engine.TaskAccessStrategy;
 import com.aizuda.bpm.engine.core.enums.ActorType;
 import com.aizuda.bpm.engine.entity.FlwTaskActor;
 import com.forge.common.utils.UserContext;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,11 +28,6 @@ import java.util.Optional;
 @Slf4j
 @Component
 public class ForgeTaskAccessStrategy implements TaskAccessStrategy {
-
-    /**
-     * 管理员角色列表
-     */
-    private static final String[] ADMIN_ROLES = {"admin", "workflow_admin"};
 
     private final FlowLongIdentityService identityService;
 
@@ -74,16 +70,9 @@ public class ForgeTaskAccessStrategy implements TaskAccessStrategy {
             }
         }
 
-        // 3. 检查是否有管理员权限
-        UserContext userContext = UserContext.get();
-        if (userContext != null && userContext.isAdmin()) {
-            log.debug("管理员用户 {} 可访问任意任务", userId);
-            // 返回第一个参与者作为占位符（管理员有权限，但不是候选人）
-            return taskActors.get(0);
-        }
-
-        // 4. 检查用户角色（如果 UserContext 中有角色信息）
-        if (hasWorkflowAdminRole(userContext)) {
+        // 仅当前操作者自己的工作流权限可豁免候选人校验，代查其他用户时不能借用。
+        if (UserContext.getCurrentUserId() != null && userId.equals(UserContext.getCurrentUserId().toString())
+                && WorkflowPermissionSupport.hasWorkflowAdminRole()) {
             log.debug("工作流管理员用户 {} 可访问任意任务", userId);
             return taskActors.get(0);
         }
@@ -114,28 +103,6 @@ public class ForgeTaskAccessStrategy implements TaskAccessStrategy {
         } catch (NumberFormatException e) {
             return false;
         }
-    }
-
-    /**
-     * 检查是否是工作流管理员
-     */
-    private boolean hasWorkflowAdminRole(UserContext userContext) {
-        if (userContext == null || userContext.getRoles() == null) {
-            return false;
-        }
-
-        return userContext.getRoles().stream()
-                .anyMatch(role -> {
-                    if (role.getRoleCode() == null) {
-                        return false;
-                    }
-                    for (String adminRole : ADMIN_ROLES) {
-                        if (adminRole.equalsIgnoreCase(role.getRoleCode())) {
-                            return true;
-                        }
-                    }
-                    return false;
-                });
     }
 
     /**

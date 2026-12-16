@@ -25,6 +25,7 @@ import com.forge.modules.system.mapper.SysRoleDeptMapper;
 import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserPositionMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
+import com.forge.modules.system.service.AdminAccess;
 import com.forge.modules.system.service.SysDeptService;
 import com.forge.modules.system.service.SysRoleService;
 import com.forge.modules.system.service.SysUserService;
@@ -71,6 +72,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     private final Optional<PluginMenuFilter> pluginMenuFilter;
     private final com.forge.modules.system.auth.service.LoginAttemptService loginAttemptService;
     private final UserAuthCacheService userAuthCacheService;
+    private final AdminAccess adminAccess;
 
     @Override
     @DataPermission(enable = false) // 禁用数据权限，避免循环依赖
@@ -94,8 +96,9 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     private void loadUserRolesWithDataScope(SysUser user) {
         List<Long> roleIds = sysUserMapper.selectRoleIdsByUserId(user.getId());
         if (roleIds != null && !roleIds.isEmpty()) {
-            List<SysRole> roles = sysRoleService.listByIds(roleIds);
-            if (roles != null && !roles.isEmpty()) {
+            List<SysRole> roles = sysRoleService.listByIds(roleIds).stream()
+                    .filter(role -> Integer.valueOf(1).equals(role.getStatus())).toList();
+            if (!roles.isEmpty()) {
                 // 为每个角色加载 deptIds
                 for (SysRole role : roles) {
                     if ("2".equals(role.getDataScope())) {
@@ -104,7 +107,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                     }
                 }
                 user.setRoles(roles);
-                user.setRoleIds(roleIds);
+                user.setRoleIds(roles.stream().map(SysRole::getId).toList());
             }
         }
     }
@@ -155,20 +158,20 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         return response;
     }
 
-@Override
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public void addUser(UserRequest request) {
         // 检查用户名是否存在（同一租户下不能重复）
-        Long tenantId = UserContext.get().getTenantId();
-        if (tenantId == null) {
-            throw new BusinessException("无法识别当前租户，请检查请求头 X-Tenant-Id");
-        }
+        long tenantId = adminAccess.tenant();
+        int type = adminAccess.accountType(null, request.getAccountType());
+        adminAccess.checkGrants(request.getRoleIds());
         if (getByUsername(tenantId, request.getUsername()) != null) {
             throw new BusinessException(ResultCode.USER_EXISTS);
         }
 
         SysUser user = new SysUser();
-        BeanUtil.copyProperties(request, user, "password", "roleIds", "positionIds");
+        BeanUtil.copyProperties(request, user, "id", "password", "roleIds", "positionIds", "accountType");
+        user.setAccountType(type);
         user.setPassword(passwordEncoder.encode(request.getPassword()));
         user.setStatus(1);
         // 同步明文搜索字段（phone/email 字段本身会被 EncryptTypeHandler 加密）
@@ -193,14 +196,9 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         // 记录原用户名：改名时需同时失效新旧两把缓存 key
         String oldUsername = user.getUsername();
 
-        // 跨租户防护：不允许跨租户修改用户（仅平台超管可跨租户）
-        Long currentTenantId = UserContext.get().getTenantId();
-        UserContext currentUser = UserContext.get();
-        boolean isPlatformAdmin = currentUser != null && currentUser.isPlatformAdmin();
-        if (currentTenantId != null && !isPlatformAdmin
-                && !currentTenantId.equals(user.getTenantId())) {
-            throw new BusinessException("无权修改其他租户的用户");
-        }
+        adminAccess.checkUsers(List.of(user));
+        int type = adminAccess.accountType(user.getAccountType(), request.getAccountType());
+        adminAccess.checkGrants(request.getRoleIds());
 
         // 检查用户名是否重复（同一租户下不能重复）
         if (!user.getUsername().equals(request.getUsername())) {
@@ -209,19 +207,19 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             }
         }
 
-        BeanUtil.copyProperties(request, user, "password", "roleIds", "positionIds");
+        BeanUtil.copyProperties(request, user, "id", "password", "roleIds", "positionIds", "accountType");
+        user.setAccountType(type);
         if (StrUtil.isNotBlank(request.getPassword())) {
             user.setPassword(passwordEncoder.encode(request.getPassword()));
         }
         // 同步明文搜索字段
         fillSearchSuffixes(user);
-        // 保留原 tenantId，防止通过 updateUser 迁移用户到其他租户
-        user.setTenantId(user.getTenantId());
         updateById(user);
 
         // 更新用户角色关联
         sysUserRoleMapper.deleteByUserId(user.getId());
         saveUserRoles(user.getId(), request.getRoleIds());
+        userAuthCacheService.evictUserMenu(user.getId());
         // 更新用户岗位关联
         sysUserPositionMapper.deleteByUserId(user.getId());
         saveUserPositions(user.getId(), request.getPositionIds());
@@ -234,18 +232,20 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Transactional(rollbackFor = Exception.class)
     public void deleteUser(Long id) {
         SysUser user = getById(id);
+        if (user == null) throw new BusinessException(ResultCode.USER_NOT_FOUND);
+        adminAccess.checkUsers(List.of(user));
         removeById(id);
         sysUserRoleMapper.deleteByUserId(id);
         sysUserPositionMapper.deleteByUserId(id);
-        if (user != null) {
-            userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
-        }
+        userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteUsers(List<Long> ids) {
         List<SysUser> users = listByIds(ids);
+        if (users.size() != ids.stream().distinct().count()) throw new BusinessException(ResultCode.USER_NOT_FOUND);
+        adminAccess.checkUsers(users);
         removeByIds(ids);
         ids.forEach(id -> {
             sysUserRoleMapper.deleteByUserId(id);
@@ -266,9 +266,11 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (user == null) {
             throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
-        checkTenantAccess(user);
+        adminAccess.checkUsers(List.of(user));
+        adminAccess.checkGrants(roleIds);
         sysUserRoleMapper.deleteByUserId(userId);
         saveUserRoles(userId, roleIds);
+        userAuthCacheService.evictUserMenu(userId);
         userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
     }
 
@@ -279,32 +281,24 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (users.size() != request.getUserIds().size()) {
             throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
-        users.forEach(this::checkTenantAccess);
+        adminAccess.checkUsers(users);
+        adminAccess.checkGrants(request.getRoleIds());
         for (SysUser user : users) {
             sysUserRoleMapper.deleteByUserId(user.getId());
             saveUserRoles(user.getId(), request.getRoleIds());
+            userAuthCacheService.evictUserMenu(user.getId());
         }
         users.forEach(user -> userAuthCacheService.evictUser(user.getTenantId(), user.getUsername()));
     }
 
-    /**
-     * 跨租户防护：不允许跨租户操作用户（仅平台超管可跨租户），与 updateUser 保持一致
-     */
-    private void checkTenantAccess(SysUser user) {
-        UserContext currentUser = UserContext.get();
-        Long currentTenantId = currentUser != null ? currentUser.getTenantId() : null;
-        boolean isPlatformAdmin = currentUser != null && currentUser.isPlatformAdmin();
-        if (currentTenantId != null && !isPlatformAdmin && !currentTenantId.equals(user.getTenantId())) {
-            throw new BusinessException("无权修改其他租户的用户");
-        }
-    }
-
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public void updateStatus(Long id, Integer status) {
         SysUser user = getById(id);
         if (user == null) {
             throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
+        adminAccess.checkUsers(List.of(user));
         user.setStatus(status);
         updateById(user);
         // 禁用/启用立即生效：失效认证缓存，下一次请求重载后禁用用户不再通过认证
@@ -318,6 +312,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (user == null) {
             throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
+        adminAccess.checkUsers(List.of(user));
         // 生成符合复杂度的随机密码，强制下次登录修改
         String randomPassword = cryptoUtils.generateRandomPassword(passwordPolicyProperties.getRandomPasswordLength());
         String encodedPassword = passwordEncoder.encode(randomPassword);
@@ -343,6 +338,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (user == null) {
             throw new BusinessException(ResultCode.USER_NOT_FOUND);
         }
+        adminAccess.checkUsers(List.of(user));
         // 清除数据库锁定状态
         user.setPasswordErrorCount(0);
         user.setLockTime(null);
@@ -402,7 +398,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
      * 普通用户返回套餐允许菜单 ID，套餐未配置时返回空列表（权限码收敛为空）。
      */
     private List<Long> getPackageMenuFilter(SysUser user) {
-        if (user == null || Integer.valueOf(2).equals(user.getAccountType())) {
+        if (user == null || UserContext.isPlatformAccount(user.getAccountType())) {
             return null;
         }
         return new ArrayList<>(sysMenuService.getPackageAllowedMenuIds(user.getTenantId()));
@@ -653,6 +649,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             throw new BusinessException("导入数据不能为空");
         }
 
+        long tenantId = adminAccess.tenant();
         UserImportResultDTO result = UserImportResultDTO.builder().build();
 
         for (UserImportDTO importUser : importUsers) {
@@ -668,12 +665,13 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                 }
 
                 // 判断用户名是否已存在（同一租户下不能重复）
-                SysUser existUser = sysUserMapper.selectByUsernameSimple(UserContext.get().getTenantId(), importUser.getUsername());
+                SysUser existUser = sysUserMapper.selectByUsernameSimple(tenantId, importUser.getUsername());
 
                 if (existUser == null) {
                     // 新增用户
                     SysUser user = new SysUser();
-                    BeanUtil.copyProperties(importUser, user);
+                    BeanUtil.copyProperties(importUser, user, "accountType");
+                    user.setAccountType(0);
                     String defaultPassword = cryptoUtils.generateRandomPassword(passwordPolicyProperties.getRandomPasswordLength());
                     user.setPassword(passwordEncoder.encode(defaultPassword));
                     user.setPasswordUpdateTime(java.time.LocalDateTime.now());
@@ -685,7 +683,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                     result.getCreateUsernames().add(importUser.getUsername());
                 } else if (updateSupport) {
                     // 更新已有用户
-                    BeanUtil.copyProperties(importUser, existUser, "id", "password");
+                    adminAccess.checkUsers(List.of(existUser));
+                    BeanUtil.copyProperties(importUser, existUser, "id", "password", "accountType");
                     updateById(existUser);
                     userAuthCacheService.evictUser(existUser.getTenantId(), existUser.getUsername());
                     result.getUpdateUsernames().add(importUser.getUsername());

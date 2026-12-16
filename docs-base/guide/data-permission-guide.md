@@ -8,11 +8,35 @@
 
 > ⚠️ **重要说明**：数据权限**默认关闭**，只有使用 `@DataPermission` 注解标注的方法才会启用数据权限过滤。
 
+## 管理员身份和数据范围
+
+账号类型来自 `sys_user.account_type`，角色编码来自当前账号所属租户的有效绑定。登录时加载启用且未删除的角色和菜单。平台账号切换业务租户时，登录身份保持不变，查询和写入以所选租户为准。
+
+| 账号条件 | 平台超管 | 租户管理员 | 通用管理身份 |
+| --- | --- | --- | --- |
+| 类型 2 | 是 | 否 | 是 |
+| 类型 1（存量） | 否 | 是 | 是 |
+| 类型 0 且持有 `TENANT_ADMIN` | 否 | 是 | 是 |
+| 类型 0 的其他用户，包括仅绑定 `SUPER_ADMIN` | 否 | 否 | 否 |
+| 缺少上下文或账号类型未知 | 否 | 否 | 否 |
+
+`SecurityHelper` 与 `UserContext` 使用同一套规则。`isAdmin()` 用于同时接受两种管理身份的场景。平台级入口使用 `isPlatformAdmin()`。菜单权限码、当前租户和具体资源授权仍逐项校验。`hasAllDataScope()` 只判断启用角色算出的数据范围是否为 `ALL`。拥有全部数据范围不会获得管理员身份。
+
+- 平台管理员可以管理租户、套餐以及内置管理员角色的共享定义。用户维护中省略类型时，新账号默认类型 0，更新保留原值。只有平台管理员可显式变更为 0 或 2，不再新授类型 1。
+- 角色成员关系在操作租户内维护。授予 `TENANT_ADMIN` 需要管理身份，授予 `SUPER_ADMIN` 需要平台身份。用户编辑、批量授权及从角色页覆盖成员都要检查原成员和目标成员，普通账号不得修改管理员账号。
+- 在流程实例查询、回调查询等权限满足后，两类管理员和工作流管理员可排查流程。代办审批、撤回、发起范围及参与人豁免仍由工作流角色 `admin`、`workflow_admin` 或历史类型 1 判定。
+- 个人会话、文档、附件和运行历史保留原有本人及历史类型 1 范围。两类管理员在所选业务租户内可查询有执行记录关联的 Agent 任务详情，个人 BOT 和知识库另按本人授权。
+- 身份和菜单缓存使用 `v2:` 前缀，升级后首次请求重新加载。通过管理接口修改授权后，事务提交时失效对应缓存。前端刷新用户信息时也会核对账户类型、角色与权限。无需修改现有账户或迁移数据库。
+
+### 回归检查
+
+用两个租户和相同名称的测试账号分别验证平台切换、租户成员授权与撤销。停用角色后确认用户信息、权限码、菜单、数据范围和后台身份重载均不再包含该角色。个人资源应只返回原授权内容。仅有管理员身份时，确认不能代替审批候选人。自动化用例见 [AdminAccessTest](../../apps/forge-server/forge-server/src/test/java/com/forge/integration/AdminAccessTest.java) 和 [JobScheduleIntegrationTest](../../apps/forge-server/forge-server/src/test/java/com/forge/integration/JobScheduleIntegrationTest.java)。
+
 ## 默认行为
 
 | 场景 | 行为 |
 |------|------|
-| **没有 @DataPermission 注解** | 不进行任何数据权限过滤，返回所有数据 |
+| **没有 @DataPermission 注解** | 不启用该注解的过滤规则，租户隔离和业务自身的授权条件仍然生效 |
 | **使用 @DataPermission 注解** | 启用数据权限过滤，根据用户权限范围过滤数据 |
 
 ## 架构升级 v2.0
@@ -36,11 +60,11 @@
 
 | 范围代码 | 范围名称 | 说明 |
 |---------|---------|------|
-| 1 | 全部数据权限 | 查看所有数据（超级管理员） |
+| 1 | 全部数据权限 | 查看操作租户中该规则覆盖的全部数据 |
 | 2 | 自定义数据权限 | 查看指定部门的数据 |
 | 3 | 本部门数据权限 | 只能查看本部门的数据 |
 | 4 | 本部门及以下数据权限 | 查看本部门及子部门的数据 |
-| 5 | 仅本人数据权限 | 只能查看自己的数据 |
+| 5 | 仅本人数据权限 | 用户列表只看本人，岗位列表只看本人在当前租户绑定的岗位 |
 
 ## 技术实现
 
@@ -360,84 +384,11 @@ public class MyBatisUtils {
 - 保留 `String` 版本作为兼容层
 - 统一使用 JSQLParser 类型系统
 
-#### 8. 部门数据权限规则（新实现）
+#### 8. 部门数据权限规则
 
-**文件**: `apps/forge-server/src/main/java/com/standadmin/common/permission/DeptDataPermissionRule.java`
+以 [DeptDataPermissionRule](../../apps/forge-server/forge-module-system/forge-module-system-biz/src/main/java/com/forge/common/permission/DeptDataPermissionRule.java) 为准。它处理标有 `@DataPermission` 的 `sys_user`、`sys_position` 查询，包括用户列表、导出、岗位列表以及使用这两张表的受控查询。过滤在分页之前生效。
 
-```java
-@Slf4j
-@Component
-public class DeptDataPermissionRule implements DataPermissionRule {
-
-    @Override
-    public Set<String> getTableNames() {
-        // ⚠️ 注意：sys_job 表没有 dept_id 字段，已被移除
-        return Set.of("sys_user", "sys_position");
-    }
-
-    @Override
-    public Expression getExpression(String tableName, Alias tableAlias) {
-        UserContext context = UserContext.get();
-        if (context == null) {
-            return MyBatisUtils.buildNoPermissionExpression();
-        }
-
-        if (context.isAdmin()) {
-            return null;
-        }
-
-        // 获取缓存的数据权限信息
-        DeptDataScopeInfo dataScopeInfo = context.getContext(CONTEXT_KEY, DeptDataScopeInfo.class);
-        if (dataScopeInfo == null) {
-            dataScopeInfo = calculateDataScopeInfo(context);
-            context.setContext(CONTEXT_KEY, dataScopeInfo);
-        }
-
-        // 获取表别名（优先使用 Alias 对象的名称）
-        String alias = tableAlias != null ? tableAlias.getName() : tableName;
-
-        return buildExpression(alias, dataScopeInfo, context);
-    }
-
-    private Expression buildExpression(String alias, DeptDataScopeInfo info, UserContext context) {
-        if (info.isAll()) {
-            return null;
-        }
-
-        List<Expression> conditions = new ArrayList<>();
-
-        // 部门权限
-        if (info.getDeptIds() != null && !info.getDeptIds().isEmpty()) {
-            // 使用 Alias 对象构建表达式
-            conditions.add(MyBatisUtils.buildInExpression(
-                null, new Alias(alias), "dept_id",
-                info.getDeptIds().toArray(new Long[0])
-            ));
-        }
-
-        // 仅本人权限
-        if (info.isSelf()) {
-            conditions.add(MyBatisUtils.buildEqualsExpression(
-                null, new Alias(alias), "id", context.getUserId()
-            ));
-        }
-
-        // 组合条件：OR 逻辑
-        if (conditions.isEmpty()) {
-            return MyBatisUtils.buildNoPermissionExpression();
-        } else if (conditions.size() == 1) {
-            return conditions.get(0);
-        } else {
-            return MyBatisUtils.buildOrExpression(conditions.toArray(new Expression[0]));
-        }
-    }
-}
-```
-
-**重要更新**：
-- 参数类型使用 `Alias` 而不是 `String`
-- `sys_job` 已从表名列表中移除（无 `dept_id` 字段）
-- 从 `Alias` 对象提取表别名：`tableAlias.getName()`
+按有效角色中范围编号最小的配置计算最大数据范围。自定义部门取有效自定义角色所选部门的并集，空配置无数据。本部门及下级使用部门树缓存。本人岗位用当前租户和用户编号查询 `sys_user_position`。多租户开启时缺少业务租户、非平台账号跨租户、缺少用户或数据范围均无数据。部门导入继续使用独立的业务授权。
 
 #### 9. 数据权限注解（增强版）
 
@@ -624,7 +575,7 @@ public class OrderDataPermissionRule implements DataPermissionRule {
             return MyBatisUtils.buildNoPermissionExpression();
         }
 
-        if (context.isAdmin()) {
+        if (context.hasAllDataScope()) {
             return null;
         }
 

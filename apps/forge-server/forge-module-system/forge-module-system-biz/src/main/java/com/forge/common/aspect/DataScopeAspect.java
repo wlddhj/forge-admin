@@ -45,8 +45,8 @@ public class DataScopeAspect {
             return;
         }
 
-        // 如果是超级管理员，不过滤数据
-        if (user.getAccountType() != null && user.getAccountType() == 1) {
+        // 管理身份不替代角色配置的数据范围。
+        if (UserContext.get().hasAllDataScope()) {
             return;
         }
 

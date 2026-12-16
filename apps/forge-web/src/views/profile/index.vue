@@ -20,7 +20,7 @@
             </div>
             <div class="user-info">
               <h2>{{ userInfo.nickname || userInfo.username }}</h2>
-              <p class="role">{{ userInfo.accountType === 1 ? '管理员' : '普通用户' }}</p>
+              <p class="role">{{ adminIdentityLabel(userStore.userInfo) }}</p>
               <p class="dept">{{ userInfo.deptName || '暂无部门' }}</p>
             </div>
             <el-descriptions :column="1" border size="small">
@@ -91,6 +91,7 @@ import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules, UploadRequestOptions } from 'element-plus'
 import { User } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { adminIdentityLabel } from '@/utils/adminIdentity'
 import { formatDateTime } from '@/utils/dateFormat'
 import { updateUserInfo, updatePassword, updateAvatar } from '@/api/user'
 import { uploadAvatarFile } from '@/api/system'

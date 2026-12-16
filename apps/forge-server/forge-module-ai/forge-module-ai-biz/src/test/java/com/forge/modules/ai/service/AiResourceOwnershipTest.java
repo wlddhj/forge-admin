@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.dto.request.DocumentSummaryRequest;
@@ -27,7 +28,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
@@ -35,7 +35,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,7 +76,6 @@ class AiResourceOwnershipTest {
 
     private AiDocumentServiceImpl documentService;
     private AiAgentRunServiceImpl runService;
-    private MockedStatic<SecurityHelper> securityHelper;
 
     @BeforeAll
     static void initTableInfo() {
@@ -92,14 +90,15 @@ class AiResourceOwnershipTest {
                 documentMapper, attachmentService, modelService);
         runService = new AiAgentRunServiceImpl(runMapper, runStepMapper, todoMapper, teamMapper,
                 aiChatService, null, null, new TenantProperties(), null);
-        securityHelper = mockStatic(SecurityHelper.class);
-        securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(OUTSIDER);
-        securityHelper.when(SecurityHelper::isAdmin).thenReturn(false);
+        UserContext user = new UserContext();
+        user.setUserId(OUTSIDER);
+        user.setAccountType(0);
+        UserContext.set(user);
     }
 
     @AfterEach
     void tearDown() {
-        securityHelper.close();
+        UserContext.clear();
     }
 
     private AiDocument ownedDocument() {
@@ -151,10 +150,10 @@ class AiResourceOwnershipTest {
     }
 
     @Test
-    @DisplayName("管理员豁免可读任意文档")
+    @DisplayName("历史类型 1 豁免可读任意文档")
     void getDocument_shouldAllowAdmin() {
         ownedDocument();
-        securityHelper.when(SecurityHelper::isAdmin).thenReturn(true);
+        UserContext.get().setAccountType(1);
         DocumentResponse response = documentService.getDocument(DOC_ID);
         assertEquals(DOC_ID, response.getId());
     }
@@ -195,12 +194,28 @@ class AiResourceOwnershipTest {
     }
 
     @Test
-    @DisplayName("管理员豁免：运行记录与步骤可读")
+    @DisplayName("历史类型 1 豁免：运行记录与步骤可读")
     void run_shouldAllowAdmin() {
         ownedRun();
-        securityHelper.when(SecurityHelper::isAdmin).thenReturn(true);
+        UserContext.get().setAccountType(1);
         when(runStepMapper.selectList(any())).thenReturn(List.of());
         assertEquals(RUN_ID, runService.getRun(RUN_ID).getId());
         assertEquals(0, runService.getSteps(RUN_ID).size());
+    }
+
+    @Test
+    void administratorsCannotReadOthersPersonalDocumentsOrRuns() {
+        ownedDocument();
+        ownedRun();
+        var role = new UserContext.DataScopeRoleInfo();
+        role.setRoleCode("TENANT_ADMIN");
+        UserContext.get().setRoles(List.of(role));
+        for (int type : List.of(0, 2)) {
+            UserContext.get().setAccountType(type);
+            assertEquals(true, SecurityHelper.isAdmin());
+            assertEquals(404, assertThrows(BusinessException.class, () -> documentService.getDocument(DOC_ID)).getCode());
+            assertEquals(404, assertThrows(BusinessException.class, () -> runService.getSteps(RUN_ID)).getCode());
+        }
+        verify(runStepMapper, never()).selectList(any());
     }
 }

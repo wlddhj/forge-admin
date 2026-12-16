@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.ResultCode;
+import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.dto.tenant.TenantQueryRequest;
 import com.forge.modules.system.dto.tenant.TenantRequest;
@@ -45,9 +46,6 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class SysTenantServiceImpl extends ServiceImpl<SysTenantMapper, SysTenant> implements SysTenantService {
-
-    /** 租户管理员角色 code */
-    private static final String TENANT_ADMIN_ROLE_CODE = "TENANT_ADMIN";
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final String PASSWORD_CHARS =
@@ -169,7 +167,7 @@ public class SysTenantServiceImpl extends ServiceImpl<SysTenantMapper, SysTenant
         log.info("[租户创建] 自动生成管理员账号: tenantId={}, username={}", tenantId, adminUsername);
 
         // 5. 关联 TENANT_ADMIN 角色
-        Long roleId = sysRoleMapper.selectIdByCode(TENANT_ADMIN_ROLE_CODE);
+        Long roleId = sysRoleMapper.selectIdByCode(UserContext.TENANT_ADMIN_ROLE);
         if (roleId == null) {
             log.warn("[租户创建] TENANT_ADMIN 角色不存在（id=3），管理员账号已建但无角色关联。请手动执行 V2026071301 脚本");
         } else {

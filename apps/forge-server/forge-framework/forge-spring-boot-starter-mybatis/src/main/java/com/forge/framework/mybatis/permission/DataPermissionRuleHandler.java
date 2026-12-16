@@ -8,6 +8,8 @@ import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.schema.Table;
 import org.springframework.stereotype.Component;
 
+import java.util.Locale;
+
 /**
  * 数据权限规则处理器
  *
@@ -43,7 +45,8 @@ public class DataPermissionRuleHandler implements MultiDataPermissionHandler {
         }
 
         // 获取表名
-        String tableName = table.getName();
+        // 同一受控表可能来自手写 SQL 或大屏查询，反引号和大小写不改变表的授权规则。
+        String tableName = table.getName().replace("`", "").toLowerCase(Locale.ROOT);
 
         // 生成条件
         Expression allExpression = null;

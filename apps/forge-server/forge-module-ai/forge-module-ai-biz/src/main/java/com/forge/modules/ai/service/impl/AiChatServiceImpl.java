@@ -21,6 +21,7 @@ import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiMessageMapper;
 import com.forge.modules.ai.service.AiChatService;
 import com.forge.modules.ai.service.AiModelResolver;
+import com.forge.modules.ai.service.AiPersonalAccess;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -78,9 +79,9 @@ public class AiChatServiceImpl implements AiChatService {
     @Override
     public Page<ConversationResponse> pageConversationList(Integer pageNum, Integer pageSize, Long modelId) {
         LambdaQueryWrapper<AiConversation> wrapper = new LambdaQueryWrapper<>();
-        // 会话按用户隔离：非管理员仅见本人会话
-        if (!SecurityHelper.isAdmin()) {
-            wrapper.eq(AiConversation::getUserId, SecurityHelper.getCurrentUserId());
+        // 会话按用户隔离，仅历史类型 1 保留原有豁免
+        if (!AiPersonalAccess.hasLegacyAccess()) {
+            wrapper.eq(AiConversation::getUserId, AiPersonalAccess.requireUserId());
         }
         wrapper.eq(modelId != null, AiConversation::getModelId, modelId)
                .orderByDesc(AiConversation::getUpdateTime);
@@ -509,9 +510,9 @@ public class AiChatServiceImpl implements AiChatService {
     @Override
     public List<ConversationResponse> getConversationList() {
         LambdaQueryWrapper<AiConversation> wrapper = new LambdaQueryWrapper<>();
-        // 遗留全量接口同样按用户隔离：非管理员仅返回本人会话
-        if (!SecurityHelper.isAdmin()) {
-            wrapper.eq(AiConversation::getUserId, SecurityHelper.getCurrentUserId());
+        // 遗留全量接口与分页查询共用同一归属规则
+        if (!AiPersonalAccess.hasLegacyAccess()) {
+            wrapper.eq(AiConversation::getUserId, AiPersonalAccess.requireUserId());
         }
         wrapper.orderByDesc(AiConversation::getCreateTime);
         List<AiConversation> conversations = conversationMapper.selectList(wrapper);
@@ -521,7 +522,7 @@ public class AiChatServiceImpl implements AiChatService {
     // ========== 私有方法 ==========
 
     /**
-     * 会话归属校验：非管理员仅可操作本人会话；不存在/无权统一按 404 拒绝（不泄露存在性）。
+     * 除历史豁免外仅可操作本人会话，不存在或无权统一按 404 处理。
      */
     private AiConversation requireOwnedConversation(Long conversationId) {
         AiConversation conversation = conversationMapper.selectById(conversationId);
@@ -532,8 +533,7 @@ public class AiChatServiceImpl implements AiChatService {
     }
 
     private boolean isConversationOwner(AiConversation conversation) {
-        return SecurityHelper.isAdmin()
-                || Objects.equals(conversation.getUserId(), SecurityHelper.getCurrentUserId());
+        return AiPersonalAccess.canAccess(conversation.getUserId());
     }
 
     private ConversationResponse toConversationResponse(AiConversation conversation) {

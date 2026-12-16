@@ -76,9 +76,9 @@ public class DataPermissionInterceptor implements InnerInterceptor {
         log.debug("[数据权限拦截器] 当前用户: {}, deptId: {}, maxDataScope: {}",
                 context.getUsername(), context.getDeptId(), context.getMaxDataScope());
 
-        // 3. 检查是否为超级管理员
-        if (context.isAdmin()) {
-            log.debug("[数据权限拦截器] 超级管理员，跳过数据权限检查");
+        // 3. 仅显式授予全部数据范围时跳过部门过滤，租户隔离仍由租户插件执行
+        if (context.hasAllDataScope()) {
+            log.debug("[数据权限拦截器] 当前角色拥有全部数据范围");
             return;
         }
 

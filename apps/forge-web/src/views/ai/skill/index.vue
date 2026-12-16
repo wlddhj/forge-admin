@@ -86,6 +86,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
+import { isPlatformAdmin } from '@/utils/adminIdentity'
 import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
@@ -100,7 +101,7 @@ const { isMobile } = useResponsive()
 const { enabled, loadIfNeeded } = useTenantConfig()
 const store = useUserStore()
 const ready = ref(false)
-const allowed = computed(() => !enabled.value || (tenant ? !!store.tenantId : store.userInfo?.accountType === 2))
+const allowed = computed(() => !enabled.value || (tenant ? !!store.tenantId : isPlatformAdmin(store.userInfo)))
 const { dictData } = useDict(DICT_TYPE.AI_SKILL_STATE)
 const draftStates = computed(() => dictData.value.filter(item =>
   ['DRAFT', 'REVIEW', 'APPROVED', 'PUBLISHED', 'RETURNED'].includes(item.dictValue)))

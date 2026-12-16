@@ -1,7 +1,6 @@
 package com.forge.modules.workflow.framework.ai;
 
 import com.forge.common.exception.BusinessException;
-import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
@@ -38,11 +37,10 @@ public class WorkflowProgressAgent implements AgentDefinition<WorkflowProgressAg
         }
     }
 
-    /** 使用当前租户的流程实例查询，只允许工作流或平台管理员。 */
+    /** 使用当前租户的流程实例查询，只允许工作流、租户或平台管理员。 */
     public Facts load(String id) {
-        var user = UserContext.get();
-        if (!WorkflowPermissionSupport.hasWorkflowAdminRole() && (user == null || !user.isPlatformAdmin())) {
-            throw new BusinessException(403, "仅工作流管理员可生成流程进度摘要");
+        if (!WorkflowPermissionSupport.canDiagnose()) {
+            throw new BusinessException(403, "仅工作流、租户或平台管理员可生成流程进度摘要");
         }
         var instance = instances.getInstanceById(id);
         Stage stage = instance.getEndTime() != null ? Stage.ENDED

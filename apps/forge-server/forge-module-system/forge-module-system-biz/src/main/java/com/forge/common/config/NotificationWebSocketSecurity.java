@@ -1,5 +1,6 @@
 package com.forge.common.config;
 
+import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.api.tenant.TenantApi;
@@ -93,7 +94,7 @@ class NotificationWebSocketSecurity implements WebSocketMessageBrokerConfigurer,
             Long tenantId = 1L;
             if (Boolean.TRUE.equals(tenantProperties.getEnable())) {
                 tenantId = requestedTenant == null ? accountTenant : Long.valueOf(requestedTenant);
-                if (!Objects.equals(accountTenant, tenantId) && !Integer.valueOf(2).equals(user.getAccountType())) {
+                if (!Objects.equals(accountTenant, tenantId) && !UserContext.isPlatformAccount(user.getAccountType())) {
                     throw new AccessDeniedException("无权访问该租户");
                 }
                 tenants.validTenant(tenantId);

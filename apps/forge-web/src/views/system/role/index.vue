@@ -138,10 +138,10 @@
         <!-- 桌面端操作列 -->
         <vxe-column v-if="!isMobile" title="操作" width="240" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
-            <el-button type="primary" link size="small" @click.stop="handleAssignMenus(row)">分配菜单</el-button>
-            <el-button v-permission="'system:role:edit'" type="primary" link size="small" @click.stop="handleAssignUsers(row)">分配用户</el-button>
-            <el-button type="danger" link size="small" :disabled="row.isFixed === 1" @click.stop="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'system:role:edit'" type="primary" link size="small" :disabled="!canEditRole(userStore.userInfo, row.roleCode)" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'system:role:edit'" type="primary" link size="small" :disabled="!canEditRole(userStore.userInfo, row.roleCode)" @click.stop="handleAssignMenus(row)">分配菜单</el-button>
+            <el-button v-permission="'system:role:edit'" type="primary" link size="small" :disabled="!canAssignRole(userStore.userInfo, row.roleCode)" @click.stop="handleAssignUsers(row)">分配用户</el-button>
+            <el-button v-permission="'system:role:delete'" type="danger" link size="small" :disabled="row.isFixed === 1 || !canEditRole(userStore.userInfo, row.roleCode)" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -162,10 +162,10 @@
       @cancel="cancelSelection"
     >
       <template #actions="{ item }">
-        <el-button size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
-        <el-button size="small" @click.stop="handleAssignMenus(item)">分配菜单</el-button>
-        <el-button size="small" type="primary" @click.stop="handleAssignUsers(item)">分配用户</el-button>
-        <el-button size="small" type="danger" :disabled="item.isFixed === 1" @click.stop="handleDelete(item)">删除</el-button>
+        <el-button v-permission="'system:role:edit'" size="small" type="primary" :disabled="!canEditRole(userStore.userInfo, item.roleCode)" @click.stop="handleEdit(item)">编辑</el-button>
+        <el-button v-permission="'system:role:edit'" size="small" :disabled="!canEditRole(userStore.userInfo, item.roleCode)" @click.stop="handleAssignMenus(item)">分配菜单</el-button>
+        <el-button v-permission="'system:role:edit'" size="small" type="primary" :disabled="!canAssignRole(userStore.userInfo, item.roleCode)" @click.stop="handleAssignUsers(item)">分配用户</el-button>
+        <el-button v-permission="'system:role:delete'" size="small" type="danger" :disabled="item.isFixed === 1 || !canEditRole(userStore.userInfo, item.roleCode)" @click.stop="handleDelete(item)">删除</el-button>
       </template>
     </MobileBottomActions>
 
@@ -271,6 +271,8 @@ import type { Role, RoleRequest, DeptTree } from '@/types/system'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useUserStore } from '@/stores/user'
+import { canAssignRole, canEditRole } from '@/utils/adminIdentity'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -281,6 +283,7 @@ import DictValue from '@/components/DictValue.vue'
 import MenuAssignTree from '@/components/MenuAssignTree.vue'
 import RoleAssignUserDrawer from './components/RoleAssignUserDrawer.vue'
 
+const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
 const { dictData: dataScopeOptions } = useDict(DICT_TYPE.SYS_DATA_SCOPE)

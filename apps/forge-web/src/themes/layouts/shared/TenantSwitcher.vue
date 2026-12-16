@@ -1,5 +1,5 @@
 <template>
-  <!-- 仅平台超管（拥有 system:tenant:list 权限）可见 -->
+  <!-- 仅平台超管且拥有 system:tenant:list 权限时可见 -->
   <el-dropdown v-if="visible" trigger="click" @command="handleSwitch">
     <span class="tenant-switcher">
       <el-icon><OfficeBuilding /></el-icon>
@@ -13,7 +13,6 @@
           :key="t.id"
           :command="t.id"
           :disabled="t.id === userStore.tenantId"
-          :divided="t.id === tenants[0]?.id ? false : false"
         >
           <div class="tenant-item">
             <span>{{ t.name }} <el-tag size="small" type="info">{{ t.code }}</el-tag></span>
@@ -27,12 +26,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 import { OfficeBuilding, ArrowDown, Check } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { isPlatformAdmin } from '@/utils/adminIdentity'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import request from '@/utils/request'
+import { hasPermission } from '@/directives/permission'
 
 interface TenantSimple {
   id: number
@@ -44,10 +45,9 @@ const userStore = useUserStore()
 const tenants = ref<TenantSimple[]>([])
 const { enabled: tenantConfigEnabled } = useTenantConfig()
 
-// 仅"多租户启用 + 平台超管(accountType=2)"才显示切换器
-// 用 accountType 判断而非权限码,避免角色误分配租户管理权限后普通管理员也看到切换器
+// 平台身份和租户查询权限缺一不可，等待异步登录信息与租户开关就绪。
 const visible = computed(() =>
-  tenantConfigEnabled.value && userStore.userInfo?.accountType === 2
+  tenantConfigEnabled.value && isPlatformAdmin(userStore.userInfo) && hasPermission('system:tenant:list')
 )
 
 const currentTenantName = computed(() => {
@@ -55,21 +55,25 @@ const currentTenantName = computed(() => {
   return t?.name || `租户 #${userStore.tenantId}`
 })
 
-const loadTenants = async () => {
-  if (!visible.value) return
+// 撤权或切换账号后忽略先前未完成的租户查询，重新授权时再读取。
+watch([visible, () => userStore.userInfo?.userId], async ([enabled], _, onCleanup) => {
+  tenants.value = []
+  if (!enabled) return
+  let active = true
+  onCleanup(() => { active = false })
   try {
     // 平台超管拉租户列表（不分页，最多 100 个）
-    const res: any = await request.get('/system/tenant/list', { params: { pageNum: 1, pageSize: 100 } })
-    console.log('租户列表', res)
-    tenants.value = (res?.data.list || []).map((t: any) => ({
+    const res = await request.get<{ list: TenantSimple[] }>('/system/tenant/list', { params: { pageNum: 1, pageSize: 100 } })
+    if (!active) return
+    tenants.value = (res.data?.list || []).map(t => ({
       id: Number(t.id),
       name: t.name,
       code: t.code
     }))
   } catch (e) {
-    console.warn('加载租户列表失败', e)
+    if (active) console.warn('加载租户列表失败', e)
   }
-}
+}, { immediate: true })
 
 const handleSwitch = async (id: number) => {
   if (id === userStore.tenantId) return
@@ -90,8 +94,6 @@ const handleSwitch = async (id: number) => {
     // 用户取消
   }
 }
-
-onMounted(loadTenants)
 </script>
 
 <style scoped lang="scss">

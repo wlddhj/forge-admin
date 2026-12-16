@@ -49,6 +49,7 @@ export interface UserRequest {
   avatar?: string
   deptId?: number
   positionIds?: number[]
+  /** 省略时保留原账户类型，普通用户表单不提交。 */
   accountType?: number
   status?: number
   roleIds?: number[]

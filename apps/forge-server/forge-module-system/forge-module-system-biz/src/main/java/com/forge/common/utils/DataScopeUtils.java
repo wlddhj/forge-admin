@@ -5,7 +5,9 @@ import com.forge.modules.system.entity.SysRole;
 import com.forge.modules.system.entity.SysUser;
 import lombok.extern.slf4j.Slf4j;
 
-import java.util.*;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -29,11 +31,6 @@ public class DataScopeUtils {
             return "1=0";
         }
 
-        // 超级管理员拥有所有数据权限
-        if (user.getAccountType() != null && user.getAccountType() == 1) {
-            return null;
-        }
-
         // 获取用户的最大数据权限范围
         DataScope dataScope = getMaxDataScope(user);
         if (dataScope == null) {
@@ -49,7 +46,7 @@ public class DataScopeUtils {
 
             case CUSTOM:
                 // 自定义数据权限（需要从角色配置的部门中获取）
-                return buildCustomDataScope(user, deptAlias);
+                return buildCustomDataScope(user, userAlias);
 
             case DEPT:
                 // 本部门数据权限
@@ -94,6 +91,7 @@ public class DataScopeUtils {
 
         // 按权限范围从小到大排序
         List<DataScope> scopes = user.getRoles().stream()
+                .filter(role -> role != null && Integer.valueOf(1).equals(role.getStatus()))
                 .map(SysRole::getDataScope)
                 .filter(Objects::nonNull)
                 .map(dataScopeStr -> {
@@ -117,36 +115,19 @@ public class DataScopeUtils {
         return scopes.get(0);
     }
 
-    /**
-     * 构建自定义数据权限 SQL
-     *
-     * @param user 用户
-     * @param deptAlias 部门表别名
-     * @return SQL 条件
-     */
+    /** 兼容旧调用方。只合并启用的自定义范围，未配置部门时无可见记录。 */
+    private static List<Long> customDepartments(SysUser user) {
+        if (user.getRoles() == null) return List.of();
+        return user.getRoles().stream()
+                .filter(role -> role != null && Integer.valueOf(1).equals(role.getStatus())
+                        && DataScope.CUSTOM.getValue().equals(role.getDataScope()) && role.getDeptIds() != null)
+                .flatMap(role -> role.getDeptIds().stream())
+                .filter(id -> id != null && id > 0).distinct().toList();
+    }
+
     private static String buildCustomDataScope(SysUser user, String deptAlias) {
-        // 获取用户所有角色中的自定义部门ID列表
-        List<Long> deptIds = new ArrayList<>();
-        if (user.getRoles() != null) {
-            for (var role : user.getRoles()) {
-                // 只处理自定义数据权限的角色
-                if ("2".equals(role.getDataScope()) && role.getDeptIds() != null) {
-                    deptIds.addAll(role.getDeptIds());
-                }
-            }
-        }
-
-        // 去重
-        deptIds = deptIds.stream().distinct().toList();
-
-        if (deptIds.isEmpty()) {
-            // 如果没有配置任何自定义部门，返回本部门数据权限
-            Long deptId = user.getDeptId();
-            if (deptId != null) {
-                return String.format("%s.dept_id = %d", deptAlias, deptId);
-            }
-            return "1=0";
-        }
+        List<Long> deptIds = customDepartments(user);
+        if (deptIds.isEmpty()) return "1=0";
 
         // 构建自定义部门权限 SQL
         if (deptIds.size() == 1) {
@@ -171,17 +152,13 @@ public class DataScopeUtils {
             return false;
         }
 
-        // 超级管理员拥有所有权限
-        if (user.getAccountType() != null && user.getAccountType() == 1) {
-            return true;
-        }
-
         DataScope dataScope = getMaxDataScope(user);
 
         switch (dataScope) {
             case ALL:
                 return true;
             case CUSTOM:
+                return customDepartments(user).contains(deptId);
             case DEPT:
                 return deptId.equals(user.getDeptId());
             case DEPT_AND_CHILD:
