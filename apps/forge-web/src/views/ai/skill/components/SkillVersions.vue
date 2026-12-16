@@ -11,7 +11,11 @@
       <div>
         <el-button type="primary" link @click="compare(version)">对比</el-button>
         <el-button type="primary" link @click="showImpact(version)">引用与影响</el-button>
-        <el-button v-if="detail.skill.state !== 'REVIEW'" v-permission="'ai:skill:edit'" link @click="emit('copy', version)">
+        <el-button v-if="!tenant" v-permission="'ai:skill:grant'" type="primary" link
+          @click="showGrants(version)">
+          租户授权
+        </el-button>
+        <el-button v-if="detail.skill.state !== 'REVIEW'" v-permission="permission('edit')" link @click="emit('copy', version)">
           复制到工作稿
         </el-button>
       </div>
@@ -31,6 +35,7 @@
       </section>
     </div>
     <small>高亮表示名称、场景或相同行号的文本不同。</small>
+    <SkillGrantDialog v-if="!tenant" v-model="grantVisible" :skill-id="detail.skill.id" :version="selected" />
     <SkillImpactDialog v-model="impactVisible" :skill-id="detail.skill.id" :version="selected" @success="emit('success')" />
   </section>
 </template>
@@ -41,12 +46,17 @@ import type { SkillDetail, SkillVersion } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
 import SkillImpactDialog from './SkillImpactDialog.vue'
+import SkillGrantDialog from './SkillGrantDialog.vue'
+import { useSkillCenter } from '../useSkillCenter'
+
+const { tenant, permission } = useSkillCenter()
 
 /** 版本历史只读，当前稿始终作为一个可比较的选项。 */
 const props = defineProps<{ detail: SkillDetail }>()
 /** 复制仅预填编辑表单，用户保存后才生成新工作稿。 */
 const emit = defineEmits<{ copy: [version: SkillVersion]; success: [] }>()
 const selected = ref<SkillVersion>()
+const grantVisible = ref(false)
 const impactVisible = ref(false)
 const chosen = ref(['', '工作稿'])
 const choices = computed(() => [
@@ -65,6 +75,11 @@ watch(() => props.detail, detail => {
     chosen.value = [versions[0].ref, detail.skill.state === 'PUBLISHED' && versions.length > 1 ? versions[1].ref : '工作稿']
   }
 }, { immediate: true })
+
+function showGrants(version: SkillVersion) {
+  selected.value = version
+  grantVisible.value = true
+}
 
 function showImpact(version: SkillVersion) {
   selected.value = version

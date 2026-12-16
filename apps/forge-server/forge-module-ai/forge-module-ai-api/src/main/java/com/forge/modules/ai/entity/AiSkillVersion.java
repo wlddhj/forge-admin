@@ -6,14 +6,17 @@ import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.forge.framework.tenant.core.db.TenantBaseDO;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.time.LocalDateTime;
 
-/** 平台技能的不可变发布版本。全局表，不存放租户业务数据。 */
+/** 平台技能的不可变发布版本。全局表排除 tenantId 字段，私有子类映射独立租户表。 */
 @Data
-@TableName("ai_skill_version")
-public class AiSkillVersion {
+@EqualsAndHashCode(callSuper = true)
+@TableName(value = "ai_skill_version", excludeProperty = "tenantId")
+public class AiSkillVersion extends TenantBaseDO {
     /** 主键。 */
     @TableId(type = IdType.AUTO)
     private Long id;
@@ -64,5 +67,5 @@ public class AiSkillVersion {
 
     /** 逻辑删除标记，删除时为本行主键。 */
     @TableLogic(delval = "id")
-    private Long deleted;
+    private Integer deleted;
 }

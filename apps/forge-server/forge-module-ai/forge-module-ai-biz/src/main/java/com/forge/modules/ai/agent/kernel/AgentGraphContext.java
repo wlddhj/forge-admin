@@ -32,6 +32,9 @@ public class AgentGraphContext {
     /** 单 Agent 本轮使用的有序技能说明。只在内存中拼接，避免修改全局配置或团队成员提示。 */
     private String skillPrompt = "";
 
+    /** 本轮只读提示，零对应主管，其他键为专家 Agent 编号。并行专家不能修改共享提示。 */
+    private Map<Long, String> teamSkillPrompts = Map.of();
+
     /** 节点名 → 模型配置（model_bindings 解析结果） */
     private final Map<String, AiModelConfig> nodeModels;
 

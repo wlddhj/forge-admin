@@ -52,6 +52,8 @@ public class AgentOperationWorker {
     void process(long id) {
         try {
             tx.executeWithoutResult(status -> {
+                // 与紧急撤回保持一致的加锁顺序，先锁版本与授权，再锁写命令。失败处理只锁命令。
+                service.validateCommandSkills(id);
                 var op = lockReady(id);
                 if (op == null) { return; }
                 var definition = catalog.find(op.getAgentCode());

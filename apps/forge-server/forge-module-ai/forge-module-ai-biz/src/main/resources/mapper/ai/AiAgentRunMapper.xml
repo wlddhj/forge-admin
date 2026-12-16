@@ -6,7 +6,9 @@
         SELECT id, tenant_id, status, execution_profile
         FROM ai_agent_run
         WHERE deleted = 0 AND status IN ('RUNNING', 'WAITING_APPROVAL')
-          AND execution_profile LIKE CONCAT('%"', #{ref}, '"%')
+          <if test="tenantId != null">AND tenant_id = #{tenantId}</if>
+          AND (execution_profile LIKE CONCAT('%"', #{scoped}, '"%')
+          <if test="tenantId == null">OR execution_profile LIKE CONCAT('%"', #{ref}, '"%')</if>)
         ORDER BY id
     </select>
 

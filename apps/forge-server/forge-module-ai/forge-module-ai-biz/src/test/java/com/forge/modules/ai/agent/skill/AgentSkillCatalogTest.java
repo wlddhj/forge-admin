@@ -19,7 +19,7 @@ import static org.mockito.Mockito.mock;
 
 /** 约束内置版本的解析、运行快照和旧运行兼容性。 */
 class AgentSkillCatalogTest {
-    private final AgentSkillCatalog registry = new AgentSkillCatalog(mock(AiSkillVersionMapper.class));
+    private final AgentSkillCatalog registry = new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class));
     private final ObjectMapper json = new ObjectMapper();
 
     /** 已发布版本只追加指纹。变更名称或方法时新增版本，保留原文件以便恢复历史运行。 */

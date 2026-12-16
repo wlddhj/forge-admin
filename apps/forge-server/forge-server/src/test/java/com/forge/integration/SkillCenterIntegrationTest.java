@@ -15,28 +15,46 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.skill.SkillImpactTracker;
 import com.forge.modules.ai.agent.skill.SkillTrialRunner;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.controller.admin.AiSkillAccessController;
 import com.forge.modules.ai.controller.admin.AiSkillController;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.dto.skill.SkillDtos;
+import com.forge.modules.ai.dto.team.TeamMemberItem;
+import com.forge.modules.ai.dto.team.TeamSaveRequest;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentOperationMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
+import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillAuditMapper;
 import com.forge.modules.ai.mapper.AiSkillMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillAuditMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
 import com.forge.modules.ai.service.AiModelResolver;
+import com.forge.modules.ai.service.AiSkillGrantService;
+import com.forge.modules.ai.service.AiTenantSkillBindingService;
 import com.forge.modules.ai.service.AiUsageRecorder;
 import com.forge.modules.ai.service.impl.AiAgentConfigServiceImpl;
+import com.forge.modules.ai.service.impl.AiAgentTeamServiceImpl;
 import com.forge.modules.ai.service.impl.AiSkillServiceImpl;
+import com.forge.modules.ai.service.impl.AiTenantSkillServiceImpl;
+import com.forge.modules.system.api.tenant.TenantApi;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,7 +101,11 @@ class SkillCenterIntegrationTest {
     private JdbcTemplate db;
     private AiSkillServiceImpl service;
     private AiAgentConfigServiceImpl configs;
+    private AiAgentTeamServiceImpl teams;
     private AgentSkillCatalog catalog;
+    private AiTenantSkillServiceImpl privateSkills;
+    private AiSkillGrantService grants;
+    private AiTenantSkillBindingService bindings;
 
     @BeforeEach
     void setup() throws Exception {
@@ -103,15 +125,28 @@ class SkillCenterIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         factory.setPlugins(plugin);
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"),
+                new ClassPathResource("mapper/ai/AiTenantSkillBindingMapper.xml"),
+                new ClassPathResource("mapper/ai/AiSkillGrantMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> type : List.of(AiSkillMapper.class, AiSkillVersionMapper.class, AiSkillAuditMapper.class,
+                AiTenantSkillMapper.class, AiTenantSkillVersionMapper.class, AiTenantSkillAuditMapper.class,
+                AiAgentTeamMapper.class, AiAgentTeamMemberMapper.class,
                 AiAgentConfigMapper.class, AiAgentTodoMapper.class, AiAgentOperationMapper.class, AiAgentApprovalResumeMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         var versions = session.getMapper(AiSkillVersionMapper.class);
-        catalog = new AgentSkillCatalog(versions);
         var agents = session.getMapper(AiAgentConfigMapper.class);
+        var grantRows = session.getMapper(AiSkillGrantMapper.class);
+        var bindingRows = session.getMapper(AiTenantSkillBindingMapper.class);
+        var localVersions = session.getMapper(AiTenantSkillVersionMapper.class);
+        var tenantCatalog = new TenantSkillCatalog(versions, localVersions, grantRows, bindingRows, tenants, json);
+        catalog = new AgentSkillCatalog(versions, tenantCatalog);
+        grants = managed(new AiSkillGrantService(session.getMapper(AiSkillMapper.class), versions, grantRows, mock(TenantApi.class)));
+        bindings = managed(new AiTenantSkillBindingService(agents, session.getMapper(AiAgentTeamMapper.class),
+                session.getMapper(AiAgentTeamMemberMapper.class), bindingRows, tenantCatalog, tenants, json));
+        teams = managed(new AiAgentTeamServiceImpl(session.getMapper(AiAgentTeamMapper.class),
+                session.getMapper(AiAgentTeamMemberMapper.class), agents, mock(ToolRegistry.class), bindingRows, tenants));
         configs = managed(new AiAgentConfigServiceImpl(agents, json, tenants, mock(AgentCatalog.class), catalog));
         var model = new AiModelConfig();
         model.setId(11L);
@@ -135,7 +170,10 @@ class SkillCenterIntegrationTest {
         });
         var impact = managed(new SkillImpactTracker(agents, session.getMapper(AiAgentRunMapper.class),
                 session.getMapper(AiAgentTodoMapper.class), session.getMapper(AiAgentOperationMapper.class),
-                session.getMapper(AiAgentApprovalResumeMapper.class), json));
+                session.getMapper(AiAgentApprovalResumeMapper.class), session.getMapper(AiTenantSkillBindingMapper.class), json));
+        privateSkills = managed(new AiTenantSkillServiceImpl(session.getMapper(AiTenantSkillMapper.class),
+                localVersions, session.getMapper(AiTenantSkillAuditMapper.class), tenants,
+                new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json));
         service = managed(new AiSkillServiceImpl(session.getMapper(AiSkillMapper.class), versions,
                 session.getMapper(AiSkillAuditMapper.class), tenants,
                 new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json));
@@ -172,6 +210,200 @@ class SkillCenterIntegrationTest {
 
     private SkillDtos.Draft draft(int revision, String content) {
         return new SkillDtos.Draft("process-check", "巡检方法", "流程积压", content, revision);
+    }
+
+    private void tenant(long tenant, long user) {
+        login(user);
+        TenantContextHolder.setTenantId(tenant);
+        UserContext.get().setTenantId(tenant);
+        UserContext.get().setAccountType(1);
+    }
+
+    private Long releasePrivate(long tenant, String instructions) {
+        tenant(tenant, 71);
+        long id = privateSkills.create(draft(0, instructions));
+        var result = privateSkills.trial(id, 1);
+        assertNull(result.baselineRef());
+        privateSkills.submit(id, 2);
+        tenant(tenant, 72);
+        privateSkills.review(id, new SkillDtos.Review(3, result.fingerprint(), true, "核验通过"));
+        assertEquals("process-check@1", privateSkills.publish(id, 4));
+        return id;
+    }
+
+    private SkillDtos.Selection select(boolean inherit, String ref) {
+        return new SkillDtos.Selection(inherit, List.of(), false, List.of(ref));
+    }
+
+    @Test
+    void privateDraftsVersionsAndRunsAreIsolatedEvenWhenCodesMatch() {
+        long first = releasePrivate(10, "甲租户专用");
+        var ref = "tenant:process-check@1";
+        assertThrows(BusinessException.class, () -> service.detail(first));
+        bindings.update(0, 1, select(true, ref));
+        var run = new AiAgentRun();
+        catalog.snapshotOverride(catalog.override(configs.getById(1L)).orElseThrow(), run, json);
+        assertTrue(catalog.prompt(run.getExecutionProfile(), json).contains("甲租户专用"));
+        assertFalse(run.getExecutionProfile().contains("甲租户专用"));
+        assertThrows(BusinessException.class, () -> bindings.update(0, 1, select(true, ref)));
+        tenant(20, 71);
+        assertEquals(0L, privateSkills.page("", null, 1, 20).total());
+        assertThrows(BusinessException.class, () -> privateSkills.detail(first));
+        assertThrows(BusinessException.class, () -> privateSkills.edit(first, draft(5, "禁止覆盖")));
+        assertThrows(BusinessException.class, () -> bindings.update(0, 1, select(true, ref)));
+        long second = releasePrivate(20, "乙租户专用");
+        assertEquals(1L, privateSkills.page("", null, 1, 20).total());
+        assertEquals(5, privateSkills.detail(second).history().size());
+        assertEquals(1, privateSkills.detail(second).versions().size());
+        assertTrue(bindings.get(0, 1).inherited());
+        assertTrue(bindings.get(0, 1).catalog().stream().noneMatch(v -> v.instructions().contains("甲租户")));
+        assertThrows(BusinessException.class, () -> catalog.prompt(run.getExecutionProfile(), json));
+        bindings.update(0, 1, select(true, ref));
+        var other = new AiAgentRun();
+        catalog.snapshotOverride(List.of(ref), other, json);
+        db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,status,execution_profile) VALUES "
+                + "(1,10,71,'RUNNING',?),(2,20,71,'RUNNING',?)", run.getExecutionProfile(), other.getExecutionProfile());
+        var impact = privateSkills.impact(second, "process-check@1");
+        assertEquals(1, impact.runs().size());
+        assertEquals(1, impact.tenantBindingCount());
+        privateSkills.retire(second, "process-check@1", new SkillDtos.Retirement("退回", impact.hash()), true);
+        assertEquals("CANCELLED", db.queryForObject("SELECT status FROM ai_agent_run WHERE id=2", String.class));
+        tenant(10, 71);
+        assertEquals("RUNNING", db.queryForObject("SELECT status FROM ai_agent_run WHERE id=1", String.class));
+        assertTrue(catalog.prompt(run.getExecutionProfile(), json).contains("甲租户专用"));
+        TenantContextHolder.setTenantId(20L);
+        assertThrows(BusinessException.class, () -> bindings.get(0, 1));
+        TenantContextHolder.setTenantId(10L);
+        TenantContextHolder.setIgnore(true);
+        assertThrows(BusinessException.class, () -> privateSkills.detail(first));
+        TenantContextHolder.clear();
+        assertThrows(BusinessException.class, () -> bindings.get(0, 1));
+    }
+
+    @Test
+    void grantsArePerTenantAndVersionAndNeverBecomeGlobalBindings() {
+        long id = service.create(draft(0, "全局方法"));
+        var ref = publish(id);
+        grants.change(id, ref, new SkillDtos.Distribution(10L, true));
+        assertEquals(1L, TenantContextHolder.getTenantId());
+        assertEquals(10L, grants.list(id, ref).getFirst().tenantId());
+        service.edit(id, draft(5, "另一个版本"));
+        publish(id);
+        tenant(20, 73);
+        assertEquals(3, bindings.get(0, 1).catalog().size());
+        assertThrows(BusinessException.class, () -> grants.change(id, ref, new SkillDtos.Distribution(20L, true)));
+        assertThrows(BusinessException.class, () -> bindings.update(0, 1, select(true, "platform:" + ref)));
+        tenant(10, 71);
+        assertEquals(4, bindings.get(0, 1).catalog().size());
+        assertThrows(BusinessException.class, () -> bindings.update(0, 1, select(true, ref)));
+        assertThrows(BusinessException.class, () -> bindings.update(0, 1, select(true, "platform:process-check@2")));
+        bindings.update(0, 1, select(true, "platform:" + ref));
+        assertNull(configs.getById(1L).getSkillBindings());
+        var run = new AiAgentRun();
+        catalog.snapshotOverride(List.of("platform:" + ref), run, json);
+        assertTrue(catalog.prompt(run.getExecutionProfile(), json).contains("全局方法"));
+        login(7);
+        assertEquals(1, service.impact(id, ref).tenantBindingCount());
+        grants.change(id, ref, new SkillDtos.Distribution(10L, false));
+        tenant(10, 71);
+        assertThrows(BusinessException.class, () -> catalog.prompt(run.getExecutionProfile(), json));
+        var previous = bindings.get(0, 1);
+        assertEquals(3, previous.catalog().size());
+        bindings.update(0, 1, new SkillDtos.Selection(false, previous.bindings(), false, List.of()));
+        assertFalse(bindings.get(0, 1).inherited());
+        bindings.update(0, 1, new SkillDtos.Selection(false, List.of(), true, List.of()));
+        assertTrue(bindings.get(0, 1).inherited());
+    }
+
+    @Test
+    void bindingPermissionsAndTargetOwnershipAreCheckedTogether() {
+        db.update("INSERT INTO ai_agent_team (id,tenant_id) VALUES (5,10),(6,20)");
+        db.update("INSERT INTO ai_agent_team_member (team_id,tenant_id,agent_id) VALUES (5,10,1)");
+        var factory = new ProxyFactory(new AiSkillAccessController(grants, bindings));
+        factory.setProxyTargetClass(true);
+        factory.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        var api = (AiSkillAccessController) factory.getProxy();
+        tenant(10, 71);
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("editor", "",
+                "ai:tenant-skill:query", "ai:tenant-skill:bind", "ai:agent:query"));
+        assertTrue(api.get(0, 1).getData().inherited());
+        assertThrows(AccessDeniedException.class, () -> api.get(5, 1));
+        assertThrows(AccessDeniedException.class, () -> api.list(1, "process-check@1"));
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("editor", "",
+                "ai:tenant-skill:query", "ai:tenant-skill:bind", "ai:team:edit"));
+        assertThrows(BusinessException.class, () -> api.get(6, 0));
+        assertThrows(BusinessException.class, () -> api.get(5, 2));
+        api.update(5, 0, select(false, "builtin:action-list@1"));
+        api.update(5, 1, select(false, "builtin:evidence-check@1"));
+        assertEquals(List.of("builtin:evidence-check@1"), api.get(5, 1).getData().bindings());
+        assertEquals(List.of("builtin:action-list@1"), api.get(5, 0).getData().bindings());
+        assertThrows(BusinessException.class, () -> api.update(5, 1,
+                new SkillDtos.Selection(false, List.of("builtin:evidence-check@1"), true, List.of())));
+    }
+
+    private TeamMemberItem member(long id) {
+        var item = new TeamMemberItem();
+        item.setAgentId(id);
+        item.setMemberRole("专家" + id);
+        return item;
+    }
+
+    @Test
+    void replacingMembersKeepsOnlyContinuousRolesAndDeletionClearsTheWholeTeam() {
+        tenant(10, 71);
+        db.update("INSERT INTO ai_agent_config(id,agent_code,agent_name,graph_key) VALUES(2,'second','专家二','conversational-assistant')");
+        db.update("INSERT INTO ai_agent_team(id,tenant_id,team_code,team_name,status) VALUES(5,10,'ops','巡检',1)");
+        db.update("INSERT INTO ai_agent_team_member(team_id,tenant_id,agent_id) VALUES(5,10,1),(5,10,2)");
+        String ref = "builtin:action-list@1";
+        for (long id : List.of(0L, 1L, 2L)) bindings.update(5, id, select(false, ref));
+        bindings.update(0, 1, select(true, ref));
+        var request = new TeamSaveRequest();
+        request.setTeamCode("ops");
+        request.setTeamName("巡检");
+        request.setSupervisorPrompt("分配任务");
+        request.setMaxRounds(2);
+        request.setMembers(List.of(member(2)));
+        teams.update(5L, request);
+        assertThrows(BusinessException.class, () -> bindings.get(5, 1));
+        request.setMembers(List.of(member(2), member(1)));
+        teams.update(5L, request);
+        assertEquals(List.of(ref), bindings.get(5, 0).bindings());
+        assertEquals(List.of(ref), bindings.get(5, 2).bindings());
+        assertTrue(bindings.get(5, 1).bindings().isEmpty());
+        teams.delete(List.of(5L));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM ai_tenant_skill_binding WHERE team_id=5 AND bindings IS NOT NULL",
+                Integer.class));
+        assertEquals(List.of(ref), bindings.get(0, 1).bindings());
+    }
+
+    @Test
+    void platformWithdrawalIncludesExpertSnapshotsAndRejectsChangedMembership() {
+        long id = service.create(draft(0, "平台专家方法"));
+        String ref = publish(id);
+        grants.change(id, ref, new SkillDtos.Distribution(10L, true));
+        tenant(10, 71);
+        db.update("INSERT INTO ai_agent_team(id,tenant_id) VALUES (5,10)");
+        db.update("INSERT INTO ai_agent_team_member(team_id,tenant_id,agent_id) VALUES (5,10,1)");
+        bindings.update(5, 1, select(false, "platform:" + ref));
+        var expert = new AiAgentTeamMember();
+        expert.setAgentId(1L);
+        var run = new AiAgentRun();
+        run.setTeamId(5L);
+        catalog.snapshotTeam(List.of(expert), run, json);
+        assertThrows(BusinessException.class, () -> catalog.teamPrompts(run, List.of(), json));
+        var promptsByRole = catalog.teamPrompts(run, List.of(expert), json);
+        assertTrue(promptsByRole.get(1L).contains("平台专家方法"));
+        assertTrue(promptsByRole.get(0L).isEmpty());
+        db.update("INSERT INTO ai_agent_run(id,team_id,tenant_id,user_id,status,execution_profile) VALUES "
+                + "(11,5,10,71,'WAITING_APPROVAL',?)", run.getExecutionProfile());
+        login(7);
+        var impact = service.impact(id, ref);
+        assertEquals(1, impact.tenantBindingCount());
+        assertEquals(1, impact.runs().size());
+        service.retire(id, ref, new SkillDtos.Retirement("撤回平台版本", impact.hash()), true);
+        assertEquals("CANCELLED", db.queryForObject("SELECT status FROM ai_agent_run WHERE id=11", String.class));
+        tenant(10, 71);
+        assertThrows(BusinessException.class, () -> catalog.teamPrompts(run, List.of(expert), json));
     }
 
     private String publish(long id) {

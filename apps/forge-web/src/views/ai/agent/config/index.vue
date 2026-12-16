@@ -37,8 +37,16 @@
             </el-button>
           </template>
         </vxe-column>
+        <vxe-column v-if="canBindTenant" title="当前租户" width="106" fixed="right">
+          <template #default="{ row }">
+            <el-button v-if="row.graphKey === 'conversational-assistant'" link type="primary" size="small"
+              @click="openSkills(row, true)">
+              租户技能
+            </el-button>
+          </template>
+        </vxe-column>
         <!-- 多租户部署下，共享配置由平台管理员维护。 -->
-        <vxe-column v-if="canEditGlobalConfig" title="操作" width="186" fixed="right">
+        <vxe-column v-if="canEditGlobalConfig" title="全局操作" width="186" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:config'"
@@ -54,7 +62,7 @@
     </el-card>
 
     <AgentConfigForm ref="formRef" @success="getList" />
-    <AgentSkillDrawer v-model="skillVisible" :row="skillRow" @success="getList" />
+    <AgentSkillDrawer v-model="skillVisible" :row="skillRow" :team-id="tenantSkills ? 0 : undefined" @success="getList" />
     <AgentToolDirectory ref="toolDirectory" />
   </div>
 </template>
@@ -66,6 +74,7 @@ import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentConfigs, agentApi } from '@/api/ai/agent'
 import type { AgentConfig } from '@/api/ai/agent'
 import { useTableHeight } from '@/composables/useTableHeight'
+import { hasPermission } from '@/directives/permission'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
 import AgentConfigForm from './components/AgentConfigForm.vue'
@@ -84,6 +93,9 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof AgentConfigForm>>()
+const tenantSkills = ref(false)
+const canBindTenant = computed(() => tenantConfigReady.value && (!tenantEnabled.value || !!userStore.tenantId) &&
+  hasPermission('ai:tenant-skill:query') && hasPermission('ai:tenant-skill:bind'))
 const skillVisible = ref(false)
 const skillRow = ref<AgentConfig>()
 const toolDirectory = ref<InstanceType<typeof AgentToolDirectory>>()
@@ -107,7 +119,8 @@ const getList = async () => {
 
 const handleEdit = (row: AgentConfig) => formRef.value?.open(row)
 
-const openSkills = (row: AgentConfig) => {
+const openSkills = (row: AgentConfig, tenant = false) => {
+  tenantSkills.value = tenant
   skillRow.value = row
   skillVisible.value = true
 }

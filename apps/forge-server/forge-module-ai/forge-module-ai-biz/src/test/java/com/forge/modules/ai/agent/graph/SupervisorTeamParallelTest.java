@@ -1,6 +1,8 @@
 package com.forge.modules.ai.agent.graph;
 
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -118,6 +120,8 @@ class SupervisorTeamParallelTest {
     private final List<Long> expertPoolThreadTenants = new CopyOnWriteArrayList<>();
     private final List<AiAgentTodo> todos = new CopyOnWriteArrayList<>();
 
+    private final TenantSkillCatalog tenantSkills = mock(TenantSkillCatalog.class);
+    private final List<String> rolePrompts = new CopyOnWriteArrayList<>();
     private AgentGraphRunner runner;
     private SupervisorTeamGraph teamGraph;
     private AiAgentTeam team;
@@ -155,7 +159,7 @@ class SupervisorTeamParallelTest {
                 todoMapper, checkpointMapper, modelConfigMapper,
                 teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()),
                 new AgentRunLifecycle(runMapper, todoMapper, new TransactionTemplate(mock(PlatformTransactionManager.class))),
-                new AgentSkillCatalog(mock(AiSkillVersionMapper.class)));
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), tenantSkills));
         lenient().when(runMapper.update(any(), any())).thenReturn(1);
 
         // 无记忆、无表白名单
@@ -215,6 +219,27 @@ class SupervisorTeamParallelTest {
     // ========== 场景 1：批量分派并行执行 + 汇报合并 ==========
 
     @Test
+    void 两个并行专家的技能互不继承且不会进入主管提示() {
+        var versions = Map.of(21L, List.of("tenant:first@1"), 22L, List.of("tenant:second@1"));
+        when(tenantSkills.team(5L)).thenReturn(versions);
+        for (var entry : versions.entrySet()) {
+            var refs = entry.getValue();
+            var skills = List.of(new Skill(refs.getFirst(), "专属" + entry.getKey(), "测试", "核对原始凭据"));
+            when(tenantSkills.resolve(refs, false, true)).thenReturn(skills);
+            when(tenantSkills.resolve(refs, true, false)).thenReturn(skills);
+        }
+        stubLlm(new CountDownLatch(2), false);
+        var run = runner.runTeamStream(team, null, 1L, "CONVERSATION", "分析数据", null, event -> {});
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, run.getStatus());
+        assertTrue(rolePrompts.stream().anyMatch(text -> text.contains("【专属21】")));
+        assertTrue(rolePrompts.stream().anyMatch(text -> text.contains("【专属22】")));
+        for (String text : rolePrompts) {
+            assertEquals(text.contains("你是expertA"), text.contains("【专属21】"));
+            assertEquals(text.contains("你是expertB"), text.contains("【专属22】"));
+        }
+    }
+
+    @Test
     void 批量分派并行执行并合并汇报() {
         CountDownLatch bothInFlight = new CountDownLatch(2);
         stubLlm(bothInFlight, false);
@@ -269,6 +294,7 @@ class SupervisorTeamParallelTest {
         lenient().when(llmClient.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
             ChatRequest request = inv.getArgument(0);
             String content = request.getContent() == null ? "" : request.getContent();
+            rolePrompts.add(content);
             if (content.contains("团队专家清单")) {
                 if (supervisorCalls.incrementAndGet() == 1) {
                     return success("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"expertB\",\"task\":\"任务B\"}],\"thought\":\"go\"}");
@@ -391,6 +417,7 @@ class SupervisorTeamParallelTest {
         lenient().when(llmClient.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
             ChatRequest request = inv.getArgument(0);
             String content = request.getContent() == null ? "" : request.getContent();
+            rolePrompts.add(content);
             if (content.contains("团队专家清单")) {
                 String decision = supervisorCalls.incrementAndGet() == 1
                         ? "{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"expertA\",\"task\":\"任务A\"},"

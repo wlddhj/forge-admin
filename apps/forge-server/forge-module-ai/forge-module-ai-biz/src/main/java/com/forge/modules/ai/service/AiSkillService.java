@@ -2,7 +2,7 @@ package com.forge.modules.ai.service;
 
 import com.forge.modules.ai.dto.skill.SkillDtos;
 
-/** 全局技能生命周期管理。所有操作均要求平台身份，单租户沿用接口权限。 */
+/** 技能生命周期管理。平台和租户范围各自校验身份并使用独立存储。 */
 public interface AiSkillService {
     /** 按编码、名称与工作稿状态筛选。目录页上限与管理端分页组件一致，为 1000 条。 */
     SkillDtos.PageResult page(String keyword, String state, int pageNum, int pageSize);
@@ -10,7 +10,7 @@ public interface AiSkillService {
     /** 查询正文、试跑报告、历史发布版和审核轨迹。 */
     SkillDtos.Detail detail(long id);
 
-    /** 新建草稿，编码全局保留，不可与内置或平台技能重复。 */
+    /** 新建草稿，编码在所属范围唯一，不可与内置技能重复。 */
     Long create(SkillDtos.Draft request);
 
     /** 基于当前修订号保存。正文变更后清除原有试跑和审核资格。 */

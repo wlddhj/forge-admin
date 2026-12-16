@@ -18,9 +18,10 @@ public interface AiAgentRunMapper extends BaseMapper<AiAgentRun> {
      */
     List<AgentConversationResponse> selectAgentConversations(Long userId);
 
-    /** 仅平台技能影响分析使用。跨租户预筛最小定位信息，精确核对快照后再切回各自租户办理。 */
+    /** 平台版跨租户定位，私有版必须传所属租户和带范围的引用。 */
     @InterceptorIgnore(tenantLine = "true")
-    List<AiAgentRun> findSkillRuns(@Param("ref") String ref);
+    List<AiAgentRun> findSkillRuns(@Param("ref") String ref, @Param("scoped") String scoped,
+                                   @Param("tenantId") Long tenantId);
 
     /** 跨租户只扫描长期无心跳、且没有队列接管的运行定位符。offsetSeconds 相对于数据库时间，必须为负数。 */
     @InterceptorIgnore(tenantLine = "true")

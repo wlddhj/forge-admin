@@ -30,6 +30,7 @@ import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.lifecycle.AiDataCleanupMapper;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -54,7 +55,10 @@ import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTaskMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
 import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import com.forge.modules.ai.service.AiModelResolver;
@@ -154,6 +158,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -238,6 +243,9 @@ public class BusinessAgentIntegrationTest {
                 new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"), new ClassPathResource("mapper/ai/AiDataCleanupMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(AiSkillVersionMapper.class);
+        session.getConfiguration().addMapper(AiSkillGrantMapper.class);
+        session.getConfiguration().addMapper(AiTenantSkillBindingMapper.class);
+        session.getConfiguration().addMapper(AiTenantSkillVersionMapper.class);
         for (Class<?> type : List.of(CtContractMapper.class, CtCategoryMapper.class, CtTemplateMapper.class,
                 CtTemplateVersionMapper.class, SysAttachmentMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class,
                 AiAgentTodoMapper.class, AiAgentRunStepMapper.class, WfCallbackRecordMapper.class, WfBusinessCallbackMapper.class)) {
@@ -249,7 +257,10 @@ public class BusinessAgentIntegrationTest {
         todos = session.getMapper(AiAgentTodoMapper.class);
         runs = session.getMapper(AiAgentRunMapper.class);
         configs = session.getMapper(AiAgentConfigMapper.class);
-        skills = new AgentSkillCatalog(session.getMapper(AiSkillVersionMapper.class));
+        var versions = session.getMapper(AiSkillVersionMapper.class);
+        skills = new AgentSkillCatalog(versions, new TenantSkillCatalog(versions,
+                session.getMapper(AiTenantSkillVersionMapper.class), session.getMapper(AiSkillGrantMapper.class),
+                session.getMapper(AiTenantSkillBindingMapper.class), tenants, json));
         var steps = session.getMapper(AiAgentRunStepMapper.class);
         var attachments = mock(SysAttachmentService.class);
         // 和真实服务一样，每次更新取得新的 Wrapper，避免连续保存累积上次的 SQL 条件。
@@ -265,7 +276,7 @@ public class BusinessAgentIntegrationTest {
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
         catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent), configs, json);
         catalog.run(null);
-        commands = transactional(new AgentOperationService(operations, runs, todos));
+        commands = transactional(new AgentOperationService(operations, runs, todos, skills, json));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
         var runner = graph(configs, steps);
         var runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
@@ -1679,6 +1690,33 @@ public class BusinessAgentIntegrationTest {
         UserContext.get().setAccountType(2);
         service.updateSkills(id, new AgentSkillUpdateRequest(selected, List.of()));
         assertTrue(service.getSkills(id).bindings().isEmpty());
+    }
+
+    @Test
+    void revokedTenantSkillStopsAnApprovedBusinessWriteBeforeExecution() {
+        var config = configs.selectOne(new LambdaQueryWrapper<AiAgentConfig>().eq(AiAgentConfig::getAgentCode, agent.spec().code()));
+        var hash = AgentSkillCatalog.fingerprint("review-flow", "核验方法", "核对", "先核验编号");
+        jdbc.update("INSERT INTO ai_skill_version (skill_code,skill_name,description,instructions,content_hash,"
+                + "skill_ref,version_no,state,author_id,reviewer_id) VALUES ('review-flow','核验方法','核对',"
+                + "'先核验编号',?,'review-flow@1',1,'ACTIVE',71,72)", hash);
+        jdbc.update("INSERT INTO ai_skill_grant(tenant_id,skill_ref,granted) VALUES (?,'review-flow@1',1)", TENANT);
+        jdbc.update("INSERT INTO ai_tenant_skill_binding(tenant_id,team_id,agent_id,bindings) VALUES (?,0,?,?)",
+                TENANT, config.getId(), json.writeValueAsString(List.of("platform:review-flow@1")));
+        var todo = pending();
+        var profile = json.readTree(runs.selectById(todo.getRunId()).getExecutionProfile());
+        assertEquals("platform:review-flow@1", profile.path("skills").get(0).path("ref").asText());
+        assertEquals(String.valueOf(TENANT), profile.path("skillTenant").asText());
+        assertTrue(profile.has("requiredPromptVersion"));
+        assertTrue(profile.has("timeoutSeconds"));
+        approve(todo);
+        // 审批后改绑也不能绕过原版本的撤销。后台执行器只能使用待办所属运行的快照。
+        jdbc.update("UPDATE ai_tenant_skill_binding SET bindings='[]' WHERE tenant_id=?", TENANT);
+        jdbc.update("UPDATE ai_skill_grant SET granted=0 WHERE tenant_id=?", TENANT);
+        newWorker().recover();
+        assertEquals("原合同", title());
+        assertEquals("FAILED", operations.selectById(todo.getRunId()).getStatus());
+        assertEquals("FAILED", runs.selectById(todo.getRunId()).getStatus());
+        verify(agent, never()).execute(eq(todo.getRunId()), any(), any(), eq(OWNER));
     }
 
     @Test

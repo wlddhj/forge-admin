@@ -52,18 +52,18 @@
     <template #footer>
       <div v-if="detail" class="actions">
         <el-button :disabled="busy || loading" @click="load">刷新</el-button>
-        <el-button v-if="detail.skill.state !== 'REVIEW'" v-permission="'ai:skill:edit'" :disabled="busy" @click="edit()">
+        <el-button v-if="detail.skill.state !== 'REVIEW'" v-permission="permission('edit')" :disabled="busy" @click="edit()">
           {{ detail.skill.state === 'PUBLISHED' ? '修订新版' : '编辑工作稿' }}
         </el-button>
         <template v-if="detail.skill.state === 'DRAFT'">
-          <el-button v-permission="'ai:skill:trial'" :disabled="busy" @click="act('trial')">对照试跑</el-button>
-          <el-button v-permission="'ai:skill:edit'" type="primary" :disabled="busy || !trialPassed" @click="act('submit')">送审</el-button>
+          <el-button v-permission="permission('trial')" :disabled="busy" @click="act('trial')">对照试跑</el-button>
+          <el-button v-permission="permission('edit')" type="primary" :disabled="busy || !trialPassed" @click="act('submit')">送审</el-button>
         </template>
         <template v-if="detail.canReview">
-          <el-button v-permission="'ai:skill:review'" :disabled="busy" @click="openReview(false)">退回修改</el-button>
-          <el-button v-permission="'ai:skill:review'" :disabled="busy" type="primary" @click="openReview(true)">审核通过</el-button>
+          <el-button v-permission="permission('review')" :disabled="busy" @click="openReview(false)">退回修改</el-button>
+          <el-button v-permission="permission('review')" :disabled="busy" type="primary" @click="openReview(true)">审核通过</el-button>
         </template>
-        <el-button v-if="detail.skill.state === 'APPROVED'" v-permission="'ai:skill:publish'" type="primary"
+        <el-button v-if="detail.skill.state === 'APPROVED'" v-permission="permission('publish')" type="primary"
           :disabled="busy" @click="act('publish')">
           发布新版
         </el-button>
@@ -75,7 +75,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { skillApi, type SkillId, type SkillDetail, type SkillVersion } from '@/api/ai/skill'
+import type { SkillId, SkillDetail, SkillVersion } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
 import { useResponsive } from '@/composables/useResponsive'
 import { formatDateTime } from '@/utils/dateFormat'
@@ -83,6 +83,9 @@ import SkillFormDialog from './SkillFormDialog.vue'
 import SkillReviewDialog from './SkillReviewDialog.vue'
 import SkillTrialReport from './SkillTrialReport.vue'
 import SkillVersions from './SkillVersions.vue'
+import { useSkillCenter } from '../useSkillCenter'
+
+const { skillApi, permission } = useSkillCenter()
 
 /** 打开或切换技能时重新加载受限正文，旧请求不能覆盖新技能。 */
 const props = defineProps<{ modelValue: boolean; skillId?: SkillId }>()

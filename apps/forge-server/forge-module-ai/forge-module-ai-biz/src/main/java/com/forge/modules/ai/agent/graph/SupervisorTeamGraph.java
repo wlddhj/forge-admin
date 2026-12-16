@@ -335,6 +335,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                                          Map<String, MemberEntry> index) {
         StringBuilder sb = new StringBuilder();
         sb.append(ctx.getAgentConfig().getSystemPrompt()).append('\n');
+        sb.append(ctx.getTeamSkillPrompts().getOrDefault(0L, ""));
         sb.append("团队专家清单：\n");
         for (MemberEntry entry : index.values()) {
             sb.append("- code: ").append(entry.agent().getAgentCode())
@@ -832,6 +833,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                                      String task, List<String> allowedTools) {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
+        sb.append(ctx.getTeamSkillPrompts().getOrDefault(agent.getId(), ""));
         sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools(allowedTools)).append('\n');
         String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task,
                 tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf) : "";
@@ -861,6 +863,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                                                 String task, List<String> allowedTools) {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
+        sb.append(ctx.getTeamSkillPrompts().getOrDefault(agent.getId(), ""));
         String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task, tableSchemaInspector.enabledTables(),
                 tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
@@ -1026,6 +1029,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             ctx.emit(AgentEvents.Type.STEP_START, NODE_SUMMARY, "总结回答", Map.of(
                     "seq", seq, "model", model.getModelName()));
             StringBuilder sb = new StringBuilder();
+            sb.append(ctx.getTeamSkillPrompts().getOrDefault(0L, ""));
             sb.append("用户任务：").append(state.value(AgentGraphState.INPUT)
                     .map(String::valueOf).orElse("")).append('\n');
             List<?> reports = state.value(AgentGraphState.AGENT_REPORTS)

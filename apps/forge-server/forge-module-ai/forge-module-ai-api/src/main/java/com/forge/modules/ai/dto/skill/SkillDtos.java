@@ -1,5 +1,6 @@
 package com.forge.modules.ai.dto.skill;
 
+import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -63,5 +64,23 @@ public final class SkillDtos {
     public record InFlight(Long runId, String status) {}
 
     /** 停用或紧急撤回前的引用与在途运行清单，hash 随范围变化而失效。 */
-    public record Impact(List<Binding> agents, List<InFlight> runs, String hash) {}
+    public record Impact(List<Binding> agents, List<InFlight> runs, String hash,
+                         int tenantBindingCount, List<Target> targets) {}
+
+    /** 团队编号为零代表独立 Agent，团队内 Agent 编号为零代表主管。 */
+    public record Target(long teamId, long agentId) {}
+
+    /** 仅平台授权入口接收目标租户。撤销只影响租户显式采用的该版本。 */
+    public record Distribution(@NotNull @Min(1) Long tenantId, @NotNull Boolean granted) {}
+
+    /** 平台管理员可见的已授权租户。 */
+    public record Grantee(Long tenantId, String name) {}
+
+    /** 租户绑定目录。独立 Agent 的 inherited 为真表示没有覆盖平台默认配置。 */
+    public record Directory(boolean inherited, List<String> bindings,
+                            List<Skill> catalog, int limit) {}
+
+    /** 使用原有序版本及继承状态检查冲突。只允许独立 Agent 恢复平台默认。 */
+    public record Selection(@NotNull Boolean expectedInherited, @NotNull @Size(max = 3) List<@NotBlank @Size(max = 80) String> expected,
+                            @NotNull Boolean inherit, @NotNull @Size(max = 3) List<@NotBlank @Size(max = 80) String> bindings) {}
 }

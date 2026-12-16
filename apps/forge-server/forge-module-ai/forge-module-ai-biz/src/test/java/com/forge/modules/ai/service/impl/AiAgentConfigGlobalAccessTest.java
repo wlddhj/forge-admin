@@ -5,6 +5,7 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
@@ -29,7 +30,7 @@ class AiAgentConfigGlobalAccessTest {
     private final TenantProperties tenants = new TenantProperties();
     private final AiAgentConfigServiceImpl service =
             new AiAgentConfigServiceImpl(mapper, new ObjectMapper(), tenants, mock(AgentCatalog.class),
-                    new AgentSkillCatalog(mock(AiSkillVersionMapper.class)));
+                    new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class)));
 
     @AfterEach
     void clearUser() {

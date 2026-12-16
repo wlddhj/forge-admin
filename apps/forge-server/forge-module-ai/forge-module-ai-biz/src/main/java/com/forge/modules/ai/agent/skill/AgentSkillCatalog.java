@@ -9,6 +9,7 @@ import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiSkillVersion;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +25,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** 合并内置技能和平台已发布版本。按固定引用解析，每次启动和恢复时重查发布状态。 */
 @Component
@@ -31,6 +37,20 @@ import java.util.List;
 @RequiredArgsConstructor
 public final class AgentSkillCatalog {
     private final AiSkillVersionMapper versions;
+    private final TenantSkillCatalog tenantCatalog;
+
+    /** 只在技能包内向租户目录提供不可变的内置定义。 */
+    static List<Skill> builtins() {
+        return BuiltIns.CATALOG;
+    }
+
+    /** 独立 Agent 才能应用租户覆盖。空数组是显式禁用，不能降级成平台默认。 */
+    public Optional<List<String>> override(AiAgentConfig config) {
+        if (!ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey()) || config.getId() == null) {
+            return Optional.empty();
+        }
+        return tenantCatalog.standalone(config.getId());
+    }
 
     /** 按需加载一次，未绑定技能的运行无需读取任何资源文件。 */
     private static final class BuiltIns {
@@ -151,11 +171,72 @@ public final class AgentSkillCatalog {
         var resolved = resolve(bindings(config), false, true);
         ObjectNode profile = run.getExecutionProfile() == null ? json.createObjectNode()
                 : (ObjectNode) json.readTree(run.getExecutionProfile());
+        writeEntries(profile, resolved);
+        run.setExecutionProfile(json.writeValueAsString(profile));
+    }
+
+    /** 独立 Agent 的租户引用只从本次读取的绑定产生，保留业务运行已记录的规则和预算。 */
+    public void snapshotOverride(List<String> refs, AiAgentRun run, ObjectMapper json) {
+        if (refs.isEmpty()) return;
+        var profile = run.getExecutionProfile() == null ? json.createObjectNode()
+                : (ObjectNode) json.readTree(run.getExecutionProfile());
+        profile.put("skillTenant", Long.toString(tenantCatalog.owner()));
+        writeEntries(profile, tenantCatalog.resolve(refs, false, true));
+        run.setExecutionProfile(json.writeValueAsString(profile));
+    }
+
+    /** 团队不继承独立 Agent。任一角色绑定后，连同未绑定的角色和团队身份一起固定。 */
+    public void snapshotTeam(List<AiAgentTeamMember> members, AiAgentRun run, ObjectMapper json) {
+        var selected = tenantCatalog.team(run.getTeamId());
+        if (selected.isEmpty()) return;
+        var roles = roles(members);
+        if (!roles.containsAll(selected.keySet())) throw new BusinessException("团队成员已变更，请刷新配置");
+        var profile = json.createObjectNode();
+        profile.put("skillTenant", Long.toString(tenantCatalog.owner()));
+        profile.put("skillTeam", run.getTeamId().toString());
+        var entries = profile.putArray("teamSkills");
+        for (var id : roles) {
+            var target = entries.addObject().put("agentId", id.toString());
+            writeEntries(target, tenantCatalog.resolve(selected.getOrDefault(id, List.of()), false, true));
+        }
+        run.setExecutionProfile(json.writeValueAsString(profile));
+    }
+
+    private Set<Long> roles(List<AiAgentTeamMember> members) {
+        var ids = new TreeSet<Long>();
+        ids.add(0L);
+        for (var member : members) {
+            if (member.getAgentId() == null || !ids.add(member.getAgentId())) throw new BusinessException("团队角色无效");
+        }
+        return ids;
+    }
+
+    private void writeEntries(ObjectNode profile, List<Skill> resolved) {
         var entries = profile.putArray("skills");
         for (var skill : resolved) {
             entries.addObject().put("ref", skill.ref()).put("sha256", digest(skill));
         }
-        run.setExecutionProfile(json.writeValueAsString(profile));
+    }
+
+    /** 主管和每个专家仅拿到自己的提示段落。成员身份集合变化或授权缺失时，禁止恢复审批。 */
+    public Map<Long, String> teamPrompts(AiAgentRun run, List<AiAgentTeamMember> members, ObjectMapper json) {
+        if (run.getExecutionProfile() == null) return Map.of();
+        var profile = json.readTree(run.getExecutionProfile());
+        var entries = profile.path("teamSkills");
+        if (!entries.isArray() || !run.getTeamId().toString().equals(profile.path("skillTeam").asText())
+                || !Long.toString(tenantCatalog.owner()).equals(profile.path("skillTenant").asText())) {
+            throw new BusinessException("团队技能快照范围无效");
+        }
+        var allowed = roles(members);
+        var result = new TreeMap<Long, String>();
+        for (var role : entries) {
+            long id = role.path("agentId").asLong(-1);
+            var skills = role.path("skills");
+            if (!allowed.remove(id) || !skills.isArray()) throw new BusinessException("团队角色与技能快照不一致");
+            result.put(id, skills.isEmpty() ? "" : render(restore(skills, true, false)));
+        }
+        if (!allowed.isEmpty()) throw new BusinessException("团队角色与技能快照不一致");
+        return Map.copyOf(result);
     }
 
     /**
@@ -163,7 +244,17 @@ public final class AgentSkillCatalog {
      * 返回值仅用于模型输入，不参与授权、模板替换或检查点存储。
      */
     public String prompt(String profile, ObjectMapper json) {
-        if (profile == null) return "";
+        var active = snapshotSkills(profile, json, false);
+        return active.isEmpty() ? "" : render(active);
+    }
+
+    /** 业务写命令不再调用模型，在写入事务中按原快照锁定版本与授权，避免校验后被并发撤销。 */
+    public void validateForCommand(String profile, ObjectMapper json) {
+        snapshotSkills(profile, json, true);
+    }
+
+    private List<Skill> snapshotSkills(String profile, ObjectMapper json, boolean lock) {
+        if (profile == null) return List.of();
         JsonNode root;
         try {
             root = json.readTree(profile);
@@ -172,19 +263,26 @@ public final class AgentSkillCatalog {
         }
         if (root == null || !root.isObject()) throw new BusinessException("Agent 运行快照格式错误");
         JsonNode entries = root.get("skills");
-        if (entries == null) return "";
+        boolean scoped = root.has("skillTenant");
+        if (scoped && (!Long.toString(tenantCatalog.owner()).equals(root.path("skillTenant").asText()) || entries == null)) {
+            throw new BusinessException("技能快照与当前租户不一致");
+        }
+        return entries == null ? List.of() : restore(entries, scoped, lock);
+    }
+
+    private List<Skill> restore(JsonNode entries, boolean scoped, boolean lock) {
         if (!entries.isArray() || entries.isEmpty() || entries.size() > AgentSkillUpdateRequest.LIMIT) {
             throw new BusinessException("技能快照格式错误");
         }
         var refs = new ArrayList<String>();
         for (JsonNode entry : entries) refs.add(entry.path("ref").asText(""));
-        var skills = resolve(refs, true, false);
+        var skills = scoped ? tenantCatalog.resolve(refs, true, lock) : resolve(refs, true, lock);
         for (int i = 0; i < skills.size(); i++) {
             if (!digest(skills.get(i)).equals(entries.get(i).path("sha256").asText(""))) {
                 throw new BusinessException("技能版本内容与运行快照不一致");
             }
         }
-        return render(skills);
+        return skills;
     }
 
     /** 试跑和运行共用技能段落及约束提示，避免两条路径传给模型的工作方法不同。 */

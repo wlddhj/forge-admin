@@ -26,6 +26,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -55,7 +56,10 @@ import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
+import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
 import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -150,6 +154,12 @@ class AgentApprovalRecoveryIntegrationTest {
                 new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"), new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(AiSkillVersionMapper.class);
+        session.getConfiguration().addMapper(AiTenantSkillVersionMapper.class);
+        session.getConfiguration().addMapper(AiSkillGrantMapper.class);
+        session.getConfiguration().addMapper(AiTenantSkillBindingMapper.class);
+        var platformVersions = session.getMapper(AiSkillVersionMapper.class);
+        var tenantCatalog = new TenantSkillCatalog(platformVersions, session.getMapper(AiTenantSkillVersionMapper.class),
+                session.getMapper(AiSkillGrantMapper.class), session.getMapper(AiTenantSkillBindingMapper.class), tenants, json);
         for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
@@ -223,7 +233,7 @@ class AgentApprovalRecoveryIntegrationTest {
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 new ToolRegistry(List.of(new TestTool())), props, null, configs, runs, steps, todos, restartableSaver,
                 models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
-                new AgentSkillCatalog(session.getMapper(AiSkillVersionMapper.class)));
+                new AgentSkillCatalog(platformVersions, tenantCatalog));
     }
 
     @AfterEach
@@ -319,6 +329,54 @@ class AgentApprovalRecoveryIntegrationTest {
         assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(waiting.getId()).getStatus());
         assertEquals(0, toolCalls.get());
         assertEquals(1, decisions.get());
+    }
+
+    @Test
+    void supervisorAndExpertUseOnlyTheirOwnSnapshotsDuringApprovalRecovery() {
+        stubDecisions(false);
+        jdbc.update("INSERT INTO ai_tenant_skill_binding (tenant_id, team_id, agent_id, bindings) VALUES "
+                + "(?,5,0,?),(?,5,?,?),(?,0,?,?)", TENANT, "[\"builtin:action-list@1\"]",
+                TENANT, config.getId(), "[\"builtin:evidence-check@1\"]", TENANT, config.getId(), "[\"builtin:incident-analysis@1\"]");
+        var waiting = start(true);
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, waiting.getStatus());
+        assertEquals(2, json.readTree(waiting.getExecutionProfile()).path("teamSkills").size());
+        assertFalse(waiting.getExecutionProfile().contains("证据核对"));
+        var todo = pending(waiting.getId());
+        jdbc.update("UPDATE ai_tenant_skill_binding SET bindings=? WHERE team_id=5", "[\"builtin:incident-analysis@1\"]");
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_SUCCEEDED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertTrue(prompts.size() >= 4);
+        for (String prompt : prompts) {
+            boolean supervisor = prompt.contains("团队专家清单");
+            assertEquals(supervisor, prompt.contains("【行动清单】"));
+            assertEquals(!supervisor, prompt.contains("【证据核对】"));
+            assertFalse(prompt.contains("【异常归因】"));
+        }
+    }
+
+    @Test
+    void revokedTenantGrantStopsRecoveryBeforeTheApprovedTool() {
+        stubDecisions(false);
+        var hash = AgentSkillCatalog.fingerprint("tenant-flow", "验证权限", "核对", "先查证");
+        jdbc.update("INSERT INTO ai_skill_version (skill_code,skill_name,description,instructions,content_hash,"
+                + "skill_ref,version_no,state,author_id,reviewer_id) VALUES ('tenant-flow','验证权限','核对',"
+                + "'先查证',?,'tenant-flow@1',1,'ACTIVE',1,2)", hash);
+        jdbc.update("INSERT INTO ai_skill_grant(tenant_id,skill_ref,granted) VALUES (?,'tenant-flow@1',1)", TENANT);
+        jdbc.update("INSERT INTO ai_tenant_skill_binding(tenant_id,team_id,agent_id,bindings) VALUES (?,0,?,?)",
+                TENANT, config.getId(), "[\"platform:tenant-flow@1\"]");
+        config.setSkillBindings(List.of("action-list@1"));
+        var waiting = start(false);
+        assertTrue(prompts.getFirst().contains("【验证权限】"));
+        assertFalse(prompts.getFirst().contains("【行动清单】"));
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        jdbc.update("UPDATE ai_skill_grant SET granted=0 WHERE tenant_id=?", TENANT);
+        worker().recover();
+        assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(waiting.getId()).getStatus());
+        assertEquals(0, toolCalls.get());
+        assertThrows(BusinessException.class, () -> start(false));
     }
 
     @Test

@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <el-result v-if="ready && !allowed" icon="warning" title="仅平台管理员可以访问技能中心" />
+    <el-result v-if="ready && !allowed" icon="warning" :title="tenant ? '请先切换到具体租户' : '仅平台管理员可以访问技能中心'" />
     <template v-else-if="ready">
       <el-card shadow="never" class="search-card">
         <el-form :model="query" inline @submit.prevent="search">
@@ -21,8 +21,10 @@
       <el-card shadow="never" class="table-card">
         <vxe-toolbar ref="toolbarRef" custom>
           <template #buttons>
-            <el-button v-permission="'ai:skill:edit'" type="primary" @click="creating = true">新建技能</el-button>
-            <span v-if="!isMobile" class="hint">平台技能发布后，可在「Agent 管理」按版本绑定。内置技能随应用发布。</span>
+            <el-button v-permission="permission('edit')" type="primary" @click="creating = true">新建技能</el-button>
+            <span v-if="!isMobile" class="hint">{{ tenant
+              ? '私有技能仅在当前租户生效。发布后可在 Agent 管理或 Agent 团队中按角色绑定。'
+              : '发布后可绑定至全局 Agent，也可在版本与引用中分发给指定租户。' }}</span>
           </template>
           <template #tools>
             <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
@@ -73,7 +75,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { skillApi, type SkillId, type SkillRow } from '@/api/ai/skill'
+import type { SkillId, SkillRow } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import { useResponsive } from '@/composables/useResponsive'
@@ -85,13 +87,16 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import SkillFormDialog from './components/SkillFormDialog.vue'
 import SkillDetailDrawer from './components/SkillDetailDrawer.vue'
+import { useSkillCenter } from './useSkillCenter'
+
+const { tenant, skillApi, permission } = useSkillCenter()
 
 defineOptions({ name: 'AiSkill' })
 const { isMobile } = useResponsive()
 const { enabled, loadIfNeeded } = useTenantConfig()
 const store = useUserStore()
 const ready = ref(false)
-const allowed = computed(() => !enabled.value || store.userInfo?.accountType === 2)
+const allowed = computed(() => !enabled.value || (tenant ? !!store.tenantId : store.userInfo?.accountType === 2))
 const { dictData } = useDict(DICT_TYPE.AI_SKILL_STATE)
 const draftStates = computed(() => dictData.value.filter(item =>
   ['DRAFT', 'REVIEW', 'APPROVED', 'PUBLISHED', 'RETURNED'].includes(item.dictValue)))

@@ -8,11 +8,15 @@ import SkillImpactDialog from '../SkillImpactDialog.vue'
 import SkillReviewDialog from '../SkillReviewDialog.vue'
 import SkillTrialReport from '../SkillTrialReport.vue'
 import SkillVersions from '../SkillVersions.vue'
+import SkillGrantDialog from '../SkillGrantDialog.vue'
+import { tenantCenterKey } from '../../useSkillCenter'
 
 const api = vi.hoisted(() => ({
   detail: vi.fn(), submit: vi.fn(), trial: vi.fn(), edit: vi.fn(), review: vi.fn(), impact: vi.fn(), retire: vi.fn()
 }))
-vi.mock('@/api/ai/skill', () => ({ skillApi: api }))
+const tenantApi = vi.hoisted(() => ({ edit: vi.fn() }))
+const grantApi = vi.hoisted(() => ({ list: vi.fn(), change: vi.fn() }))
+vi.mock('@/api/ai/skill', () => ({ skillApi: api, tenantSkillApi: tenantApi, skillGrantApi: grantApi }))
 vi.mock('@/api/ai/agent', () => ({ agentApi: {} }))
 vi.mock('@/directives/permission', () => ({ hasPermission: () => true }))
 
@@ -43,6 +47,38 @@ describe('平台技能中心', () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('租户页只保存至私有接口，历史版本不提供平台分发操作', async () => {
+    const global = { ...options, provide: { [tenantCenterKey]: true } }
+    const wrapper = mount(SkillFormDialog, { props: { modelValue: true, detail }, global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前租户')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(tenantApi.edit).toHaveBeenCalledWith(21, expect.objectContaining({ revision: 7 }))
+    expect(api.edit).not.toHaveBeenCalled()
+    wrapper.unmount()
+    const versions = mount(SkillVersions, { props: { detail }, global })
+    expect(versions.text()).not.toContain('租户授权')
+    versions.unmount()
+  })
+
+  it('撤销授权需要二次确认，只处理明确的租户和版本', async () => {
+    const confirm = vi.spyOn(ElMessageBox, 'confirm')
+      .mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    grantApi.list.mockResolvedValueOnce([{ tenantId: '71', name: '租户一' }]).mockResolvedValueOnce([])
+    const wrapper = mount(SkillGrantDialog, { props: { modelValue: true, skillId: 21, version }, global: options })
+    await flushPromises()
+    await wrapper.get('.grant-list button').trigger('click')
+    await flushPromises()
+    expect(grantApi.change).not.toHaveBeenCalled()
+    await wrapper.get('.grant-list button').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(grantApi.change).toHaveBeenCalledWith(21, 'weekly@1', '71', false)
+    expect(wrapper.text()).toContain('尚未授权')
+    wrapper.unmount()
   })
 
   it('保留原工作稿修订号，复制历史版本仅预填表单', async () => {
@@ -95,8 +131,8 @@ describe('平台技能中心', () => {
   it('影响范围冲突后重新加载，禁止自动重试撤回', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm')
       .mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
-    api.impact.mockResolvedValueOnce({ agents: [], runs: [], hash: 'before' })
-      .mockResolvedValueOnce({ agents: [], runs: [{ runId: 44, status: 'RUNNING' }], hash: 'after' })
+    api.impact.mockResolvedValueOnce({ agents: [], tenantBindingCount: 0, targets: [], runs: [], hash: 'before' })
+      .mockResolvedValueOnce({ agents: [], tenantBindingCount: 0, targets: [], runs: [{ runId: 44, status: 'RUNNING' }], hash: 'after' })
     api.retire.mockRejectedValueOnce(new Error('范围变化'))
     const wrapper = mount(SkillImpactDialog, { props: { modelValue: true, skillId: 21, version }, global: options })
     await flushPromises()

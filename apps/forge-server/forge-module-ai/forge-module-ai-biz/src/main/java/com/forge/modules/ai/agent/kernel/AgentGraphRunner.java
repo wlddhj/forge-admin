@@ -164,7 +164,10 @@ public class AgentGraphRunner {
             if (business.profile != null) run.setExecutionProfile(objectMapper.writeValueAsString(business.profile));
         }
         run.setStartTime(LocalDateTime.now());
-        if (AgentSkillCatalog.hasPlatformBinding(agentConfig)) {
+        var override = skills.override(agentConfig);
+        if (override.isPresent()) {
+            lifecycle.insertWithSkills(run, () -> skills.snapshotOverride(override.get(), run, objectMapper));
+        } else if (AgentSkillCatalog.hasPlatformBinding(agentConfig)) {
             // 发布行锁在插入后立即释放，模型调用不进入此事务。
             lifecycle.insertWithSkills(run, () -> skills.snapshot(agentConfig, run, objectMapper));
         } else {
@@ -221,7 +224,7 @@ public class AgentGraphRunner {
         run.setStatus(AiAgentRun.STATUS_RUNNING);
         run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
         run.setStartTime(LocalDateTime.now());
-        runMapper.insert(run);
+        lifecycle.insertWithSkills(run, () -> skills.snapshotTeam(members, run, objectMapper));
         lifecycle.started(run);
         try {
             Map<String, Object> state = initialState(input, images);
@@ -421,7 +424,11 @@ public class AgentGraphRunner {
                 activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
         ctx.setDeadlineNanos(deadline);
         // 审批可能跨越改绑或部署。只按原快照还原方法，团队图仍按成员原配置执行。
-        if (team == null) ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
+        if (team == null) {
+            ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
+        } else {
+            ctx.setTeamSkillPrompts(skills.teamPrompts(run, teamMembers, objectMapper));
+        }
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
                 log.info("Agent 模型绑定 runId={} node={} modelId={} modelCode={} thinkingDisabled={} reasoningEffort={}",

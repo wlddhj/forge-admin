@@ -86,34 +86,59 @@ export interface SkillImpact {
   agents: { id: SkillId; code: string; name: string }[]
   runs: { runId: SkillId; status: string }[]
   hash: string
+  /** 平台只返回总数，私有技能还返回当前租户的绑定目标。 */
+  tenantBindingCount: number
+  targets: { teamId: SkillId; agentId: SkillId }[]
 }
 
-const versionUrl = (id: SkillId, ref: string) => `/ai/skill/${id}/versions/${encodeURIComponent(ref)}`
+/** 平台分发页仅展示已授权租户的编号和名称。 */
+export interface SkillGrantee {
+  tenantId: SkillId
+  name: string
+}
 
-/** 平台技能接口，所有变更显式指定修订号或固定版本。 */
-export const skillApi = {
+const versionUrl = (base: string, id: SkillId, ref: string) => base + '/' + id + '/versions/' + encodeURIComponent(ref)
+
+/** 两套页面复用交互协议。路径由入口固定，不接受用户提交的租户编号。 */
+const centerApi = (base: '/ai/skill' | '/ai/tenant-skill') => ({
   /** 按编码、名称和工作稿状态分页查询。 */
   page: (params: { keyword?: string; state?: string; pageNum: number; pageSize: number }) =>
-    request.get<{ list: SkillRow[]; total: number }>('/ai/skill/list', { params }).then(res => res.data),
+    request.get<{ list: SkillRow[]; total: number }>(base + '/list', { params }).then(res => res.data),
   /** 读取工作稿、版本、试跑与审核轨迹。 */
-  detail: (id: SkillId) => request.get<SkillDetail>(`/ai/skill/${id}`).then(res => res.data),
+  detail: (id: SkillId) => request.get<SkillDetail>(`${base}/${id}`).then(res => res.data),
   /** 新建工作稿并返回技能编号。 */
-  create: (data: SkillDraft) => request.post<SkillId>('/ai/skill', data).then(res => res.data),
+  create: (data: SkillDraft) => request.post<SkillId>(base, data).then(res => res.data),
   /** 保存新修订，原试跑和审核资格随之失效。 */
-  edit: (id: SkillId, data: SkillDraft) => request.put(`/ai/skill/${id}`, data),
+  edit: (id: SkillId, data: SkillDraft) => request.put(`${base}/${id}`, data),
   /** 使用默认文本模型进行四次独立调用，最长等待 60 秒。 */
   trial: (id: SkillId, revision: number) =>
-    request.post<SkillTrial>(`/ai/skill/${id}/trial`, { revision }, { timeout: 60000 }),
+    request.post<SkillTrial>(`${base}/${id}/trial`, { revision }, { timeout: 60000 }),
   /** 锁定当前工作稿送审。 */
-  submit: (id: SkillId, revision: number) => request.post(`/ai/skill/${id}/submit`, { revision }),
+  submit: (id: SkillId, revision: number) => request.post(`${base}/${id}/submit`, { revision }),
   /** 提交指纹对应的人工审核意见。 */
   review: (id: SkillId, data: { revision: number; fingerprint: string; approve: boolean; comment: string }) =>
-    request.post(`/ai/skill/${id}/review`, data),
+    request.post(`${base}/${id}/review`, data),
   /** 发布不可变版本，返回固定引用，不改动 Agent 绑定。 */
-  publish: (id: SkillId, revision: number) => request.post<string>(`/ai/skill/${id}/publish`, { revision }),
+  publish: (id: SkillId, revision: number) => request.post<string>(`${base}/${id}/publish`, { revision }),
   /** 查询当前绑定和处于运行或等待审批状态的记录。 */
-  impact: (id: SkillId, ref: string) => request.get<SkillImpact>(`${versionUrl(id, ref)}/impact`).then(res => res.data),
+  impact: (id: SkillId, ref: string) => request.get<SkillImpact>(`${versionUrl(base, id, ref)}/impact`).then(res => res.data),
   /** 按预览范围停用版本，withdraw 为真时同时终止在途工作。 */
   retire: (id: SkillId, ref: string, withdraw: boolean, reason: string, impactHash: string) =>
-    request.post(`${versionUrl(id, ref)}/${withdraw ? 'withdraw' : 'disable'}`, { reason, impactHash })
+    request.post(`${versionUrl(base, id, ref)}/${withdraw ? 'withdraw' : 'disable'}`, { reason, impactHash })
+})
+
+/** 平台技能中心接口。 */
+export const skillApi = centerApi('/ai/skill')
+
+/** 当前租户独立存储的私有技能中心接口。 */
+export const tenantSkillApi = centerApi('/ai/tenant-skill')
+
+/** 仅平台分发人可操作指定租户的版本授权。 */
+export const skillGrantApi = {
+  /** 读取该固定发布版本的授权列表。 */
+  list: (id: SkillId, ref: string) =>
+    request.get<SkillGrantee[]>(versionUrl('/ai/skill', id, ref) + '/grants').then(res => res.data),
+  /** 授予或撤销，已保存的绑定不会随之改写。 */
+  change: (id: SkillId, ref: string, tenantId: SkillId, granted: boolean) =>
+    request.put(versionUrl('/ai/skill', id, ref) + '/grants', { tenantId, granted })
 }

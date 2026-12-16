@@ -20,6 +20,13 @@
           {{ index + 1 }}. {{ skill.ref }} · {{ skill.sha256.slice(0, 12) }}
         </span>
       </div>
+      <div v-for="role in profile?.teamSkills" :key="role.agentId" class="run-profile">
+        <span>{{ role.agentId === '0' ? '团队主管' : '专家 #' + role.agentId }}</span>
+        <span v-if="!role.skills.length">未绑定</span>
+        <span v-for="(skill, index) in role.skills" :key="skill.ref" :title="skill.sha256">
+          {{ index + 1 }}. {{ skill.ref }} · {{ skill.sha256.slice(0, 12) }}
+        </span>
+      </div>
       <el-alert v-if="run.errorMsg" :title="run.errorMsg" :description="run.failureCode || undefined"
         type="error" :closable="false" show-icon />
       <span v-if="run.finalAnswer" class="final-answer">结论：{{ run.finalAnswer }}</span>
@@ -63,24 +70,29 @@ const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
 
 /** 运行按需保存技能指纹和业务阶段。历史记录可能仅有其中一项或没有快照。 */
+interface SkillStamp { ref: string; sha256: string }
 interface RunProfile {
   phase?: string
   timeoutSeconds?: number
   maxOutputTokens?: number
   requiredPromptVersion?: string
   adminPromptVersion?: string
-  skills?: { ref: string; sha256: string }[]
+  skills?: SkillStamp[]
+  teamSkills?: { agentId: string; skills: SkillStamp[] }[]
 }
 const profile = computed<RunProfile | undefined>(() => {
   if (!run.value?.executionProfile) return
   try {
     const parsed = JSON.parse(run.value.executionProfile) as RunProfile | null
     if (!parsed || typeof parsed !== 'object') return
-    const skills = Array.isArray(parsed.skills)
-      ? parsed.skills.filter(skill => typeof skill?.ref === 'string' && typeof skill?.sha256 === 'string')
-      : []
+    const validated = (list?: SkillStamp[]) => Array.isArray(list)
+      ? list.filter(skill => typeof skill?.ref === 'string' && typeof skill?.sha256 === 'string') : []
+    const skills = validated(parsed.skills)
+    const teamSkills = Array.isArray(parsed.teamSkills)
+      ? parsed.teamSkills.filter(role => typeof role?.agentId === 'string' && Array.isArray(role.skills))
+        .map(role => ({ agentId: role.agentId, skills: validated(role.skills) })) : []
     return typeof parsed.requiredPromptVersion === 'string' && typeof parsed.adminPromptVersion === 'string'
-      ? { ...parsed, skills } : { skills }
+      ? { ...parsed, skills, teamSkills } : { skills, teamSkills }
   } catch {
     return undefined
   }

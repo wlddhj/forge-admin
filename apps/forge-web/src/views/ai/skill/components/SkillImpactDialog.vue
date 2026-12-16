@@ -4,12 +4,17 @@
     <div v-loading="loading" class="impact">
       <el-button v-if="failed" @click="load">重新读取影响范围</el-button>
       <template v-if="impact">
-        <strong>绑定此版本的 Agent（{{ impact.agents.length }}）</strong>
+        <strong v-if="!tenant">全局绑定的 Agent（{{ impact.agents.length }}）</strong>
         <div v-for="agent in impact.agents" :key="agent.id" class="entry">
           <span>{{ agent.name }} · {{ agent.code }}</span>
           <el-button v-permission="'ai:agent:config'" type="primary" link :disabled="saving" @click="bind(agent)">调整绑定</el-button>
         </div>
-        <strong>全部租户在途运行（{{ impact.runs.length }}）</strong>
+        <strong>租户绑定（{{ impact.tenantBindingCount }}）</strong>
+        <div v-for="target in impact.targets" :key="target.teamId + '-' + target.agentId" class="entry">
+          <span>{{ targetLabel(target) }}</span>
+          <el-button v-if="canBind(target)" type="primary" link :disabled="saving" @click="bindTarget(target)">调整绑定</el-button>
+        </div>
+        <strong>{{ tenant ? '本租户' : '全部租户' }}在途运行（{{ impact.runs.length }}）</strong>
         <div v-for="run in impact.runs" :key="run.runId" class="entry">
           <span>运行 #{{ run.runId }}</span>
           <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="run.status" />
@@ -30,17 +35,20 @@
       <el-button v-if="impact && canDisable" type="warning" :disabled="saving" @click="retire(false)">停用</el-button>
       <el-button v-if="impact && canWithdraw" type="danger" :disabled="saving" @click="retire(true)">紧急撤回</el-button>
     </template>
-    <AgentSkillDrawer v-model="binding" :row="agentRow" @success="load" />
+    <AgentSkillDrawer v-model="binding" :row="agentRow" :team-id="bindingTeam" @success="load" />
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
-import { skillApi, type SkillId, type SkillImpact, type SkillVersion } from '@/api/ai/skill'
+import type { SkillId, SkillImpact, SkillVersion } from '@/api/ai/skill'
 import { hasPermission } from '@/directives/permission'
 import { DICT_TYPE } from '@/constants/dict'
 import AgentSkillDrawer from '@/views/ai/agent/config/components/AgentSkillDrawer.vue'
+import { useSkillCenter } from '../useSkillCenter'
+
+const { tenant, skillApi, permission } = useSkillCenter()
 
 /** 固定版本和技能编号共同定位。每次打开、改绑后都重新获取跨租户影响摘要。 */
 const props = defineProps<{ modelValue: boolean; skillId: SkillId; version?: SkillVersion }>()
@@ -52,12 +60,13 @@ const loading = ref(false)
 const failed = ref(false)
 const saving = ref(false)
 const binding = ref(false)
+const bindingTeam = ref<SkillId>()
 const agentRow = ref<{ id: SkillId; agentName: string }>()
 const formRef = ref<FormInstance>()
 const form = reactive({ reason: '' })
 const rules: FormRules = { reason: [{ required: true, whitespace: true, message: '请填写原因' }] }
-const canDisable = computed(() => props.version?.state === 'ACTIVE' && hasPermission('ai:skill:publish'))
-const canWithdraw = computed(() => props.version?.state !== 'WITHDRAWN' && hasPermission('ai:skill:withdraw'))
+const canDisable = computed(() => props.version?.state === 'ACTIVE' && hasPermission(permission('publish')))
+const canWithdraw = computed(() => props.version?.state !== 'WITHDRAWN' && hasPermission(permission('withdraw')))
 let generation = 0
 
 async function load() {
@@ -83,7 +92,25 @@ watch(() => [props.modelValue, props.version?.ref], async () => {
   formRef.value?.clearValidate()
 }, { immediate: true })
 
+type Target = SkillImpact['targets'][number]
+function targetLabel(target: Target) {
+  if (String(target.teamId) === '0') return '独立 Agent #' + target.agentId
+  return '团队 #' + target.teamId + (String(target.agentId) === '0' ? ' · 主管' : ' · 专家 #' + target.agentId)
+}
+
+function canBind(target: Target) {
+  return tenant && hasPermission('ai:tenant-skill:bind') &&
+    hasPermission(String(target.teamId) === '0' ? 'ai:agent:query' : 'ai:team:edit')
+}
+
+function bindTarget(target: Target) {
+  bindingTeam.value = target.teamId
+  agentRow.value = { id: target.agentId, agentName: targetLabel(target) }
+  binding.value = true
+}
+
 function bind(agent: SkillImpact['agents'][number]) {
+  bindingTeam.value = undefined
   agentRow.value = { id: agent.id, agentName: agent.name }
   binding.value = true
 }
@@ -97,7 +124,7 @@ async function retire(withdraw: boolean) {
   saving.value = true
   try {
     const ok = await ElMessageBox.confirm(
-      `${action} ${version.ref} 后，${snapshot.agents.length} 个绑定此版本的 Agent 需要改绑或解绑才能继续运行。${effect}`,
+      `${action} ${version.ref} 后，${snapshot.agents.length + snapshot.tenantBindingCount} 个绑定此版本的 Agent 或团队角色需要改绑或解绑才能继续运行。${effect}`,
       `确认${action}`, { type: 'warning', confirmButtonText: action, cancelButtonText: '取消' }
     ).then(() => true).catch(() => false)
     if (!ok) return

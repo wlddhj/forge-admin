@@ -1,8 +1,10 @@
 package com.forge.modules.ai.agent.command;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
 import com.forge.modules.ai.entity.AiAgentOperation;
@@ -14,9 +16,11 @@ import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
 
@@ -28,6 +32,18 @@ public class AgentOperationService {
     private final AiAgentOperationMapper operations;
     private final AiAgentRunMapper runs;
     private final AiAgentTodoMapper todos;
+    private final AgentSkillCatalog skills;
+    private final ObjectMapper json;
+
+    /** 仅在后台写入事务内按运行快照核验，不采纳审批期间重新选择的技能。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void validateCommandSkills(long runId) {
+        var run = runs.selectOne(new LambdaQueryWrapper<AiAgentRun>()
+                .select(AiAgentRun::getExecutionProfile, AiAgentRun::getId)
+                .eq(AiAgentRun::getId, runId).eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING));
+        if (run == null) throw new BusinessException("业务命令没有可继续执行的运行");
+        skills.validateForCommand(run.getExecutionProfile(), json);
+    }
 
     /** 有变更时在同一事务内创建命令和待办并返回 true。业务确认无需变更时返回 false。 */
     @Transactional(rollbackFor = Exception.class)

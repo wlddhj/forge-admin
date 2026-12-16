@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiSkillGrantMapper">
+    <select id="grantedTenants" resultType="java.lang.Long">
+        SELECT tenant_id FROM ai_skill_grant
+        WHERE skill_ref = #{ref} AND granted = 1 AND deleted = 0
+        ORDER BY tenant_id
+    </select>
+</mapper>

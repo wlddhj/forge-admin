@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentConfig } from '@/api/ai/agent'
 import AgentSkillDrawer from '../AgentSkillDrawer.vue'
 
-const { getSkills, updateSkills } = vi.hoisted(() => ({ getSkills: vi.fn(), updateSkills: vi.fn() }))
-vi.mock('@/api/ai/agent', () => ({ agentApi: { getSkills, updateSkills } }))
+const { getSkills, updateSkills, getTenantSkills, updateTenantSkills } = vi.hoisted(() => ({
+  getSkills: vi.fn(), updateSkills: vi.fn(), getTenantSkills: vi.fn(), updateTenantSkills: vi.fn()
+}))
+vi.mock('@/api/ai/agent', () => ({ agentApi: { getSkills, updateSkills, getTenantSkills, updateTenantSkills } }))
 
 const row = (id: number) => ({ id, agentName: `助手 ${id}` }) as AgentConfig
 const catalog = ['a@1', 'b@2', 'c@1', 'a@2'].map(ref => ({
@@ -13,9 +15,9 @@ const catalog = ['a@1', 'b@2', 'c@1', 'a@2'].map(ref => ({
 }))
 const result = (bindings: string[]) => ({ data: { limit: 2, bindings, catalog } })
 
-function openDrawer() {
+function openDrawer(teamId?: number, agentId = 1) {
   return mount(AgentSkillDrawer, {
-    props: { modelValue: true, row: row(1) },
+    props: { modelValue: true, teamId, row: row(agentId) },
     global: {
       plugins: [ElementPlus],
       stubs: {
@@ -30,6 +32,41 @@ describe('AgentSkillDrawer', () => {
   beforeEach(() => {
     getSkills.mockReset().mockResolvedValue(result(['a@1']))
     updateSkills.mockReset().mockResolvedValue({})
+    getTenantSkills.mockReset()
+    updateTenantSkills.mockReset().mockResolvedValue({})
+  })
+
+  it('独立 Agent 可从继承切到显式空绑定，不改全局配置', async () => {
+    getTenantSkills.mockResolvedValue({ data: { ...result([]).data, inherited: true } })
+    const wrapper = openDrawer(0)
+    await flushPromises()
+    expect(getTenantSkills).toHaveBeenCalledWith(0, 1)
+    expect(wrapper.text()).toContain('沿用平台默认')
+    await wrapper.get('.el-switch').trigger('click')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(updateTenantSkills).toHaveBeenCalledWith(0, 1, {
+      expected: [], expectedInherited: true, inherit: false, bindings: []
+    })
+    expect(updateSkills).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('同名版本区分来源，团队主管独立选择且无继承开关', async () => {
+    const options = ['tenant:check@1', 'platform:check@1'].map(ref => ({ ...catalog[0], ref }))
+    getTenantSkills.mockResolvedValue({ data: { bindings: [], inherited: false, catalog: options, limit: 3 } })
+    const wrapper = openDrawer(9, 0)
+    await flushPromises()
+    expect(wrapper.find('.el-switch').exists()).toBe(false)
+    expect(wrapper.text()).toContain('私有')
+    await wrapper.get('article button').trigger('click')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(updateTenantSkills).toHaveBeenCalledWith(9, 0, {
+      expected: [], expectedInherited: false, inherit: false, bindings: ['tenant:check@1']
+    })
+    expect(getSkills).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('只按纯文本预览，达到上限后禁止新增，提交原顺序与新顺序', async () => {

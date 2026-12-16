@@ -52,6 +52,11 @@ export interface AgentSkills {
   limit: number
 }
 
+/** 租户角色的技能目录，独立 Agent 的 inherited 为真时沿用平台设置。 */
+export interface TenantAgentSkills extends AgentSkills {
+  inherited: boolean
+}
+
 /** Agent 运行记录 */
 export interface AgentRun {
   id: number
@@ -156,6 +161,15 @@ export const agentApi = {
   /** 以打开时的 expected 校验并发变更，按传入顺序替换技能，bindings 为空数组时全部解绑。 */
   updateSkills: (id: string | number, expected: string[], bindings: string[]) =>
     request.put(`/ai/agent/config/${id}/skills`, { expected, bindings }),
+
+  /** 读取当前租户的指定角色。teamId 为零表示独立 Agent，团队的 agentId 为零表示主管。 */
+  getTenantSkills: (teamId: string | number, agentId: string | number) =>
+    request.get<TenantAgentSkills>('/ai/tenant-skill/bindings/' + teamId + '/' + agentId),
+
+  /** 同时校验原绑定与继承状态。显式空数组停用该角色的所有技能。 */
+  updateTenantSkills: (teamId: string | number, agentId: string | number,
+    data: { expected: string[]; expectedInherited: boolean; bindings: string[]; inherit: boolean }) =>
+    request.put('/ai/tenant-skill/bindings/' + teamId + '/' + agentId, data),
 
   pageRuns: (params: { agentId?: number; status?: string; triggerType?: string; conversationId?: number; pageNum: number; pageSize: number }) =>
     request.get<{ records: AgentRun[]; total: number }>('/ai/agent/run/list', { params }),

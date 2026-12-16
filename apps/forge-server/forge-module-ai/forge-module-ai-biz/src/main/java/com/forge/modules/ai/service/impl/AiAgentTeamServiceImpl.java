@@ -1,7 +1,11 @@
 package com.forge.modules.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TeamToolPolicy;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -12,9 +16,11 @@ import com.forge.modules.ai.dto.team.TeamToolMode;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
+import com.forge.modules.ai.entity.AiTenantSkillBinding;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
+import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
 import com.forge.modules.ai.service.AiAgentTeamService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -37,6 +43,8 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     private final AiAgentTeamMemberMapper memberMapper;
     private final AiAgentConfigMapper agentConfigMapper;
     private final ToolRegistry toolRegistry;
+    private final AiTenantSkillBindingMapper skillBindings;
+    private final TenantProperties tenants;
 
     @Override
     public List<TeamResponse> list(Integer status) {
@@ -94,6 +102,10 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
         checkCodeUnique(id, request.getTeamCode());
         requireExplicitRepairs(id, request.getMembers());
         validateMembers(request.getMembers());
+        // 子表会整体重建，按稳定 Agent 编号只清除离队角色，避免再次入队时自动继承旧技能。
+        var keep = new ArrayList<>(request.getMembers().stream().map(TeamMemberItem::getAgentId).toList());
+        keep.add(0L);
+        clearBindings(id, keep);
         copy(existing, request);
         teamMapper.updateById(existing);
         memberMapper.delete(new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -105,6 +117,11 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     @Transactional(rollbackFor = Exception.class)
     public void delete(List<Long> ids) {
         for (Long id : ids) {
+            var target = teamMapper.selectOne(new LambdaQueryWrapper<AiAgentTeam>()
+                    .eq(AiAgentTeam::getTenantId, TenantSkillScope.current(tenants))
+                    .eq(AiAgentTeam::getId, id).last("FOR UPDATE"));
+            if (target == null) throw new BusinessException("团队不存在");
+            clearBindings(id, List.of());
             memberMapper.delete(new LambdaQueryWrapper<AiAgentTeamMember>()
                     .eq(AiAgentTeamMember::getTeamId, id));
             teamMapper.deleteById(id);
@@ -141,6 +158,16 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     }
 
     // ========== 内部 ==========
+
+    /** 随团队变更清理绑定。零对应主管，删除整个团队时一并清理。 */
+    private void clearBindings(Long id, List<Long> keep) {
+        skillBindings.update(null, new LambdaUpdateWrapper<AiTenantSkillBinding>()
+                .eq(AiTenantSkillBinding::getTenantId, TenantSkillScope.current(tenants))
+                .eq(AiTenantSkillBinding::getTeamId, id)
+                .notIn(!keep.isEmpty(), AiTenantSkillBinding::getAgentId, keep)
+                .set(AiTenantSkillBinding::getBindings, null)
+                .set(AiTenantSkillBinding::getUpdateBy, UserContext.getCurrentUserId()));
+    }
 
     private void checkCodeUnique(Long excludeId, String teamCode) {
         AiAgentTeam existing = teamMapper.selectOne(new LambdaQueryWrapper<AiAgentTeam>()

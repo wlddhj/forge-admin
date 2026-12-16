@@ -18,7 +18,10 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { skillApi, type SkillDetail } from '@/api/ai/skill'
+import type { SkillDetail } from '@/api/ai/skill'
+import { useSkillCenter } from '../useSkillCenter'
+
+const { skillApi } = useSkillCenter()
 
 /** 由详情页传入已锁定的待审修订。approve 为假表示退回。 */
 const props = defineProps<{ modelValue: boolean; detail: SkillDetail; approve: boolean }>()

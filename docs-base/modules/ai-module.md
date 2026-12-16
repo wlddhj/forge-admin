@@ -36,7 +36,8 @@
 | 用量统计 | `ai_api_usage` 表按租户、用户、模型和日期汇总请求量及 token |
 | Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
 | 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
-| 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、引用查询、停用和紧急撤回 |
+| 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、按租户分发、引用查询、停用和紧急撤回 |
+| 租户与团队技能 | 租户发布私有版本，独立 Agent 可覆盖平台默认绑定，团队主管和每名专家分别选版 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -252,7 +253,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ### 2.11 单 Agent 技能
 
-在「Agent 管理」中找到使用 `conversational-assistant` 编排图的配置，点击「技能」。编辑者须有 `ai:agent:config` 权限，多租户部署还须为平台管理员。**改绑影响所有租户**，建议先在隔离环境中验证。
+在「Agent 管理」中找到使用 `conversational-assistant` 编排图的配置，点击「技能」。编辑者须有 `ai:agent:config` 权限，多租户部署还须为平台管理员。**改绑影响沿用平台默认值的租户**，建议先在隔离环境中验证。
 
 1. 目录同时列出内置技能和可绑定的平台版本。展开「预览方法说明」核对文本，平台正文另需 `ai:skill:query` 权限。点击「添加」，用「上移」「下移」调整顺序。最多 3 项，同一编码只允许一个版本。
 2. 点击「保存绑定」。列表显示已绑定数量。如果其他管理员先保存了不同的顺序或版本，本次提交会被拒绝。使用「放弃修改并刷新」获取最新状态，再重新编辑。
@@ -273,7 +274,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ### 2.12 平台技能中心
 
-从「AI 管理 → 技能中心」进入。多租户部署仅平台管理员可访问，所有操作均须有查询权限，其他权限见 [接口清单](#46-平台技能中心)。至少准备两个不同的账号，分别负责编辑送审与审核。平台内容由所有租户共用，禁止录入凭据、个人信息或真实业务材料。
+从「AI 管理 → 技能中心」进入。多租户部署仅平台管理员可访问，所有操作均须有查询权限，其他权限见 [接口清单](#46-平台技能中心)。至少准备两个不同的账号，分别负责编辑送审与审核。平台内容可随全局 Agent 在多个租户中使用，禁止录入凭据、个人信息或真实业务材料。
 
 1. **新建工作稿**。选择「新建技能」。编码以小写字母开头，由 2 至 48 个小写字母、数字或连字符组成，保存后不可更改，内置编码保留。名称最多 80 字符，适用场景最多 240 字符，方法说明最多 800 字符。仅支持纯文本和列表，禁止模板、HTML、链接和图片。保存冲突时保留本地编辑内容，请先核对最新修订。
 2. **对照试跑**。启用默认文本模型后，确认工作稿可发送至模型服务。系统用同一个模型处理流程积压、回调超时两份虚构输入，分别使用最近可绑定版本和当前稿。没有可绑定版本时，基准不含技能。完整试跑调用 4 次，计入用量。每次最多等待 12 秒，输出上限为 512 token 或更低的模型配置。试跑不加载会话、业务数据或工具。
@@ -291,6 +292,26 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ---
 
+### 2.13 租户与团队技能
+
+多租户部署先切换到具体租户。当前租户由服务端上下文确定。单租户部署沿用默认租户 1。选用技能不会增加工具、数据或审批权限。
+
+| 入口 | 操作与生效范围 |
+| --- | --- |
+| 技能中心 → 版本与引用 → 租户授权 | 平台管理员选择租户或填写编号，确认授权单个可用版本。租户获得预览和绑定权限。后续新版需要单独授权 |
+| AI 管理 → 租户技能 | 参照[平台技能发布流程](#212-平台技能中心)完成私有工作稿、试跑、独立审核和发布。工作稿、历史版本、影响清单、审核记录均限制在当前租户 |
+| Agent 管理 → 租户技能 | 默认沿用平台绑定。关闭「沿用平台默认」后，用本租户选择的有序列表整体替换。保存空列表表示该租户禁用技能。重新打开开关并保存可恢复继承 |
+| Agent 团队 → 角色技能 | 主管和每名专家独立选版，初始均为空。主管的技能参与调度和汇总。专家只加载各自的方法。移出成员会清除其绑定，再加入时须重新选择 |
+| 运行历史 → 详情 | 查看单 Agent 或各团队角色实际采用的版本引用与内容指纹。旧运行不追补新技能 |
+
+每个目标最多选择 3 项，同一来源、同一编码只能选择一个版本。租户绑定使用带来源的引用，例如 `builtin:action-list@1`、`platform:process-check@1`、`tenant:process-check@1`。来源相同、编码相同的私有版本仍按租户隔离。全局默认绑定继续使用原有的 `编码@版本`。
+
+**撤销授权**　撤销后保留显式绑定，阻止依赖该授权的新运行和审批恢复。请移除失效引用或改选可用版本。重新授权同一可用版本后原绑定可以继续使用。全局 Agent 默认使用的平台方法独立于租户分发权限。如需让所有入口停止使用某个版本，在技能中心核对影响后停用或紧急撤回。平台影响页只汇总租户绑定数量，私有版本可定位本租户的具体角色。
+
+**审批恢复**　团队任一角色绑定技能后，运行记录固定租户、团队、主管及所有成员的 Agent 编号、版本和指纹。改绑仅影响新运行。恢复时核对成员集合、版本、指纹和当前授权，任一项不符即在工具执行前停止。审批通过的业务命令在后台实际写入前也会按原快照复核，在写事务中锁定版本和授权。此时若已撤权，命令和运行标为失败，不执行业务写入。普通停用允许已开始的运行按原快照恢复。紧急撤回按快照取消相关运行，无法撤销已发出的外部请求。
+
+---
+
 ## 3. 前端页面
 
 | 页面 | 路径 | 功能 |
@@ -300,8 +321,9 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 模型管理 | `views/ai/model` | 模型配置：新增/编辑、启停、默认模型切换、状态探测刷新 |
 | Agent 管理 | `views/ai/agent/config` | 编辑提示词、模型绑定和步数上限，管理技能版本与顺序，启停 Agent |
-| 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、版本对比、引用管理和操作记录 |
-| Agent 团队 | `views/ai/agent-team` | 团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
+| 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
+| 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、影响范围和本租户引用调整 |
+| Agent 团队 | `views/ai/agent-team` | 角色技能绑定、团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
 | 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 定时任务定义（agentCode/teamCode 二选一）、手动执行、调度管理 |
@@ -401,6 +423,19 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | GET | `/ai/skill/{id}/versions/{ref}/impact` | 无 | 返回绑定、在途运行及确认用的范围摘要 |
 | POST | `/ai/skill/{id}/versions/{ref}/disable` | `ai:skill:publish` | 指定原因和 `impactHash` 停用 |
 | POST | `/ai/skill/{id}/versions/{ref}/withdraw` | `ai:skill:withdraw` | 指定原因和 `impactHash` 紧急撤回 |
+| GET | `/ai/skill/{id}/versions/{ref}/grants` | `ai:skill:grant` | 平台管理员查看此版已授权租户 |
+| PUT | `/ai/skill/{id}/versions/{ref}/grants` | `ai:skill:grant` | 平台管理员传入 `tenantId` 与 `granted` 授权或撤销 |
+
+### 4.7 租户技能与角色绑定
+
+私有版本沿用 [4.6](#46-平台技能中心) 除分发以外的接口、修订号和审核要求，路径前缀改为 `/ai/tenant-skill`，权限前缀改为 `ai:tenant-skill:`。每个操作均需 `query`，再按职责分配 `edit`、`trial`、`review`、`publish` 或 `withdraw`。私有版本不能跨租户分发。
+
+绑定接口需要 `ai:tenant-skill:query` 和 `ai:tenant-skill:bind`。独立 Agent 另需 `ai:agent:query`，此时 `teamId=0`。团队角色另需 `ai:team:edit`，其中 `agentId=0` 代表主管，专家用所属 Agent 编号。团队列表需 `ai:team:query`。后端同时检查团队归属和成员身份。
+
+| 方法 | 路径 | 请求或返回 |
+| --- | --- | --- |
+| GET | `/ai/tenant-skill/bindings/{teamId}/{agentId}` | 返回继承状态、已选引用、当前可选目录和数量上限 |
+| PUT | `/ai/tenant-skill/bindings/{teamId}/{agentId}` | 提交原状态 `expectedInherited`、`expected` 和新值 `inherit`、`bindings`。原状态或顺序变化时返回冲突，刷新后重试 |
 
 ---
 
@@ -436,6 +471,11 @@ ai:
 | `ai_skill` | 全局技能与当前工作稿 | `skill_code`、`revision`、`content_hash`、`state`、`trial_report`、`latest_version` |
 | `ai_skill_version` | 每个发布版本的只读内容及可用状态 | `skill_ref`、`skill_code`、`version_no`、`content_hash`、`state` |
 | `ai_skill_audit` | 平台技能操作记录 | `skill_code`、`revision`、`action_code`、`skill_ref`、`content_hash`、`trial_report`、`comment_text`、`create_by` |
+| `ai_tenant_skill` | 私有工作稿 | `tenant_id`、`skill_code`、`revision`、`state`、`trial_report` |
+| `ai_tenant_skill_version` | 私有发布版本 | `tenant_id`、`skill_ref`、`version_no`、`content_hash`、`state` |
+| `ai_tenant_skill_audit` | 租户操作与审核记录 | `tenant_id`、`skill_code`、`action_code`、`create_by` |
+| `ai_skill_grant` | 平台固定版本的分发记录 | `tenant_id`、`skill_ref`、`granted` |
+| `ai_tenant_skill_binding` | 独立 Agent、团队主管和专家的选择 | `tenant_id`、`team_id`、`agent_id` 联合唯一，`bindings` 存有序引用 |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
@@ -476,6 +516,8 @@ ai:
 部署技能版本前，已有库需先具备 `ai_agent_run.execution_profile`，再执行 [技能绑定升级 SQL](../../sql/upgrade-20261216-agent-skills.sql)。该脚本与 AI 模块的 `V2026121601__agent_skills.sql` 等价，选择其一执行即可。新增列默认空值，不会自动启用任何技能。
 
 在此基础上执行 [平台技能中心升级 SQL](../../sql/upgrade-20261216-skill-center.sql) 或等价的 `V2026121602__skill_center.sql`。脚本创建三张全局表、两个字典和菜单权限（编号 350 至 355），默认授权角色 1。自定义租户配置覆盖全局表名单时，保留 `ai_skill`、`ai_skill_version`、`ai_skill_audit`。先升级数据库，再更新全部后端节点和管理端。按职责分配查询、编辑、试跑、审核、发布和撤回权限，重新登录后验证菜单和字典。待所有节点完成升级后再开始绑定平台技能。
+
+继续执行 [租户与团队升级 SQL](../../sql/upgrade-20261216-tenant-skills.sql) 或等价的 `V2026121603__tenant_skills.sql`。新库使用 `sql/init-ai.sql`。新增五张表都参与租户隔离，切勿放入全局表名单。菜单 356 为平台分发，357 至 363 为租户技能及操作，脚本仅为角色 1 建立关联。按租户套餐和角色分配租户菜单与[操作权限](#47-租户技能与角色绑定)，重新登录后核对。升级不会自动授权技能或改写已有绑定。数据库和所有后端节点升级完成后再开放管理端入口。
 
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 

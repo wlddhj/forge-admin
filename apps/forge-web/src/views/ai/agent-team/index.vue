@@ -34,8 +34,9 @@
             <el-tag :type="row.status === 1 ? 'success' : 'info'">{{ row.status === 1 ? '启用' : '停用' }}</el-tag>
           </template>
         </vxe-column>
-        <vxe-column title="操作" width="130" fixed="right">
+        <vxe-column title="操作" :width="canBind ? 216 : 130" fixed="right">
           <template #default="{ row }">
+            <el-button v-if="canBind" type="primary" link size="small" @click="openSkills(row)">角色技能</el-button>
             <el-button v-permission="'ai:team:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
             <el-button v-permission="'ai:team:remove'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
           </template>
@@ -43,6 +44,7 @@
       </vxe-table>
     </el-card>
 
+    <TeamSkillsDialog v-model="showSkills" :team="selectedTeam" />
     <TeamForm ref="formRef" :agent-options="agentOptions" @success="getList" />
   </div>
 </template>
@@ -55,6 +57,8 @@ import { getAgentTeams, agentTeamApi } from '@/api/ai/agentTeam'
 import type { AgentTeam } from '@/api/ai/agentTeam'
 import { getAgentConfigs } from '@/api/ai/agent'
 import { useTableHeight } from '@/composables/useTableHeight'
+import { hasPermission } from '@/directives/permission'
+import TeamSkillsDialog from './components/TeamSkillsDialog.vue'
 import TeamForm from './components/TeamForm.vue'
 
 defineOptions({ name: 'AiAgentTeam' })
@@ -63,6 +67,14 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof TeamForm>>()
+const selectedTeam = ref<AgentTeam>()
+const showSkills = ref(false)
+const canBind = computed(() => hasPermission('ai:team:edit') &&
+  hasPermission('ai:tenant-skill:query') && hasPermission('ai:tenant-skill:bind'))
+function openSkills(team: AgentTeam) {
+  selectedTeam.value = team
+  showSkills.value = true
+}
 const loading = ref(false)
 const tableData = ref<AgentTeam[]>([])
 const agentConfigs = ref<{ id: number; agentName: string; agentCode: string }[]>([])

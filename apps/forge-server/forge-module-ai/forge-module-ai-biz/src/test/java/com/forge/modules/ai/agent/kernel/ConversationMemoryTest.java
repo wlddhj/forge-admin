@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.modules.ai.agent.AgentProperties;
@@ -47,7 +48,7 @@ class ConversationMemoryTest {
                 mock(AiAgentTodoMapper.class), mock(AiAgentCheckpointMapper.class),
                 mock(AiModelConfigMapper.class), mock(AiAgentTeamMapper.class),
                 mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null, null, mock(AgentRunLifecycle.class),
-                new AgentSkillCatalog(mock(AiSkillVersionMapper.class)));
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class)));
     }
 
     @Test

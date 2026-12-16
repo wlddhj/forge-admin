@@ -90,6 +90,110 @@ CREATE TABLE ai_skill_audit (
     PRIMARY KEY (id)
 );
 
+CREATE TABLE ai_tenant_skill (
+    tenant_id bigint NOT NULL,
+    id bigint NOT NULL AUTO_INCREMENT,
+    skill_code varchar(48) NOT NULL,
+    skill_name varchar(80) NOT NULL,
+    description varchar(240) NOT NULL,
+    instructions varchar NOT NULL,
+    content_hash char(64) NOT NULL,
+    revision int NOT NULL,
+    state varchar(16) NOT NULL,
+    author_id bigint NOT NULL,
+    submitter_id bigint DEFAULT NULL,
+    reviewer_id bigint DEFAULT NULL,
+    latest_version int NOT NULL,
+    trial_report varchar DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE (tenant_id, skill_code, deleted)
+);
+
+CREATE TABLE ai_tenant_skill_version (
+    tenant_id bigint NOT NULL,
+    id bigint NOT NULL AUTO_INCREMENT,
+    skill_code varchar(48) NOT NULL,
+    skill_name varchar(80) NOT NULL,
+    description varchar(240) NOT NULL,
+    instructions varchar NOT NULL,
+    content_hash char(64) NOT NULL,
+    skill_ref varchar(64) NOT NULL,
+    version_no int NOT NULL,
+    state varchar(16) NOT NULL,
+    author_id bigint NOT NULL,
+    reviewer_id bigint NOT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE (tenant_id, skill_ref, deleted),
+    UNIQUE (tenant_id, skill_code, version_no, deleted)
+);
+
+CREATE TABLE ai_tenant_skill_audit (
+    tenant_id bigint NOT NULL,
+    id bigint NOT NULL AUTO_INCREMENT,
+    skill_code varchar(48) NOT NULL,
+    revision int NOT NULL,
+    action_code varchar(20) NOT NULL,
+    skill_ref varchar(64) DEFAULT NULL,
+    content_hash char(64) NOT NULL,
+    comment_text varchar(500) DEFAULT NULL,
+    trial_report varchar DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_skill_grant (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    skill_ref varchar(64) NOT NULL,
+    granted tinyint NOT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_tenant_skill_binding (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    team_id bigint NOT NULL DEFAULT 0,
+    agent_id bigint NOT NULL DEFAULT 0,
+    bindings varchar DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE (tenant_id, team_id, agent_id)
+);
+
+CREATE TABLE ai_agent_team (
+    id bigint PRIMARY KEY, tenant_id bigint NOT NULL, team_code varchar, team_name varchar, description varchar,
+    supervisor_prompt varchar, model_bindings varchar, max_rounds int, status int, remark varchar, deleted int DEFAULT 0,
+    create_time datetime, update_time datetime, create_by bigint, update_by bigint
+);
+CREATE TABLE ai_agent_team_member (
+    id bigint AUTO_INCREMENT PRIMARY KEY, tenant_id bigint NOT NULL, team_id bigint, agent_id bigint, member_role varchar,
+    allowed_tools varchar, max_steps int, sort_order int, deleted int DEFAULT 0,
+    create_time datetime, update_time datetime, create_by bigint, update_by bigint
+);
+
 CREATE TABLE ai_agent_run (
     id bigint NOT NULL AUTO_INCREMENT,
     agent_id bigint DEFAULT NULL,

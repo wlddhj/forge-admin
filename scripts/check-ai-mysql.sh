@@ -55,8 +55,9 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
-DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 355;
-DELETE FROM sys_menu WHERE id BETWEEN 350 AND 355;
+DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 363;
+DELETE FROM sys_menu WHERE id BETWEEN 350 AND 363;
 DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action');
 DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
@@ -77,7 +78,7 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
-        sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql; do
+        sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -99,7 +100,27 @@ assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',complete
 for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_config WHERE skill_bindings IS NOT NULL'
     sql "$database" < "$ai_migrations/V2026121602__skill_center.sql"
-    assert_sql "$database" 6 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=1 AND m.permission LIKE 'ai:skill:%'"
+    sql "$database" < "$ai_migrations/V2026121603__tenant_skills.sql"
+    assert_sql "$database" 5 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ai_tenant_skill','ai_tenant_skill_version','ai_tenant_skill_audit','ai_skill_grant','ai_tenant_skill_binding')"
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=1 AND m.permission LIKE 'ai:tenant-skill:%'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_skill_grant"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_tenant_skill_binding"
+    # 验证同名私有版本共存，并确保重复升级保留授权、主管绑定、显式禁用和默认继承。
+    sql "$database" <<'SQL'
+INSERT INTO ai_tenant_skill_version(tenant_id,skill_code,skill_name,description,instructions,content_hash,
+    skill_ref,version_no,state,author_id,reviewer_id)
+VALUES (7,'smoke','巡检','样例','租户甲',SHA2('甲',256),'smoke@1',1,'ACTIVE',71,72),
+       (8,'smoke','巡检','样例','租户乙',SHA2('乙',256),'smoke@1',1,'ACTIVE',81,82);
+INSERT INTO ai_skill_grant(tenant_id,skill_ref,granted) VALUES (7,'shared@1',1);
+INSERT INTO ai_tenant_skill_binding(tenant_id,team_id,agent_id,bindings)
+VALUES (7,0,1,NULL),(8,0,1,'[]'),(7,5,0,'["tenant:smoke@1"]'),(7,5,1,'["platform:shared@1"]');
+SQL
+    sql "$database" < "$ai_migrations/V2026121603__tenant_skills.sql"
+    assert_sql "$database" '租户甲,租户乙' "SELECT GROUP_CONCAT(instructions ORDER BY tenant_id) FROM ai_tenant_skill_version WHERE skill_ref='smoke@1'"
+    assert_sql "$database" 7 "SELECT tenant_id FROM ai_skill_grant WHERE granted=1"
+    assert_sql "$database" 'NULL,[],["tenant:smoke@1"],["platform:shared@1"]' \
+        "SELECT GROUP_CONCAT(COALESCE(bindings,'NULL') ORDER BY team_id,agent_id,tenant_id) FROM ai_tenant_skill_binding"
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=1 AND m.permission LIKE 'ai:skill:%'"
     assert_sql "$database" 16 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action')"
     assert_sql "$database" 3 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('ai_skill','ai_skill_version','ai_skill_audit')"
     sql "$database" -e "UPDATE ai_agent_config SET skill_bindings=JSON_ARRAY('evidence-check@1','action-list@1') WHERE agent_code='conversational-assistant'"
