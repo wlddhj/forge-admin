@@ -9,9 +9,12 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.db.TenantBaseDO;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
 import com.forge.modules.ai.agent.skill.SkillImpactTracker;
 import com.forge.modules.ai.agent.skill.SkillTrialRunner;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiSkill;
 import com.forge.modules.ai.entity.AiSkillAudit;
@@ -27,14 +30,11 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /** 平台和租户私有技能共享审核流程，持久化类型由各自服务固定。所有写入均在同一短事务中追加审计记录。 */
 @RequiredArgsConstructor
 public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSkillVersion, A extends AiSkillAudit>
         implements AiSkillService {
-    private static final Pattern UNSUPPORTED = Pattern.compile(
-            "[\\p{Cc}&&[^\\n\\t]]|\\$\\{|#\\{|\\{\\{|<%|</?[a-zA-Z!]|!\\[|\\]\\s*\\(|(?i:javascript:|data:|file:|https?://)");
     private final BaseMapper<S> skills;
     private final BaseMapper<V> versions;
     private final BaseMapper<A> audits;
@@ -43,6 +43,8 @@ public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSk
     private final SkillImpactTracker impacts;
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
+    private final AgentRuntime runtime;
+    private final SkillCreatorAgent creator;
 
     private final Class<S> draftType;
     private final Class<V> versionType;
@@ -113,6 +115,18 @@ public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSk
     }
 
     @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public AgentOutcome.View<SkillDtos.Content> generate(SkillDtos.Generate request) {
+        operator();
+        // 多租户下运行记录必须归属具体租户。尚无技能主键，入口标识由服务端固定，不能用需求原文作标识。
+        TenantSkillScope.current(tenants);
+        var run = runtime.runOn(creator, tenantOwned ? "tenant" : "platform", () -> request);
+        // 只转换已验收的建议，失败时保留运行编号与原因，避免覆盖用户上次编辑的预览。
+        var content = run.value() == null ? null : run.value().content();
+        return new AgentOutcome.View<>(run.runId(), run.status(), content, run.failureReason(), run.failureCode());
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public Long create(SkillDtos.Draft request) {
         long user = operator();
@@ -147,19 +161,14 @@ public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSk
     }
 
     private void draft(AiSkill skill, SkillDtos.Draft request, long user) {
-        String body = request.instructions().replace("\r\n", "\n").strip();
-        String name = request.name().strip();
-        String description = request.description().strip();
-        if (!request.code().matches("[a-z][a-z0-9-]{1,47}") || name.isBlank() || name.length() > 80
-                || description.isBlank() || description.length() > 240 || body.isBlank() || body.length() > 800
-                || UNSUPPORTED.matcher(name + "\n" + description + "\n" + body).find()
-                || name.contains("\n") || name.contains("【") || name.contains("】")) {
+        var content = new SkillDtos.Content(request.code(), request.name(), request.description(), request.instructions());
+        if (!content.supported()) {
             throw new BusinessException("仅支持纯文本方法和列表，禁止模板、HTML、链接、图片和控制字符，请检查字段长度");
         }
-        skill.setSkillName(name);
-        skill.setDescription(description);
-        skill.setInstructions(body);
-        String fingerprint = AgentSkillCatalog.fingerprint(skill.getSkillCode(), name, description, body);
+        skill.setSkillName(content.name());
+        skill.setDescription(content.description());
+        skill.setInstructions(content.instructions());
+        String fingerprint = AgentSkillCatalog.fingerprint(skill.getSkillCode(), content.name(), content.description(), content.instructions());
         // 仅重新保存相同内容不能转移作者身份并让原作者获得自审资格。
         if (!fingerprint.equals(skill.getContentHash())) skill.setAuthorId(user);
         skill.setContentHash(fingerprint);

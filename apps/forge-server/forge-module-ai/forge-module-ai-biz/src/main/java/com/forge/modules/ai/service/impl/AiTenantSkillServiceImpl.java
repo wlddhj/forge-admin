@@ -1,8 +1,10 @@
 package com.forge.modules.ai.service.impl;
 
 import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
 import com.forge.modules.ai.agent.skill.SkillImpactTracker;
 import com.forge.modules.ai.agent.skill.SkillTrialRunner;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.entity.AiTenantSkill;
 import com.forge.modules.ai.entity.AiTenantSkillAudit;
 import com.forge.modules.ai.entity.AiTenantSkillVersion;
@@ -21,8 +23,9 @@ public class AiTenantSkillServiceImpl
     /** 在构造时固定数据表与权限范围，请求不能切换存储范围。 */
     public AiTenantSkillServiceImpl(AiTenantSkillMapper skills, AiTenantSkillVersionMapper versions,
             AiTenantSkillAuditMapper audits, TenantProperties tenants, SkillTrialRunner trials,
-            SkillImpactTracker impacts, TransactionTemplate transactions, ObjectMapper json) {
-        super(skills, versions, audits, tenants, trials, impacts, transactions, json,
+            SkillImpactTracker impacts, TransactionTemplate transactions, ObjectMapper json,
+            AgentRuntime runtime, SkillCreatorAgent creator) {
+        super(skills, versions, audits, tenants, trials, impacts, transactions, json, runtime, creator,
                 AiTenantSkill.class, AiTenantSkillVersion.class, AiTenantSkillAudit.class,
                 AiTenantSkill::new, AiTenantSkillVersion::new, AiTenantSkillAudit::new, true);
     }

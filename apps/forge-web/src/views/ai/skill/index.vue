@@ -21,7 +21,8 @@
       <el-card shadow="never" class="table-card">
         <vxe-toolbar ref="toolbarRef" custom>
           <template #buttons>
-            <el-button v-permission="permission('edit')" type="primary" @click="creating = true">新建技能</el-button>
+            <el-button v-permission="permission('edit')" type="primary" @click="openCreate(false)">新建技能</el-button>
+            <el-button v-if="canGenerate" type="primary" plain :icon="MagicStick" @click="openCreate(true)">AI 创建技能</el-button>
             <span v-if="!isMobile" class="hint">{{ tenant
               ? '私有技能仅在当前租户生效。发布后可在 Agent 管理或 Agent 团队中按角色绑定。'
               : '发布后可绑定至全局 Agent，也可在版本与引用中分发给指定租户。' }}</span>
@@ -66,7 +67,7 @@
           <el-button type="primary" size="small" @click="open(item.id)">查看与管理</el-button>
         </template>
       </MobileBottomActions>
-      <SkillFormDialog v-model="creating" @success="created" />
+      <SkillFormDialog v-model="creating" :ai="useAi" @success="created" />
       <SkillDetailDrawer v-model="showDetail" :skill-id="skillId" @success="getList" />
     </template>
   </div>
@@ -74,6 +75,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { MagicStick } from '@element-plus/icons-vue'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import type { SkillId, SkillRow } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
@@ -83,6 +86,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
+import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import SkillFormDialog from './components/SkillFormDialog.vue'
@@ -113,6 +117,9 @@ const total = ref(0)
 const rows = ref<SkillRow[]>([])
 const selected = ref<SkillRow>()
 const creating = ref(false)
+const useAi = ref(false)
+// v-permission 数组按任一匹配，调用模型需要同时满足本入口的三项权限。
+const canGenerate = computed(() => ['query', 'edit', 'trial'].every(action => hasPermission(permission(action))))
 const showDetail = ref(false)
 const skillId = ref<SkillId>()
 let requestId = 0
@@ -156,6 +163,15 @@ function open(id: SkillId) {
   cancelSelection()
   skillId.value = id
   showDetail.value = true
+}
+
+function openCreate(ai: boolean) {
+  if (ai && enabled.value && !store.tenantId) {
+    ElMessage.warning('请先切换到具体租户，AI 运行记录将归属该租户')
+    return
+  }
+  useAi.value = ai
+  creating.value = true
 }
 
 function created(id: SkillId) {

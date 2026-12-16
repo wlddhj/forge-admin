@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SkillDetail, SkillTrial, SkillVersion } from '@/api/ai/skill'
+import type { SkillDetail, SkillGeneration, SkillTrial, SkillVersion } from '@/api/ai/skill'
 import SkillDetailDrawer from '../SkillDetailDrawer.vue'
 import SkillFormDialog from '../SkillFormDialog.vue'
 import SkillImpactDialog from '../SkillImpactDialog.vue'
@@ -12,14 +12,19 @@ import SkillGrantDialog from '../SkillGrantDialog.vue'
 import { tenantCenterKey } from '../../useSkillCenter'
 
 const api = vi.hoisted(() => ({
+  create: vi.fn(), generate: vi.fn(),
   detail: vi.fn(), submit: vi.fn(), trial: vi.fn(), edit: vi.fn(), review: vi.fn(), impact: vi.fn(), retire: vi.fn()
 }))
-const tenantApi = vi.hoisted(() => ({ edit: vi.fn() }))
+const tenantApi = vi.hoisted(() => ({ edit: vi.fn(), generate: vi.fn(), create: vi.fn() }))
 const grantApi = vi.hoisted(() => ({ list: vi.fn(), change: vi.fn() }))
 vi.mock('@/api/ai/skill', () => ({ skillApi: api, tenantSkillApi: tenantApi, skillGrantApi: grantApi }))
 vi.mock('@/api/ai/agent', () => ({ agentApi: {} }))
 vi.mock('@/directives/permission', () => ({ hasPermission: () => true }))
 
+const generated: SkillGeneration = {
+  runId: '37', status: 'SUCCEEDED',
+  value: { code: 'progress-check', name: '进度巡检', description: '周报', instructions: '1. 核对各周待办。\n2. 标记逾期事项。' }
+}
 const sample = {
   label: '样例', input: '输入', output: '<b>结论</b>', valid: true, inputTokens: 20, outputTokens: 40, durationMs: 100
 }
@@ -47,6 +52,71 @@ describe('平台技能中心', () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('AI 生成后只预填四个字段，人工修订并确认后才新建草稿', async () => {
+    api.generate.mockResolvedValueOnce(generated)
+    api.create.mockResolvedValueOnce('53')
+    const wrapper = mount(SkillFormDialog, { props: { modelValue: true, ai: true }, global: options })
+    await wrapper.get('textarea').setValue('   ')
+    expect(wrapper.get('footer button:last-child').attributes('disabled')).toBeDefined()
+    await wrapper.get('textarea').setValue(' 汇总每周待办 ')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(api.generate).toHaveBeenCalledWith('汇总每周待办')
+    expect(api.create).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('运行 #37')
+    expect(wrapper.findAll('textarea')[1].element.value).toBe('1. 核对各周待办。\n2. 标记逾期事项。')
+    expect(wrapper.emitted('success')).toBeUndefined()
+    await wrapper.findAll('input')[1].setValue('每周巡检')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledWith({ ...generated.value, name: '每周巡检', revision: 0 })
+    expect(wrapper.emitted('success')).toEqual([['53']])
+    wrapper.unmount()
+  })
+
+  it('私有技能重新生成失败时保留需求和已编辑的预览，仍可返回保存', async () => {
+    tenantApi.generate.mockResolvedValueOnce(generated)
+      .mockResolvedValueOnce({ status: 'INVALID_OUTPUT', runId: '38', failureReason: '请调整需求' })
+    tenantApi.create.mockResolvedValueOnce('54')
+    const wrapper = mount(SkillFormDialog, {
+      props: { modelValue: true, ai: true }, global: { ...options, provide: { [tenantCenterKey]: true } }
+    })
+    await wrapper.get('textarea').setValue('按周对比')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('textarea')[1].setValue('人工补充')
+    await wrapper.get('footer button:nth-child(2)').trigger('click')
+    expect(wrapper.get('textarea').element.value).toBe('按周对比')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('请调整需求')
+    expect(tenantApi.create).not.toHaveBeenCalled()
+    await wrapper.get('footer button:nth-child(2)').trigger('click')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await flushPromises()
+    expect(tenantApi.create).toHaveBeenCalledWith({ ...generated.value, instructions: '人工补充', revision: 0 })
+    expect(api.generate).not.toHaveBeenCalled()
+    expect(api.create).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('生成时关闭再打开手动新建，旧请求不能覆盖新表单', async () => {
+    let finish!: (value: SkillGeneration) => void
+    api.generate.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(SkillFormDialog, { props: { modelValue: true, ai: true }, global: options })
+    await wrapper.get('textarea').setValue('按周对比')
+    await wrapper.get('footer button:last-child').trigger('click')
+    await wrapper.setProps({ modelValue: false })
+    await wrapper.setProps({ modelValue: true, ai: false })
+    await wrapper.get('input').setValue('manual')
+    finish(generated)
+    await flushPromises()
+    expect(wrapper.get('input').element.value).toBe('manual')
+    expect(wrapper.text()).not.toContain('调整需求')
+    expect(api.create).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('租户页只保存至私有接口，历史版本不提供平台分发操作', async () => {

@@ -25,6 +25,14 @@ export interface SkillDraft {
   revision: number
 }
 
+/** 技能创建助手的只读结果。运行编号可供排查，只有通过验收的建议才包含可编辑字段。 */
+export interface SkillGeneration {
+  runId: SkillId
+  status: 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT'
+  value?: Omit<SkillDraft, 'revision'> | null
+  failureReason?: string | null
+}
+
 /** 发布内容只读，使用 ref 精确标识历史版本。 */
 export interface SkillVersion {
   ref: string
@@ -106,6 +114,9 @@ const centerApi = (base: '/ai/skill' | '/ai/tenant-skill') => ({
     request.get<{ list: SkillRow[]; total: number }>(base + '/list', { params }).then(res => res.data),
   /** 读取工作稿、版本、试跑与审核轨迹。 */
   detail: (id: SkillId) => request.get<SkillDetail>(`${base}/${id}`).then(res => res.data),
+  /** 根据最多 1000 字符的脱敏需求生成建议，未确认前不写入技能目录。 */
+  generate: (goal: string) =>
+    request.post<SkillGeneration>(base + '/generate', { goal }, { timeout: 45000 }).then(res => res.data),
   /** 新建工作稿并返回技能编号。 */
   create: (data: SkillDraft) => request.post<SkillId>(base, data).then(res => res.data),
   /** 保存新修订，原试跑和审核资格随之失效。 */

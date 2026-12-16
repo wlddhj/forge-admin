@@ -30,6 +30,7 @@ import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.lifecycle.AiDataCleanupMapper;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
@@ -45,6 +46,7 @@ import com.forge.modules.ai.controller.admin.AiAgentTaskController;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -192,6 +194,8 @@ public class BusinessAgentIntegrationTest {
     private ContractTitleAgent agent;
     private WorkflowDiagnosisAgentAdapter diagnosis;
     private AgentCatalog catalog;
+    private final SkillCreatorAgent creator = new SkillCreatorAgent();
+    private AgentRuntime runtime;
     private AgentOperationService commands;
     private ContractContractController controller;
     private ContractReviewController reviewController;
@@ -274,12 +278,12 @@ public class BusinessAgentIntegrationTest {
         var templateDraft = new ContractTemplateDraftAgent();
         var reviewAgent = new ContractReviewAgent(json);
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
-        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent), configs, json);
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent, creator), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants));
         var runner = graph(configs, steps);
-        var runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
+        runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
         clauseSearch = new ContractReferenceClauses(session.getMapper(CtTemplateMapper.class),
@@ -1081,6 +1085,41 @@ public class BusinessAgentIntegrationTest {
         jdbc.update("UPDATE ai_agent_task SET status = 'FAILED', update_time = ? WHERE id = ?",
                 cutoff.minusDays(1), submitted.id());
         assertEquals(1, cleanup.deleteExpiredTaskByIds(selected, cutoff));
+    }
+
+    /** 使用真实注册和运行流程，验证仅回传受限内容，格式错误与业务拒绝均不产生建议值。 */
+    @Test
+    void skillCreatorOnlyReturnsValidatedDraftFields() {
+        var goal = new SkillDtos.Generate("整理每周积压趋势");
+        var draft = Map.<String, Object>of("code", "weekly-backlog", "name", " 每周积压 ",
+                "description", "周报", "instructions", List.of("核对各周待办。", "标记增幅超过 2.5% 的事项。"));
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(
+                response(draft),
+                response(Map.of("code", "work-summary", "name", "任务汇总", "description", "周报",
+                        "instructions", "1. 收集任务。 2. 按状态分类。3. 逐项概括。\r\n4、核实进度。")),
+                response(Map.of("code", "long", "name", "超长", "description", "周报", "instructions", List.of("查".repeat(798)))),
+                response(Map.of("code", "action-list", "name", "保留", "description", "概要", "instructions", "检查")),
+                response(Map.of("code", "bad-link", "name", "链接", "description", "概要", "instructions", "https://example.org")),
+                response(Map.of("code", "extra", "name", "越权", "description", "概要", "instructions", "检查", "revision", 1)));
+
+        var result = runtime.runOn(creator, "platform", () -> goal);
+        assertEquals("SUCCEEDED", result.status().name());
+        var content = result.value().content();
+        assertEquals("每周积压", content.name());
+        assertEquals("1. 核对各周待办。\n2. 标记增幅超过 2.5% 的事项。", content.instructions());
+        assertTrue(result.observations().isEmpty());
+        var run = runs.selectById(result.runId());
+        assertEquals("技能创建助手", run.getInputSummary());
+        assertFalse(run.getExecutionProfile().contains(goal.goal()));
+        assertFalse(run.getFinalAnswer().contains("核对各周待办"));
+        var inline = runtime.runOn(creator, "platform", () -> goal);
+        assertEquals("1. 收集任务。\n2. 按状态分类。\n3. 逐项概括。\n4. 核实进度。", inline.value().content().instructions());
+        for (String reason : List.of("BUSINESS_REJECTED", "BUSINESS_REJECTED", "BUSINESS_REJECTED", "INVALID_FORMAT")) {
+            var invalid = runtime.runOn(creator, "platform", () -> goal);
+            assertEquals("INVALID_OUTPUT", invalid.status().name());
+            assertEquals(reason, invalid.failureCode().name());
+            assertNull(invalid.value());
+        }
     }
 
     @Test

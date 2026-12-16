@@ -1,5 +1,6 @@
 package com.forge.modules.ai.service;
 
+import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 
 /** 技能生命周期管理。平台和租户范围各自校验身份并使用独立存储。 */
@@ -9,6 +10,9 @@ public interface AiSkillService {
 
     /** 查询正文、试跑报告、历史发布版和审核轨迹。 */
     SkillDtos.Detail detail(long id);
+
+    /** 根据脱敏需求生成可编辑的建议，仅记录 Agent 运行，不创建或修改技能。 */
+    AgentOutcome.View<SkillDtos.Content> generate(SkillDtos.Generate request);
 
     /** 新建草稿，编码在所属范围唯一，不可与内置技能重复。 */
     Long create(SkillDtos.Draft request);

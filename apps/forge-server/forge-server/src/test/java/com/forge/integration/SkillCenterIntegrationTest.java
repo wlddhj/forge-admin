@@ -15,13 +15,17 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.skill.SkillImpactTracker;
 import com.forge.modules.ai.agent.skill.SkillTrialRunner;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.controller.admin.AiSkillAccessController;
 import com.forge.modules.ai.controller.admin.AiSkillController;
+import com.forge.modules.ai.controller.admin.AiTenantSkillController;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -89,12 +93,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 使用真实租户拦截器、独立 H2 和事务代理，模型仅返回虚构样例。 */
 class SkillCenterIntegrationTest {
     private final ObjectMapper json = new ObjectMapper();
     private final List<String> prompts = new ArrayList<>();
+    private final AgentRuntime runtime = mock(AgentRuntime.class);
+    private final SkillCreatorAgent creator = new SkillCreatorAgent();
     private boolean invalid;
     private Runnable onFirstCall = () -> {};
     private TransactionTemplate tx;
@@ -173,10 +180,10 @@ class SkillCenterIntegrationTest {
                 session.getMapper(AiAgentApprovalResumeMapper.class), session.getMapper(AiTenantSkillBindingMapper.class), json));
         privateSkills = managed(new AiTenantSkillServiceImpl(session.getMapper(AiTenantSkillMapper.class),
                 localVersions, session.getMapper(AiTenantSkillAuditMapper.class), tenants,
-                new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json));
+                new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json, runtime, creator));
         service = managed(new AiSkillServiceImpl(session.getMapper(AiSkillMapper.class), versions,
                 session.getMapper(AiSkillAuditMapper.class), tenants,
-                new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json));
+                new SkillTrialRunner(llm, models, mock(AiUsageRecorder.class), json), impact, tx, json, runtime, creator));
         db.update("INSERT INTO ai_agent_config (id,agent_code,agent_name,graph_key) VALUES (1,'helper','测试','conversational-assistant')");
         login(7L);
     }
@@ -416,6 +423,45 @@ class SkillCenterIntegrationTest {
         return service.publish(id, draft.skill().revision() + 3);
     }
 
+    /** 运行成本沿用试跑授权，平台权限不能生成租户草稿。预览不写入任一技能目录。 */
+    @Test
+    void generationRequiresScopeAndBothAuthorizationsAndDoesNotCreateSkills() {
+        var factory = new ProxyFactory(new AiTenantSkillController(privateSkills));
+        factory.setProxyTargetClass(true);
+        factory.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        var tenantApi = (AiTenantSkillController) factory.getProxy();
+        var request = new SkillDtos.Generate("按业务日期汇总进度");
+        SecurityContextHolder.getContext().setAuthentication(
+                new TestingAuthenticationToken("admin", "", "ai:skill:query", "ai:skill:edit", "ai:skill:trial"));
+        assertThrows(AccessDeniedException.class, () -> tenantApi.generate(request));
+        TenantContextHolder.clear();
+        assertThrows(BusinessException.class, () -> service.generate(request));
+        tenant(2L, 9L);
+        assertThrows(BusinessException.class, () -> service.generate(request));
+        TenantContextHolder.setTenantId(3L);
+        assertThrows(BusinessException.class, () -> privateSkills.generate(request));
+        verifyNoInteractions(runtime);
+
+        var proposal = new SkillCreatorAgent.Proposal("daily-progress", "进度汇总", "日常进度",
+                List.of("按业务日期分组。", "归纳每天的进展。"));
+        var content = new SkillDtos.Content("daily-progress", "进度汇总", "日常进度", "1. 按业务日期分组。\n2. 归纳每天的进展。");
+        var result = new AgentOutcome<>(31L, AgentOutcome.Status.SUCCEEDED, proposal, List.of());
+        when(runtime.runOn(eq(creator), eq("tenant"), any())).thenReturn(result);
+        when(runtime.runOn(eq(creator), eq("platform"), any())).thenReturn(result);
+        tenant(2L, 9L);
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("user", "",
+                "ai:tenant-skill:query", "ai:tenant-skill:trial", "ai:tenant-skill:edit"));
+        assertEquals(content, tenantApi.generate(request).getData().value());
+        assertEquals(0, privateSkills.page(null, null, 1, 10).total());
+        login(7L);
+        assertEquals(content, service.generate(request).value());
+        assertEquals(0, service.page(null, null, 1, 10).total());
+        long id = service.create(draft(0, content.instructions()));
+        assertEquals(content.instructions(), service.detail(id).instructions());
+        service.edit(id, draft(1, "1. 手动排版。 2. 保持同一行。"));
+        assertEquals("1. 手动排版。 2. 保持同一行。", service.detail(id).instructions());
+    }
+
     @Test
     void permissionToEditDoesNotAuthorizeOtherLifecycleActionsOrReadingWithoutQuery() {
         var factory = new ProxyFactory(new AiSkillController(service));
@@ -426,6 +472,7 @@ class SkillCenterIntegrationTest {
                 new TestingAuthenticationToken("editor", "", "ai:skill:query", "ai:skill:edit"));
         long id = api.create(draft(0, "试稿")).getData();
         assertEquals(1, api.detail(id).getData().skill().revision());
+        assertThrows(AccessDeniedException.class, () -> api.generate(new SkillDtos.Generate("核对积压")));
         assertThrows(AccessDeniedException.class, () -> api.trial(id, new SkillDtos.Revision(1)));
         assertThrows(AccessDeniedException.class, () -> api.review(id, new SkillDtos.Review(1, "x", true, "通过")));
         assertThrows(AccessDeniedException.class, () -> api.publish(id, new SkillDtos.Revision(1)));

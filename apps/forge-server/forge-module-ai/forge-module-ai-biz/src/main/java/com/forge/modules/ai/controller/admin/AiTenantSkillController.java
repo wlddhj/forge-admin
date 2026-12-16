@@ -2,6 +2,7 @@ package com.forge.modules.ai.controller.admin;
 
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
+import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.service.AiSkillService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,6 +56,17 @@ public class AiTenantSkillController {
     @PreAuthorize("hasAuthority('ai:tenant-skill:query')")
     public Result<SkillDtos.Impact> impact(@PathVariable long id, @PathVariable String ref) {
         return Result.success(service.impact(id, ref));
+    }
+
+    /** 生成租户私有技能建议。模型调用同时要求编辑和试跑权限，确认保存仍需走新建接口。 */
+    @Operation(summary = "AI 生成租户私有技能草稿")
+    @PostMapping("/generate")
+    @PreAuthorize("hasAuthority('ai:tenant-skill:query') and hasAuthority('ai:tenant-skill:edit') "
+            + "and hasAuthority('ai:tenant-skill:trial')")
+    @OperationLog(title = "AI 生成租户私有技能草稿", businessType = OperationLog.BusinessType.OTHER,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<AgentOutcome.View<SkillDtos.Content>> generate(@Valid @RequestBody SkillDtos.Generate request) {
+        return Result.success(service.generate(request));
     }
 
     /** 创建租户私有技能草稿。 */

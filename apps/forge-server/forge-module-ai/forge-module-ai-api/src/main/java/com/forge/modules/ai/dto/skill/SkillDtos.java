@@ -9,10 +9,38 @@ import jakarta.validation.constraints.Size;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Predicate;
 
-/** 平台技能中心的接口契约。修订号保护工作稿，并与已发布版本号分开。 */
+import static java.util.regex.Pattern.compile;
+
+/** 平台和租户技能中心的接口契约。修订号保护工作稿，并与已发布版本号分开。 */
 public final class SkillDtos {
     private SkillDtos() {}
+
+    private static final Predicate<String> UNSUPPORTED = compile(
+            "[\\p{Cc}&&[^\\n\\t]]|\\$\\{|#\\{|\\{\\{|<%|</?[a-zA-Z!]|!\\[|\\]\\s*\\(|(?i:javascript:|data:|file:|https?://)").asPredicate();
+
+    /** 仅接收脱敏后的技能需求，模型、工具和租户均由服务端确定。 */
+    public record Generate(@NotBlank(message = "技能需求不能为空")
+                           @Size(max = 1000, message = "技能需求不能超过 1000 个字符") String goal) {}
+
+    /** 预览和保存共用的纯文本内容。AI 建议按步骤编号换行，人工编辑保留原排版。 */
+    public record Content(String code, String name, String description, String instructions) {
+        public Content {
+            name = name.strip();
+            description = description.strip();
+            instructions = instructions.replace("\r\n", "\n").strip();
+        }
+
+        /** 在模型结果验收和持久化时执行同一套文本限制，保留编码另由技能目录校验。 */
+        public boolean supported() {
+            return code.matches("[a-z][a-z0-9-]{1,47}") && !name.isBlank() && name.length() <= 80
+                    && !description.isBlank() && description.length() <= 240
+                    && !instructions.isBlank() && instructions.length() <= 800
+                    && !UNSUPPORTED.test(name + "\n" + description + "\n" + instructions)
+                    && !name.contains("\n") && !name.contains("【") && !name.contains("】");
+        }
+    }
 
     /** 仅接收受限的文本内容。创建时 revision 为零，后续编辑必须提供当前修订号。 */
     public record Draft(@NotBlank @Pattern(regexp = "[a-z][a-z0-9-]{1,47}", message = "编码须为小写字母开头的 2 至 48 位小写字母、数字或连字符") String code,
