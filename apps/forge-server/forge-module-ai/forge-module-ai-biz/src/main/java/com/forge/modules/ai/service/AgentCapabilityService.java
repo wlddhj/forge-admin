@@ -176,7 +176,7 @@ public class AgentCapabilityService {
             var limit = AgentBusinessSettings.budget(config, definition.spec(), phase);
             var scoped = model == null || phase.maxOutputTokens() == null ? model
                     : resolver.withOutputTokenLimit(model, phase.maxOutputTokens());
-            return new AgentCapabilityDtos.Phase(phase.code(), limit.seconds(),
+            return new AgentCapabilityDtos.Phase(phase.code(), phase.name(), limit.seconds(),
                     scoped == null ? null : resolver.outputTokenLimit(scoped), phase.protocol().name());
         }).toList();
     }

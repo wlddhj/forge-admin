@@ -36,7 +36,8 @@ export interface AgentCapability {
   }[]
   budget: CapabilityBudget
   ceiling: CapabilityBudget
-  phases: { code: string; timeoutSeconds: number; maxTokens: number | null; protocol: string }[]
+  /** 名称由各业务 Agent 提供。旧版服务缺少 name 时显示编码，试跑始终按 code 选择阶段。 */
+  phases: { code: string; name?: string; timeoutSeconds: number; maxTokens: number | null; protocol: string }[]
   tools: { code: string; title: string; requiresApproval: boolean; risk: ToolRisk }[]
   /** 当前入口可用文档数，试跑不会读取文档。 */
   documentCount: number

@@ -94,15 +94,29 @@ public interface AgentDefinition<I, R> {
     /** 工具及最终结论的协议。AUTO 沿用模型原生工具能力，JSON 统一使用显式的决策对象。 */
     enum DecisionProtocol { AUTO, JSON }
 
-    /** 阶段编码、规则和预算。空预算沿用 Agent 或模型设置，协议由业务按验证结果声明。 */
-    record Phase(String code, String instructions, Integer timeoutSeconds, Integer maxOutputTokens, DecisionProtocol protocol) {
-        /** 沿用底座的原生工具优先策略。 */
+    /**
+     * code 在当前 Agent 内标识阶段，试跑和运行记录使用该编码。name 仅供管理端展示，不参与模型指令。
+     * 空预算沿用 Agent 或模型设置，协议由业务按验证结果声明。
+     */
+    record Phase(String code, String name, String instructions, Integer timeoutSeconds, Integer maxOutputTokens,
+                 DecisionProtocol protocol) {
+        /** 声明可预览阶段的中文名称，沿用底座的原生工具优先策略。 */
+        public Phase(String code, String name, String instructions, Integer timeoutSeconds, Integer maxOutputTokens) {
+            this(code, name, instructions, timeoutSeconds, maxOutputTokens, DecisionProtocol.AUTO);
+        }
+
+        /** 兼容尚未提供名称的业务定义，使用编码作为显示名称。 */
+        public Phase(String code, String instructions, Integer timeoutSeconds, Integer maxOutputTokens, DecisionProtocol protocol) {
+            this(code, code, instructions, timeoutSeconds, maxOutputTokens, protocol);
+        }
+
+        /** 兼容不指定名称和协议的运行阶段。 */
         public Phase(String code, String instructions, Integer timeoutSeconds, Integer maxOutputTokens) {
             this(code, instructions, timeoutSeconds, maxOutputTokens, DecisionProtocol.AUTO);
         }
 
         public Phase {
-            if (code == null || !code.matches("[a-z][a-z0-9-]{0,31}") || instructions == null
+            if (code == null || !code.matches("[a-z][a-z0-9-]{0,31}") || name == null || name.isBlank() || instructions == null
                     || (timeoutSeconds != null && timeoutSeconds < 1) || (maxOutputTokens != null && maxOutputTokens < 1)
                     || protocol == null) {
                 throw new IllegalArgumentException("Agent 阶段配置无效");

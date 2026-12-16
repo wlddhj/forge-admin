@@ -54,14 +54,14 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
             输出 name、sections、fields。条款为纯文本小标题 heading 和正文字符串数组 paragraphs。
             fields 定义包含 key、label、type、required。type 只能为 TEXT、TEXTAREA、NUMBER、DATE。
             """;
-    private static final AgentDefinition.Phase PREVIEW = new AgentDefinition.Phase("preview",
+    private static final AgentDefinition.Phase PREVIEW = new AgentDefinition.Phase("preview", "生成合同初稿",
             "生成完整初稿，通常写 4 至 8 个条款，每条 1 至 3 段。", 40, 3500);
-    private static final AgentDefinition.Phase OUTLINE = new AgentDefinition.Phase("outline", """
+    private static final AgentDefinition.Phase OUTLINE = new AgentDefinition.Phase("outline", "规划合同目录", """
             只规划目录，不写条款正文。各章 heading 互不重复，不加编号或变量。
             每章 paragraphs 仅写一段不超过 120 字的要点。把用户要求分到对应章，避免重复。
             fields 预先定义跨章节共用的变量及类型，供后续各章复用。
             """, 30, 1800);
-    private static final AgentDefinition.Phase CHAPTER = new AgentDefinition.Phase("chapter", """
+    private static final AgentDefinition.Phase CHAPTER = new AgentDefinition.Phase("chapter", "起草指定章节", """
             只撰写指定章节，其他章节仅供参考。name 填全文名称。
             sections 建议 2 至 4 条，最多 6 条。每条最多 5 段，每段最多 600 字。
             章节编号和目录标题由系统添加。heading 写条款小标题，避免复述章标题或自行编号。
@@ -323,7 +323,7 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
         if (references.isEmpty()) return new Input(prompt, List.of(), brief.phase() != null, budget);
         var tool = ContractReferenceClauses.TOOL.bindOnce(scope, query -> ContractReferenceClauses.search(references, query.topic()));
-        var withTool = new AgentDefinition.Phase(budget.code(), budget.instructions() + """
+        var withTool = new AgentDefinition.Phase(budget.code(), budget.name(), budget.instructions() + """
 
                 有同类模板时可先调用 contract_reference_clauses 一次，topic 填本轮最需要参考的条款主题。
                 """, budget.timeoutSeconds(), budget.maxOutputTokens(), DecisionProtocol.JSON);

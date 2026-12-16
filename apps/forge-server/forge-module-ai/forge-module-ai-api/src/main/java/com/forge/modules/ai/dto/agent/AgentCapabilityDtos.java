@@ -39,8 +39,8 @@ public final class AgentCapabilityDtos {
     /** 轮数、每轮工具个数、运行时限（秒）。空值表示未施加该项独立限制。 */
     public record Budget(Integer maxSteps, Integer toolsPerStep, Integer timeoutSeconds) {}
 
-    /** 已取定义、管理员、阶段及模型限制的交集。maxTokens 为单次模型输出上限。 */
-    public record Phase(String code, int timeoutSeconds, Integer maxTokens, String protocol) {}
+    /** name 为业务定义提供的展示名，试跑只提交 code。时限（秒）和单次输出上限已取各层限制的交集。 */
+    public record Phase(String code, String name, int timeoutSeconds, Integer maxTokens, String protocol) {}
 
     /** 业务工具的候选范围需在实际入口按资源二次授权。 */
     public record Tool(String code, String title, boolean requiresApproval, Risk risk) {}

@@ -1,42 +1,80 @@
 <template>
-  <section class="trial-panel">
-    <el-alert type="info" :closable="false" show-icon
-      title="只请求一次决策模型，请使用虚构或脱敏样例。"
-      description="不加载业务资源，不执行工具，不创建运行、审批或通知。模型调用可能产生费用，结果仅在此处展示。" />
-    <div v-if="view.phases.length" class="field">
-      <label>业务阶段</label>
-      <el-select v-model="phase" aria-label="业务阶段" :disabled="busy">
-        <el-option v-for="entry in view.phases" :key="entry.code" :label="entry.code" :value="entry.code" />
-      </el-select>
-    </div>
-    <div class="field">
+  <div class="trial-panel">
+    <aside class="notice">
+      <el-icon :size="18" aria-hidden="true"><Lock /></el-icon>
+      <div>
+        <strong>请使用虚构或脱敏样例。试跑只调用一次决策模型，可能产生费用。</strong>
+        <p>不加载业务资源，不执行工具，不创建运行、审批或通知。结果仅在本页展示。</p>
+      </div>
+    </aside>
+
+    <section class="sheet">
+      <div class="settings">
+        <div class="decision">
+          <span>决策模型</span>
+          <strong>{{ decision?.modelName || '暂无可用模型' }}</strong>
+        </div>
+        <div v-if="view.phases.length" class="phase">
+          <label for="agent-trial-phase">业务阶段</label>
+          <el-select id="agent-trial-phase" v-model="phase" aria-label="业务阶段" :disabled="busy">
+            <el-option v-for="entry in view.phases" :key="entry.code" :label="entry.name || entry.code" :value="entry.code" />
+          </el-select>
+        </div>
+      </div>
       <div class="sample-label">
-        <label for="agent-trial-input">试跑样例</label>
-        <el-button link type="primary" :disabled="busy" @click="fillExample">填入虚构样例</el-button>
+        <h3><el-icon aria-hidden="true"><EditPen /></el-icon><label for="agent-trial-input">试跑样例</label></h3>
+        <el-button link type="primary" :icon="MagicStick" :disabled="busy" @click="fillExample">填入虚构样例</el-button>
       </div>
       <el-input id="agent-trial-input" v-model="input" type="textarea" :rows="5" maxlength="1200" show-word-limit
-        :disabled="busy" placeholder="说明希望模型完成的任务，请勿输入真实业务信息、凭据或个人数据。" />
-    </div>
-    <div class="run">
-      <span>最多 {{ seconds }} 秒 · 输出上限 {{ tokens }} token</span>
-      <el-button type="primary" :loading="busy" :disabled="!input.trim() || view.issues.length > 0" @click="run">
-        开始试跑
-      </el-button>
-    </div>
-    <p v-if="failed" role="alert">试跑未完成，请核对模型和权限。配置有变更时请刷新预览。</p>
-    <div v-if="result" class="answer" aria-live="polite">
-      <h4>模型回答</h4>
-      <p>{{ result.durationMs }} 毫秒 · 输入 {{ result.inputTokens ?? '—' }} / 输出 {{ result.outputTokens ?? '—' }} token</p>
-      <pre>{{ result.output }}</pre>
-      <small v-if="result.truncated">回答过长，已截断展示。</small>
-    </div>
-  </section>
+        :disabled="busy" placeholder="描述想让模型完成的任务。请勿输入真实业务信息、凭据或个人数据。" />
+      <div class="run">
+        <div class="limits">
+          <span><el-icon aria-hidden="true"><Timer /></el-icon>最长 {{ seconds }} 秒</span>
+          <span>输出上限 {{ tokens }} token</span>
+        </div>
+        <el-button type="primary" :icon="VideoPlay" :loading="busy"
+          :disabled="!input.trim() || view.issues.length > 0" @click="run">
+          {{ requesting ? '试跑中' : '开始试跑' }}
+        </el-button>
+      </div>
+    </section>
+
+    <section ref="answer" class="sheet answer" aria-live="polite" :aria-busy="requesting">
+      <h3>
+        <el-icon aria-hidden="true"><ChatLineSquare /></el-icon>模型回答
+        <small v-if="result">{{ result.durationMs }} 毫秒</small>
+      </h3>
+      <template v-if="result">
+        <AgentTrialAnswer :output="result.output" />
+        <div class="usage">
+          <span>输入 {{ result.inputTokens ?? '—' }} token</span>
+          <span>输出 {{ result.outputTokens ?? '—' }} token</span>
+          <span v-if="result.truncated" class="truncated">回答过长，已截断展示。</span>
+        </div>
+      </template>
+      <p v-else-if="failed" class="failure" role="alert">
+        <el-icon aria-hidden="true"><Warning /></el-icon>试跑未完成，请核对模型和权限。配置有变更时请刷新预览。
+      </p>
+      <div v-else class="placeholder">
+        <template v-if="requesting">
+          <el-icon class="is-loading" aria-hidden="true"><Loading /></el-icon>
+          等待模型回答，最长 {{ seconds }} 秒
+        </template>
+        <template v-else>
+          <el-icon aria-hidden="true"><ChatDotRound /></el-icon>
+          试跑后将在这里显示回答、耗时和用量
+        </template>
+      </div>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
+import { ChatDotRound, ChatLineSquare, EditPen, Loading, Lock, MagicStick, Timer, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { agentCapabilityApi, type AgentCapability, type AgentDraft, type AgentTrial } from '@/api/ai/agentCapability'
+import AgentTrialAnswer from './AgentTrialAnswer.vue'
 
 /** 一份不可变预览对应一个试跑面板。切换租户、入口或刷新时由父层销毁该实例。 */
 const props = defineProps<{ id: number; view: AgentCapability; draft?: AgentDraft }>()
@@ -47,8 +85,11 @@ const chosen = computed(() => props.view.phases.find(item => item.code === phase
 const decision = computed(() => props.view.models.find(model => model.node === 'decision'))
 const seconds = computed(() => Math.min(12, chosen.value?.timeoutSeconds ?? props.view.budget.timeoutSeconds ?? 12))
 const tokens = computed(() => Math.min(512, chosen.value?.maxTokens ?? decision.value?.maxTokens ?? 512))
+// 确认框打开时先锁定输入，确认后才进入等待模型回答的状态。
 const busy = ref(false)
+const requesting = ref(false)
 const failed = ref(false)
+const answer = ref<HTMLElement>()
 const result = ref<AgentTrial>()
 let active = true
 
@@ -57,6 +98,13 @@ watch([input, phase], () => {
   result.value = undefined
   failed.value = false
 })
+
+// 窄屏下回答可能在首屏之外。只在当前标签可见时定位到回答，避免干扰用户浏览其他标签。
+watch([result, failed], () => {
+  if ((result.value || failed.value) && answer.value?.offsetHeight) {
+    answer.value.scrollIntoView({ block: 'nearest' })
+  }
+}, { flush: 'post' })
 
 function fillExample() {
   input.value = props.view.resourceType === 'contract'
@@ -77,6 +125,7 @@ async function run() {
     if (!accepted || !active) return
     failed.value = false
     result.value = undefined
+    requesting.value = true
     const response = await agentCapabilityApi.trial(props.id, props.view.scheduled, {
       draft: props.draft, fingerprint: props.view.fingerprint, input: input.value.trim(), phase: phase.value
     })
@@ -84,6 +133,7 @@ async function run() {
   } catch {
     if (active) failed.value = true
   } finally {
+    requesting.value = false
     busy.value = false
     if (active) emit('busy', false)
   }
@@ -91,12 +141,53 @@ async function run() {
 </script>
 
 <style scoped>
-.trial-panel { display: grid; gap: 18px; }
-.field { display: grid; gap: 8px; }
-label, h4 { font-weight: 600; color: var(--el-text-color-primary); margin: 0; }
-.sample-label, .run { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
-.run span, .answer p { font-size: 13px; color: var(--el-text-color-secondary); }
-.answer { border-top: 1px solid var(--el-border-color-lighter); padding-top: 16px; }
-.answer pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.7; }
-[role="alert"] { color: var(--el-color-danger); }
+.trial-panel { display: grid; gap: var(--preview-gap); overflow-wrap: anywhere; }
+.notice, .failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px var(--preview-pad);
+  font-size: 13px;
+  line-height: 1.65;
+  border-radius: 10px;
+}
+.notice {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+}
+.notice .el-icon, .failure .el-icon { flex: none; margin-top: 2px; }
+.notice p { color: var(--el-text-color-regular); margin-top: 2px; }
+strong { color: var(--el-text-color-primary); font-weight: 600; }
+.settings, .sample-label, .run, .limits, .usage { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.settings, .sample-label, .run { justify-content: space-between; }
+.settings { border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: 14px; margin-bottom: 14px; }
+.decision, .phase, .limits span { display: flex; align-items: center; gap: 8px; }
+.decision { flex: 1; }
+.decision span, .phase label { flex: none; color: var(--preview-muted); font-size: 13px; }
+.phase .el-select { width: 178px; }
+.sample-label { margin-bottom: 10px; }
+.trial-panel :deep(.el-textarea__inner) { font: inherit; line-height: 1.7; padding: 12px 14px 24px; border-radius: 8px; }
+.trial-panel :deep(.el-textarea .el-input__count) { color: var(--preview-muted); }
+.run { margin-top: 14px; }
+.run .el-button { height: 36px; padding-inline: 18px; border-radius: 7px; }
+.limits, .usage, .placeholder, h3 small { color: var(--preview-muted); font-size: 13px; }
+.limits .el-icon { font-size: 16px; }
+.limits span + span, .usage span:nth-child(2) { border-left: 1px solid var(--el-border-color); padding-left: 12px; }
+.answer { scroll-margin-block: var(--preview-gap); }
+.usage { padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.truncated { color: var(--el-color-warning); }
+.failure { color: var(--el-color-danger); background: var(--el-color-danger-light-9); margin-top: 12px; }
+.placeholder { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 24px 0; }
+.placeholder .el-icon { font-size: 28px; color: var(--el-text-color-placeholder); }
+.placeholder .is-loading { color: var(--el-color-primary); }
+@media (max-width: 580px) {
+  .settings { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .phase .el-select { flex: 1; min-width: 0; }
+  .run .el-button { width: 100%; height: 40px; }
+  .run { justify-content: center; }
+  .limits { gap: 8px; }
+  .limits span + span { padding-left: 8px; }
+  .placeholder { padding: 16px 0; }
+}
 </style>

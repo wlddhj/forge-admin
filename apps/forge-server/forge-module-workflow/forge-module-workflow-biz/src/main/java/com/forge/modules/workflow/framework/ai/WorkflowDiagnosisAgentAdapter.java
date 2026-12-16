@@ -34,7 +34,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             new TypedReadTool<>(Tool.APPROVAL_TIMELINE.name(), "流程审批时间线", "workflow",
                     "读取当前实例的待处理节点、等待时间和近期审批动作", NoArguments.class, Evidence.class));
 
-    private static final Phase DIAGNOSIS = new Phase("diagnosis", """
+    private static final Phase DIAGNOSIS = new Phase("diagnosis", "排查回调异常", """
             当前实例已结束。请查明终态 Webhook 与外部业务状态未同步之间的关系。
             先查询终态投递。如果已有失败或成功投递，可据此结束。没有投递记录时，继续核对回调订阅。
             如果投递记录可能属于较早的终态事件，选择 DELIVERY_NEEDS_VERIFICATION。
@@ -44,7 +44,7 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             NO_MATCHING_SUBSCRIPTION 中选择。evidence 是最多五个工具返回的编号。
             没有投递记录时 evidence 为空数组。成功投递表示接收端已响应。
             """, 35, 1600, DecisionProtocol.JSON);
-    private static final Phase PROGRESS = new Phase("approval-progress", """
+    private static final Phase PROGRESS = new Phase("approval-progress", "核查审批进度", """
             当前实例尚未结束。先调用 APPROVAL_TIMELINE，然后引用能说明当前进度的记录。
             最终答案文本使用 {"focus":"APPROVAL_PROGRESS","evidence":["T1"]} 的结构。
             evidence 最多五条，优先引用待处理节点，再引用对排查有用的近期审批动作。

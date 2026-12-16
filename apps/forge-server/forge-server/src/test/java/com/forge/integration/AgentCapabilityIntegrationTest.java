@@ -187,6 +187,8 @@ class AgentCapabilityIntegrationTest {
         assertEquals("contract.draft.title", before.sources().getFirst());
         assertTrue(before.approvalRequired());
         assertEquals(30, before.ceiling().timeoutSeconds());
+        assertEquals("title", before.phases().getFirst().code());
+        assertEquals("拟定合同标题", before.phases().getFirst().name());
         assertEquals(20, before.phases().getFirst().timeoutSeconds());
         assertEquals(700, before.phases().getFirst().maxTokens());
         var after = api.preview(businessId, false, draft(1, 6)).getData();

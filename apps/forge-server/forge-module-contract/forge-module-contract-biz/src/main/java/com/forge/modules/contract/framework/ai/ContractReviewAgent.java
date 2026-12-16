@@ -26,9 +26,9 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
     private static final Spec SPEC = new Spec(ContractReviewTaskDefinition.CODE, "合同评审",
             "contract.draft.review", "contract", "检查合同草稿并提供便于人工核对的修改建议。",
             List.of(), 1, 1, 75);
-    private static final Phase SECTION = new Phase("section",
+    private static final Phase SECTION = new Phase("section", "分段审查",
             "检查本批段落内的歧义和矛盾。其他段落未提供，kind 只允许 AMBIGUITY 或 CONFLICT。", 50, 2600);
-    private static final Phase WHOLE = new Phase("whole",
+    private static final Phase WHOLE = new Phase("whole", "全文审查",
             "通读全文，优先检查跨段落矛盾和重要条款缺失，再检查明显歧义。", 70, 3200);
     private static final Phase COMPACT_SECTION = compactPhase(SECTION);
     private static final Phase COMPACT_WHOLE = compactPhase(WHOLE);
@@ -100,7 +100,7 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
 
     /** 模型超时或结果未通过验收时，收紧输出并要求使用原文中已有的段落编号。 */
     private static Phase compactPhase(Phase phase) {
-        return new Phase(phase.code() + "-compact", phase.instructions()
+        return new Phase(phase.code() + "-compact", phase.name() + "（精简版）", phase.instructions()
                 + "\n重新核查同一份原文。issue 和 suggestion 各用一句话。核对每个 paragraph 是否存在，默认将 quote 填为空字符串。"
                 + "同一段内有冲突时，才引用两处不同的简短原文片段。",
                 35, 2000);
