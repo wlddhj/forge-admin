@@ -349,7 +349,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
         appendMemory(ctx, state, sb);
         String history = promptBudgeter.renderToolHistory(
-                state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of()), null);
+                KnowledgeHistory.read(state, ctx.getToolRegistry()).records(), null);
         if (!history.isBlank()) {
             sb.append("已执行的工具与结果：\n").append(history);
         }
@@ -444,7 +444,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
         appendMemory(ctx, state, sb);
         String history = promptBudgeter.renderToolHistory(
-                state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of()), null);
+                KnowledgeHistory.read(state, ctx.getToolRegistry()).records(), null);
         if (!history.isBlank()) {
             sb.append("已执行的工具与结果：\n").append(history);
         }
@@ -545,6 +545,9 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
             if ("final".equals(String.valueOf(decision.get("action")))) {
                 String answer = decision.get("answer") == null ? "" : String.valueOf(decision.get("answer"));
+                if (ctx.getInvocationScope() == null) {
+                    answer = KnowledgeHistory.read(state, ctx.getToolRegistry()).answer(answer);
+                }
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(
                         "seq", ctx.nextSeq(), "status", "SUCCESS", "output", decisionJsonParser.truncate(answer)));
                 return Map.of(AgentGraphState.FINAL_ANSWER, answer);
@@ -565,8 +568,8 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             sb.append("用户问题：").append(state.value(AgentGraphState.INPUT).map(String::valueOf).orElse("")).append('\n');
             state.value(AgentGraphState.IMAGE_TEXT)
                     .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
-            List<?> history = state.value(AgentGraphState.TOOL_HISTORY)
-                    .map(v -> (List<?>) v).orElse(List.of());
+            var knowledge = KnowledgeHistory.read(state, ctx.getToolRegistry());
+            List<?> history = knowledge.records();
             sb.append("工具执行记录：\n");
             for (Object h : history) {
                 sb.append("- ").append(h).append('\n');
@@ -591,7 +594,8 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                         String delta = extractContentDelta(frame);
                         if (delta != null && !delta.isEmpty()) {
                             answerBuf.append(delta);
-                            ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+                            // 涉及文档时须先核验引用，再一次性发送最终答复。
+                            if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
                         }
                     })
                     .blockLast(ctx.limitWait(java.time.Duration.ofMillis(summaryTimeoutMs())));
@@ -602,6 +606,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
                 }
                 answer = response.getContent() == null ? "" : response.getContent();
+                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
+            }
+            if (knowledge.searched()) {
+                answer = KnowledgeHistory.read(state, ctx.getToolRegistry()).answer(answer);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(

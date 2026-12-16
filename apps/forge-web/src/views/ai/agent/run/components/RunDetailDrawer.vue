@@ -1,5 +1,5 @@
 <template>
-  <el-drawer v-model="visible" :title="`运行 #${run?.id} 步骤明细`" size="62%">
+  <el-drawer v-model="visible" :title="`运行 #${run?.id} 步骤明细`" :size="isMobile ? '100%' : '62%'" destroy-on-close>
     <div v-if="run" class="run-summary">
       <div>
         <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="run.status" />
@@ -38,6 +38,7 @@
           <div class="step-head">
             <span class="step-title">{{ step.title }}</span>
             <el-tag v-if="step.toolName" size="small" type="warning">{{ step.toolName }}</el-tag>
+            <dict-value v-if="step.risk" :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="step.risk" />
             <el-tag :type="step.tagType" size="small">{{ step.statusLabel }}</el-tag>
             <span v-if="step.durationMs" class="step-meta">{{ (step.durationMs / 1000).toFixed(1) }}s</span>
             <span v-if="step.tokens" class="step-meta">{{ step.tokens }}</span>
@@ -49,6 +50,8 @@
           </div>
           <div v-if="step.answer" class="step-answer">{{ step.answer }}</div>
           <pre v-if="step.raw" class="code-block">{{ step.raw }}</pre>
+          <AgentCitations v-if="visible && step.agentId && step.citations?.length" :key="step.id"
+            :agent-id="step.agentId" :step-id="step.id" :items="step.citations" />
           <div v-if="step.error" class="step-error">{{ step.error }}</div>
         </div>
       </el-timeline-item>
@@ -59,12 +62,16 @@
 
 <script setup lang="ts">
 import { DICT_TYPE } from '@/constants/dict'
+import type { KnowledgeCitation, ToolRisk } from '@/api/ai/agentAccess'
+import { useResponsive } from '@/composables/useResponsive'
+import AgentCitations from './AgentCitations.vue'
 import { ref, computed } from 'vue'
 import { getAgentSteps } from '@/api/ai/agent'
 import type { AgentRun, AgentRunStep } from '@/api/ai/agent'
 
 defineOptions({ name: 'RunDetailDrawer' })
 
+const { isMobile } = useResponsive()
 const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
@@ -112,7 +119,12 @@ const open = async (target: AgentRun | number | string) => {
 
 defineExpose({ open })
 
+/** 旧步骤可没有风险或定位数据，禁止从模型自然语言中提取可点击的引用。 */
 interface ParsedStep {
+  id: number
+  risk?: ToolRisk
+  agentId?: string | number
+  citations?: KnowledgeCitation[]
   title: string
   status: string
   statusLabel: string
@@ -154,6 +166,10 @@ const parseSteps = (rows: AgentRunStep[]): ParsedStep[] => {
     const tokensIn = Number(payload.tokensIn) || row.tokensIn || 0
     const tokensOut = Number(payload.tokensOut) || row.tokensOut || 0
     const step: ParsedStep = {
+      id: row.id,
+      risk: payload.risk,
+      agentId: payload.agentId,
+      citations: row.toolName === 'document_search' && Array.isArray(payload.citations) ? payload.citations : [],
       title: row.nodeName === 'tools' ? '工具执行' : (NODE_TITLES[row.nodeName] || row.nodeName),
       status,
       statusLabel: STATUS_LABELS[status] || status,
@@ -164,8 +180,9 @@ const parseSteps = (rows: AgentRunStep[]): ParsedStep[] => {
       tokens: tokensIn || tokensOut ? `${tokensIn}/${tokensOut} tok` : undefined,
       calls: []
     }
-    if (row.errorMsg) {
-      step.error = row.errorMsg
+    if (row.errorMsg || payload.error || payload.failureCode) {
+      const reason = payload.error || (payload.failureCode === 'ACCESS_DENIED' ? '权限不足或工具已关闭' : '')
+      step.error = [reason, payload.failureCode || row.errorMsg].filter(Boolean).join(' · ')
     }
     if (!output) return step
     const start = output.indexOf('{')

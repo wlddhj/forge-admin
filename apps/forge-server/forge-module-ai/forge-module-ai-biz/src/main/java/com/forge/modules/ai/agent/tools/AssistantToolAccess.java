@@ -15,7 +15,7 @@ import java.util.function.Supplier;
 /** 在助手及工具线程内恢复真实发起人，确保业务查询使用其当前权限和本轮租户。 */
 @Component
 @RequiredArgsConstructor
-class AssistantToolAccess {
+public class AssistantToolAccess {
 
     private final AgentTaskActor actor;
     private final TenantProperties tenants;

@@ -47,10 +47,14 @@
       <p v-if="view.business">以下为候选工具，正式调用时仍需按具体业务资源授权。</p>
       <p v-else-if="view.globalOnly">选择具体租户后可查看工具。</p>
       <p v-else>{{ view.scheduled ? '按定时任务的无用户身份筛选。' : '按当前登录用户和部署开关筛选。' }}</p>
+      <p v-if="!view.business && !view.globalOnly && !view.scheduled">
+        个人知识库 · {{ view.documentCount }} 篇可用文档
+      </p>
       <div v-for="tool in view.tools" :key="tool.code" class="line">
         <strong>{{ tool.title }}</strong>
         <div class="tokens">
           <code>{{ tool.code }}</code>
+          <dict-value :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="tool.risk" />
           <el-tag v-if="tool.requiresApproval" type="warning" size="small">需审批</el-tag>
         </div>
       </div>

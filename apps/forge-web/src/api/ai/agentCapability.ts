@@ -1,5 +1,6 @@
 import request from '@/utils/request'
 import type { AgentConfig } from './agent'
+import type { ToolRisk } from './agentAccess'
 
 /** 全局编辑允许的草稿字段。租户、来源、技能和工具授权只由服务端解析。 */
 export type AgentDraft = Partial<Pick<AgentConfig, 'agentName' | 'description' | 'systemPrompt' | 'userPromptTemplate'
@@ -36,7 +37,9 @@ export interface AgentCapability {
   budget: CapabilityBudget
   ceiling: CapabilityBudget
   phases: { code: string; timeoutSeconds: number; maxTokens: number | null; protocol: string }[]
-  tools: { code: string; title: string; requiresApproval: boolean }[]
+  tools: { code: string; title: string; requiresApproval: boolean; risk: ToolRisk }[]
+  /** 当前入口可用文档数，试跑不会读取文档。 */
+  documentCount: number
   inherited: boolean
   skillsVisible: boolean
   skillCount: number

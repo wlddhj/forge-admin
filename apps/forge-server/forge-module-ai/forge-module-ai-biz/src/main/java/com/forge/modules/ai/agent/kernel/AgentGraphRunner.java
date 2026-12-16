@@ -8,6 +8,7 @@ import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition.DecisionProtocol;
@@ -392,9 +393,12 @@ public class AgentGraphRunner {
         boolean assistantChat = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
                 && run.getUserId() != null && run.getUserId() > 0
                 && ConversationalAssistantGraph.isBuiltInAssistant(agentConfig);
-        ToolRegistry activeTools = business != null ? business.tools : assistantChat
-                ? toolRegistry.assistantRun(ToolExecutionContext.of(run.getUserId(), TenantContextHolder.getTenantId()))
-                : toolRegistry.legacyRun(ToolExecutionContext.of(run.getUserId()));
+        var caller = business == null ? ToolExecutionContext.of(run.getUserId(), TenantContextHolder.getTenantId())
+                : business.request.scope();
+        var candidates = business != null ? business.tools : assistantChat
+                ? toolRegistry.assistantRun(caller) : toolRegistry.legacyRun(caller);
+        // 团队按成员分别收窄，禁止把任何专家的文档共享给其他专家。
+        var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller) : candidates;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
             logStep(run.getId(), event, activeTools);
             if (business == null) {
@@ -428,6 +432,11 @@ public class AgentGraphRunner {
             ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
         } else {
             ctx.setTeamSkillPrompts(skills.teamPrompts(run, teamMembers, objectMapper));
+            var memberTools = new HashMap<Long, ToolRegistry>();
+            for (var member : teamMembers) {
+                memberTools.put(member.getAgentId(), candidates.forAgent(member.getAgentId(), team.getId(), caller));
+            }
+            ctx.setTeamTools(Map.copyOf(memberTools));
         }
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
@@ -655,7 +664,7 @@ public class AgentGraphRunner {
             return null;
         }
         Map<String, Object> safe = new LinkedHashMap<>();
-        for (String key : List.of("seq", "status", "durationMs", "firstDeltaMs", "modelId", "tokensIn", "tokensOut", "calls", "runId")) {
+        for (String key : List.of("seq", "status", "durationMs", "firstDeltaMs", "modelId", "tokensIn", "tokensOut", "calls", "runId", "risk", "failureCode")) {
             if (event.payload().containsKey(key)) {
                 safe.put(key, event.payload().get(key));
             }
@@ -732,6 +741,17 @@ public class AgentGraphRunner {
                             .last("LIMIT " + Math.max(1, agentProperties.getPrompt().getMemoryRuns())));
             if (runs.isEmpty()) {
                 return null;
+            }
+            // 历史回答或问题可能包含已撤权的文档内容。跨轮次不自动注入曾检索文档的问答，
+            // 用户如需继续引用，必须按本次 Agent 的有效权限重新取证。
+            var ids = runs.stream().map(AiAgentRun::getId).filter(Objects::nonNull).toList();
+            if (!ids.isEmpty()) {
+                var sensitive = runStepMapper.selectList(new LambdaQueryWrapper<>(AiAgentRunStep.class)
+                        .select(AiAgentRunStep::getRunId).in(AiAgentRunStep::getRunId, ids)
+                        .eq(AiAgentRunStep::getToolName, DocumentSearchTool.CODE))
+                        .stream().map(AiAgentRunStep::getRunId).toList();
+                runs = runs.stream().filter(item -> !sensitive.contains(item.getId())).toList();
+                if (runs.isEmpty()) return null;
             }
             int perAnswerBudget = Math.max(200,
                     agentProperties.getPrompt().getMemoryBudget() / runs.size() - 200);

@@ -27,6 +27,7 @@
       <vxe-column title="范围与审批" min-width="150">
         <template #default="{ row }">
           <div>{{ availability(row) }}</div>
+          <dict-value :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="row.definition.risk" />
           <small>{{ row.definition.effect === 'READ' ? '只读' : '写入' }}{{ row.definition.requiresApproval ? ' · 需人工确认' : '' }}</small>
         </template>
       </vxe-column>
@@ -55,6 +56,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
+import { DICT_TYPE } from '@/constants/dict'
 import { agentToolsApi } from '@/api/ai/agentTools'
 import type { AgentToolItem, AgentTools } from '@/api/ai/agentTools'
 
@@ -67,13 +69,14 @@ const agent = ref<AgentTools>()
 let requestVersion = 0
 
 const sourceLabels: Record<AgentTools['source'], string> = {
-  CONVERSATION: '继承通用工具目录',
+  CONVERSATION: '按租户白名单、用户与入口取交集',
   BUSINESS_DEFINITION: '业务模块声明，按已授权资源开放',
   BUSINESS_CONFIG: '兼容业务配置，由调用入口绑定'
 }
 
 const availability = (row: AgentToolItem) => {
-  if (row.definition.scope === 'BUSINESS') return '按业务授权'
+  if (row.definition.scope === 'BUSINESS') return row.available ? '按业务授权' : '当前未开放'
+  if (!agent.value && row.definition.code === 'document_search') return '按个人绑定'
   return row.available ? '通用 · 可用' : '通用 · 不可用'
 }
 

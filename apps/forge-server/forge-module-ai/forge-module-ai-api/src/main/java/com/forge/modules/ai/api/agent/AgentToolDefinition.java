@@ -1,6 +1,7 @@
 package com.forge.modules.ai.api.agent;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,24 @@ public record AgentToolDefinition(String code, String title, String module, Scop
 
     /** 工具对业务数据的副作用。 */
     public enum Effect { READ, WRITE }
+
+    /** 风险来自代码声明，管理端不能降低。高风险工具仍须经过人工审批或业务命令。 */
+    public enum Risk {
+        /** 常规只读操作。 */
+        READ,
+        /** 访问受限文档、外部站点或按次授权的业务资源。 */
+        RESTRICTED,
+        /** 人工审批或写入。 */
+        HIGH
+    }
+
+    /** 目录、预览和执行审计共同使用的风险分级。 */
+    @JsonProperty("risk")
+    public Risk risk() {
+        if (requiresApproval || effect == Effect.WRITE) return Risk.HIGH;
+        return scope == Scope.BUSINESS || "document_search".equals(code) || "http_fetch".equals(code)
+                ? Risk.RESTRICTED : Risk.READ;
+    }
 
     public AgentToolDefinition {
         if (code == null || !code.matches("[a-zA-Z0-9_-]{1,64}") || title == null || title.isBlank()

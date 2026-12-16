@@ -183,6 +183,18 @@ CREATE TABLE IF NOT EXISTS ai_tenant_skill_binding (
     UNIQUE (tenant_id, team_id, agent_id)
 );
 
+CREATE TABLE ai_agent_access (
+    id bigint AUTO_INCREMENT PRIMARY KEY, tenant_id bigint NOT NULL, agent_id bigint NOT NULL,
+    user_id bigint NOT NULL, grants_json varchar NOT NULL, revision int NOT NULL,
+    create_by bigint, update_by bigint, create_time datetime, update_time datetime, deleted tinyint DEFAULT 0,
+    UNIQUE (tenant_id, agent_id, user_id)
+);
+CREATE TABLE ai_document (
+    id bigint AUTO_INCREMENT PRIMARY KEY, tenant_id bigint NOT NULL, user_id bigint NOT NULL,
+    attachment_id bigint, file_name varchar, content clob, summary varchar, model_name varchar,
+    status int, error_message varchar, create_time datetime, update_time datetime, deleted tinyint DEFAULT 0
+);
+
 CREATE TABLE ai_agent_team (
     id bigint PRIMARY KEY, tenant_id bigint NOT NULL, team_code varchar, team_name varchar, description varchar,
     supervisor_prompt varchar, model_bindings varchar, max_rounds int, status int, remark varchar, deleted int DEFAULT 0,

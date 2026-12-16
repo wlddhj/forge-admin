@@ -1,6 +1,10 @@
 package com.forge.modules.ai.agent.graph;
 
+import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
@@ -64,7 +68,12 @@ public class ToolParallelExecutor {
     }
 
     /** 检查点内的决策位置，团队可附本专家的工具白名单。 */
-    public record Invocation(String graphThread, int step, List<String> allowedTools) {}
+    public record Invocation(String graphThread, int step, List<String> allowedTools, Long agentId) {
+        /** 独立 Agent 沿用本轮目录。 */
+        public Invocation(String graphThread, int step, List<String> allowedTools) {
+            this(graphThread, step, allowedTools, null);
+        }
+    }
 
     /**
      * 并行执行一组工具调用，返回结果记录（顺序与入参一致）。
@@ -146,12 +155,14 @@ public class ToolParallelExecutor {
             }
             try {
                 ctx.remainingBudget();
-                Supplier<ToolRecord> execute = () -> executeTool(ctx, nodeLabel, toolName, args, context, truncate,
+                var registry = ctx.toolsFor(invocation.agentId());
+                Supplier<ToolRecord> execute = () -> executeTool(ctx, registry, nodeLabel, toolName, args, context, truncate,
                         business, invocation.allowedTools(), extra);
                 var journal = ctx.getApprovalToolJournal();
                 // 写入或复用凭据时发生的异常须中止恢复，不能降格成普通工具失败。
                 return journal == null ? execute.get()
-                        : journal.execute(invocation.graphThread(), invocation.step(), index, toolName, args, execute);
+                        : journal.execute(invocation.graphThread(), invocation.step(), index, toolName, args, execute,
+                                () -> registry.checkReplay(toolName, context));
             } finally {
                 if (previousTenant == null) {
                     TenantContextHolder.clear();
@@ -165,7 +176,7 @@ public class ToolParallelExecutor {
         };
     }
 
-    private ToolRecord executeTool(AgentGraphContext ctx, String node, String tool, Map<String, Object> args,
+    private ToolRecord executeTool(AgentGraphContext ctx, ToolRegistry registry, String node, String tool, Map<String, Object> args,
                                    ToolExecutionContext context, UnaryOperator<String> truncate, boolean business,
                                    List<String> allowedTools, Map<String, Object> callDetails) {
         ctx.emit(AgentEvents.Type.TOOL_CALL, node, tool, callDetails);
@@ -173,16 +184,26 @@ public class ToolParallelExecutor {
         String result = null;
         String summary = null;
         String error = null;
+        String failureCode = null;
+        var details = new LinkedHashMap<>(callDetails);
+        var risk = registry.risk(tool);
+        if (risk != null) details.put("risk", risk.name());
         try {
             ctx.remainingBudget();
-            if (allowedTools != null && !ctx.getToolRegistry().isAllowed(tool, allowedTools)) {
-                throw new IllegalStateException("工具不在该专家白名单内: " + tool);
+            if (!registry.isAllowed(tool, allowedTools)) {
+                throw new BusinessException(403, allowedTools != null ? "工具不在该专家白名单内: " + tool : "工具未授权或不可用");
             }
-            Object raw = ctx.getToolRegistry().execute(tool, args, context);
+            Object raw = registry.execute(tool, args, context);
             if (business && !(raw instanceof AgentToolOutput)) {
                 throw new IllegalStateException("业务工具需要返回结构化结果");
             }
-            if (raw instanceof AgentToolOutput output) {
+            if (raw instanceof DocumentSearchTool.SearchResult found) {
+                // 仅持久化结构化引用。不能截断 JSON，否则审批恢复时无法安全定位。
+                result = AgentJson.write(found);
+                summary = found.summary();
+                details.put("citations", found.citations());
+                details.put("agentId", registry.agentId());
+            } else if (raw instanceof AgentToolOutput output) {
                 // 聊天与业务工具共享结构化输出，工具步骤事件只保存指定摘要。
                 result = truncate.apply(objectMapper.writeValueAsString(output.modelData()));
                 summary = truncate.apply(output.summary());
@@ -195,11 +216,14 @@ public class ToolParallelExecutor {
             }
         } catch (Exception failed) {
             ctx.remainingBudget();
-            error = business ? "工具执行失败" : String.valueOf(failed.getMessage());
+            failureCode = failed instanceof BusinessException denied && Integer.valueOf(403).equals(denied.getCode())
+                    ? "ACCESS_DENIED" : "TOOL_FAILED";
+            error = business ? "工具执行失败" : DocumentSearchTool.CODE.equals(tool) ? DocumentSearchTool.MISSING
+                    : String.valueOf(failed.getMessage());
         }
         long duration = System.currentTimeMillis() - started;
         String status = error == null ? "SUCCESS" : "FAILED";
-        var details = new LinkedHashMap<>(callDetails);
+        if (failureCode != null) details.put("failureCode", failureCode);
         details.remove("args");
         details.put("durationMs", duration);
         details.put("status", status);

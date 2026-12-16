@@ -58,6 +58,7 @@ export const DICT_TYPE = {
 
   /** AI模型类型 */
   AI_AGENT_RUN_STATUS: 'ai_agent_run_status',
+  AI_TOOL_RISK: 'ai_tool_risk',
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',
   AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',

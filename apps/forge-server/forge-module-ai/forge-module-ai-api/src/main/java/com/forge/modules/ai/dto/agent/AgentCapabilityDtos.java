@@ -1,6 +1,7 @@
 package com.forge.modules.ai.dto.agent;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Risk;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -42,7 +43,7 @@ public final class AgentCapabilityDtos {
     public record Phase(String code, int timeoutSeconds, Integer maxTokens, String protocol) {}
 
     /** 业务工具的候选范围需在实际入口按资源二次授权。 */
-    public record Tool(String code, String title, boolean requiresApproval) {}
+    public record Tool(String code, String title, boolean requiresApproval, Risk risk) {}
 
     /** 已校验的固定引用和运行内容指纹，不含正文。 */
     public record Skill(String ref, String sha256) {}
@@ -53,12 +54,13 @@ public final class AgentCapabilityDtos {
     /**
      * 当前用户、租户与入口的只读投影。revision 用于防止保存时覆盖他人的修改。
      * globalOnly 表示平台未选具体租户，仅可核对全局默认值。
+     * documentCount 为当前入口可读的绑定文档数，试跑不取原文。
      * fingerprint 用于试跑前重新确认有效配置。issues 非空禁止试跑，仍可查看原因和修复配置。
      */
     public record View(String revision, String fingerprint, String agentName, boolean enabled, boolean business,
                        boolean approvalRequired, boolean globalOnly, boolean scheduled, List<String> sources,
                        String resourceType, List<Node> models,
-                       Budget budget, Budget ceiling, List<Phase> phases, List<Tool> tools,
+                       Budget budget, Budget ceiling, List<Phase> phases, List<Tool> tools, int documentCount,
                        boolean inherited, boolean skillsVisible, int skillCount, List<Skill> skills,
                        List<Change> changes, List<String> issues) {}
 

@@ -27,7 +27,8 @@ const view: AgentCapability = {
   models: [{ node: 'decision', binding: 'ID', modelName: '验收模型', modelType: 'text',
     modelId: 9, fastResponse: false, maxTokens: 1024 }],
   phases: [{ code: 'title', timeoutSeconds: 6, maxTokens: 700, protocol: 'AUTO' }],
-  tools: [{ code: 'verify', title: '核验', requiresApproval: false }],
+  documentCount: 0,
+  tools: [{ code: 'verify', title: '核验', requiresApproval: false, risk: 'RESTRICTED' }],
   skillCount: 1, skills: [{ ref: 'tenant:check@1', sha256: '12345678900abcdef' }], changes: [], issues: []
 }
 const frame = { template: '<div v-if="modelValue"><slot /><footer><slot name="footer" /></footer></div>', props: ['modelValue'] }

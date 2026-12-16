@@ -17,6 +17,7 @@ import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
+import com.forge.modules.ai.api.agent.AgentToolDefinition.Risk;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Budget;
@@ -107,8 +108,13 @@ public class AgentCapabilityService {
             if (!settings.sources().contains(spec.source())) issues.add("配置与业务定义的调用来源不一致");
             sources = List.of(spec.source());
         }
-        List<Tool> available = business ? candidates(spec, settings)
-                : globalOnly ? List.of() : conversationTools(assistant, scheduled);
+        var active = business || globalOnly ? null : conversationTools(id, assistant, scheduled);
+        int documentCount = active == null ? 0 : active.documentCount();
+        var allowed = business && !globalOnly ? tools.tenantCodes(tenant, id) : null;
+        List<Tool> available = business ? candidates(spec, settings).stream()
+                .filter(tool -> allowed == null || allowed.contains(tool.code())).toList()
+                : active == null ? List.of() : active.availableTools(null).stream().map(tool -> new Tool(tool.name(),
+                        tool.definition().title(), tool.definition().requiresApproval(), tool.definition().risk())).toList();
         var budget = budget(config, spec, business);
         var ceiling = spec == null ? new Budget(business ? null : 50, null, null)
                 : new Budget(spec.maxSteps(), spec.toolsPerStep(), spec.timeoutSeconds());
@@ -122,13 +128,13 @@ public class AgentCapabilityService {
         var revision = configs.revision(current);
         // 绑定身份与候选内容，防止跨租户重放，或模型、授权及阶段发生变化后沿用旧确认。
         var fingerprint = DigestUtil.sha256Hex(json.writeValueAsString(List.of(tenant, UserContext.getCurrentUserId(),
-                revision, configs.revision(config), scheduled, nodes, budget, phases, sources, available,
+                revision, configs.revision(config), scheduled, nodes, budget, phases, sources, available, documentCount,
                 selection.inherited(), selection.versions(), visible, issues, decisionStamp(decision),
                 definition == null ? "" : DigestUtil.sha256Hex(definition.requiredInstructions()
                         + json.writeValueAsString(definition.phases())))));
         var view = new View(revision, fingerprint, config.getAgentName(), enabled, business,
                 definition instanceof ApprovedAgent<?, ?, ?>, globalOnly, scheduled, sources, spec == null ? null : spec.resourceType(),
-                nodes, budget, ceiling, phases, available, selection.inherited(), visible, selection.versions().size(),
+                nodes, budget, ceiling, phases, available, documentCount, selection.inherited(), visible, selection.versions().size(),
                 visible ? selection.versions() : List.of(), changes, List.copyOf(issues));
         return new Resolved(view, config, decision, definition, selection.prompt());
     }
@@ -193,16 +199,15 @@ public class AgentCapabilityService {
         return List.copyOf(result);
     }
 
-    private List<Tool> conversationTools(boolean assistant, boolean scheduled) {
+    private ToolRegistry conversationTools(long id, boolean assistant, boolean scheduled) {
         var scope = ToolExecutionContext.of(scheduled ? 0L : UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
-        var active = assistant ? tools.assistantRun(scope) : tools.legacyRun(ToolExecutionContext.of(scope.userId()));
-        return active.availableTools(null).stream().map(tool -> new Tool(tool.name(), tool.definition().title(),
-                tool.definition().requiresApproval())).toList();
+        var active = assistant ? tools.assistantRun(scope) : tools.legacyRun(scope);
+        return active.forAgent(id, null, scope);
     }
 
     private List<Tool> candidates(AgentDefinition.Spec spec, AgentBusinessSettings settings) {
-        if (spec == null) return settings.tools().stream().sorted().map(code -> new Tool(code, code, false)).toList();
+        if (spec == null) return settings.tools().stream().sorted().map(code -> new Tool(code, code, false, Risk.RESTRICTED)).toList();
         return spec.tools().stream().sorted(Comparator.comparing(t -> t.code()))
-                .map(tool -> new Tool(tool.code(), tool.title(), tool.requiresApproval())).toList();
+                .map(tool -> new Tool(tool.code(), tool.title(), tool.requiresApproval(), tool.risk())).toList();
     }
 }

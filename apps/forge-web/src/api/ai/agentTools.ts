@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import type { ToolRisk } from './agentAccess'
 
 /** 管理端使用的工具定义与关联 Agent。 */
 export interface AgentToolItem {
@@ -8,6 +9,7 @@ export interface AgentToolItem {
     module: string
     scope: 'CONVERSATION' | 'BUSINESS'
     effect: 'READ' | 'WRITE'
+    risk: ToolRisk
     requiresApproval: boolean
     description: string
     inputSchema: Record<string, unknown>

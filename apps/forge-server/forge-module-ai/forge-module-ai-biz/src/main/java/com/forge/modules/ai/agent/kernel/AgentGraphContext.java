@@ -40,6 +40,17 @@ public class AgentGraphContext {
 
     private final ToolRegistry toolRegistry;
 
+    /** 团队专家的独立工具目录，只有非团队运行使用公共目录。 */
+    private Map<Long, ToolRegistry> teamTools = Map.of();
+
+    /** 由已校验的分派确定成员，未知成员不能退回团队通用目录。 */
+    public ToolRegistry toolsFor(Long agentId) {
+        if (teamTools.isEmpty()) return toolRegistry;
+        var selected = teamTools.get(agentId);
+        if (selected == null) throw new IllegalStateException("未找到授权的团队成员");
+        return selected;
+    }
+
     private final Consumer<AgentEvents.AgentEvent> emitter;
 
     private final java.util.concurrent.atomic.AtomicInteger stepSeq;

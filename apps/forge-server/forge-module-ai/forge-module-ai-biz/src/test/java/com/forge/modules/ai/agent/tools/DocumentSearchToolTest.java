@@ -1,7 +1,7 @@
 package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
-import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.entity.AiDocument;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +35,7 @@ class DocumentSearchToolTest {
 
     @BeforeEach
     void setUp() {
-        tool = new DocumentSearchTool(documentMapper, new AgentProperties());
+        tool = new DocumentSearchTool(documentMapper);
     }
 
     @Test
@@ -46,13 +46,14 @@ class DocumentSearchToolTest {
         when(documentMapper.selectList(any())).thenReturn(List.of(
                 doc(1L, "销售报告.pdf", "销售摘要", head + hit + tail)));
 
-        Map<?, ?> result = (Map<?, ?>) tool.execute(Map.of("keyword", "销售目标"), USER);
-
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> results = (List<Map<String, Object>>) result.get("results");
-        assertEquals(1, results.size());
-        assertEquals("content", results.get(0).get("matchedField"));
-        String snippet = String.valueOf(results.get(0).get("snippet"));
+        var result = search(Map.of("keyword", "销售目标"));
+        var hitRef = result.citations().getFirst();
+        assertEquals(head.length() + 4, hitRef.start());
+        assertEquals(head.length() + 7, hitRef.end());
+        assertFalse(AgentJson.write(result).contains("1000万元"));
+        var evidence = tool.resolve(result, USER, 1, List.of(1L)).getFirst();
+        assertEquals("content", evidence.matchedField());
+        String snippet = evidence.snippet();
         assertTrue(snippet.contains("销售目标"));
         // 片段窗口远小于整篇正文
         assertTrue(snippet.length() < 400);
@@ -64,19 +65,19 @@ class DocumentSearchToolTest {
         when(documentMapper.selectList(any())).thenReturn(List.of(
                 doc(2L, "库存管理制度.docx", null, "很长的正文……")));
 
-        Map<?, ?> result = (Map<?, ?>) tool.execute(Map.of("keyword", "库存管理"), USER);
-
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> results = (List<Map<String, Object>>) result.get("results");
-        assertEquals("fileName", results.get(0).get("matchedField"));
-        assertFalse(results.get(0).containsKey("snippet"));
+        var result = search(Map.of("keyword", "库存管理"));
+        assertEquals("fileName", result.citations().getFirst().field());
+        var evidence = tool.resolve(result, USER, 1, List.of(2L)).getFirst();
+        assertEquals("库存管理制度.docx", evidence.snippet());
+        assertEquals("[D2:fileName:1-4]", evidence.citation());
     }
 
     @Test
     void 未命中返回空结果集() {
         when(documentMapper.selectList(any())).thenReturn(List.of());
-        Map<?, ?> result = (Map<?, ?>) tool.execute(Map.of("keyword", "不存在"), USER);
-        assertEquals(0, result.get("total"));
+        var result = search(Map.of("keyword", "不存在"));
+        assertTrue(result.citations().isEmpty());
+        assertTrue(result.summary().contains("未找到"));
     }
 
     @Test
@@ -86,15 +87,15 @@ class DocumentSearchToolTest {
                 doc(2L, "b.md", null, "目标内容"),
                 doc(3L, "c.md", null, "目标内容")));
 
-        Map<?, ?> result = (Map<?, ?>) tool.execute(Map.of("keyword", "目标", "limit", 2), USER);
-        assertEquals(2, result.get("total"));
-        assertEquals(Boolean.TRUE, result.get("overflowOmitted"));
+        var result = search(Map.of("keyword", "目标", "limit", 2));
+        assertEquals(2, result.citations().size());
+        assertTrue(result.overflowOmitted());
     }
 
     @Test
     void 空关键词与null参数拒绝() {
-        assertThrows(BusinessException.class, () -> tool.execute(Map.of("keyword", " "), USER));
-        assertThrows(BusinessException.class, () -> tool.execute(Map.of(), USER));
+        assertThrows(BusinessException.class, () -> search(Map.of("keyword", " ")));
+        assertThrows(BusinessException.class, () -> search(Map.of()));
     }
 
     @Test
@@ -107,9 +108,9 @@ class DocumentSearchToolTest {
     @Test
     void limit参数边界收敛() {
         when(documentMapper.selectList(any())).thenReturn(List.of());
-        tool.execute(Map.of("keyword", "x", "limit", 99), USER);   // 收敛到 10
-        tool.execute(Map.of("keyword", "x", "limit", "3"), USER);  // 字符串数字
-        tool.execute(Map.of("keyword", "x", "limit", "abc"), USER); // 非法按默认 5
+        search(Map.of("keyword", "x", "limit", 99));   // 收敛到 10
+        search(Map.of("keyword", "x", "limit", "3"));  // 字符串数字
+        search(Map.of("keyword", "x", "limit", "abc")); // 非法按默认 5
     }
 
     @Test
@@ -131,8 +132,7 @@ class DocumentSearchToolTest {
                         (Class) com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
         when(documentMapper.selectList(captor.capture())).thenReturn(List.of());
 
-        tool.execute(Map.of("keyword", "目标"),
-                com.forge.modules.ai.agent.tools.ToolExecutionContext.of(77L));
+        search(Map.of("keyword", "目标"));
         String withUser = captor.getValue().getSqlSegment();
         org.junit.jupiter.api.Assertions.assertTrue(withUser.contains("user_id"), "应含 user_id 条件: " + withUser);
 
@@ -155,6 +155,22 @@ class DocumentSearchToolTest {
         org.junit.jupiter.api.Assertions.assertFalse(ctx.limitedToUser(77L));
         org.junit.jupiter.api.Assertions.assertFalse(
                 com.forge.modules.ai.agent.tools.ToolExecutionContext.of(0L).hasUser());
+    }
+
+    @Test
+    void 原文变更或解绑后不再返回检查点片段() {
+        var doc = doc(1L, "规则", "摘要中有证据", "正文");
+        when(documentMapper.selectList(any())).thenReturn(List.of(doc));
+        var result = search(Map.of("keyword", "证据"));
+        assertTrue(tool.resolve(result, USER, 1, List.of()).isEmpty());
+        doc.setSummary("内容已变更");
+        assertTrue(tool.resolve(result, USER, 1, List.of(1L)).isEmpty());
+        assertThrows(BusinessException.class, () -> tool.execute(Map.of("keyword", "证据"), USER));
+        assertThrows(BusinessException.class, () -> tool.search(Map.of("keyword", "证据"), USER, 1, List.of()));
+    }
+
+    private DocumentSearchTool.SearchResult search(Map<String, Object> args) {
+        return tool.search(args, USER, 1, List.of(1L, 2L, 3L));
     }
 
     private AiDocument doc(Long id, String fileName, String summary, String content) {

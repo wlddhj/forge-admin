@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AssistantReadTool;
@@ -31,6 +32,8 @@ public class ToolRegistry {
     private final AiMetrics aiMetrics;
     private final AssistantToolAccess assistantAccess;
     private final ToolExecutionContext assistantCaller;
+    private final AgentAccessPolicy policy;
+    private final AgentAccessPolicy.Scope scope;
 
     /** 测试便捷构造(无指标) */
     public ToolRegistry(List<AgentTool> toolList) {
@@ -41,13 +44,21 @@ public class ToolRegistry {
         this(toolList, aiMetrics, null);
     }
 
-    @Autowired
     ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics, AssistantToolAccess assistantAccess) {
         this(toolList, aiMetrics, assistantAccess, null);
     }
 
+    /** Spring 入口必须注入策略服务，独立单测可使用上述无数据库的构造。 */
+    @Autowired
+    public ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics, AssistantToolAccess assistantAccess,
+                        AgentAccessPolicy policy) {
+        this(toolList, aiMetrics, assistantAccess, null, policy, null);
+    }
+
     private ToolRegistry(List<AgentTool> toolList, AiMetrics aiMetrics, AssistantToolAccess assistantAccess,
-                         ToolExecutionContext assistantCaller) {
+                         ToolExecutionContext assistantCaller, AgentAccessPolicy policy, AgentAccessPolicy.Scope scope) {
+        this.policy = policy;
+        this.scope = scope;
         this.tools = toolList.stream()
                 .collect(Collectors.toUnmodifiableMap(AgentTool::name, Function.identity()));
         this.aiMetrics = aiMetrics;
@@ -57,7 +68,8 @@ public class ToolRegistry {
 
     /** 固定当前发起人的工具集合，能力说明、模型工具定义与执行路由共同使用这份目录。 */
     public ToolRegistry legacyRun(ToolExecutionContext caller) {
-        return new ToolRegistry(conversationTools().stream().filter(tool -> tool.availableToCaller(caller)).toList(), aiMetrics);
+        return new ToolRegistry(conversationTools().stream().filter(tool -> tool.availableToCaller(caller)).toList(),
+                aiMetrics, assistantAccess, null, policy, null);
     }
 
     /** 通用助手绑定本轮身份，并用该身份一次性筛选有权调用的专用工具。 */
@@ -76,7 +88,7 @@ public class ToolRegistry {
                 }
             }
         }
-        return new ToolRegistry(active, aiMetrics, assistantAccess, caller);
+        return new ToolRegistry(active, aiMetrics, assistantAccess, caller, policy, null);
     }
 
     /** 当前可配置的通用工具，业务按次授权的工具不公开在这个目录中。 */
@@ -99,7 +111,83 @@ public class ToolRegistry {
 
     /** 用任务实例提供独立的工具目录，运行期间沿用底座指标。 */
     public ToolRegistry businessRun(List<AgentTool> authorizedTools) {
-        return new ToolRegistry(authorizedTools, aiMetrics);
+        return new ToolRegistry(authorizedTools, aiMetrics, null, null, policy, null);
+    }
+
+    /** 按 Agent 及团队角色缩小入口候选目录。运行、审批恢复与预览共享，模型不能指定身份。 */
+    public ToolRegistry forAgent(Long agentId, Long teamId, ToolExecutionContext caller) {
+        if (policy == null) {
+            // 无策略服务的独立测试环境也不得打开真实的个人文档检索。
+            if (!tools.containsKey(DocumentSearchTool.CODE)) return this;
+            return new ToolRegistry(tools.values().stream().filter(t -> !(t instanceof DocumentSearchTool)).toList(),
+                    aiMetrics, assistantAccess, assistantCaller, null, null);
+        }
+        if (agentId == null || agentId <= 0) throw new BusinessException(403, "缺少有效 Agent 身份");
+        var current = policy.open(agentId, teamId, caller, tools.keySet());
+        return new ToolRegistry(availableTools(current.codes()), aiMetrics, assistantAccess, assistantCaller, policy, current);
+    }
+
+    /** 能力预览只公开当前发起人的可用文档数量。 */
+    public int documentCount() {
+        return scope == null ? 0 : scope.documents().size();
+    }
+
+    /** 目录使用明确选中的租户；平台未选租户时跳过动态权限查询。 */
+    public Long selectedTenant() {
+        return policy == null ? Long.valueOf(1) : policy.selectedTenant();
+    }
+
+    /** 白名单只能收紧业务入口已验证的候选范围。 */
+    public List<String> tenantCodes(long tenant, long agent) {
+        return policy == null ? null : policy.codes(policy.find(tenant, agent, 0));
+    }
+
+    /** 已撤销或旧版检查点中没有可信定位的片段一律不参与模型请求。 */
+    public List<DocumentSearchTool.Evidence> evidence(Object receipt) {
+        if (scope == null || !(tools.get(DocumentSearchTool.CODE) instanceof DocumentSearchTool search)
+                || !(receipt instanceof String raw)) return List.of();
+        try {
+            var result = AgentJson.readCommand(raw, DocumentSearchTool.SearchResult.class);
+            if (result.citations().isEmpty()) return List.of();
+            // LangGraph 的决策及总结回调可能在公共线程池，始终从本轮快照恢复租户并在退出时归还。
+            return AgentApprovalQueue.withTenant(scope.caller().tenantId(), () -> {
+                var ids = policy.check(scope, DocumentSearchTool.CODE, scope.caller());
+                return search.resolve(result, scope.caller(), scope.tenant(), ids);
+            });
+        } catch (BusinessException denied) {
+            if (!Integer.valueOf(403).equals(denied.getCode())) throw denied;
+            return List.of();
+        } catch (RuntimeException invalid) {
+            log.warn("无法核验知识引用 agentId={} cause={}", scope.agent(), invalid.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /** 步骤使用实际执行目录中的 Agent，团队场景不能采用模型传来的编号。 */
+    public Long agentId() {
+        return scope == null ? null : scope.agent();
+    }
+
+    /** 查询当前工具的风险，未知工具不推测风险级别。 */
+    public AgentToolDefinition.Risk risk(String name) {
+        var tool = tools.get(name);
+        return tool == null ? null : tool.definition().risk();
+    }
+
+    /** 审批凭据复用也须核对本轮白名单，不能从旧凭据恢复已撤权工具的结果。 */
+    public void checkReplay(String name, ToolExecutionContext caller) {
+        if (scope != null) {
+            if (!tools.containsKey(name)) throw new BusinessException(403, "审批工具已不可用");
+            policy.check(scope, name, caller);
+            if (requiresCaller(get(name))) {
+                assistantAccess.asCaller(scope.caller(), () -> {
+                    if (get(name) instanceof AssistantReadTool assistant && !assistant.allowed()) {
+                        throw new BusinessException(403, "当前工具权限已失效");
+                    }
+                    return true;
+                });
+            }
+        }
     }
 
     public AgentTool get(String name) {
@@ -131,6 +219,11 @@ public class ToolRegistry {
     }
 
     private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
+        var ids = scope == null ? List.<Long>of() : policy.check(scope, tool.name(), context);
+        if (tool instanceof DocumentSearchTool search) {
+            if (scope == null) throw new BusinessException(403, "当前 Agent 未绑定个人知识库");
+            return search.search(args, context, scope.tenant(), ids);
+        }
         if (tool instanceof AssistantReadTool assistantTool) {
             return readAsAssistant(assistantTool, args, context);
         }
@@ -138,7 +231,17 @@ public class ToolRegistry {
             var params = AgentJson.readToolArguments(args, tool.definition().argumentType());
             return typed.read(params, context);
         }
+        // 通用工具也可能在用户停用、入口撤权后才开始执行。业务工具沿用所属模块绑定的资源身份。
+        if (requiresCaller(tool)) {
+            return assistantAccess.asCaller(scope.caller(), () -> tool.execute(args, context));
+        }
         return tool.execute(args, context);
+    }
+
+    private boolean requiresCaller(AgentTool tool) {
+        return scope != null && scope.caller().hasUser() && scope.caller().source() == null
+                && !(tool instanceof DocumentSearchTool)
+                && tool.definition().scope() == AgentToolDefinition.Scope.CONVERSATION;
     }
 
     private Object readAsAssistant(AssistantReadTool tool, Map<String, Object> args, ToolExecutionContext context) {

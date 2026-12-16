@@ -1,12 +1,16 @@
 package com.forge.modules.ai.agent.kernel;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
@@ -36,6 +40,7 @@ class ConversationMemoryTest {
     private AgentProperties agentProperties;
     private AiAgentRunMapper runMapper;
     private AgentGraphRunner runner;
+    private final AiAgentRunStepMapper steps = mock(AiAgentRunStepMapper.class);
 
     @BeforeEach
     void setUp() {
@@ -44,7 +49,7 @@ class ConversationMemoryTest {
         agentProperties = new AgentProperties();
         runMapper = mock(AiAgentRunMapper.class);
         runner = new AgentGraphRunner(registry, toolRegistry, agentProperties, null,
-                mock(AiAgentConfigMapper.class), runMapper, mock(AiAgentRunStepMapper.class),
+                mock(AiAgentConfigMapper.class), runMapper, steps,
                 mock(AiAgentTodoMapper.class), mock(AiAgentCheckpointMapper.class),
                 mock(AiModelConfigMapper.class), mock(AiAgentTeamMapper.class),
                 mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null, null, mock(AgentRunLifecycle.class),
@@ -87,6 +92,22 @@ class ConversationMemoryTest {
 
         assertTrue(memory.length() < 1200);
         assertTrue(memory.contains("…"));
+    }
+
+    @Test
+    void 检索文档的历史回答不能绕过本轮授权() {
+        // 模拟 Mapper 仍需表元数据，才能解析只查询 run_id 的 Lambda 投影。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiAgentRunStep.class);
+        var sensitive = run("查询绑定资料", "原文片段");
+        sensitive.setId(22L);
+        var plain = run("普通问题", "普通回答");
+        plain.setId(23L);
+        var step = new AiAgentRunStep();
+        step.setRunId(22L);
+        when(runMapper.selectList(any())).thenReturn(List.of(plain, sensitive));
+        when(steps.selectList(any())).thenReturn(List.of(step));
+        String memory = runner.buildConversationMemory(9L, 1L);
+        assertTrue(memory.contains("普通回答") && !memory.contains("原文片段") && !memory.contains("查询绑定资料"));
     }
 
     private AiAgentRun run(String input, String answer) {

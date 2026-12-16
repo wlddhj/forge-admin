@@ -28,12 +28,22 @@ import com.forge.modules.ai.agent.kernel.AgentRunEventBridge;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.agent.kernel.AgentCatalog;
+import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.AssistantToolAccess;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.controller.admin.AgentAccessController;
+import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
+import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
+import com.forge.modules.ai.api.agent.AgentToolOutput;
+import com.forge.modules.ai.api.agent.ScopedReadTool;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
@@ -47,6 +57,8 @@ import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.mapper.AiAgentAccessMapper;
+import com.forge.modules.ai.mapper.AiDocumentMapper;
 import com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
@@ -60,7 +72,14 @@ import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
+import com.forge.modules.ai.service.AgentAccessService;
+import com.forge.modules.ai.service.AgentCitationService;
+import com.forge.modules.ai.service.AgentToolCatalogService;
+import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiModelResolver;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -120,6 +139,10 @@ class AgentApprovalRecoveryIntegrationTest {
     private AiAgentCheckpointMapper checkpoints;
     private AgentApprovalQueue queue;
     private AgentGraphRunner runner;
+    private AgentAccessService access;
+    private AgentCitationService citations;
+    private ToolRegistry tools;
+    private final AtomicBoolean canReadDocuments = new AtomicBoolean(true);
     private AiAgentRunServiceImpl inbox;
     private AiAgentConfig config;
     private AiAgentTeam team;
@@ -160,7 +183,8 @@ class AgentApprovalRecoveryIntegrationTest {
         var platformVersions = session.getMapper(AiSkillVersionMapper.class);
         var tenantCatalog = new TenantSkillCatalog(platformVersions, session.getMapper(AiTenantSkillVersionMapper.class),
                 session.getMapper(AiSkillGrantMapper.class), session.getMapper(AiTenantSkillBindingMapper.class), tenants, json);
-        for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class)) {
+        for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class,
+                AiAgentAccessMapper.class, AiDocumentMapper.class, AiAgentTeamMemberMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         var steps = session.getMapper(AiAgentRunStepMapper.class);
@@ -222,6 +246,7 @@ class AgentApprovalRecoveryIntegrationTest {
         team.setMaxRounds(3);
         team.setStatus(1);
         member = new AiAgentTeamMember();
+        member.setTeamId(team.getId());
         member.setAgentId(config.getId());
         member.setMemberRole("只读核验");
         member.setMaxSteps(6);
@@ -230,8 +255,23 @@ class AgentApprovalRecoveryIntegrationTest {
         when(teams.selectById(5L)).thenReturn(team);
         var members = mock(AiAgentTeamMemberMapper.class);
         when(members.selectList(any())).thenReturn(List.of(member));
+        var roles = session.getMapper(AiAgentTeamMemberMapper.class);
+        roles.insert(member);
+        var bindings = session.getMapper(AiAgentAccessMapper.class);
+        var documents = session.getMapper(AiDocumentMapper.class);
+        doAnswer(call -> {
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:run"));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+        var identities = new AssistantToolAccess(actor, tenants);
+        var policy = new AgentAccessPolicy(bindings, documents, roles, tenants, identities);
+        tools = new ToolRegistry(List.of(new TestTool(), new DocumentSearchTool(documents)), null, identities, policy);
+        var catalog = new AgentToolCatalogService(tools, new AgentCatalog(List.of(), configs, json),
+                mock(AiAgentConfigService.class), json);
+        access = new AgentAccessService(tenants, bindings, configs, documents, policy, catalog);
+        citations = new AgentCitationService(steps, runs, configs, tools, tenants, json);
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
-                new ToolRegistry(List.of(new TestTool())), props, null, configs, runs, steps, todos, restartableSaver,
+                tools, props, null, configs, runs, steps, todos, restartableSaver,
                 models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
                 new AgentSkillCatalog(platformVersions, tenantCatalog));
     }
@@ -518,6 +558,216 @@ class AgentApprovalRecoveryIntegrationTest {
         assertTrue(runs.selectById(waiting.getId()).getErrorMsg().contains("执行权限"));
         assertNull(resumeRows.selectById(todo.getId()));
         assertEquals(0, toolCalls.get());
+    }
+
+    /** 租户拦截器、当前用户和文档可见状态必须同时生效。测试只使用合成资料。 */
+    private void seedKnowledge() {
+        jdbc.update("""
+                INSERT INTO ai_document(id,tenant_id,user_id,file_name,content,status,deleted) VALUES
+                (1,7,71,'准则.md','样本证据仅供核验',2,0),(2,7,72,'他人.md','样本证据不能泄露',2,0),
+                (3,8,71,'其他租户.md','样本证据不能跨租户',2,0),(4,7,71,'解析中.md','样本证据未完成',1,0),
+                (5,7,71,'已删除.md','样本证据已删除',2,1),(6,7,71,'未绑定.md','样本证据未授权',2,0)
+                """);
+        doAnswer(call -> {
+            String[] permissions = canReadDocuments.get()
+                    ? new String[]{"ai:agent:run", "ai:document:query", "ai:agent:knowledge"}
+                    : new String[]{"ai:agent:run", "ai:agent:knowledge"};
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, permissions));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+    }
+
+    @Test
+    void tenantAndKnowledgeUpdatesHaveIndependentPermissionsAndRevisions() {
+        seedKnowledge();
+        long id = config.getId();
+        var proxy = new ProxyFactory(new AgentAccessController(access, citations));
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        var api = (AgentAccessController) proxy.getProxy();
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("user", null,
+                "ai:agent:query", "ai:agent:knowledge", "ai:document:query"));
+        assertThrows(AccessDeniedException.class, () -> api.updateTools(id, new ToolUpdate(0, List.of())));
+        assertEquals(2, api.search(id, "").getData().size());
+        for (long forbidden = 2; forbidden <= 5; forbidden++) {
+            var request = new KnowledgeUpdate(0, List.of(1L, forbidden));
+            assertEquals(404, assertThrows(BusinessException.class, () -> api.updateKnowledge(id, request)).getCode());
+        }
+        var bind = new KnowledgeUpdate(0, List.of(1L));
+        transaction.executeWithoutResult(status -> api.updateKnowledge(id, bind));
+        assertEquals(409, assertThrows(BusinessException.class, () -> api.updateKnowledge(id, bind)).getCode());
+        assertEquals(1, api.knowledge(id).getData().documents().size());
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("admin", null,
+                "ai:agent:query", "ai:agent:tools"));
+        assertThrows(AccessDeniedException.class, () -> api.knowledge(id));
+        assertThrows(BusinessException.class, () -> api.updateTools(id, new ToolUpdate(0, List.of("unknown"))));
+        assertThrows(BusinessException.class, () -> api.updateTools(id, new ToolUpdate(0, List.of("approval_read", "approval_read"))));
+        assertTrue(api.tools(id).getData().candidates().stream().anyMatch(t -> t.risk() == AgentToolDefinition.Risk.HIGH));
+        api.updateTools(id, new ToolUpdate(0, List.of()));
+        assertEquals(409, assertThrows(BusinessException.class, () -> api.updateTools(id, new ToolUpdate(0, List.of()))).getCode());
+        assertTrue(api.tools(id).getData().codes().isEmpty());
+        assertFalse(access.knowledge(id).toolsEnabled());
+        assertEquals(1, access.knowledge(id).revision());
+        TenantContextHolder.setTenantId(8L);
+        assertThrows(BusinessException.class, () -> api.tools(id));
+        UserContext.get().setTenantId(8L);
+        assertEquals(0, api.tools(id).getData().revision());
+        assertTrue(access.knowledge(id).documents().isEmpty());
+    }
+
+    @Test
+    void currentToolDirectoryCannotBypassRevocationOrExpandAnExistingRun() {
+        seedKnowledge();
+        long id = config.getId();
+        var caller = ToolExecutionContext.of(USER, TENANT);
+        var candidates = tools.legacyRun(caller);
+        assertFalse(candidates.forAgent(id, null, caller).isAllowed("document_search", null));
+        access.updateKnowledge(id, new KnowledgeUpdate(0, List.of(1L)));
+        var bound = candidates.forAgent(id, null, caller);
+        assertEquals(1, bound.documentCount());
+        assertFalse(tools.legacyRun(ToolExecutionContext.UNRESTRICTED)
+                .forAgent(id, null, ToolExecutionContext.UNRESTRICTED).isAllowed("document_search", null));
+        var args = Map.<String, Object>of("keyword", "样本", "userId", 72, "documentIds", List.of(2, 3, 6));
+        var result = (DocumentSearchTool.SearchResult) bound.execute("document_search", args, caller);
+        assertEquals(List.of(1L), result.citations().stream().map(DocumentSearchTool.Citation::documentId).toList());
+        canReadDocuments.set(false);
+        assertThrows(BusinessException.class, () -> bound.execute("document_search", args, caller));
+        assertFalse(candidates.forAgent(id, null, caller).isAllowed("document_search", null));
+        canReadDocuments.set(true);
+        access.updateKnowledge(id, new KnowledgeUpdate(1, List.of(6L)));
+        assertThrows(BusinessException.class, () -> bound.execute("document_search", args, caller));
+        access.updateTools(id, new ToolUpdate(0, List.of("document_search")));
+        assertThrows(BusinessException.class, () -> bound.execute("approval_read", Map.of(), caller));
+        assertEquals(0, toolCalls.get());
+        jdbc.update("UPDATE ai_agent_team_member SET allowed_tools=? WHERE team_id=5", "{\"mode\":\"NONE\"}");
+        assertTrue(candidates.forAgent(id, 5L, caller).availableTools(null).isEmpty());
+        jdbc.update("UPDATE ai_agent_team_member SET allowed_tools='[]' WHERE team_id=5");
+        assertEquals(1, candidates.forAgent(id, 5L, caller).availableTools(null).size());
+        jdbc.update("UPDATE ai_document SET deleted=1 WHERE id=6");
+        assertEquals(1, access.knowledge(id).unavailable());
+        assertFalse(candidates.forAgent(id, 5L, caller).isAllowed("document_search", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void documentEvidenceIsResolvedAtDecisionAndOnOpeningTheCitation(boolean teamRun) {
+        seedKnowledge();
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        stubSearch("证据", false);
+        var run = start(teamRun);
+        assertEquals("SUCCEEDED", run.getStatus(), run.getErrorMsg());
+        assertTrue(prompts.stream().anyMatch(text -> text.contains("仅供核验") && text.contains("[D1:content:3-4]")));
+        assertTrue(prompts.stream().noneMatch(text -> text.contains("不能泄露") || text.contains("未授权.md")));
+        assertTrue(run.getFinalAnswer().contains("[D1:content:3-4]"));
+        assertFalse(run.getFinalAnswer().contains("[D6:content:3-4]"));
+        var step = jdbc.queryForMap("SELECT id,step_output FROM ai_agent_run_step WHERE run_id=? AND tool_name='document_search'", run.getId());
+        String audit = step.get("step_output").toString();
+        assertTrue(audit.contains("RESTRICTED") && audit.contains("[D1:content:3-4]"));
+        assertFalse(audit.contains("仅供核验"));
+        long stepId = ((Number) step.get("id")).longValue();
+        assertEquals("样本证据仅供核验", citations.get(config.getId(), stepId, 0).snippet());
+        assertThrows(BusinessException.class, () -> citations.get(config.getId(), stepId, 5));
+        UserContext.get().setUserId(72L);
+        assertThrows(BusinessException.class, () -> citations.get(config.getId(), stepId, 0));
+        UserContext.get().setUserId(USER);
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(1, List.of()));
+        assertEquals(404, assertThrows(BusinessException.class, () -> citations.get(config.getId(), stepId, 0)).getCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void noHitOverridesUnsubstantiatedAnswer(boolean teamRun) {
+        seedKnowledge();
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        stubSearch("无匹配", false);
+        var run = start(teamRun);
+        assertEquals(DocumentSearchTool.MISSING, run.getFinalAnswer());
+        assertTrue(prompts.getLast().contains(DocumentSearchTool.MISSING));
+    }
+
+    @Test
+    void revokedKnowledgeIsNeverReplayedFromApprovalCheckpoint() {
+        seedKnowledge();
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        stubSearch("证据", true);
+        var run = start(false);
+        assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, run.getStatus());
+        assertTrue(prompts.getLast().contains("仅供核验"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_checkpoint WHERE run_id=? AND state LIKE '%仅供核验%'",
+                Integer.class, run.getId()));
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(1, List.of()));
+        var todo = pending(run.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals(1, toolCalls.get());
+        assertFalse(prompts.getLast().contains("仅供核验"));
+        assertTrue(prompts.getLast().contains(DocumentSearchTool.MISSING));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void approvingCannotRestoreARevokedTool(boolean teamRun) {
+        stubDecisions(false);
+        var waiting = start(teamRun);
+        access.updateTools(config.getId(), new ToolUpdate(0, List.of()));
+        var todo = pending(waiting.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
+        worker().recover();
+        assertEquals(0, toolCalls.get());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id=? "
+                + "AND tool_name='approval_read' AND status='FAILED' AND step_output LIKE '%ACCESS_DENIED%'", Integer.class, waiting.getId()));
+    }
+
+    @Test
+    void conversationToolsRecheckTheInitiatorAfterTheDirectoryIsBuilt() {
+        var scope = ToolExecutionContext.of(USER, TENANT);
+        var active = tools.legacyRun(scope).forAgent(config.getId(), null, scope);
+        doThrow(new BusinessException(403, "入口权限已撤销")).when(actor).restore(USER, TENANT);
+        assertThrows(BusinessException.class, () -> active.execute("approval_read", Map.of(), scope));
+        assertEquals(0, toolCalls.get());
+    }
+
+    @Test
+    void businessScopeNeedsBothResourceAndTenantGrantAndNeverLoadsPrivateDocuments() {
+        long id = config.getId();
+        jdbc.update("UPDATE ai_agent_config SET execution_mode='BUSINESS', tools_per_step=1, timeout_seconds=20, allowed_sources=?, allowed_tools=? WHERE id=?",
+                "[\"test\"]", "[\"verify_record\",\"not_provided\"]", id);
+        assertThrows(BusinessException.class, () -> access.updateKnowledge(id, new KnowledgeUpdate(0, List.of())));
+        var scope = new ToolExecutionContext(USER, TENANT, "test", "sample", "11");
+        var lookup = new ScopedReadTool(AgentToolDefinition.businessLookup("verify_record", "核对记录", "test", "本次资源"),
+                scope, () -> new AgentToolOutput(Map.of("total", 1), 1, "核对完成"));
+        var bound = tools.businessRun(List.of(lookup));
+        access.updateTools(id, new ToolUpdate(0, List.of("not_provided")));
+        assertTrue(bound.forAgent(id, null, scope).availableTools(null).isEmpty());
+        access.updateTools(id, new ToolUpdate(1, List.of("verify_record", "not_provided")));
+        var directory = bound.forAgent(id, null, scope);
+        assertEquals(1, directory.availableTools(null).size());
+        assertEquals(0, directory.documentCount());
+        assertEquals(AgentToolDefinition.Risk.RESTRICTED, directory.risk("verify_record"));
+        assertEquals(1, ((AgentToolOutput) directory.execute("verify_record", Map.of(), scope)).value());
+        access.updateTools(id, new ToolUpdate(2, List.of()));
+        assertEquals(403, assertThrows(BusinessException.class, () -> directory.execute("verify_record", Map.of(), scope)).getCode());
+    }
+
+    private void stubSearch(String keyword, boolean approve) {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String prompt = inv.<ChatRequest>getArgument(0).getContent();
+            prompts.add(prompt);
+            if (prompt.contains("团队专家清单")) {
+                if (supervisorCalls.incrementAndGet() == 1) {
+                    return response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"approval-test\",\"task\":\"核验\"}]}");
+                }
+                return response("{\"action\":\"final\",\"answer\":\"团队完成\"}");
+            }
+            int step = decisions.incrementAndGet();
+            if (step == 1) return response("""
+                    {"action":"tool","calls":[{"tool":"document_search","args":{"keyword":"%s"}}]}
+                    """.formatted(keyword));
+            if (step == 2 && approve) return response("""
+                    {"action":"tool","calls":[{"tool":"approval_read","args":{}}]}
+                    """);
+            return response("{\"action\":\"final\",\"answer\":\"核验完成 [D6:content:3-4]\"}");
+        });
     }
 
     private AgentApprovalResumer worker() {

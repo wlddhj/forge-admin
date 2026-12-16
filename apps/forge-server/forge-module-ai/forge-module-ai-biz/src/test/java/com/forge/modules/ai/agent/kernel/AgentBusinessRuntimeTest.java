@@ -130,7 +130,7 @@ class AgentBusinessRuntimeTest {
         var legacyTool = new SampleTool("sql_query", scope -> {
             throw new AssertionError("业务运行不得执行通用 SQL 工具");
         });
-        var documents = new DocumentSearchTool(mock(AiDocumentMapper.class), properties);
+        var documents = new DocumentSearchTool(mock(AiDocumentMapper.class));
         var restricted = mock(AgentTool.class);
         when(restricted.name()).thenReturn("restricted_lookup");
         when(restricted.effect()).thenReturn(Effect.READ);
@@ -372,7 +372,7 @@ class AgentBusinessRuntimeTest {
         var run = runner.runStream(config, null, 8L, "CONVERSATION", "请问，你能做什么？", List.of(), events::add);
 
         assertEquals("SUCCEEDED", run.getStatus());
-        assertTrue(run.getFinalAnswer().contains("你已上传"));
+        assertFalse(run.getFinalAnswer().contains("你已上传"));
         assertFalse(run.getFinalAnswer().contains("读取当前记录的证据"));
         assertFalse(run.getFinalAnswer().contains("专属检索"));
         assertTrue(runner.runStream(config, null, 9L, "CONVERSATION", "你有哪些工具？", List.of(),
@@ -446,7 +446,8 @@ class AgentBusinessRuntimeTest {
         var run = runner.runStream(config, null, 8L, "CONVERSATION", "你能做什么？请检索文具文档", List.of(), events::add);
         assertEquals("SUCCEEDED", run.getStatus());
         assertTrue(events.stream().anyMatch(e -> e.type() == AgentEvents.Type.TOOL_RESULT && "document_search".equals(e.name())
-                && "SUCCESS".equals(e.payload().get("status"))));
+                && "ACCESS_DENIED".equals(e.payload().get("failureCode"))));
+        assertEquals(DocumentSearchTool.MISSING, run.getFinalAnswer());
 
         config.setModelBindings("{\"decision\":{\"modelType\":\"text\",\"fastResponse\":false}}");
         runner.runStream(config, null, 8L, "CONVERSATION", "什么是订单", List.of(), event -> {});

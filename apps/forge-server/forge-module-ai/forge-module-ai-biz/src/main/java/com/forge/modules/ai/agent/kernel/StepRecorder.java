@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
 import tools.jackson.databind.ObjectMapper;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
@@ -18,6 +19,7 @@ import java.util.Map;
 @Slf4j
 public class StepRecorder {
 
+    private final Long tenantId;
     private final long runId;
     private final long userId;
     private final AiAgentRunStepMapper runStepMapper;
@@ -30,6 +32,7 @@ public class StepRecorder {
     public StepRecorder(long runId, long userId, AiAgentRunStepMapper runStepMapper,
                         ObjectMapper objectMapper, int batchSize,
                         com.forge.modules.ai.service.AiUsageRecorder usageRecorder) {
+        this.tenantId = TenantContextHolder.getTenantId();
         this.runId = runId;
         this.userId = userId;
         this.runStepMapper = runStepMapper;
@@ -67,6 +70,14 @@ public class StepRecorder {
             pending = new ArrayList<>(buffer);
             buffer.clear();
         }
+        // 达到阈值时可能由图的工作线程触发。按运行创建时的租户写入审计和用量，避免丢失整批引用。
+        AgentApprovalQueue.withTenant(tenantId, () -> {
+            persist(pending);
+            return null;
+        });
+    }
+
+    private void persist(List<AiAgentRunStep> pending) {
         for (AiAgentRunStep step : pending) {
             if (!insertWithRetry(step)) {
                 log.warn("Agent 步骤落库失败(已重试) runId={} node={}", runId, step.getNodeName());
@@ -129,6 +140,9 @@ public class StepRecorder {
                 step.setTokensOut(to.intValue());
             }
             step.setStatus("FAILED".equals(event.payload().get("status")) ? "FAILED" : "SUCCESS");
+            if (event.payload().get("failureCode") instanceof String code) {
+                step.setErrorMsg(code);
+            }
         }
         return step;
     }

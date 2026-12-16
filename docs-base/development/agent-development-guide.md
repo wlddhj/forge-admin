@@ -128,13 +128,13 @@ private record PageArgument(int size) {
 ### 4.2 定义通用对话 Tool
 
 1. **注册 Tool。** 实现 `AgentTool` 并使用 `@Component` 注册。`definition()` 返回 `Scope.CONVERSATION` 和 `Effect.READ` 的 `AgentToolDefinition`，`ToolRegistry` 在启动时自动收集。使用 `objectSchema` 声明属性与必填字段。文档检索工具将 `keyword` 设为必填，`limit` 可省略。[AgentTool](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/agent/tools/AgentTool.java) · [ToolRegistry](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/tools/ToolRegistry.java)
-2. **校验执行。** 实现接口要求的单参 `execute(args)`。需要资源权限的工具还要覆写 `execute(args, context)`，根据服务端绑定的身份和租户校验资源。显式 Schema 的通用工具接收原始参数 Map，执行方法负责检查必填、类型和范围，或应用有意设置的默认值。文档检索通过 `availableToCaller` 要求有效用户身份，在执行时再次检查并按发起人筛选文档，仅返回有限的摘要和片段。需要部署开关时可覆写 `availableInConversation()`。[DocumentSearchTool](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/tools/DocumentSearchTool.java)
-3. **配置可见范围。** 通用对话使用当前运行可用的工具目录。Agent 团队按成员选择「继承可用工具」「禁用所有工具」或「仅允许所选工具」。只读工具如需人工确认，在定义中设置 `requiresApproval = true`，内置对话和团队编排会在执行前暂停。业务数据变更沿用 [审批写入流程](#32-增加审批后的业务写入)。
+2. **校验执行。** 实现接口要求的单参 `execute(args)`。需要资源权限的工具还要覆写 `execute(args, context)`，根据服务端绑定的身份和租户校验资源。显式 Schema 的通用工具接收原始参数 Map，执行方法负责检查必填、类型和范围，或应用有意设置的默认值。文档检索通过 `availableToCaller` 要求有效用户身份，`ToolRegistry.forAgent` 限定本轮 Agent 和租户，取证时重新按当前用户、角色和已绑定文档过滤。检查点保存引用，模型请求前核验来源并读取片段。需要部署开关时可覆写 `availableInConversation()`。[DocumentSearchTool](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/tools/DocumentSearchTool.java)
+3. **配置可见范围。** 通用对话使用当前运行可用的工具目录。已固定租户白名单的 Agent 需显式选择新增工具。风险由工具定义计算，在[知识与工具](../modules/ai-module.md#215-知识与工具)核对。Agent 团队按成员选择「继承可用工具」「禁用所有工具」或「仅允许所选工具」。只读工具如需人工确认，在定义中设置 `requiresApproval = true`，内置对话和团队编排会在执行前暂停。业务数据变更沿用 [审批写入流程](#32-增加审批后的业务写入)。
 
 ```java
 private static final AgentToolDefinition DEFINITION = new AgentToolDefinition(
         "document_search", "文档检索", "ai", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, false,
-        "按关键词检索你已上传并完成解析的文档，匹配文件名、摘要和正文并返回相关片段。",
+        "按关键词检索本人已绑定的文档，核验引用后返回相关片段。",
         AgentToolDefinition.objectSchema(Map.of(
                 "keyword", Map.of("type", "string", "description", "检索关键词"),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 10, "default", 5)), "keyword"));
@@ -149,11 +149,11 @@ public boolean availableToCaller(ToolExecutionContext context) {
 
 @Override
 public Object execute(Map<String, Object> args) {
-    return execute(args, ToolExecutionContext.UNRESTRICTED);
+    throw new BusinessException(403, "文档检索需要已授权的 Agent 和个人知识库");
 }
 ```
 
-这里的 `UNRESTRICTED` 表示无用户身份，文档检索的双参入口会拒绝该调用。
+文档检索只接受运行目录提供的身份与文档集合。直接调用 `execute` 会被拒绝，`UNRESTRICTED` 表示无用户身份，也无法使用个人知识库。
 
 部署后，在「AI 管理 → Agent 管理 → 工具目录」核对编码、参数 Schema 和审批要求。用已授权账号从实际入口触发查询，在「运行历史」检查工具调用和结果。通用工具还应测试无用户身份、越权数据和团队禁用工具的场景。
 

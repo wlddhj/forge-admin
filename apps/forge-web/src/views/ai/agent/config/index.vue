@@ -23,7 +23,7 @@
         :row-config="{ isHover: true, isCurrent: isMobile }" stripe show-overflow="tooltip" @current-change="currentChange">
         <vxe-column type="seq" title="序号" width="60" />
         <vxe-column field="agentName" title="Agent 名称" min-width="160" />
-        <vxe-column v-if="!isMobile" title="能力与工具" width="150">
+        <vxe-column v-if="!isMobile" title="能力与工具" :width="canUseAccess ? 262 : 150">
           <template #default="{ row }">
             <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:query'"
               type="primary" link size="small" @click="openCapabilities(row)">
@@ -33,6 +33,14 @@
               @click="toolDirectory?.open(row.id)">
               工具
             </el-button>
+            <el-button v-if="canBindKnowledge(row)" type="primary" link size="small"
+              @click="openAccess(row, 'knowledge')">
+知识库
+</el-button>
+            <el-button v-if="canBindTools" type="primary" link size="small"
+              @click="openAccess(row, 'tools')">
+白名单
+</el-button>
           </template>
         </vxe-column>
         <vxe-column field="agentCode" title="编码" min-width="170" />
@@ -77,6 +85,8 @@
           查看能力
         </el-button>
         <el-button v-permission="'ai:agent:query'" size="small" @click="toolDirectory?.open(item.id)">工具</el-button>
+        <el-button v-if="canBindKnowledge(item)" size="small" @click="openAccess(item, 'knowledge')">知识库</el-button>
+        <el-button v-if="canBindTools" size="small" @click="openAccess(item, 'tools')">白名单</el-button>
         <el-button v-if="canBindTenant && item.graphKey === 'conversational-assistant'"
           size="small" @click="openSkills(item, true)">
           租户技能
@@ -96,6 +106,7 @@
     <AgentConfigForm ref="formRef" @success="getList" />
     <AgentSkillDrawer v-model="skillVisible" :row="skillRow" :team-id="tenantSkills ? 0 : undefined" @success="getList" />
     <AgentCapabilityDrawer v-model="capabilityVisible" :row="capabilityRow" />
+    <AgentAccessDrawer v-model="accessVisible" :row="accessRow" :mode="accessMode" />
     <AgentToolDirectory ref="toolDirectory" />
   </div>
 </template>
@@ -112,6 +123,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { hasPermission } from '@/directives/permission'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
+import AgentAccessDrawer from './components/AgentAccessDrawer.vue'
 import AgentCapabilityDrawer from './components/AgentCapabilityDrawer.vue'
 import AgentConfigForm from './components/AgentConfigForm.vue'
 import AgentSkillDrawer from './components/AgentSkillDrawer.vue'
@@ -134,6 +146,22 @@ const capabilityRow = ref<AgentConfig>()
 const openCapabilities = (row: AgentConfig) => {
   capabilityRow.value = row
   capabilityVisible.value = true
+}
+// 平台未选租户时不展示授权入口。两个按钮分别检查权限，业务 Agent 不允许绑定个人文档。
+const hasScope = computed(() => tenantConfigReady.value && (!tenantEnabled.value || !!userStore.tenantId)
+  && hasPermission('ai:agent:query'))
+const canBindTools = computed(() => hasScope.value && hasPermission('ai:agent:tools'))
+const canUseKnowledge = computed(() => hasScope.value && hasPermission('ai:agent:knowledge')
+  && hasPermission('ai:document:query'))
+const canBindKnowledge = (row: AgentConfig) => canUseKnowledge.value && row.executionMode === 'LEGACY'
+const canUseAccess = computed(() => canBindTools.value || canUseKnowledge.value)
+const accessVisible = ref(false)
+const accessRow = ref<AgentConfig>()
+const accessMode = ref<'tools' | 'knowledge'>('knowledge')
+const openAccess = (row: AgentConfig, mode: 'tools' | 'knowledge') => {
+  accessRow.value = row
+  accessMode.value = mode
+  accessVisible.value = true
 }
 const tenantSkills = ref(false)
 const canBindTenant = computed(() => tenantConfigReady.value && (!tenantEnabled.value || !!userStore.tenantId) &&

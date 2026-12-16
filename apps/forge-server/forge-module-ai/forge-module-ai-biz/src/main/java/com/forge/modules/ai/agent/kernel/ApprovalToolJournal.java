@@ -25,15 +25,18 @@ public final class ApprovalToolJournal {
 
     /**
      * 以图线程、已持久化决策步和调用序号定位工具。先记发出意图，再在事务外调用，完成后保存结果。
-     * 重放只读取已完成的原结果。仅有意图时，无法确认工具是否已收到，终止本次恢复。
+     * 重放前执行 beforeReplay 复核当前授权，通过后只读取已完成的原结果。仅有意图时，无法确认工具是否已收到，终止本次恢复。
      */
     public ToolRecord execute(String graphThread, int step, int index, String tool, Map<String, Object> args,
-                              Supplier<ToolRecord> action) {
+                              Supplier<ToolRecord> action, Runnable beforeReplay) {
         String thread = graphThread + "-tool-receipt";
         String key = step + "-" + index;
         JsonNode invocation = json.valueToTree(Map.of("tool", tool, "args", args));
         ToolRecord saved = lease.guard(() -> reserve(thread, key, invocation));
-        if (saved != null) return saved;
+        if (saved != null) {
+            beforeReplay.run();
+            return saved;
+        }
         var result = AgentApprovalQueue.withTenant(lease.tenantId(), action);
         lease.guard(() -> {
             int changed = checkpoints.update(null, new LambdaUpdateWrapper<AiAgentCheckpoint>()

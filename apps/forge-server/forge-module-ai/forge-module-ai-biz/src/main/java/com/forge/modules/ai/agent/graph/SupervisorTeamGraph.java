@@ -172,7 +172,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             for (AiAgentTeamMember m : ctx.getTeamMembers()) {
                 AiAgentConfig agent = runCache.agent(m.getAgentId());
                 if (agent != null && agent.getStatus() != null && agent.getStatus() == 1) {
-                    index.put(agent.getAgentCode(), new MemberEntry(m, agent, TeamToolPolicy.read(m.getAllowedTools())));
+                    var role = TeamToolPolicy.read(m.getAllowedTools());
+                    // 固定分派时的有效交集。旧检查点的继承语义仍由 allowedToolsOf 处理。
+                    if (!ctx.getTeamTools().isEmpty()) {
+                        var names = ctx.toolsFor(agent.getId()).availableTools(role.filter()).stream()
+                                .map(AgentTool::name).toList();
+                        role = new TeamToolPolicy(names.isEmpty() ? TeamToolMode.NONE : TeamToolMode.SELECTED, names);
+                    }
+                    index.put(agent.getAgentCode(), new MemberEntry(m, agent, role));
                 }
             }
             return index;
@@ -357,8 +364,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         if (!renderedMemory.isBlank()) {
             sb.append("先前对话结论（同会话历史，供参考）：\n").append(renderedMemory).append('\n');
         }
-        List<?> reports = state.value(AgentGraphState.AGENT_REPORTS)
-                .map(v -> (List<?>) v).orElse(List.of());
+        List<?> reports = KnowledgeHistory.reports(state, ctx).records();
         if (!reports.isEmpty()) {
             sb.append("已完成的专家汇报：\n").append(promptBudgeter.renderReports(reports));
         }
@@ -596,6 +602,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 if (out.isEND()) {
                     reachedEnd = true;
                     finalAnswer = out.state().value(SUB_REPORT).map(String::valueOf).orElse(null);
+                    KnowledgeHistory.attach(report, out.state(), asLong(dispatch.get("agentId")));
                 }
             }
         } catch (RuntimeException e) {
@@ -845,7 +852,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 : userTemplate.replace("{input}", task)).append('\n');
         appendSharedContext(ctx, state, sb);
         String history = promptBudgeter.renderToolHistory(
-                state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of()), null);
+                KnowledgeHistory.read(state, ctx.toolsFor(agent.getId())).records(), null);
         if (!history.isBlank()) {
             sb.append("已执行的工具与结果：\n").append(history);
         }
@@ -874,7 +881,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 : userTemplate.replace("{input}", task)).append('\n');
         appendSharedContext(ctx, state, sb);
         String history = promptBudgeter.renderToolHistory(
-                state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of()), null);
+                KnowledgeHistory.read(state, ctx.toolsFor(agent.getId())).records(), null);
         if (!history.isBlank()) {
             sb.append("已执行的工具与结果：\n").append(history);
         }
@@ -970,7 +977,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             }
             long start = System.currentTimeMillis();
             var invocation = new ToolParallelExecutor.Invocation(threadKey,
-                    state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools);
+                    state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools, asLong(dispatch.get("agentId")));
             var newHistory = toolParallelExecutor.runParallel(ctx, NODE_EXPERT_TOOLS, calls, ctx.toolContext(), agentCode,
                     agentName, ctx::nextSeq, decisionJsonParser::truncate, EXPERT_TOOL_WAIT_MINUTES, invocation);
             history.addAll(newHistory);
@@ -999,6 +1006,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 output = "final".equals(String.valueOf(decision.get("action")))
                         ? String.valueOf(decision.get("answer")) : "（专家提前结束，未产出结论）";
             }
+            if (!"REJECTED".equals(approval)) {
+                output = KnowledgeHistory.read(state, ctx.toolsFor(asLong(dispatch.get("agentId")))).answer(output);
+            }
             return Map.of(SUB_REPORT, output,
                     AgentGraphState.EXPERT_APPROVAL, "");
         });
@@ -1010,7 +1020,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         return AsyncNodeAction.node_async(state -> {
             String supervisorAnswer = state.value(AgentGraphState.SUPERVISOR_ANSWER)
                     .map(String::valueOf).orElse("");
+            var knowledge = KnowledgeHistory.reports(state, ctx);
             if (!supervisorAnswer.isBlank()) {
+                supervisorAnswer = knowledge.answer(supervisorAnswer);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", supervisorAnswer));
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(
                         "seq", ctx.nextSeq(), "status", "SUCCESS",
@@ -1032,8 +1044,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             sb.append(ctx.getTeamSkillPrompts().getOrDefault(0L, ""));
             sb.append("用户任务：").append(state.value(AgentGraphState.INPUT)
                     .map(String::valueOf).orElse("")).append('\n');
-            List<?> reports = state.value(AgentGraphState.AGENT_REPORTS)
-                    .map(v -> (List<?>) v).orElse(List.of());
+            List<?> reports = knowledge.records();
             sb.append("各专家工作汇报：\n").append(promptBudgeter.renderReports(reports));
             sb.append("请综合以上专家汇报，给出完整、准确的最终回答。");
 
@@ -1046,7 +1057,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         String delta = extractContentDelta(frame);
                         if (delta != null && !delta.isEmpty()) {
                             answerBuf.append(delta);
-                            ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+                            if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
                         }
                     })
                     .blockLast(ctx.limitWait(Duration.ofMillis(summaryTimeoutMs())));
@@ -1057,6 +1068,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
                 }
                 answer = response.getContent() == null ? "" : response.getContent();
+                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
+            }
+            if (knowledge.searched()) {
+                answer = KnowledgeHistory.reports(state, ctx).answer(answer);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(
@@ -1078,7 +1093,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             throw new BusinessException("专家工具分派无效");
         }
         var entry = memberIndex(ctx).get(str(dispatch, "agentCode"));
-        if (entry == null || TeamToolMode.NONE.name().equals(dispatch.get("toolMode"))) {
+        if (entry == null || !Objects.equals(entry.member().getAgentId(), asLong(dispatch.get("agentId")))
+                || TeamToolMode.NONE.name().equals(dispatch.get("toolMode"))) {
             return List.of();
         }
         List<String> current = entry.policy().filter();

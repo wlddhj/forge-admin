@@ -11,6 +11,7 @@ import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
+import com.forge.modules.ai.dto.agent.AgentAccessDtos.Candidate;
 import com.forge.modules.ai.dto.response.AgentToolsResponse.AgentReference;
 import com.forge.modules.ai.dto.response.AgentToolsResponse.Source;
 import com.forge.modules.ai.dto.response.AgentToolsResponse.ToolItem;
@@ -59,7 +60,8 @@ public class AgentToolCatalogService {
         }
         var conversation = availableConversationCodes();
         return definitions.values().stream().sorted(Comparator.comparing(AgentToolDefinition::code))
-                .map(tool -> item(tool, conversation, callers.getOrDefault(tool.code(), List.of()))).toList();
+                .map(tool -> item(tool, tool.scope() == AgentToolDefinition.Scope.BUSINESS || conversation.contains(tool.code()),
+                        callers.getOrDefault(tool.code(), List.of()))).toList();
     }
 
     /** 按 Agent 配置返回来源、启停状态和工具范围。 */
@@ -69,12 +71,36 @@ public class AgentToolCatalogService {
             throw new BusinessException(404, "Agent 配置不存在");
         }
         Source source = source(config);
-        var conversation = availableConversationCodes();
-        var tools = codes(config, source).stream().map(definitions::get)
-                .map(tool -> item(tool, conversation, List.of())).toList();
+        Long tenant = registry.selectedTenant();
+        var declared = codes(config, source);
+        // 目录保留停用项方便排查，但可用标记必须与租户白名单和当前人的知识授权一致。
+        Set<String> available;
+        if (source == Source.CONVERSATION && tenant != null) {
+            var caller = ToolExecutionContext.of(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
+            var entry = ConversationalAssistantGraph.isBuiltInAssistant(config)
+                    ? registry.assistantRun(caller) : registry.legacyRun(caller);
+            available = entry.forAgent(id, null, caller).availableTools(null).stream()
+                    .map(AgentTool::name).collect(Collectors.toSet());
+        } else {
+            var policy = tenant == null ? List.<String>of() : registry.tenantCodes(tenant, id);
+            available = candidates(config).stream().map(Candidate::code)
+                    .filter(code -> policy == null || policy.contains(code)).collect(Collectors.toSet());
+        }
+        var tools = declared.stream().map(definitions::get)
+                .map(tool -> item(tool, available.contains(tool.code()), List.of())).toList();
         return new AgentToolsResponse(config.getAgentCode(), config.getAgentName(), enabled(config), source, tools,
-                source == Source.BUSINESS_CONFIG ? AgentBusinessSettings.from(config, json).tools().stream().sorted().toList()
-                        : List.of());
+                source == Source.BUSINESS_CONFIG ? available.stream().sorted().toList() : List.of());
+    }
+
+    /** 租户只能从入口已经声明的编码中选择。兼容业务工具没有静态实现，不接受模型或前端自报风险。 */
+    public List<Candidate> candidates(AiAgentConfig config) {
+        var source = source(config);
+        if (source == Source.BUSINESS_CONFIG) {
+            return AgentBusinessSettings.from(config, json).tools().stream().sorted()
+                    .map(code -> new Candidate(code, code, AgentToolDefinition.Risk.RESTRICTED, false)).toList();
+        }
+        return codes(config, source).stream().map(definitions::get)
+                .map(t -> new Candidate(t.code(), t.title(), t.risk(), t.requiresApproval())).toList();
     }
 
     private Set<String> availableConversationCodes() {
@@ -99,10 +125,10 @@ public class AgentToolCatalogService {
         };
     }
 
-    private static ToolItem item(AgentToolDefinition tool, Set<String> conversation, List<AgentReference> callers) {
+    private static ToolItem item(AgentToolDefinition tool, boolean available, List<AgentReference> callers) {
         var display = tool.argumentType() == null ? tool : new AgentToolDefinition(tool.code(), tool.title(), tool.module(),
                 tool.scope(), tool.effect(), tool.requiresApproval(), tool.description(), AgentJson.toolSchema(tool));
-        return new ToolItem(display, tool.scope() == AgentToolDefinition.Scope.BUSINESS || conversation.contains(tool.code()),
+        return new ToolItem(display, available,
                 List.copyOf(callers));
     }
 
