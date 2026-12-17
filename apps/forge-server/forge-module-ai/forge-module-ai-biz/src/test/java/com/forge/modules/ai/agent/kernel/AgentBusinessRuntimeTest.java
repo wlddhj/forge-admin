@@ -36,6 +36,7 @@ import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.config.TestAiMetrics;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -146,7 +147,8 @@ class AgentBusinessRuntimeTest {
                 mock(AiAgentTeamMapper.class), mock(AiAgentTeamMemberMapper.class), mapper,
                 mock(AiConversationMapper.class), new AiModelResolver(models, new AiModuleConfig()), new AgentRunLifecycle(runs, todos, null),
                 new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class)), mock(MemoryRecall.class));
-        runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper, new AgentCatalog(List.of(), configs, mapper), null);
+        runtime = new AgentRuntimeImpl(configs, runner, new TenantProperties(), mapper, new AgentCatalog(List.of(), configs, mapper), null,
+                org.mockito.Mockito.mock(EvaluationOverlay.class));
     }
 
     @AfterEach

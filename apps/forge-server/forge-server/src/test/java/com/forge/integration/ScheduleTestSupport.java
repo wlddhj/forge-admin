@@ -33,6 +33,7 @@ import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.schedule.ScheduleDispatcher;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
@@ -210,7 +211,8 @@ abstract class ScheduleTestSupport {
         access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers);
         runner = graph(configs, session.getMapper(AiAgentRunStepMapper.class), tools);
         var runtime = new AgentRuntimeImpl(configs, runner,
-                tenants, json, catalog, null);
+                tenants, json, catalog, null,
+                org.mockito.Mockito.mock(EvaluationOverlay.class));
         var events = session.getMapper(AiBotReportMapper.class);
         var operations = session.getMapper(AiAgentOperationMapper.class);
         delivery = transactional(new BotReportDelivery(access, new AgentTaskActor(users, auth, tenants),

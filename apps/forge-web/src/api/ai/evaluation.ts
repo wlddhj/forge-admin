@@ -1,0 +1,153 @@
+import { request } from '@/utils/request'
+import type { AgentTask } from './agentTask'
+
+export type Scenario = 'WORKFLOW' | 'CONTRACT'
+export type Factor = 'MODEL' | 'SKILL' | 'CONFIG'
+export type Side = 'BASE' | 'CANDIDATE'
+export type Verdict = 'ACCEPT' | 'REJECT'
+
+/** 单个样本的原文、独立的评分依据与期望建议。 */
+export interface Sample {
+  title: string
+  input: string
+  mockResult: string
+  expected: string[]
+  forbidden: string[]
+  evidence: string
+  action: string
+}
+
+/** 每次保存生成不可变版本，比例为百分数，费用为元。 */
+export interface Dataset {
+  name: string
+  scenario: Scenario
+  limits: { minStructure: number; minBusiness: number; maxRejected: number; maxTokens: number; maxCost?: number | null }
+  samples: Sample[]
+}
+
+export interface SetRow {
+  id: string
+  seriesKey: string
+  revision: number
+  name: string
+  scenario: Scenario
+  sampleCount: number
+  fingerprint: string
+  createdAt: number
+}
+
+/** 目录不返回凭据或技能正文。 */
+export interface Options {
+  agents: { id: string; name: string; scenario: Scenario }[]
+  models: { id: string; name: string }[]
+  skills: { ref: string; name: string }[]
+}
+
+export type Choice =
+  | { factor: 'MODEL'; baseModel: string; candidateModel: string }
+  | { factor: 'CONFIG'; guidance: string }
+  | { factor: 'SKILL'; baseSkill?: string; candidateSkill?: string }
+
+export interface Ticket { batchId: string }
+
+export interface Batch extends Omit<SetRow, 'seriesKey' | 'fingerprint'> {
+  setId: string
+  agentId: string
+  factor: Factor
+  taskId: string
+  state: AgentTask['status'] | 'ARCHIVED'
+  completed: number
+  originId?: string
+  pilotState: 'NONE' | 'ACTIVE' | 'REVERTED'
+}
+
+/** 版本指纹由后端生成，重跑不提交前端草稿。 */
+interface Arm {
+  model: { id: string; name: string; fingerprint: string }
+  skills: string[]
+  fingerprint: string
+}
+export interface ResultRow {
+  id: string
+  sampleNo: number
+  side: Side
+  outcome: 'PASS' | 'FORMAT' | 'FACT' | 'EVIDENCE' | 'ACTION' | 'FAILED'
+  output: string
+  reason: string
+  durationMs: number
+  inputTokens?: number | null
+  outputTokens?: number | null
+  cost?: number | null
+  verdict?: Verdict
+  comment?: string
+  reviewedAt?: number
+}
+
+/** 通过率用 total，驳回率只用 reviewed，缺少用量的组不能呈现为免费。 */
+export interface Metrics {
+  total: number
+  judged: number
+  pendingReview: number
+  reviewed: number
+  rejected: number
+  failed: number
+  structured: number
+  passed: number
+  p95Ms?: number | null
+  tokens: string
+  usageCount: number
+  cost?: number | null
+}
+
+export interface Report {
+  batch: Batch
+  dataset: Dataset
+  plan: {
+    agentName: string
+    start: { choice: Choice }
+    revision: string
+    setHash: string
+    base: Arm
+    candidate: Arm
+    fingerprint: string
+  }
+  items: ResultRow[]
+  base: Metrics
+  candidate: Metrics
+  trend: { batchId: string; createdAt: number; baseHash: string; candidateHash: string; base: Metrics; candidate: Metrics }[]
+  blockers: string[]
+  publishNote?: string
+  publishTime?: number
+  rollbackNote?: string
+  rollbackTime?: number
+}
+
+interface Page<T> { records: T[]; total: string }
+const root = '/ai/evaluation'
+const batches = root + '/batches'
+export const evaluationApi = {
+  /** 目录和报告分别授权，轮询可中止。 */
+  sets: (pageNum: number, pageSize: number, signal: AbortSignal) =>
+    request.get<Page<SetRow>>(root + '/sets', { params: { pageNum, pageSize }, signal }).then(r => r.data),
+  dataset: (id: string, signal: AbortSignal) =>
+    request.get<Dataset>(`${root}/sets/${id}`, { signal }).then(r => r.data),
+  save: (data: Dataset, confirmed: boolean, previousId?: string) =>
+    request.post<string>(root + '/sets', { data, confirmed, previousId }).then(r => r.data),
+  options: (signal: AbortSignal) => request.get<Options>(root + '/options', { signal }).then(r => r.data),
+  /** 只发送当前选中的对照项，不携带其他面板值。 */
+  start: (setId: string, agentId: string, choice: Choice) =>
+    request.post<Ticket>(batches, { setId, agentId, choice }).then(r => r.data),
+  batches: (pageNum: number, pageSize: number, signal: AbortSignal) =>
+    request.get<Page<Batch>>(batches, { params: { pageNum, pageSize }, signal }).then(r => r.data),
+  report: (id: string, signal: AbortSignal) =>
+    request.get<Report>(`${batches}/${id}`, { signal }).then(r => r.data),
+  rerun: (id: string) => request.post<Ticket>(`${batches}/${id}/rerun`).then(r => r.data),
+  /** 导出必须经独立的服务端授权和审计。 */
+  export: (id: string, signal: AbortSignal) =>
+    request.post<Report>(`${batches}/${id}/export`, undefined, { signal }).then(r => r.data),
+  review: (id: string, item: string, verdict: Verdict, comment: string) =>
+    request.post<void>(`${batches}/${id}/items/${item}/review`, { verdict, comment }),
+  /** 试点和回退使用报告指纹二次确认，只对当前租户生效。 */
+  pilot: (id: string, rollback: boolean, agentId: string, fingerprint: string, note: string) =>
+    request.post<void>(`${batches}/${id}/${rollback ? 'rollback' : 'pilot'}`, { agentId, fingerprint, note })
+}

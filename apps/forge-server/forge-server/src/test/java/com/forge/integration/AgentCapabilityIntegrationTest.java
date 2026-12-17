@@ -25,6 +25,7 @@ import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Draft;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
@@ -140,7 +141,8 @@ class AgentCapabilityIntegrationTest {
         var module = new AiModuleConfig();
         var resolver = new AiModelResolver(models, module);
         var capabilities = new AgentCapabilityService(configs, agents, models, resolver, catalog,
-                new ToolRegistry(List.of(new CallerTool())), skills, tenants, new AgentProperties(), module, json);
+                new ToolRegistry(List.of(new CallerTool())), skills, tenants, new AgentProperties(), module, json,
+                org.mockito.Mockito.mock(EvaluationOverlay.class));
         var trials = managed(new AgentCapabilityTrialService(capabilities, resolver, llm));
         var proxy = new ProxyFactory(new AgentCapabilityController(capabilities, trials));
         proxy.setProxyTargetClass(true);

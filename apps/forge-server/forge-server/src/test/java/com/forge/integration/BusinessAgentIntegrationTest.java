@@ -28,6 +28,7 @@ import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.kernel.AgentRunLifecycle;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.agent.kernel.AgentRuntimeImpl;
 import com.forge.modules.ai.agent.lifecycle.AiDataCleanupMapper;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
@@ -285,7 +286,8 @@ public class BusinessAgentIntegrationTest {
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json, List.of()));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
         var runner = graph(configs, steps);
-        runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands);
+        runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands,
+                org.mockito.Mockito.mock(EvaluationOverlay.class));
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
         clauseSearch = new ContractReferenceClauses(session.getMapper(CtTemplateMapper.class),

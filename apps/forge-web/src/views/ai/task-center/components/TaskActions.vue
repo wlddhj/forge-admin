@@ -36,6 +36,7 @@ const canReadDraft = computed(() => props.row.source === 'BOT' && props.row.stat
 // 缺少业务页面的用户保留获授权的进度摘要，不跳到无权限页面。
 const resultPath = computed(() => {
   if (props.row.source !== 'TASK' || props.row.state !== 'SUCCEEDED') return undefined
+  if (props.row.taskType === 'ai-evaluation' && !hasPermission('ai:evaluation:report')) return undefined
   const path = taskResultPath(props.row.taskType)
   return path && router.getRoutes().some(route => route.path === path) ? path : undefined
 })

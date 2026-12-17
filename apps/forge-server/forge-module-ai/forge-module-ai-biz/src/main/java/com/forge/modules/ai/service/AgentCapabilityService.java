@@ -7,6 +7,7 @@ import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
@@ -55,6 +56,7 @@ public class AgentCapabilityService {
     private final AgentProperties properties;
     private final AiModuleConfig module;
     private final ObjectMapper json;
+    private final EvaluationOverlay overlay;
 
     /** 仅在服务内部传递给无工具试跑，控制器只能返回 view。 */
     record Resolved(View view, AiAgentConfig config, AiModelConfig decision,
@@ -80,6 +82,10 @@ public class AgentCapabilityService {
             var patch = new AiAgentConfig();
             BeanUtils.copyProperties(draft, patch);
             config = configs.preview(current, patch);
+        } else if (!globalOnly && !scheduled) {
+            config = new AiAgentConfig();
+            BeanUtils.copyProperties(current, config);
+            overlay.applyTo(config);
         }
         boolean business = AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode());
         if (business && scheduled) throw new BusinessException("业务 Agent 不接受通用定时入口");

@@ -4,8 +4,9 @@ import { ElMessage } from 'element-plus'
 import { agentTaskApi, type AgentTask } from '@/api/ai/agentTask'
 import { useUserStore } from '@/stores/user'
 
-/** 业务结果只允许进入随前端发布的三个页面，路由不携带正文、对象键和用户身份。 */
+/** 业务结果只允许进入随前端发布的业务页面，路由不携带正文、对象键和用户身份。 */
 const pages = {
+  'ai-evaluation': '/ai/evaluation',
   'contract-review': '/contract/contract',
   'contract-template-long-draft': '/contract/template',
   'workflow-batch-diagnosis': '/workflow/instance'

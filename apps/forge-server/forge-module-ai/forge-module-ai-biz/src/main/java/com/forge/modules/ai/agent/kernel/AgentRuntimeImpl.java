@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
@@ -46,6 +47,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
     private final ObjectMapper objectMapper;
     private final AgentCatalog catalog;
     private final AgentOperationService operations;
+    private final EvaluationOverlay overlay;
 
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -153,7 +155,11 @@ public class AgentRuntimeImpl implements AgentRuntime {
         if (!Integer.valueOf(1).equals(config.getStatus())) {
             throw new BusinessException(403, "Agent 已停用");
         }
-        return config;
+        // 同一事务的 MyBatis 一级缓存可能复用实体，试点只能作用于请求副本。
+        var scoped = new AiAgentConfig();
+        org.springframework.beans.BeanUtils.copyProperties(config, scoped);
+        overlay.applyTo(scoped);
+        return scoped;
     }
 
     private AgentRunRequest effectiveRequest(AgentRunRequest request, AiAgentConfig config) {

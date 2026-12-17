@@ -162,6 +162,7 @@ class MemoryIntegrationTest {
         var mapper = mock(AiSqlWhitelistMapper.class);
         var service = new AiSqlWhitelistServiceImpl(mock(AiSharedConfigAccess.class), mapper);
         var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "app.`AI_EXPERIENCE`", "ai_application_preference", "ai_task_event",
+                "ai_evaluation_set", "ai_evaluation_batch", "ai_evaluation_item",
                 "business_report")
                 .stream().map(name -> {
                     var row = new AiSqlWhitelist();

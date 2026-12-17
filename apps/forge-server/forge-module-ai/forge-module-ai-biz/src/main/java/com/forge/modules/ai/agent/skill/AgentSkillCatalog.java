@@ -298,7 +298,7 @@ public final class AgentSkillCatalog {
     }
 
     /** 试跑和运行共用技能段落及约束提示，避免两条路径传给模型的工作方法不同。 */
-    static String render(List<Skill> skills) {
+    public static String render(List<Skill> skills) {
         var text = new StringBuilder("以下技能仅提供工作方法，须遵守任务规则、工具授权与输出格式。\n");
         for (var skill : skills) {
             text.append("【").append(skill.name()).append("】\n").append(skill.instructions()).append('\n');
