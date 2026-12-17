@@ -24,14 +24,24 @@
             <div class="skill-actions">
               <el-button v-permission="permission('edit')" type="primary" @click="openCreate(false)">新建技能</el-button>
               <el-button v-if="canGenerate" type="primary" plain :icon="MagicStick" @click="openCreate(true)">AI 创建技能</el-button>
-              <el-button v-if="canReviewExperience" plain @click="experienceOpen = true">经验候选</el-button>
+              <el-button v-if="canReviewExperience" class="experience-entry" plain @click="experienceOpen = true">
+                经验候选
+                <template v-if="statistics">
+                  <span class="entry-total">共 {{ statistics.total }} 条</span>
+                  <span class="entry-pending">待审阅
+                    <el-badge v-if="Number(statistics.pending) > 0" :value="String(statistics.pending)" type="danger" />
+                    <span v-else>0</span>
+                  </span>
+                </template>
+                <span v-else class="entry-total">{{ statistics === null ? '统计暂不可用' : '统计中…' }}</span>
+              </el-button>
             </div>
             <span v-if="!isMobile" class="hint">{{ tenant
               ? '私有技能仅在当前租户生效。发布后可在 Agent 管理或 Agent 团队中按角色绑定。'
               : '发布后可绑定至全局 Agent，也可在版本与引用中分发给指定租户。' }}</span>
           </template>
           <template #tools>
-            <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
+            <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="refresh" />
           </template>
         </vxe-toolbar>
         <vxe-table id="aiSkillTable" ref="tableRef" :data="rows" :loading="loading" :height="tableHeight"
@@ -71,7 +81,8 @@
           <el-button type="primary" size="small" @click="open(item.id)">查看与管理</el-button>
         </template>
       </MobileBottomActions>
-      <ExperienceDrawer v-if="experienceOpen && canReviewExperience" v-model="experienceOpen" @success="created" />
+      <ExperienceDrawer v-if="experienceOpen && canReviewExperience" v-model="experienceOpen"
+        :statistics="statistics" @refresh="loadStatistics" @success="created" />
       <SkillFormDialog v-model="creating" :ai="useAi" @success="created" />
       <SkillDetailDrawer v-model="showDetail" :skill-id="skillId" @success="getList" />
     </template>
@@ -79,10 +90,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { MagicStick } from '@element-plus/icons-vue'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
+import { experienceApi, type ExperienceStatistics } from '@/api/ai/experience'
 import type { SkillId, SkillRow } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -129,11 +141,42 @@ const useAi = ref(false)
 // v-permission 数组按任一匹配，调用模型需要同时满足本入口的三项权限。
 const canGenerate = computed(() => ['query', 'edit', 'trial'].every(action => hasPermission(permission(action))))
 // 租户候选不得出现在平台目录。采纳时还会单独校验私有技能编辑权。
-const canReviewExperience = computed(() => tenant && hasPermission('ai:tenant-skill:query') && hasPermission('ai:experience:review'))
+const active = ref(true)
+const canReviewExperience = computed(() => tenant && active.value && ready.value && allowed.value
+  && hasPermission('ai:tenant-skill:query') && hasPermission('ai:experience:review'))
 const experienceOpen = ref(false)
+const statistics = ref<ExperienceStatistics | null>()
 const showDetail = ref(false)
 const skillId = ref<SkillId>()
 let requestId = 0
+let statisticsRequest = 0
+
+// 入口和抽屉使用同一份统计。技能搜索、翻页不改变候选范围，手动刷新和审阅操作才重新统计。
+async function loadStatistics() {
+  const current = ++statisticsRequest
+  if (!canReviewExperience.value) return
+  try {
+    const result = await experienceApi.statistics()
+    if (current === statisticsRequest) statistics.value = result
+  } catch {
+    if (current === statisticsRequest) statistics.value = null
+  }
+}
+
+// 缓存页重新激活时同步其他入口的提交或撤回。切换身份和撤权时清除原统计并废弃旧请求。
+watch([canReviewExperience, () => store.tenantId, () => store.userInfo?.userId], () => {
+  experienceOpen.value = false
+  statistics.value = undefined
+  void loadStatistics()
+})
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
+onBeforeUnmount(() => { statisticsRequest++ })
+
+function refresh() {
+  void getList()
+  void loadStatistics()
+}
 
 async function getList() {
   if (!ready.value || !allowed.value) return
@@ -194,5 +237,10 @@ onMounted(async () => {
 <style scoped>
 .skill-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; vertical-align: middle; }
 .skill-actions .el-button { margin-left: 0; }
+.experience-entry { padding-inline: 10px; }
+.experience-entry :deep(> span) { flex-wrap: wrap; gap: 4px 8px; }
+.entry-total, .entry-pending { font-size: 13px; font-variant-numeric: tabular-nums; }
+.entry-total { color: var(--el-text-color-secondary); }
+.entry-pending { display: inline-flex; align-items: center; gap: 4px; }
 .hint { font-size: 13px; color: var(--el-text-color-secondary); margin-left: 14px; }
 </style>

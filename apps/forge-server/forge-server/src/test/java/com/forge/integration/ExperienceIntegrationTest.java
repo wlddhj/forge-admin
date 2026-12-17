@@ -22,6 +22,7 @@ import com.forge.modules.ai.controller.admin.AiExperienceController;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Adopt;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Entry;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Reject;
+import com.forge.modules.ai.dto.skill.ExperienceDtos.Statistics;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Submit;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiSkill;
@@ -104,9 +105,10 @@ class ExperienceIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"),
+                new ClassPathResource("mapper/ai/AiExperienceMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
-        for (var type : List.of(AiAgentRunStepMapper.class, AiExperienceMapper.class, AiTenantSkillMapper.class,
+        for (var type : List.of(AiAgentRunStepMapper.class, AiTenantSkillMapper.class,
                 AiTenantSkillVersionMapper.class, AiTenantSkillAuditMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
@@ -216,6 +218,35 @@ class ExperienceIntegrationTest {
     }
 
     @Test
+    void statisticsRequireBothPermissionsAndCountOnlyVisibleCandidatesAcrossPages() {
+        assertThrows(AccessDeniedException.class, api::statistics);
+        login(7, 71, REVIEW);
+        assertThrows(AccessDeniedException.class, api::statistics);
+        login(7, 71, QUERY);
+        assertThrows(AccessDeniedException.class, api::statistics);
+        login(7, 71, REVIEW, QUERY, SUBMIT, RUN);
+        assertEquals(new Statistics(0, 0, 0, 0, 0, 0), api.statistics().getData());
+        var mine = submit();
+        // 同一租户混合自己的待审、他人的待审和终态。跨租户、逻辑删除的行不得进入任一计数。
+        db.update("""
+                INSERT INTO ai_experience(tenant_id,run_id,user_id,state,deleted,title,description,instructions,fingerprint)
+                VALUES (7,92,72,'PENDING',0,'a','b','c','d'), (7,93,72,'ADOPTED',0,'a','b','c','d'),
+                       (7,94,72,'REJECTED',0,'a','b','c','d'), (7,95,72,'WITHDRAWN',0,'a','b','c','d'),
+                       (8,96,72,'PENDING',0,'a','b','c','d'), (7,97,72,'PENDING',1,'a','b','c','d')
+                """);
+        var stats = api.statistics().getData();
+        assertEquals(new Statistics(5, 2, 1, 1, 1, 1), stats);
+        assertEquals(api.page(null, 1, 1).getData().getTotal(), stats.total());
+        assertEquals(api.page("PENDING", 2, 1).getData().getTotal(), stats.pending());
+        login(7, 73, REVIEW, QUERY);
+        assertEquals(2, api.statistics().getData().reviewable());
+        api.reject(mine.id(), new Reject(mine.fingerprint(), "DUPLICATE"));
+        assertEquals(new Statistics(5, 1, 1, 2, 1, 1), api.statistics().getData());
+        TenantContextHolder.setTenantId(8L);
+        assertThrows(BusinessException.class, api::statistics);
+    }
+
+    @Test
     void reviewerSeesOnlyLocalCandidatesAndCannotReviewOwnSubmission() {
         var row = submit();
         var input = new Adopt(row.fingerprint(), "new-skill");
@@ -248,6 +279,7 @@ class ExperienceIntegrationTest {
         api.withdraw(row.id());
         assertEquals("WITHDRAWN", submit().state());
         login(7, 72, REVIEW, QUERY, EDIT);
+        assertEquals(new Statistics(1, 0, 0, 0, 1, 0), api.statistics().getData());
         assertThrows(BusinessException.class, () -> api.adopt(row.id(), new Adopt(row.fingerprint(), "old")));
         assertEquals(0, count("ai_tenant_skill"));
     }
@@ -271,6 +303,7 @@ class ExperienceIntegrationTest {
         var row = submit();
         login(7, 72, REVIEW, QUERY, EDIT);
         long id = api.adopt(row.id(), new Adopt(row.fingerprint(), "practice")).getData();
+        assertEquals(new Statistics(1, 0, 1, 0, 0, 0), api.statistics().getData());
         verifyNoInteractions(runtime, trials);
         var adopted = api.page("ADOPTED", 1, 20).getData().getList().getFirst();
         assertEquals(id, adopted.skillId());

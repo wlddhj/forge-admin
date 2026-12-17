@@ -2,13 +2,15 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { reactive, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Experience } from '@/api/ai/experience'
+import type { Experience, ExperienceStatistics } from '@/api/ai/experience'
 import ExperienceAction from '@/views/ai/components/ExperienceAction.vue'
 import ExperienceDialog from '@/views/ai/components/ExperienceDialog.vue'
+import SkillCenter from '../../index.vue'
+import { tenantCenterKey } from '../../useSkillCenter'
 import ExperienceDrawer from '../ExperienceDrawer.vue'
 
 const api = vi.hoisted(() => ({
-  preview: vi.fn(), submit: vi.fn(), withdraw: vi.fn(), page: vi.fn(), adopt: vi.fn(), reject: vi.fn()
+  preview: vi.fn(), submit: vi.fn(), withdraw: vi.fn(), page: vi.fn(), adopt: vi.fn(), reject: vi.fn(), statistics: vi.fn()
 }))
 const submit = ['ai:experience:submit', 'ai:agent:query']
 const review = ['ai:experience:review', 'ai:tenant-skill:query']
@@ -19,8 +21,21 @@ vi.mock('@/directives/permission', () => ({
   hasPermission: (code: string) => store.userInfo.permissions.includes(code)
 }))
 vi.mock('@/api/ai/experience', () => ({ experienceApi: api }))
+vi.mock('@/api/ai/skill', () => {
+  const skills = { page: async () => ({ list: [], total: 0 }) }
+  return { tenantSkillApi: skills, skillApi: skills }
+})
+vi.mock('@/composables/useTenantConfig', () => ({
+  useTenantConfig: () => ({ enabled: ref(false), loadIfNeeded: async () => {} })
+}))
 vi.mock('@/composables/useDict', () => ({
-  useDict: () => ({ dictData: ref([{ dictLabel: '已有同类技能', dictValue: 'DUPLICATE' }]) })
+  useDict: (type: string) => ({
+    dictData: ref(type === 'ai_experience_state' ? [
+      { dictLabel: '待审阅', dictValue: 'PENDING' }, { dictLabel: '已采纳', dictValue: 'ADOPTED' },
+      { dictLabel: '已驳回', dictValue: 'REJECTED' }, { dictLabel: '已撤回', dictValue: 'WITHDRAWN' }
+    ] : [{ dictLabel: '已有同类技能', dictValue: 'DUPLICATE' }]),
+    getTagType: () => 'info'
+  })
 }))
 
 const shell = { template: '<section><slot /><footer><slot name="footer" /></footer></section>' }
@@ -39,6 +54,19 @@ const form = (candidate?: Experience) => mount(ExperienceDialog, {
   props: { runId: preview.runId, modelValue: true, candidate }, global
 })
 const queue = () => mount(ExperienceDrawer, { props: { modelValue: true }, global })
+const statistics: ExperienceStatistics = {
+  total: 28, pending: '5', reviewable: '3', adopted: '20', rejected: '3', withdrawn: '0'
+}
+const catalog = (tenant = true) => mount(SkillCenter, {
+  global: {
+    ...global, provide: { [tenantCenterKey]: tenant }, directives: { permission: () => {} },
+    stubs: {
+      ...global.stubs, SkillFormDialog: true, SkillDetailDrawer: true, VxeColumn: true, VxeButton: true,
+      VxeToolbar: { template: '<div><slot name="buttons" /><slot name="tools" /></div>' },
+      VxeTable: { template: '<div />', methods: { connect() {}, clearCurrentRow() {} } }
+    }
+  }
+})
 
 describe('经验复用', () => {
   beforeEach(() => {
@@ -49,6 +77,92 @@ describe('经验复用', () => {
     api.preview.mockResolvedValue(preview)
     api.submit.mockResolvedValue({ ...row, mine: true })
     api.page.mockResolvedValue({ list: [row], total: 1 })
+    api.statistics.mockResolvedValue(statistics)
+  })
+
+  it('入口显示租户总数和待审角标，默认待审，切换筛选不改变全租户统计', async () => {
+    const wrapper = catalog()
+    await flushPromises()
+    const entry = wrapper.get('.experience-entry')
+    expect(entry.text()).toContain('共 28 条')
+    expect(entry.get('.el-badge__content').text()).toBe('5')
+    expect(api.page).not.toHaveBeenCalled()
+    await entry.trigger('click')
+    await flushPromises()
+    expect(api.page).toHaveBeenCalledWith('PENDING', 1, 20)
+    expect(wrapper.get('.summary').text()).toContain('你可审阅 3 条')
+    const filters = wrapper.findAll('.filters button')
+    expect(filters.map(b => b.get('strong').text())).toEqual(['28', '5', '20', '3', '0'])
+    expect(filters[1].attributes('aria-pressed')).toBe('true')
+    await filters[0].trigger('click')
+    expect(api.page).toHaveBeenLastCalledWith(undefined, 1, 20)
+    await filters[4].trigger('click')
+    expect(api.page).toHaveBeenLastCalledWith('WITHDRAWN', 1, 20)
+    expect(filters[4].attributes('aria-pressed')).toBe('true')
+    expect(filters[0].get('strong').text()).toBe('28')
+    expect(api.statistics).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('驳回最后一条后自动刷新入口与抽屉，字符串零不显示红色角标', async () => {
+    api.statistics.mockResolvedValue({ ...statistics, total: 1, pending: '1', reviewable: 1, adopted: 0, rejected: 0 })
+    const wrapper = catalog()
+    await flushPromises()
+    await wrapper.get('.experience-entry').trigger('click')
+    await flushPromises()
+    await button(wrapper, '审阅方法').trigger('click')
+    await button(wrapper, '驳回').trigger('click')
+    wrapper.get('.method').getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'DUPLICATE')
+    await flushPromises()
+    api.statistics.mockResolvedValue({ ...statistics, total: 1, pending: '0', reviewable: 0, adopted: 0, rejected: 1 })
+    api.page.mockResolvedValue({ list: [], total: 0 })
+    await button(wrapper, '确认驳回').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.experience-entry .el-badge').exists()).toBe(false)
+    expect(wrapper.get('.summary').text()).toContain('0 条待审阅')
+    expect(wrapper.findAll('.filters strong').map(n => n.text())).toEqual(['1', '0', '0', '1', '0'])
+    expect(wrapper.find('article').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('统计失败时不误报零条，刷新可恢复，候选列表仍可使用', async () => {
+    api.statistics.mockRejectedValue(new Error('网络异常'))
+    const wrapper = catalog()
+    await flushPromises()
+    expect(wrapper.get('.experience-entry').text()).toContain('统计暂不可用')
+    await wrapper.get('.experience-entry').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.summary').text()).toContain('统计加载失败')
+    expect(wrapper.get('article').text()).toContain(row.title)
+    api.statistics.mockResolvedValue(statistics)
+    await button(wrapper, '刷新').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.summary').text()).toContain('你可审阅 3 条')
+    wrapper.unmount()
+  })
+
+  it('平台和缺少权限时不查统计，身份变更后旧响应不会恢复旧数量', async () => {
+    const platform = catalog(false)
+    await flushPromises()
+    expect(platform.find('.experience-entry').exists()).toBe(false)
+    platform.unmount()
+    store.userInfo.permissions = [review[0]]
+    const wrapper = catalog()
+    await flushPromises()
+    expect(api.statistics).not.toHaveBeenCalled()
+    let finish!: (value: ExperienceStatistics) => void
+    api.statistics.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    store.userInfo.permissions = [...review]
+    await flushPromises()
+    store.tenantId = 8
+    await flushPromises()
+    finish({ ...statistics, total: 100 })
+    await flushPromises()
+    expect(wrapper.get('.experience-entry').text()).toContain('共 28 条')
+    store.userInfo.permissions = []
+    await flushPromises()
+    expect(wrapper.find('.experience-entry').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('只对本人展示入口，缺少运行查询权时隐藏', async () => {
@@ -132,6 +246,7 @@ describe('经验复用', () => {
     await flushPromises()
     expect(api.adopt).toHaveBeenLastCalledWith(row.id, row.fingerprint, 'practice-2')
     expect(wrapper.emitted('success')).toEqual([['9007199254740999']])
+    expect(wrapper.emitted('refresh')).toHaveLength(2)
     expect(api.preview).not.toHaveBeenCalled()
   })
 

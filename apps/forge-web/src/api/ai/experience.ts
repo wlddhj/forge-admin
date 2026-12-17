@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import { request } from '@/utils/request'
 import type { SkillId } from './skill'
 
 /** 编号沿用服务端长整型的原始表示，避免转换为浮点数。 */
@@ -6,6 +6,16 @@ export type ExperienceId = string | number
 
 /** 状态由服务端推进，预览尚无状态。 */
 export type ExperienceState = 'PENDING' | 'ADOPTED' | 'REJECTED' | 'WITHDRAWN'
+
+/** 统计覆盖当前租户的所有候选。pending 包含本人提交，reviewable 仅含其他人提交的待审候选。 */
+export interface ExperienceStatistics {
+  total: number | string
+  pending: number | string
+  adopted: number | string
+  rejected: number | string
+  withdrawn: number | string
+  reviewable: number | string
+}
 
 /** 仅含脱敏方法。未提交时编号和时间为空，时间戳单位为秒。draftHash 为首次转稿指纹。 */
 export interface Experience {
@@ -36,6 +46,8 @@ export const experienceApi = {
     request.post<Experience>(base + '/run/' + runId, { fingerprint, accepted: true }).then(r => r.data),
   /** 撤回自己的待审候选，终态不能再次提交。 */
   withdraw: (id: ExperienceId) => request.post(base + '/' + id + '/withdraw'),
+  /** 入口和抽屉共享全租户统计，加载异常由页面就地提示，仍可独立访问列表。 */
+  statistics: () => request.get<ExperienceStatistics>(base + '/statistics', { silent: true }).then(r => r.data),
   /** 按状态分页获取当前租户的经验候选，省略状态表示全部。 */
   page: (state: string | undefined, pageNum: number, pageSize: number) =>
     request.get<{ list: Experience[]; total: number | string }>(base + '/list', { params: { state, pageNum, pageSize } })

@@ -7,6 +7,7 @@ import com.forge.modules.ai.agent.experience.ExperienceService;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Adopt;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Entry;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Reject;
+import com.forge.modules.ai.dto.skill.ExperienceDtos.Statistics;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Submit;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -64,6 +65,14 @@ public class AiExperienceController {
     public Result<Void> withdraw(@PathVariable @Positive long id) {
         service.withdraw(id);
         return Result.success();
+    }
+
+    /** 返回当前租户各状态的候选数和当前用户可审阅数，不接收租户或用户参数。 */
+    @Operation(summary = "统计租户经验候选")
+    @GetMapping("/statistics")
+    @PreAuthorize(REVIEW)
+    public Result<Statistics> statistics() {
+        return Result.success(service.statistics());
     }
 
     /** 在当前租户内按状态分页，未指定状态时返回全部。 */

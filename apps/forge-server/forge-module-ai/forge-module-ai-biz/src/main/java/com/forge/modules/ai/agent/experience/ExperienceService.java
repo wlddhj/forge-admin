@@ -12,6 +12,7 @@ import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Adopt;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Entry;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Reject;
+import com.forge.modules.ai.dto.skill.ExperienceDtos.Statistics;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Submit;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -120,6 +121,12 @@ public class ExperienceService {
             }
         }
         return entry(row);
+    }
+
+    /** 与审阅列表使用相同的权限和租户范围。可审阅数排除本人提交，不要求另有转稿编辑权。 */
+    public Statistics statistics() {
+        long tenant = requireTenant(REVIEW, QUERY);
+        return candidates.statistics(tenant, UserContext.getCurrentUserId());
     }
 
     /** 只有当前租户审阅人可以浏览队列。列表包含脱敏方法和处理结果，不返回可查询他人原文的凭证。 */

@@ -18,6 +18,12 @@ public final class ExperienceDtos {
                         String fingerprint, String state, String reason, Long skillId, String skillCode, String draftHash,
                         LocalDateTime createTime, LocalDateTime updateTime) {}
 
+    /**
+     * 当前租户的候选总数和各状态条数，不受列表筛选和分页影响。没有候选时各项均为零。
+     * pending 包含本人提交的待审候选，reviewable 只计入其中由其他人提交的部分。
+     */
+    public record Statistics(long total, long pending, long adopted, long rejected, long withdrawn, long reviewable) {}
+
     /** 本人确认结果已验收，并同意将预览中的方法提交给当前租户审阅。 */
     public record Submit(@NotNull @AssertTrue Boolean accepted, @NotNull @Pattern(regexp = HASH) String fingerprint) {}
 

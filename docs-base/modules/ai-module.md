@@ -470,7 +470,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 **审阅人**
 
-1. 在「AI 管理 → 知识与技能 → 租户技能 → 经验候选」查看待审阅列表，清除状态筛选可以查看全部。来源编号用于追溯，审阅权限不提供原始运行、私人记忆和工具详情。本人不能审阅自己的候选。
+1. 打开「AI 管理 → 知识与技能 → 租户技能」。「经验候选」入口显示当前租户的候选总数和待审阅数，有待审阅项时显示红色角标。点击后默认查看待审阅列表，可点「全部」或各状态查看对应候选。待审阅数包含本人提交的候选，「你可审阅」只统计其他人提交的待审候选。来源编号用于追溯，审阅权限不提供原始运行、私人记忆和工具详情。
 2. 点击「审阅方法」，确认方法是否通用、依据是否充分、是否和已有技能重复。驳回时选择原因。采纳时填写未使用的技能编码，编码冲突可以修改后重试。采纳成功后打开新工作稿。工作稿首条编辑记录包含候选编号，候选中的初始指纹不随后续修订改变。
 3. 在技能详情修订方法，执行对照试跑。通过结构检查后送审，由工作稿作者和送审人以外的成员审核，再由有权成员发布。在 Agent 或团队中[按角色显式绑定](#213-租户与团队技能)已发布版本后才会生效。
 
@@ -479,7 +479,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 操作 | 所需权限 |
 | --- | --- |
 | 本人预览、验收提交、撤回 | `ai:agent:query` 和 `ai:experience:submit` |
-| 浏览本租户候选、驳回他人候选 | `ai:tenant-skill:query` 和 `ai:experience:review` |
+| 查看本租户候选及统计、驳回他人候选 | `ai:tenant-skill:query` 和 `ai:experience:review` |
 | 采纳为新草稿 | 同时具备上述审阅权限和 `ai:tenant-skill:edit` |
 | 试跑、送审、审核、发布及绑定 | 沿用租户技能对应权限，经验审阅不授予这些权限 |
 
@@ -683,6 +683,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | GET | `/ai/experience/run/{runId}` | 预览或查看本人原候选。首次预览没有候选编号 |
 | POST | `/ai/experience/run/{runId}` | 提交 `accepted=true` 和 `fingerprint`，服务端复算预览后登记 |
 | POST | `/ai/experience/{id}/withdraw` | 本人撤回待审候选 |
+| GET | `/ai/experience/statistics` | 返回当前租户的候选总数 `total`、各状态数量 `pending`、`adopted`、`rejected`、`withdrawn` 及本人可审阅数 `reviewable`，不受筛选和分页影响 |
 | GET | `/ai/experience/list` | 本租户队列，支持 `state`、`pageNum`、`pageSize`，每页默认 20 条 |
 | POST | `/ai/experience/{id}/reject` | 提交 `fingerprint` 和 `reason`，原因使用 `ai_experience_reason` 字典 |
 | POST | `/ai/experience/{id}/adopt` | 提交 `fingerprint` 和 `code`，创建私有工作稿并返回技能编号。并发处理冲突时刷新队列 |

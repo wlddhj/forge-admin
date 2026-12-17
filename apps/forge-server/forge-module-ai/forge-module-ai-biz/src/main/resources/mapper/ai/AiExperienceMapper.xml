@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiExperienceMapper">
+    <!-- 与列表共用租户和逻辑删除边界。本人回避仅用于可审阅数，COUNT 在空队列也返回 0。 -->
+    <select id="statistics" resultType="com.forge.modules.ai.dto.skill.ExperienceDtos$Statistics">
+        SELECT COUNT(*) AS total,
+               COUNT(CASE WHEN state = 'PENDING' THEN 1 END) AS pending,
+               COUNT(CASE WHEN state = 'ADOPTED' THEN 1 END) AS adopted,
+               COUNT(CASE WHEN state = 'REJECTED' THEN 1 END) AS rejected,
+               COUNT(CASE WHEN state = 'WITHDRAWN' THEN 1 END) AS withdrawn,
+               COUNT(CASE WHEN state = 'PENDING' AND user_id != #{userId} THEN 1 END) AS reviewable
+        FROM ai_experience
+        WHERE deleted = 0 AND tenant_id = #{tenantId}
+    </select>
+</mapper>
