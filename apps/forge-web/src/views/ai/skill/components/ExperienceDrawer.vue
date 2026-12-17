@@ -34,12 +34,14 @@
             <span v-if="row.mine && row.state === 'PENDING'">本人提交，需他人审阅</span>
             <el-button v-else-if="row.skillId" link type="primary" @click="showSkill(row.skillId)">查看技能 {{ row.skillCode }}</el-button>
             <dict-value v-else-if="row.reason" :dict-type="DICT_TYPE.AI_EXPERIENCE_REASON" :value="row.reason" />
+            <el-button v-if="row.skillId && row.id" link type="primary" @click="traceId = row.id">版本与效果</el-button>
             <el-button type="primary" size="small" :plain="row.mine || row.state !== 'PENDING'" @click="open(row)">
               {{ row.state === 'PENDING' && !row.mine ? '审阅方法' : '查看方法' }}
             </el-button>
           </div>
         </article>
       </section>
+      <ExperienceTraceDialog v-if="traceId" :id="traceId" :model-value="true" @update:model-value="traceId = undefined" />
       <ExperienceDialog v-if="detail && selected" v-model="detail" :candidate="selected" :run-id="selected.runId"
         @success="handled" />
     </div>
@@ -60,6 +62,7 @@ import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
 import DictValue from '@/components/DictValue.vue'
 import TablePagination from '@/components/TablePagination.vue'
+import ExperienceTraceDialog from './ExperienceTraceDialog.vue'
 import ExperienceDialog from '../../components/ExperienceDialog.vue'
 
 // 统计由租户技能页共享，undefined 表示首次加载，null 表示失败。两种情况下仍可独立筛选列表。
@@ -87,6 +90,7 @@ const total = ref(0)
 const loading = ref(false)
 const failed = ref(false)
 const detail = ref(false)
+const traceId = ref<Experience['id']>()
 const selected = ref<Experience>()
 const rows = ref<Experience[]>([])
 let request = 0
@@ -95,7 +99,7 @@ let request = 0
 function clear() {
   request++
   rows.value = []
-  selected.value = undefined
+  traceId.value = selected.value = undefined
   loading.value = failed.value = detail.value = false
 }
 

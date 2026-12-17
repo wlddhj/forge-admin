@@ -12,4 +12,44 @@
         FROM ai_experience
         WHERE deleted = 0 AND tenant_id = #{tenantId}
     </select>
+
+    <!-- 账单为多标签归属。用分隔符匹配整个引用，不能把 @10 算到 @1。 -->
+    <select id="usage" resultType="com.forge.modules.ai.dto.skill.ExperiencePlus$Usage">
+        SELECT CONCAT('tenant:', v.skill_ref) AS ref, COUNT(DISTINCT c.run_id) AS runs, COUNT(*) AS calls,
+               COALESCE(SUM(c.amount), 0) AS spent,
+               COUNT(CASE WHEN c.state IN ('SENT','PENDING') OR c.amount IS NULL THEN 1 END) AS unsettled
+        FROM ai_tenant_skill_version v INNER JOIN ai_cost_call c
+          ON c.tenant_id = v.tenant_id AND c.deleted = 0 AND c.run_id IS NOT NULL AND c.sent_time IS NOT NULL
+         AND c.batch_id IS NULL AND LOCATE(CONCAT('|tenant:', v.skill_ref, '|'), c.skill_refs) &gt; 0
+        WHERE v.tenant_id = #{tenantId} AND v.deleted = 0 AND v.skill_code = #{code}
+        GROUP BY v.skill_ref
+    </select>
+
+    <!-- 固定范围只负责初筛，必须从冻结计划解析真实候选侧。倒序便于选取同一引用的最新成功批次。 -->
+    <select id="evaluated" resultType="com.forge.modules.ai.entity.AiEvaluationBatch">
+        SELECT b.id, b.plan_json FROM ai_evaluation_batch b INNER JOIN ai_agent_task t
+          ON t.id = b.task_id AND t.tenant_id = b.tenant_id AND t.deleted = 0 AND t.status = 'SUCCEEDED'
+        WHERE b.tenant_id = #{tenantId} AND b.deleted = 0 AND b.factor = 'SKILL'
+          AND LOCATE(CONCAT('tenant:', #{code}, '@'), b.plan_json) &gt; 0
+        ORDER BY b.id DESC
+    </select>
+
+    <!-- 每个样本每侧唯一，按样本序号配对再分组。任何单项缺价时整组费用留空。 -->
+    <select id="scores" resultType="com.forge.modules.ai.dto.skill.ExperiencePlus$Score">
+        SELECT a.batch_id, a.side, COUNT(*) AS samples, COUNT(CASE WHEN a.outcome = 'PASS' THEN 1 END) AS passed,
+               COALESCE(ROUND(AVG(a.duration_ms)), 0) AS average_ms,
+               CASE WHEN COUNT(a.estimated_cost) = COUNT(*) THEN SUM(a.estimated_cost) END AS cost
+        FROM ai_evaluation_item a INNER JOIN ai_evaluation_item b
+          ON b.tenant_id = a.tenant_id AND b.batch_id = a.batch_id AND b.sample_no = a.sample_no
+         AND b.side != a.side AND b.deleted = 0
+        WHERE a.tenant_id = #{tenantId} AND a.deleted = 0 AND a.batch_id IN
+        <foreach collection="batches" item="batch" open="(" close=")" separator=",">#{batch}</foreach>
+        GROUP BY a.batch_id, a.side
+    </select>
+
+    <select id="lockVersion" resultType="java.lang.Long">
+        SELECT id FROM ai_tenant_skill_version
+        WHERE tenant_id = #{tenantId} AND deleted = 0 AND skill_ref = #{ref} AND content_hash = #{hash} AND state = 'ACTIVE'
+        FOR UPDATE
+    </select>
 </mapper>

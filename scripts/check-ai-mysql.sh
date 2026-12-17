@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法与经验贡献的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -81,6 +81,11 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
+DROP TABLE ai_personal_method, ai_experience_contribution, ai_experience_copy;
+DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission IN ('ai:experience:assist','ai:experience:contribute','ai:experience:authorize','ai:experience:platform'));
+DELETE FROM sys_menu WHERE permission IN ('ai:experience:assist','ai:experience:contribute','ai:experience:authorize','ai:experience:platform');
+DELETE FROM sys_dict_data WHERE dict_type='ai_contribution_state';
+DELETE FROM sys_dict_type WHERE dict_type='ai_contribution_state';
 DROP TABLE ai_experience, ai_application_preference;
 DELETE FROM sys_dict_data WHERE dict_type='ai_application_category';
 DELETE FROM sys_dict_type WHERE dict_type='ai_application_category';
@@ -125,6 +130,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-experience-plus.sql "$ai_migrations/V2026121716__ai_experience_plus.sql"
 cmp sql/upgrade-20261217-ai-cost-budget.sql "$ai_migrations/V2026121715__ai_cost_budget.sql"
 cmp sql/upgrade-20261217-ai-evaluation-release.sql "$ai_migrations/V2026121714__ai_evaluation_release.sql"
 cmp sql/upgrade-20261217-ai-evaluation-plus.sql "$ai_migrations/V2026121710__ai_evaluation_plus.sql"
@@ -145,7 +151,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
-        sql/upgrade-20261217-ai-cost-budget.sql; do
+        sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -328,6 +334,12 @@ INSERT IGNORE INTO ai_experience(tenant_id,run_id,user_id,title,description,inst
 VALUES(7,901,71,'经验样例','脱敏场景','核对证据',REPEAT('a',64)),(7,901,71,'重复','其他','其他',REPEAT('b',64));
 SQL
     sql "$database" < "$ai_migrations/V2026121703__ai_experience.sql"
+    sql "$database" < "$ai_migrations/V2026121716__ai_experience_plus.sql"
+    assert_sql "$database" 0 'SELECT (SELECT COUNT(*) FROM ai_personal_method)+(SELECT COUNT(*) FROM ai_experience_contribution)+(SELECT COUNT(*) FROM ai_experience_copy)'
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_contribution_state'"
+    assert_sql "$database" '6:1' "SELECT CONCAT(COUNT(*),':',MAX(role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission LIKE 'ai:experience:%'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission LIKE 'ai:experience:%'"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ai_experience' AND index_name='idx_experience_skill' AND column_name='skill_id' AND non_unique=1"
     assert_sql "$database" '1:经验样例:PENDING' "SELECT CONCAT(COUNT(*),':',MIN(title),':',MIN(state)) FROM ai_experience"
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_tenant_skill'
     assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_experience_state','ai_experience_reason')"

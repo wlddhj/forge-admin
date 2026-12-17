@@ -14,6 +14,7 @@ import com.forge.modules.ai.dto.skill.ExperienceDtos.Entry;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Reject;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Statistics;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Submit;
+import com.forge.modules.ai.dto.skill.ExperiencePlus.Merge;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -50,7 +51,7 @@ public class ExperienceService {
     private final AiTenantSkillService skills;
 
     /** 服务内复查完整的权限组合，避免其他入口借用审阅权限创建技能。 */
-    private long requireTenant(String... permissions) {
+    long requireTenant(String... permissions) {
         long tenant = TenantSkillScope.checkUser(tenants);
         var auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !auth.isAuthenticated()
@@ -61,7 +62,7 @@ public class ExperienceService {
     }
 
     /** 即使能查看他人的运行也不得代为验收。采纳时按原提交人复核，不给审阅人开放原始运行查询。 */
-    private AiAgentRun source(long tenant, long user, long id, boolean lock) {
+    AiAgentRun source(long tenant, long user, long id, boolean lock) {
         var run = runs.selectOne(new LambdaQueryWrapper<AiAgentRun>()
                 .select(AiAgentRun::getTenantId, AiAgentRun::getUserId, AiAgentRun::getId,
                         AiAgentRun::getTeamId, AiAgentRun::getFinalAnswer)
@@ -74,7 +75,7 @@ public class ExperienceService {
         return run;
     }
 
-    private AiExperience extract(AiAgentRun run) {
+    AiExperience extract(AiAgentRun run) {
         // 步骤表按运行追加，不含逻辑删除列。只取必要字段，审批恢复可能重置序号，按落库顺序去重。
         var trace = steps.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
                 .select(AiAgentRunStep::getStepType, AiAgentRunStep::getStatus, AiAgentRunStep::getToolName,
@@ -84,7 +85,7 @@ public class ExperienceService {
         return ExperienceExtractor.extract(run, trace);
     }
 
-    private LambdaQueryWrapper<AiExperience> scoped(long tenant) {
+    LambdaQueryWrapper<AiExperience> scoped(long tenant) {
         return new LambdaQueryWrapper<AiExperience>().eq(AiExperience::getTenantId, tenant);
     }
 
@@ -108,7 +109,7 @@ public class ExperienceService {
         if (!Boolean.TRUE.equals(input.accepted())) throw new BusinessException("请先确认结果已验收并同意分享方法");
         var run = source(tenant, UserContext.getCurrentUserId(), runId, true);
         var existing = original(run);
-        var row = existing == null ? extract(run) : existing;
+        var row = existing == null ? confirmed(run, input.fingerprint()) : existing;
         verify(row, input.fingerprint());
         if (existing == null) {
             row.setState(PENDING);
@@ -121,6 +122,57 @@ public class ExperienceService {
             }
         }
         return entry(row);
+    }
+
+    /** 复核来源和用户确认的指纹，AI 变体只能由获准使用辅助提炼的人提交。 */
+    AiExperience confirmed(AiAgentRun run, String fingerprint) {
+        var base = extract(run);
+        if (base.getFingerprint().equals(fingerprint)) return base;
+        var refined = MethodRefinement.rebuild(base, fingerprint);
+        requireTenant("ai:experience:assist", "ai:agent:run");
+        return refined;
+    }
+
+    /** 只提示同租户、本人可独立处理的同类待审方法，排除撤回、已结束和本人提交的记录。 */
+    public List<Entry> similar(long id) {
+        long tenant = requireTenant(REVIEW, QUERY);
+        var row = candidates.selectOne(scoped(tenant).eq(AiExperience::getId, id).eq(AiExperience::getState, PENDING));
+        if (row == null || Objects.equals(row.getUserId(), UserContext.getCurrentUserId())) return List.of();
+        return candidates.selectList(scoped(tenant).ne(AiExperience::getId, id)
+                        .ne(AiExperience::getUserId, UserContext.getCurrentUserId()).eq(AiExperience::getState, PENDING)
+                        .eq(AiExperience::getTitle, row.getTitle()).eq(AiExperience::getDescription, row.getDescription())
+                        .orderByDesc(AiExperience::getId).last("LIMIT 10")).stream()
+                .filter(other -> compatible(row, other)).map(this::entry).toList();
+    }
+
+    // 仅折叠同内容或末尾补充了一步的方法，较长的一份就是可完整预览的合并结果。
+    private boolean compatible(AiExperience first, AiExperience second) {
+        String a = first.getInstructions();
+        String b = second.getInstructions();
+        return first.getTitle().equals(second.getTitle()) && first.getDescription().equals(second.getDescription())
+                && (a.equals(b) || a.startsWith(b + "\n") || b.startsWith(a + "\n"));
+    }
+
+    /** 固定顺序锁定两份候选，分别验签和回避，同一事务只创建一份工作稿，双方独立保留采纳记录。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Long merge(long id, Merge input) {
+        long tenant = requireTenant(REVIEW, QUERY, EDIT);
+        if (id == input.otherId()) throw conflict();
+        var first = pending(tenant, Math.min(id, input.otherId()), false);
+        var second = pending(tenant, Math.max(id, input.otherId()), false);
+        verify(first, first.getId() == id ? input.fingerprint() : input.otherFingerprint());
+        verify(second, second.getId() == id ? input.fingerprint() : input.otherFingerprint());
+        if (!compatible(first, second)) throw conflict();
+        source(tenant, first.getUserId(), first.getRunId(), true);
+        source(tenant, second.getUserId(), second.getRunId(), true);
+        var main = first.getInstructions().length() >= second.getInstructions().length() ? first : second;
+        var peer = main == first ? second : first;
+        createDraft(main, input.code());
+        peer.setSkillId(main.getSkillId());
+        peer.setSkillCode(main.getSkillCode());
+        peer.setDraftHash(main.getDraftHash());
+        finish(peer, "ADOPTED");
+        return main.getSkillId();
     }
 
     /** 与审阅列表使用相同的权限和租户范围。可审阅数排除本人提交，不要求另有转稿编辑权。 */
@@ -137,7 +189,7 @@ public class ExperienceService {
         return PageResult.of(result.getRecords().stream().map(this::entry).toList(), result.getTotal(), page, size);
     }
 
-    private Entry entry(AiExperience row) {
+    Entry entry(AiExperience row) {
         return new Entry(row.getId(), row.getRunId(), Objects.equals(row.getUserId(), UserContext.getCurrentUserId()),
                 row.getTitle(), row.getDescription(), row.getInstructions(), row.getFingerprint(), row.getState(),
                 row.getReason(), row.getSkillId(), row.getSkillCode(), row.getDraftHash(), row.getCreateTime(), row.getUpdateTime());
@@ -180,15 +232,19 @@ public class ExperienceService {
         verify(row, input.fingerprint());
         // 原会话被删除或运行失效后不能继续转稿。只转换确认时冻结的内容，不重新生成替代版本。
         source(tenant, row.getUserId(), row.getRunId(), true);
-        var draft = new SkillDtos.Draft(input.code(), row.getTitle(), row.getDescription(), row.getInstructions(), 0);
-        row.setSkillId(skills.createFromExperience(draft, id));
+        return createDraft(row, input.code());
+    }
+
+    private Long createDraft(AiExperience row, String code) {
+        var draft = new SkillDtos.Draft(code, row.getTitle(), row.getDescription(), row.getInstructions(), 0);
+        row.setSkillId(skills.createFromExperience(draft, row.getId()));
         row.setSkillCode(draft.code());
         row.setDraftHash(AgentSkillCatalog.fingerprint(draft.code(), draft.name(), draft.description(), draft.instructions()));
         finish(row, "ADOPTED");
         return row.getSkillId();
     }
 
-    private void verify(AiExperience row, String fingerprint) {
+    void verify(AiExperience row, String fingerprint) {
         if (!row.getFingerprint().equals(fingerprint)
                 || !row.getFingerprint().equals(ExperienceExtractor.fingerprint(row))) throw conflict();
     }
@@ -207,7 +263,7 @@ public class ExperienceService {
         if (candidates.update(null, update) != 1) throw conflict();
     }
 
-    private static BusinessException conflict() {
+    static BusinessException conflict() {
         return new BusinessException(409, "经验内容或状态已变化，请刷新后核对");
     }
 }

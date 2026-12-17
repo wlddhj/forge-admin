@@ -32,6 +32,7 @@
             <el-icon><ChatLineRound /></el-icon>
           </button>
           <h1 class="chat-title" :title="chatTitle">{{ chatTitle }}</h1>
+          <el-button v-if="canUseMethods" class="memory-entry" text @click="methodsOpen = true">我的方法</el-button>
           <el-button v-if="canUseMemory" class="memory-entry" :icon="Collection" text @click="memoryOpen = true">
             长期记忆
           </el-button>
@@ -187,6 +188,8 @@
         </div>
       </div>
     </section>
+    <PersonalMethodDrawer v-if="methodsOpen && canUseMethods" v-model="methodsOpen"
+      :busy="isStreaming || (!agentMode && !(currentConversation && canCreateConversation))" @use="insertMethod" />
     <MemoryDrawer v-if="memoryOpen && canUseMemory" v-model="memoryOpen" />
   </div>
 </template>
@@ -210,6 +213,7 @@ import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
 import ChatHistory from './components/ChatHistory.vue'
 import ExperienceAction from '../components/ExperienceAction.vue'
+import PersonalMethodDrawer from './components/PersonalMethodDrawer.vue'
 import MemoryDrawer from './components/MemoryDrawer.vue'
 import MemoryAction from './components/MemoryAction.vue'
 import type { MemoryId } from '@/api/ai/memory'
@@ -223,13 +227,22 @@ const { isMobile } = useResponsive()
 const canCreateConversation = computed(() => hasPermission('ai:chat:create'))
 const canUseMemory = computed(() => hasPermission('ai:memory:use'))
 const memoryOpen = ref(false)
+const canUseMethods = computed(() => hasPermission('ai:experience:submit') && hasPermission('ai:agent:query'))
+const methodsOpen = ref(false)
+
+// 用户可检查、修改或移除步骤，保留原输入，不触发发送或常驻召回。
+function insertMethod(steps: string) {
+  if (isStreaming.value || !canUseMethods.value) return
+  inputMessage.value += (inputMessage.value ? '\n\n' : '') + '请按以下方法处理本次问题。\n' + steps + '\n'
+}
 
 // 切离缓存页面、变更身份或失权时清空长期记忆面板。
 function closeMemory() {
+  methodsOpen.value = false
   memoryOpen.value = false
 }
 
-watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory], closeMemory)
+watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory, canUseMethods], closeMemory)
 onDeactivated(closeMemory)
 
 const historyRef = ref<InstanceType<typeof ChatHistory>>()
@@ -995,10 +1008,14 @@ watch(selectedModelId, () => {
 
 .chat-heading {
   display: flex;
-  flex: 1 1 140px;
+  flex: 1 1 260px;
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.memory-entry + .memory-entry {
+  margin-inline-start: 0;
 }
 
 .memory-entry {

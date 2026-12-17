@@ -20,6 +20,67 @@ CREATE TABLE IF NOT EXISTS ai_experience (
     update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     deleted tinyint NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
-    UNIQUE KEY uk_experience_run (tenant_id, run_id),
-    UNIQUE KEY uk_experience_skill (tenant_id, skill_id)
+    UNIQUE KEY uk_experience_run (tenant_id, run_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_personal_method (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    title varchar(80) NOT NULL,
+    description varchar(240) NOT NULL,
+    instructions varchar(800) NOT NULL,
+    fingerprint char(64) NOT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_method_source (tenant_id, user_id, run_id, deleted)
+);
+
+CREATE TABLE IF NOT EXISTS ai_experience_contribution (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    candidate_id bigint NOT NULL,
+    fingerprint char(64) NOT NULL,
+    state varchar(24) NOT NULL,
+    reviewer_id bigint DEFAULT NULL,
+    copy_id bigint DEFAULT NULL,
+    batch_id bigint DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_contribution_candidate (tenant_id, candidate_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_experience_copy (
+    id bigint NOT NULL AUTO_INCREMENT,
+    title varchar(80) NOT NULL,
+    description varchar(240) NOT NULL,
+    instructions varchar(800) NOT NULL,
+    fingerprint char(64) NOT NULL,
+    samples int NOT NULL,
+    base_pass int NOT NULL,
+    candidate_pass int NOT NULL,
+    salt char(36) NOT NULL,
+    author_guard char(64) NOT NULL,
+    approver_guard char(64) NOT NULL,
+    state varchar(24) NOT NULL,
+    reviewer_id bigint DEFAULT NULL,
+    skill_id bigint DEFAULT NULL,
+    skill_code varchar(48) DEFAULT NULL,
+    draft_hash char(64) DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id)
 );

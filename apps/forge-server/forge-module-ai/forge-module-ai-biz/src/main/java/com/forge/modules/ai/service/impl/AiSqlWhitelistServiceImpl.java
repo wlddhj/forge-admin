@@ -27,7 +27,8 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
     // 通用 SQL 仅隔离租户，不能表达记忆归属、同意版本、个人应用偏好、经验审阅资格、任务来源权限和账单归属。历史误配和新配置都须拦截。
     private static final Set<String> RESTRICTED_TABLES = Set.of("ai_memory", "ai_memory_setting", "ai_memory_audit",
-            "ai_experience", "ai_application_preference", "ai_task_event",
+            "ai_experience", "ai_personal_method", "ai_experience_contribution", "ai_experience_copy",
+            "ai_application_preference", "ai_task_event",
             "ai_evaluation_set", "ai_evaluation_batch", "ai_evaluation_item",
             "ai_cost_call", "ai_cost_period", "ai_cost_budget");
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;

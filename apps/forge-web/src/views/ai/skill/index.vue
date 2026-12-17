@@ -24,6 +24,9 @@
             <div class="skill-actions">
               <el-button v-permission="permission('edit')" type="primary" @click="openCreate(false)">新建技能</el-button>
               <el-button v-if="canGenerate" type="primary" plain :icon="MagicStick" @click="openCreate(true)">AI 创建技能</el-button>
+              <el-button v-if="canContribute" plain @click="contributionOpen = true">
+                {{ tenant ? '贡献授权' : '平台经验' }}
+              </el-button>
               <el-button v-if="canReviewExperience" class="experience-entry" plain @click="experienceOpen = true">
                 经验候选
                 <template v-if="statistics">
@@ -81,6 +84,7 @@
           <el-button type="primary" size="small" @click="open(item.id)">查看与管理</el-button>
         </template>
       </MobileBottomActions>
+      <ContributionDrawer v-if="contributionOpen && canContribute" v-model="contributionOpen" :platform="!tenant" @success="created" />
       <ExperienceDrawer v-if="experienceOpen && canReviewExperience" v-model="experienceOpen"
         :statistics="statistics" @refresh="loadStatistics" @success="created" />
       <SkillFormDialog v-model="creating" :ai="useAi" @success="created" />
@@ -108,6 +112,7 @@ import { isPlatformAdmin } from '@/utils/adminIdentity'
 import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
+import ContributionDrawer from './components/ContributionDrawer.vue'
 import ExperienceDrawer from './components/ExperienceDrawer.vue'
 import SkillFormDialog from './components/SkillFormDialog.vue'
 import SkillDetailDrawer from './components/SkillDetailDrawer.vue'
@@ -145,6 +150,12 @@ const active = ref(true)
 const canReviewExperience = computed(() => tenant && active.value && ready.value && allowed.value
   && hasPermission('ai:tenant-skill:query') && hasPermission('ai:experience:review'))
 const experienceOpen = ref(false)
+const contributionOpen = ref(false)
+const canContribute = computed(() => tenant
+  ? canReviewExperience.value && hasPermission('ai:experience:authorize')
+  : active.value && ready.value && isPlatformAdmin(store.userInfo)
+    && hasPermission('ai:skill:query') && hasPermission('ai:experience:platform'))
+watch([canContribute, () => store.tenantId, () => store.userInfo?.userId], () => { contributionOpen.value = false })
 const statistics = ref<ExperienceStatistics | null>()
 const showDetail = ref(false)
 const skillId = ref<SkillId>()

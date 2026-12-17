@@ -18,9 +18,16 @@
           <span v-if="entry.createTime"> · {{ formatDateTime(entry.createTime, true) }} 提交</span>
         </p>
         <template v-if="!entry.id">
-          <p>根据本次执行步骤和回答结构在本地整理。提交后，本租户的审阅人可见以上方法和运行编号。原对话、个人记忆和工具内容不会随候选分享。</p>
+          <div v-if="canAssist" class="ai">
+            <span v-if="original">已根据脱敏摘要补充复核步骤，请核对。</span>
+            <span v-else>只发送上方脱敏摘要，由 AI 选择复核步骤。调用一次模型会产生用量。</span>
+            <el-button link type="primary" :disabled="saving" :loading="assisting" @click="assist">
+              {{ original ? '恢复本地提炼' : 'AI 辅助提炼' }}
+            </el-button>
+          </div>
+          <p>个人方法仅本人可见，可在对话页「我的方法」中选用。提交给租户后，审阅人可见以上方法和运行编号，原对话和工具内容不会随候选分享。</p>
           <el-checkbox v-model="accepted" :disabled="saving" class="consent">
-            我已验收本次回答，确认以上方法可在当前租户复用
+            我已验收回答，同意将以上方法提交给当前租户审阅
           </el-checkbox>
         </template>
         <template v-else-if="entry.state === 'PENDING'">
@@ -35,12 +42,23 @@
             <p>驳回后，这次运行不能再次提交。</p>
           </div>
           <div v-else-if="decision === 'adopt'">
+            <div v-if="matches.length" class="merge">
+              <label>发现 {{ matches.length }} 条相似候选</label>
+              <el-select v-model="peerId" clearable placeholder="单独采纳，或选择一条合并" aria-label="合并候选" :disabled="saving">
+                <el-option v-for="other in matches" :key="String(other.id)" :value="String(other.id)"
+                  :label="'合并候选 #' + other.id + ' · ' + other.title" />
+              </el-select>
+              <template v-if="peer">
+                <p>将同时采纳两条候选，去重后保留完整步骤，共用一份工作稿。</p>
+                <div class="steps">{{ peer.instructions.length > entry.instructions.length ? peer.instructions : entry.instructions }}</div>
+              </template>
+            </div>
             <label>新技能编码</label>
             <el-input v-model="code" aria-label="新技能编码" :maxlength="48" :disabled="saving" />
             <p :class="{ error: !validCode }">以小写字母开头，允许小写字母、数字和连字符，共 2 至 48 位。保存后不可更改。</p>
             <p>只创建租户私有草稿。后续须对照试跑、送审、发布并手动绑定。</p>
           </div>
-          <p v-else>请核实方法是否通用、依据是否充分，以及是否已有同类技能。{{ canEdit ? '采纳只会创建草稿。' : '采纳需要私有技能编辑权限。' }}</p>
+          <p v-else><strong v-if="matches.length">可合并 {{ matches.length }} 条相似候选中的一条。</strong>请核实方法是否通用、依据是否充分，以及是否已有同类技能。{{ canEdit ? '采纳只会创建草稿。' : '采纳需要私有技能编辑权限。' }}</p>
         </template>
         <p v-if="entry.reason">驳回原因 <dict-value :dict-type="DICT_TYPE.AI_EXPERIENCE_REASON" :value="entry.reason" /></p>
         <p v-if="entry.skillCode">已转为租户技能 {{ entry.skillCode }} · 初始草稿 {{ entry.draftHash?.slice(0, 12) }}</p>
@@ -52,14 +70,18 @@
         <el-button v-if="decision" :disabled="saving" @click="decision = undefined">返回</el-button>
         <el-button v-else :disabled="saving" @click="visible = false">关闭</el-button>
         <el-button v-if="failed" type="primary" @click="load">重试</el-button>
-        <template v-else-if="entry && !finished">
-          <el-button v-if="!entry.id" type="primary" :disabled="!accepted || !canSubmit" :loading="saving"
+        <el-button v-if="entry && !candidate && canSubmit && !decision" type="primary" plain
+          :disabled="saved || saving || assisting" :loading="saving && !decision && storing" @click="savePersonal">
+          {{ saved ? '已存到我的方法' : '存到我的方法' }}
+        </el-button>
+        <template v-if="entry && !finished">
+          <el-button v-if="!entry.id" type="primary" :disabled="!accepted || !canSubmit || assisting || saving" :loading="saving && !storing"
             @click="save('submit')">
             验收并提交
           </el-button>
           <el-button v-else-if="decision" :type="decision === 'adopt' ? 'primary' : 'danger'" :loading="saving"
             :disabled="decision === 'adopt' ? !validCode : decision === 'reject' && !reason" @click="save(decision)">
-            {{ decision === 'adopt' ? '确认创建草稿' : decision === 'reject' ? '确认驳回' : '确认撤回' }}
+            {{ decision === 'adopt' ? (peer ? '确认合并采纳' : '确认创建草稿') : decision === 'reject' ? '确认驳回' : '确认撤回' }}
           </el-button>
           <el-button v-else-if="entry.mine && canSubmit" type="danger" plain @click="decision = 'withdraw'">撤回提交</el-button>
           <template v-else-if="!entry.mine && canReview">
@@ -76,6 +98,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { experienceApi, type Experience, type ExperienceId } from '@/api/ai/experience'
+import { methodApi } from '@/api/ai/experiencePlus'
 import type { SkillId } from '@/api/ai/skill'
 import { useUserStore } from '@/stores/user'
 import { hasPermission } from '@/directives/permission'
@@ -94,7 +117,15 @@ const { dictData: reasons } = useDict(DICT_TYPE.AI_EXPERIENCE_REASON)
 const canSubmit = computed(() => hasPermission('ai:experience:submit') && hasPermission('ai:agent:query'))
 const canReview = computed(() => hasPermission('ai:experience:review') && hasPermission('ai:tenant-skill:query'))
 const canEdit = computed(() => canReview.value && hasPermission('ai:tenant-skill:edit'))
+const canAssist = computed(() => canSubmit.value && hasPermission('ai:experience:assist') && hasPermission('ai:agent:run'))
 const entry = ref<Experience>()
+const original = ref<Experience>()
+const assisting = ref(false)
+const saved = ref(false)
+const storing = ref(false)
+const matches = ref<Experience[]>([])
+const peerId = ref('')
+const peer = computed(() => matches.value.find(item => String(item.id) === peerId.value))
 const finished = computed(() => !!entry.value?.state && entry.value.state !== 'PENDING')
 const accepted = ref(false)
 const loading = ref(false)
@@ -109,7 +140,10 @@ let request = 0
 
 function clear() {
   request++
-  entry.value = decision.value = undefined
+  entry.value = decision.value = original.value = undefined
+  matches.value = []
+  peerId.value = ''
+  assisting.value = saved.value = storing.value = false
   accepted.value = failed.value = loading.value = saving.value = false
   code.value = reason.value = ''
 }
@@ -121,6 +155,15 @@ async function load() {
     if (!canReview.value) return
     entry.value = props.candidate
     code.value = 'practice-' + entry.value.id
+    if (canEdit.value && !entry.value.mine && entry.value.id && entry.value.state === 'PENDING') {
+      const token = request
+      try {
+        const list = await methodApi.similar(entry.value.id)
+        if (token === request) matches.value = list
+      } catch {
+        // 查重不可用时仍允许单独审阅。
+      }
+    }
     return
   }
   if (!canSubmit.value) return
@@ -136,10 +179,46 @@ async function load() {
   }
 }
 
+// 替换预览时必须重新确认分享。模型失败时保留本地预览。
+async function assist() {
+  if (!canAssist.value || assisting.value || saving.value || !entry.value || entry.value.id) return
+  const token = request
+  assisting.value = true
+  try {
+    const preview = original.value ?? await methodApi.assist(props.runId)
+    if (token !== request) return
+    original.value = original.value ? undefined : entry.value
+    entry.value = preview
+    accepted.value = saved.value = false
+  } catch {
+    // 请求层提示失败，保留原步骤。
+  } finally {
+    if (token === request) assisting.value = false
+  }
+}
+
+// 与验收提交分开，保存不创建候选。
+async function savePersonal() {
+  const row = entry.value
+  if (!row || props.candidate || !canSubmit.value || saving.value || assisting.value || saved.value) return
+  const token = request
+  saving.value = storing.value = true
+  try {
+    await methodApi.save(row.runId, row.fingerprint)
+    if (token !== request) return
+    saved.value = true
+    ElMessage.success('已保存，可在对话页「我的方法」中选用')
+  } catch {
+    // 失败时允许重新保存。
+  } finally {
+    if (token === request) saving.value = storing.value = false
+  }
+}
+
 // 只有明确确认后才写入。并发冲突由请求层提示，保留已填写的技能编码供修正。
 async function save(action: Decision | 'submit') {
   const row = entry.value
-  if (!row || saving.value || !visible.value || finished.value) return
+  if (!row || saving.value || assisting.value || !visible.value || finished.value) return
   const token = request
   saving.value = true
   try {
@@ -161,7 +240,9 @@ async function save(action: Decision | 'submit') {
       await experienceApi.reject(row.id, row.fingerprint, reason.value)
     } else {
       if (row.mine || !canEdit.value || !validCode.value) return
-      skillId = await experienceApi.adopt(row.id, row.fingerprint, code.value)
+      skillId = peer.value
+        ? await methodApi.merge(row.id, row.fingerprint, peer.value, code.value)
+        : await experienceApi.adopt(row.id, row.fingerprint, code.value)
     }
     if (token !== request) return
     ElMessage.success(action === 'withdraw' ? '已撤回经验' : action === 'reject' ? '已驳回经验' : '已创建租户技能草稿')
@@ -175,7 +256,7 @@ async function save(action: Decision | 'submit') {
 }
 
 watch([visible, () => props.runId, () => props.candidate], load, { immediate: true })
-watch([() => store.tenantId, () => store.userInfo?.userId, canSubmit, canReview, canEdit], () => {
+watch([() => store.tenantId, () => store.userInfo?.userId, canSubmit, canReview, canEdit, canAssist], () => {
   clear()
   visible.value = false
 })
@@ -183,16 +264,20 @@ onBeforeUnmount(clear)
 </script>
 
 <style scoped>
-.method { min-height: 100px; line-height: 1.65; color: var(--el-text-color-regular); overflow-wrap: anywhere; }
+.method { min-height: 100px; max-height: calc(100dvh - 152px); overflow-y: auto; line-height: 1.65; color: var(--el-text-color-regular); overflow-wrap: anywhere; }
 .line, .buttons { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ai { color: var(--el-text-color-secondary); font-size: 13px; }
+.ai :deep(.el-button) { margin-inline-start: 4px; }
+.merge { margin-bottom: 16px; }
 .line { justify-content: space-between; }
 .line, .meta { color: var(--el-text-color-secondary); font-size: 13px; }
 h3 { color: var(--el-text-color-primary); font-size: 17px; margin: 14px 0 0; }
 p { margin: 6px 0 12px; }
 .steps { padding: 12px 16px; border-radius: 8px; background: var(--el-fill-color-light); white-space: pre-wrap; line-height: 1.9; }
-label { display: block; font-weight: 600; margin: 12px 0 6px; }
+label:not(.consent) { display: block; font-weight: 600; margin: 12px 0 6px; }
 .error { color: var(--el-color-danger); }
-.consent { white-space: normal; height: auto; }
+.consent { display: flex; align-items: flex-start; white-space: normal; height: auto; }
+.consent :deep(.el-checkbox__input) { margin-top: 4px; }
 .consent :deep(.el-checkbox__label) { line-height: 1.6; }
 .buttons { justify-content: end; }
 .buttons :deep(.el-button) { margin-left: 0; }

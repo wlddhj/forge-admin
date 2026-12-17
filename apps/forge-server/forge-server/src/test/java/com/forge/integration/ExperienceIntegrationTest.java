@@ -13,29 +13,49 @@ import com.forge.framework.mybatis.config.MybatisPlusConfig;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.modules.ai.agent.experience.ContributionService;
 import com.forge.modules.ai.agent.experience.ExperienceService;
+import com.forge.modules.ai.agent.experience.ExperienceTraceService;
+import com.forge.modules.ai.agent.experience.MethodRefinement;
+import com.forge.modules.ai.agent.experience.PersonalMethodService;
+import com.forge.modules.ai.agent.experience.PlatformExperienceService;
 import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
 import com.forge.modules.ai.agent.skill.SkillImpactTracker;
 import com.forge.modules.ai.agent.skill.SkillTrialRunner;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.model.AiTextRequest;
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.modules.ai.controller.admin.AiExperienceController;
+import com.forge.modules.ai.controller.admin.AiExperiencePlusController;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Adopt;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Entry;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Reject;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Statistics;
 import com.forge.modules.ai.dto.skill.ExperienceDtos.Submit;
+import com.forge.modules.ai.dto.skill.ExperiencePlus.AcceptCopy;
+import com.forge.modules.ai.dto.skill.ExperiencePlus.Decision;
+import com.forge.modules.ai.dto.skill.ExperiencePlus.Merge;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiSkill;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
+import com.forge.modules.ai.mapper.AiExperienceContributionMapper;
+import com.forge.modules.ai.mapper.AiExperienceCopyMapper;
 import com.forge.modules.ai.mapper.AiExperienceMapper;
+import com.forge.modules.ai.mapper.AiPersonalMethodMapper;
+import com.forge.modules.ai.mapper.AiSkillAuditMapper;
+import com.forge.modules.ai.mapper.AiSkillMapper;
+import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillAuditMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
+import com.forge.modules.ai.service.impl.AiSkillServiceImpl;
 import com.forge.modules.ai.service.impl.AiTenantSkillServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.core.io.ClassPathResource;
@@ -68,6 +88,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -84,6 +105,11 @@ class ExperienceIntegrationTest {
     private JdbcTemplate db;
     private TransactionTemplate tx;
     private AiExperienceController api;
+    private AiExperiencePlusController plus;
+    private final AiTextRuntime text = mock(AiTextRuntime.class);
+    private static final String CONTRIBUTE = "ai:experience:contribute";
+    private static final String AUTHORIZE = "ai:experience:authorize";
+    private static final String PLATFORM = "ai:experience:platform";
     private AiTenantSkillServiceImpl skills;
 
     @BeforeEach
@@ -91,12 +117,13 @@ class ExperienceIntegrationTest {
         var data = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
-                new ClassPathResource("ai-experience-h2.sql")).execute(data);
+                new ClassPathResource("ai-experience-h2.sql"), new ClassPathResource("evaluation-h2.sql"),
+                new ClassPathResource("ai-cost-h2.sql")).execute(data);
         db = new JdbcTemplate(data);
         tx = new TransactionTemplate(new DataSourceTransactionManager(data));
         var tenants = new TenantProperties();
         tenants.setEnable(true);
-        tenants.setIgnoreTables(Set.of());
+        tenants.setIgnoreTables(Set.of("ai_experience_copy", "ai_skill", "ai_skill_version", "ai_skill_audit"));
         var plugin = new MybatisPlusInterceptor();
         plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
         plugin.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
@@ -109,7 +136,9 @@ class ExperienceIntegrationTest {
                 new ClassPathResource("mapper/ai/AiExperienceMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiAgentRunStepMapper.class, AiTenantSkillMapper.class,
-                AiTenantSkillVersionMapper.class, AiTenantSkillAuditMapper.class)) {
+                AiTenantSkillVersionMapper.class, AiTenantSkillAuditMapper.class, AiPersonalMethodMapper.class,
+                AiExperienceContributionMapper.class, AiExperienceCopyMapper.class, AiSkillMapper.class,
+                AiSkillAuditMapper.class, AiSkillVersionMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         skills = managed(new AiTenantSkillServiceImpl(session.getMapper(AiTenantSkillMapper.class),
@@ -120,6 +149,19 @@ class ExperienceIntegrationTest {
         var controller = new ProxyFactory(new AiExperienceController(service));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiExperienceController) controller.getProxy();
+        var global = managed(new AiSkillServiceImpl(session.getMapper(AiSkillMapper.class),
+                session.getMapper(AiSkillVersionMapper.class), session.getMapper(AiSkillAuditMapper.class),
+                tenants, trials, mock(SkillImpactTracker.class), tx, new ObjectMapper(), runtime, new SkillCreatorAgent()));
+        var methods = managed(new PersonalMethodService(service, session.getMapper(AiPersonalMethodMapper.class),
+                new MethodRefinement(text)));
+        var traces = managed(new ExperienceTraceService(session.getMapper(AiExperienceMapper.class), service, skills, new ObjectMapper()));
+        var copies = session.getMapper(AiExperienceCopyMapper.class);
+        var contributions = managed(new ContributionService(service, traces, session.getMapper(AiExperienceMapper.class),
+                session.getMapper(AiExperienceContributionMapper.class), copies));
+        var enhanced = new ProxyFactory(new AiExperiencePlusController(methods, service, contributions, traces,
+                managed(new PlatformExperienceService(copies, global))));
+        enhanced.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        plus = (AiExperiencePlusController) enhanced.getProxy();
         login(7, 71, SUBMIT, RUN);
         db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,agent_id,status,input_summary,final_answer,execution_profile) "
                 + "VALUES (91,7,71,1,'SUCCEEDED',?,?,?)", PRIVATE, PRIVATE + "\n1. 核实", PRIVATE);
@@ -377,5 +419,271 @@ class ExperienceIntegrationTest {
         assertEquals("ADOPTED", api.preview(91).getData().state());
         assertEquals(1, count("ai_tenant_skill"));
         assertEquals(1, count("ai_tenant_skill_audit"));
+    }
+
+    @Test
+    void personalSaveUseDeleteAndShareRemainSeparateAndOwnerScoped() {
+        var input = new Submit(true, api.preview(91).getData().fingerprint());
+        var method = plus.save(91, input).getData();
+        assertEquals(method.id(), plus.save(91, input).getData().id());
+        assertEquals(1, plus.personal(1, 20).getData().getTotal());
+        assertEquals(0, count("ai_experience"));
+        assertEquals(0, count("ai_experience_contribution"));
+        login(7, 72, SUBMIT, RUN);
+        assertThrows(BusinessException.class, () -> plus.delete(method.id()));
+        assertThrows(BusinessException.class, () -> plus.get(method.id()));
+        login(8, 71, SUBMIT, RUN);
+        assertEquals(0, plus.personal(1, 20).getData().getTotal());
+        login(7, 71, SUBMIT, RUN);
+        assertEquals(method.instructions(), plus.get(method.id()).getData().instructions());
+        api.submit(91, input);
+        plus.delete(method.id());
+        assertEquals(1, plus.mine(1, 20).getData().getTotal());
+        assertThrows(BusinessException.class, () -> plus.get(method.id()));
+        assertFalse(method.id().equals(plus.save(91, input).getData().id()));
+        verifyNoInteractions(text);
+    }
+
+    @Test
+    void assistanceSeesOnlyWhitelistedSummaryAndCannotReturnFreeText() {
+        assertThrows(AccessDeniedException.class, () -> plus.assist(91));
+        login(7, 71, SUBMIT, RUN, "ai:agent:run", "ai:experience:assist");
+        when(text.generate(any())).thenReturn(
+                new AiTextResult(AiTextResult.Status.SUCCESS, "{\"check\":\"EVIDENCE\"}", 1L, "m", "p", 1, 1, null),
+                new AiTextResult(AiTextResult.Status.SUCCESS, "{\"check\":\"私有客户参数\"}", 1L, "m", "p", 1, 1, null));
+        var suggestion = plus.assist(91).getData();
+        var input = ArgumentCaptor.forClass(AiTextRequest.class);
+        verify(text).generate(input.capture());
+        assertFalse(input.getValue().input().contains(PRIVATE));
+        assertTrue(input.getValue().input().contains("按依赖顺序"));
+        assertTrue(suggestion.instructions().contains("待证假设"));
+        assertEquals(0, count("ai_personal_method"));
+        assertEquals(0, count("ai_experience"));
+        assertThrows(BusinessException.class, () -> plus.assist(91));
+        var method = plus.save(91, new Submit(true, suggestion.fingerprint())).getData();
+        assertEquals(suggestion.instructions(), api.submit(91, new Submit(true, method.fingerprint())).getData().instructions());
+    }
+
+    @Test
+    void mergingRequiresBothFreshPreviewsAndAnIndependentReviewer() {
+        var row = submit();
+        db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,agent_id,status,final_answer) VALUES(92,7,72,1,'SUCCEEDED','1. 示例')");
+        db.update("INSERT INTO ai_agent_run_step(run_id,tenant_id,seq,node_name,step_type,model_id) VALUES(92,7,1,'decision','LLM',9)");
+        login(7, 72, SUBMIT, RUN, QUERY, REVIEW, EDIT);
+        var peer = api.submit(92, new Submit(true, api.preview(92).getData().fingerprint())).getData();
+        var input = new Merge(row.fingerprint(), peer.id(), peer.fingerprint(), "combined");
+        assertTrue(plus.similar(row.id()).getData().isEmpty());
+        assertThrows(BusinessException.class, () -> plus.merge(row.id(), input));
+        login(8, 73, QUERY, REVIEW, EDIT);
+        assertTrue(plus.similar(row.id()).getData().isEmpty());
+        login(7, 73, QUERY, REVIEW, EDIT);
+        assertEquals(peer.id(), plus.similar(row.id()).getData().getFirst().id());
+        assertThrows(BusinessException.class, () -> plus.merge(row.id(),
+                new Merge(row.fingerprint(), peer.id(), row.fingerprint(), "combined")));
+        long draft = plus.merge(row.id(), input).getData();
+        assertEquals(1, count("ai_tenant_skill"));
+        assertEquals(2, api.statistics().getData().adopted());
+        assertEquals(draft, plus.trace(peer.id()).getData().skillId());
+        assertThrows(BusinessException.class, () -> plus.merge(row.id(), input));
+    }
+
+    private Entry adopted() {
+        var row = submit();
+        login(7, 72, REVIEW, QUERY, EDIT);
+        api.adopt(row.id(), new Adopt(row.fingerprint(), "practice"));
+        login(7, 71, SUBMIT, RUN, CONTRIBUTE);
+        var existing = plus.mine(1, 20).getData().getList().getFirst();
+        assertNull(existing.requestId());
+        assertEquals(0, count("ai_experience_copy"));
+        return existing.candidate();
+    }
+
+    private void reviewer() {
+        login(7, 72, REVIEW, QUERY, AUTHORIZE, "ai:evaluation:query", "ai:evaluation:report", "ai:cost:tenant");
+    }
+
+    private void platform(long id) {
+        login(8, id, PLATFORM, "ai:skill:query", "ai:skill:edit");
+        UserContext.get().setAccountType(2);
+    }
+
+    @Test
+    void optInIsSeparateAndWithdrawalOrTenantDenialCanNeverBeReplayed() {
+        var row = adopted();
+        var consent = new Submit(true, row.fingerprint());
+        assertThrows(BusinessException.class, () -> plus.request(row.id(), new Submit(false, row.fingerprint())));
+        assertEquals(0, count("ai_experience_contribution"));
+        long request = plus.request(row.id(), consent).getData();
+        assertEquals(request, plus.request(row.id(), consent).getData());
+        tx.executeWithoutResult(status -> {
+            plus.withdraw(request);
+            assertThrows(BusinessException.class, () -> plus.request(row.id(), consent));
+            reviewer();
+            assertThrows(BusinessException.class, () -> plus.decide(request, new Decision(row.fingerprint(), true, 10L)));
+            status.setRollbackOnly();
+        });
+        login(7, 71, QUERY, REVIEW, AUTHORIZE);
+        var deny = new Decision(row.fingerprint(), false, null);
+        assertThrows(BusinessException.class, () -> plus.decide(request, deny));
+        login(8, 72, QUERY, REVIEW, AUTHORIZE);
+        assertEquals(0, plus.queue(1, 20).getData().getTotal());
+        assertThrows(BusinessException.class, () -> plus.decide(request, deny));
+        reviewer();
+        assertEquals(1, plus.queue(1, 20).getData().getTotal());
+        assertThrows(BusinessException.class, () -> plus.decide(request, new Decision(row.fingerprint(), true, 10L)));
+        plus.decide(request, deny);
+        login(7, 71, SUBMIT, RUN, CONTRIBUTE);
+        assertEquals("DENIED", plus.mine(1, 20).getData().getList().getFirst().state());
+        assertThrows(BusinessException.class, () -> plus.request(row.id(), consent));
+        assertEquals(0, count("ai_experience_copy"));
+    }
+
+    /** 在隔离库构造一个已发布版本、两侧结果和跨租户同名引用，不启动模型。 */
+    private void evidence() {
+        db.update("""
+                INSERT INTO ai_tenant_skill_version (tenant_id,skill_code,skill_name,description,instructions,skill_ref,
+                    content_hash,version_no,state,author_id,reviewer_id)
+                SELECT tenant_id,skill_code,skill_name,description,instructions,'practice@1',content_hash,1,'ACTIVE',72,73
+                FROM ai_tenant_skill
+                """);
+        db.update("""
+                INSERT INTO ai_agent_task(id,tenant_id,user_id,task_type,scope_key,subject_key,title,status,total_count,input_json)
+                VALUES (9,7,72,'eval','a','a','样例','SUCCEEDED',2,'{}')
+                """);
+        db.update("""
+                INSERT INTO ai_evaluation_batch (id,tenant_id,set_id,agent_id,task_id,factor,plan_json,pilot_state,create_by)
+                VALUES(10,7,1,1,9,'SKILL','{"base":{"skills":[]},"candidate":{"skills":["tenant:practice@1"]}}','NONE',72)
+                """);
+        db.update("""
+                INSERT INTO ai_evaluation_item (tenant_id,batch_id,sample_no,side,outcome,output_text,reason,duration_ms,estimated_cost,create_by)
+                VALUES (7,10,1,'BASE','FAIL','保密样本','',113,NULL,72),(7,10,1,'CANDIDATE','PASS','保密回答','',82,0.023,72)
+                """);
+        for (var ref : List.of("|tenant:practice@1|", "|tenant:practice@1|", "|tenant:practice@10|", "|platform:practice@1|")) {
+            db.update("""
+                    INSERT INTO ai_cost_call(tenant_id,call_key,month_start,user_id,source,model_id,model_name,run_id,
+                                 skill_refs,price_version,usage_type,state,reserved,amount,sent_time)
+                    VALUES(7,?,CURRENT_DATE,71,'AGENT',1,'model',91,?,'price','ACTUAL','SETTLED',0,0.024,NOW()),
+                          (8,?,CURRENT_DATE,71,'AGENT',1,'model',92,?,'price','ACTUAL','SETTLED',0,0.024,NOW())
+                    """, UUID.randomUUID().toString(), ref, UUID.randomUUID().toString(), ref);
+        }
+    }
+
+    @Test
+    void traceChecksPermissionsAndMatchesOnlyExactTenantReferencesAndPairedResults() {
+        var row = adopted();
+        evidence();
+        login(7, 72, QUERY, REVIEW);
+        var hidden = plus.trace(row.id()).getData().versions().getFirst();
+        assertNull(hidden.usage());
+        assertNull(hidden.comparison());
+        reviewer();
+        var version = plus.trace(row.id()).getData().versions().getFirst();
+        assertTrue(version.original());
+        assertEquals(1, version.usage().runs());
+        assertEquals(2, version.usage().calls());
+        assertEquals(0.048, version.usage().spent().doubleValue(), 0.00001);
+        assertNull(version.comparison().base().cost());
+        assertEquals(82, version.comparison().candidate().averageMs());
+        assertEquals(1, version.comparison().candidate().passed());
+        db.update("UPDATE ai_evaluation_batch SET plan_json=REPLACE(plan_json,'practice@1','practice@10')");
+        assertNull(plus.trace(row.id()).getData().versions().getFirst().comparison());
+    }
+
+    @Test
+    void onlyApprovedSnapshotReachesPlatformAndRequiresIndependentReviewAndPublication() {
+        var row = adopted();
+        var request = plus.request(row.id(), new Submit(true, row.fingerprint())).getData();
+        evidence();
+        reviewer();
+        var approve = new Decision(row.fingerprint(), true, 10L);
+        assertThrows(BusinessException.class, () -> plus.decide(request, new Decision(row.fingerprint(), true, 9L)));
+        tx.executeWithoutResult(status -> {
+            plus.decide(request, approve);
+            status.setRollbackOnly();
+        });
+        assertEquals(0, count("ai_experience_copy"));
+        plus.decide(request, approve);
+        assertThrows(BusinessException.class, () -> plus.decide(request, approve));
+        assertEquals(1, count("ai_experience_copy"));
+        assertEquals(0, db.queryForObject("SELECT create_by FROM ai_experience_copy", Long.class));
+        login(8, 73, PLATFORM, "ai:skill:query", "ai:skill:edit");
+        assertThrows(BusinessException.class, () -> plus.copies(null, 1, 20));
+        platform(71);
+        var copy = plus.copies(null, 1, 20).getData().getList().getFirst();
+        assertFalse(copy.reviewable());
+        assertFalse(copy.fingerprint().equals(row.fingerprint()));
+        assertFalse(copy.toString().contains(PRIVATE) || copy.toString().contains("保密") || copy.toString().contains("practice"));
+        var input = new AcceptCopy(copy.fingerprint(), "shared-method", true);
+        assertThrows(BusinessException.class, () -> plus.adopt(copy.id(), input));
+        platform(72);
+        assertThrows(BusinessException.class, () -> plus.reject(copy.id(), new Submit(true, copy.fingerprint())));
+        platform(73);
+        assertThrows(BusinessException.class, () -> plus.adopt(copy.id(), new AcceptCopy(copy.fingerprint(), "shared-method", false)));
+        plus.adopt(copy.id(), input);
+        assertThrows(BusinessException.class, () -> plus.adopt(copy.id(), input));
+        assertEquals("DRAFT", plus.platformTrace(copy.id()).getData().state());
+        assertEquals(1, count("ai_skill"));
+        assertEquals(0, count("ai_skill_version"));
+        assertEquals(0, count("ai_skill_grant"));
+        login(7, 71, SUBMIT, RUN);
+        assertEquals("ADOPTED", plus.mine(1, 20).getData().getList().getFirst().state());
+    }
+
+    @Test
+    void concurrentWithdrawalAndApprovalHaveExactlyOneWinner() throws Exception {
+        var row = adopted();
+        long id = plus.request(row.id(), new Submit(true, row.fingerprint())).getData();
+        evidence();
+        var barrier = new CountDownLatch(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = List.of(true, false).stream().map(owner -> pool.submit(() -> {
+                if (owner) login(7, 71, SUBMIT, RUN);
+                else reviewer();
+                try {
+                    barrier.countDown();
+                    assertTrue(barrier.await(5, TimeUnit.SECONDS));
+                    if (owner) plus.withdraw(id);
+                    else plus.decide(id, new Decision(row.fingerprint(), true, 10L));
+                    return 1;
+                } catch (BusinessException conflict) {
+                    assertEquals(409, conflict.getCode());
+                    return 0;
+                } finally {
+                    clear();
+                }
+            })).toList();
+            int withdrawn = results.getFirst().get(10, TimeUnit.SECONDS);
+            int approved = results.getLast().get(10, TimeUnit.SECONDS);
+            assertEquals(1, withdrawn + approved);
+            assertEquals(approved, count("ai_experience_copy"));
+            assertEquals(withdrawn == 1 ? "WITHDRAWN" : "PENDING", plus.mine(1, 10).getData().getList().getFirst().state());
+        }
+    }
+
+    @Test
+    void deletedSourceOrRetiredVersionFailsClosedAndPlatformRejectionIsTerminal() {
+        db.update("""
+                INSERT INTO ai_agent_run_step(tenant_id,run_id,seq,node_name,step_type,tool_name,status,step_input)
+                VALUES(7,91,2,'tools','TOOL','tenant_private_tool','SUCCESS','客户甲的私有参数')
+                """);
+        var row = adopted();
+        long id = plus.request(row.id(), new Submit(true, row.fingerprint())).getData();
+        evidence();
+        reviewer();
+        var decision = new Decision(row.fingerprint(), true, 10L);
+        db.update("UPDATE ai_agent_run SET deleted=1");
+        assertThrows(BusinessException.class, () -> plus.decide(id, decision));
+        db.update("UPDATE ai_agent_run SET deleted=0");
+        db.update("UPDATE ai_tenant_skill_version SET state='DISABLED'");
+        assertThrows(BusinessException.class, () -> plus.decide(id, decision));
+        assertEquals(0, count("ai_experience_copy"));
+        db.update("UPDATE ai_tenant_skill_version SET state='ACTIVE'");
+        plus.decide(id, decision);
+        platform(73);
+        var copy = plus.copies(null, 1, 20).getData().getList().getFirst();
+        assertFalse(copy.toString().contains("客户甲") || copy.toString().contains("tenant_private_tool"));
+        plus.reject(copy.id(), new Submit(true, copy.fingerprint()));
+        assertThrows(BusinessException.class, () -> plus.adopt(copy.id(), new AcceptCopy(copy.fingerprint(), "shared", true)));
+        assertEquals(0, count("ai_skill"));
     }
 }

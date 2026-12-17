@@ -153,6 +153,7 @@ forge:
       - ai_skill
       - ai_skill_version
       - ai_skill_audit
+      - ai_experience_copy
       # 插件管理四表：跨租户管理操作（平台管理员），tenant_id 为显式列不参与自动注入
       - sys_plugin
       - sys_plugin_tenant

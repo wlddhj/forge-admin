@@ -108,7 +108,11 @@ final class ExperienceExtractor {
 
     /** 将确认绑定到来源和可见文本，不能用另一条运行的预览确认本次提交。 */
     static String fingerprint(AiExperience row) {
-        String source = "experience-" + row.getTenantId() + "-" + row.getUserId() + "-" + row.getRunId();
-        return AgentSkillCatalog.fingerprint(source, row.getTitle(), row.getDescription(), row.getInstructions());
+        return AgentSkillCatalog.fingerprint(sourceKey(row), row.getTitle(), row.getDescription(), row.getInstructions());
+    }
+
+    /** 绑定提炼来源，平台副本单独计算指纹，不使用此键。 */
+    static String sourceKey(AiExperience row) {
+        return "experience-" + row.getTenantId() + "-" + row.getUserId() + "-" + row.getRunId();
     }
 }

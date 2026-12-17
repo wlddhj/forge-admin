@@ -90,6 +90,7 @@ export const DICT_TYPE = {
   AI_EVALUATION_PILOT: 'ai_evaluation_pilot',
   AI_TASK_EVENT_KIND: 'ai_task_event_kind',
   AI_EXPERIENCE_STATE: 'ai_experience_state',
+  AI_CONTRIBUTION_STATE: 'ai_contribution_state',
   AI_EXPERIENCE_REASON: 'ai_experience_reason',
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',

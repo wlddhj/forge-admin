@@ -8,10 +8,21 @@ import ExperienceDialog from '@/views/ai/components/ExperienceDialog.vue'
 import SkillCenter from '../../index.vue'
 import { tenantCenterKey } from '../../useSkillCenter'
 import ExperienceDrawer from '../ExperienceDrawer.vue'
+import PersonalMethodDrawer from '@/views/ai/chat/components/PersonalMethodDrawer.vue'
+import ContributionDrawer from '../ContributionDrawer.vue'
+import ContributionReviewDialog from '../ContributionReviewDialog.vue'
 
 const api = vi.hoisted(() => ({
   preview: vi.fn(), submit: vi.fn(), withdraw: vi.fn(), page: vi.fn(), adopt: vi.fn(), reject: vi.fn(), statistics: vi.fn()
 }))
+const methods = vi.hoisted(() => ({
+  assist: vi.fn(), save: vi.fn(), similar: vi.fn(), merge: vi.fn(), page: vi.fn(), get: vi.fn(),
+  mine: vi.fn(), remove: vi.fn(), trace: vi.fn()
+}))
+const contributions = vi.hoisted(() => ({
+  queue: vi.fn(), copies: vi.fn(), apply: vi.fn(), withdraw: vi.fn(), decide: vi.fn(), adopt: vi.fn(), reject: vi.fn()
+}))
+vi.mock('@/api/ai/experiencePlus', () => ({ methodApi: methods, contributionApi: contributions }))
 const submit = ['ai:experience:submit', 'ai:agent:query']
 const review = ['ai:experience:review', 'ai:tenant-skill:query']
 const edit = 'ai:tenant-skill:edit'
@@ -74,6 +85,7 @@ describe('经验复用', () => {
     store.tenantId = 7
     store.userInfo.userId = '71'
     store.userInfo.permissions = [...submit, ...review, edit]
+    methods.similar.mockResolvedValue([])
     api.preview.mockResolvedValue(preview)
     api.submit.mockResolvedValue({ ...row, mine: true })
     api.page.mockResolvedValue({ list: [row], total: 1 })
@@ -279,5 +291,131 @@ describe('经验复用', () => {
     await flushPromises()
     expect(dialog.text()).not.toContain('旧运行')
     expect(button(dialog, '验收并提交').attributes('disabled')).toBeDefined()
+  })
+
+  it('个人保存不提交，辅助提炼需另行点击，替换预览后清除之前的分享确认', async () => {
+    store.userInfo.permissions = [...submit, 'ai:experience:assist', 'ai:agent:run']
+    const wrapper = form()
+    await flushPromises()
+    expect(wrapper.text()).toContain('调用一次模型会产生用量')
+    expect(methods.assist).not.toHaveBeenCalled()
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
+    const refreshed = { ...preview, instructions: '检查反例', fingerprint: 'b'.repeat(64) }
+    methods.assist.mockResolvedValue(refreshed)
+    await button(wrapper, 'AI 辅助提炼').trigger('click')
+    await flushPromises()
+    expect(methods.assist).toHaveBeenCalledWith(preview.runId)
+    expect(wrapper.text()).toContain('检查反例')
+    expect(button(wrapper, '验收并提交').attributes('disabled')).toBeDefined()
+    const save = button(wrapper, '存到我的方法')
+    await Promise.all([save.trigger('click'), save.trigger('click')])
+    expect(methods.save).toHaveBeenCalledTimes(1)
+    expect(methods.save).toHaveBeenCalledWith(preview.runId, refreshed.fingerprint)
+    expect(api.submit).not.toHaveBeenCalled()
+  })
+
+  it('仅将收到确认的步骤交给输入框，切换租户时废弃未完成的选用', async () => {
+    const personal = { ...preview, id: '9007199254740998' }
+    methods.page.mockResolvedValue({ list: [personal], total: 1 })
+    methods.get.mockResolvedValue(personal)
+    const wrapper = mount(PersonalMethodDrawer, { props: { modelValue: true, busy: false }, global })
+    await flushPromises()
+    await button(wrapper, '插入输入框').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('use')).toEqual([[personal.instructions]])
+    expect(api.submit).not.toHaveBeenCalled()
+    const other = mount(PersonalMethodDrawer, { props: { modelValue: true, busy: false }, global })
+    await flushPromises()
+    let finish!: () => void
+    methods.get.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(personal) }))
+    await button(other, '插入输入框').trigger('click')
+    store.tenantId = 8
+    finish()
+    await flushPromises()
+    expect(other.emitted('use')).toBeUndefined()
+    expect(other.text()).not.toContain(personal.title)
+  })
+
+  it('改变共享范围前独立预览确认，租户分享不自动贡献', async () => {
+    store.userInfo.permissions = [...submit, 'ai:experience:contribute']
+    const adopted = { ...row, mine: true, state: 'ADOPTED', skillCode: 'test' }
+    methods.page.mockResolvedValue({ list: [{ ...preview, id: 11 }], total: 1 })
+    methods.mine.mockResolvedValue({ list: [{ candidate: adopted, state: null, matchesDraft: true }], total: 1 })
+    const wrapper = mount(PersonalMethodDrawer, { props: { modelValue: true, busy: false }, global })
+    await flushPromises()
+    await button(wrapper, '提交租户候选').trigger('click')
+    expect(button(wrapper, '确认提交租户候选').attributes('disabled')).toBeDefined()
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+    await button(wrapper, '确认提交租户候选').trigger('click')
+    await flushPromises()
+    expect(api.submit).toHaveBeenCalledWith(preview.runId, preview.fingerprint)
+    await button(wrapper, '申请贡献给平台').trigger('click')
+    expect(button(wrapper, '确认申请贡献给平台').attributes('disabled')).toBeDefined()
+    expect(contributions.apply).not.toHaveBeenCalled()
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+    await button(wrapper, '确认申请贡献给平台').trigger('click')
+    expect(contributions.apply).toHaveBeenCalledWith(row.id, row.fingerprint)
+  })
+
+  it('相似方法只提示，由审阅人选择后提交双方的指纹', async () => {
+    const peer = { ...row, id: '22', instructions: row.instructions + '\n复核', fingerprint: 'b'.repeat(64) }
+    methods.similar.mockResolvedValue([peer])
+    methods.merge.mockResolvedValue(88)
+    const wrapper = form(row)
+    await flushPromises()
+    expect(wrapper.text()).toContain('可合并')
+    await button(wrapper, '采纳为草稿').trigger('click')
+    expect(methods.merge).not.toHaveBeenCalled()
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', '22')
+    await flushPromises()
+    expect(wrapper.text()).toContain('复核')
+    await button(wrapper, '确认合并采纳').trigger('click')
+    expect(methods.merge).toHaveBeenCalledWith(row.id, row.fingerprint, peer, 'practice-' + row.id)
+    expect(api.adopt).not.toHaveBeenCalled()
+  })
+
+  it('授权时须选中原稿的评测批次并核对，缺价不会显示为免费', async () => {
+    const score = { passed: 1, samples: 2, averageMs: 81, cost: null }
+    methods.trace.mockResolvedValue({
+      code: 'demo', draftHash: 'x', unchanged: true, evaluationVisible: true, costVisible: false,
+      versions: [{ ref: 'tenant:demo@1', original: true, state: 'ACTIVE', comparison: {
+        batchId: '9007199254740997', baseline: null, base: score, candidate: { ...score, passed: 2 } } }]
+    })
+    const record = { candidate: row, requestId: '44', matchesDraft: true, state: 'REQUESTED' as const, requestedAt: 1698000000 }
+    const wrapper = mount(ContributionReviewDialog, { props: { modelValue: true, record }, global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('未知')
+    expect(button(wrapper, '确认授权').attributes('disabled')).toBeDefined()
+    wrapper.getComponent({ name: 'ElRadio' }).vm.$emit('update:modelValue', '9007199254740997')
+    await flushPromises()
+    expect(button(wrapper, '确认授权').attributes('disabled')).toBeDefined()
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+    await button(wrapper, '确认授权').trigger('click')
+    expect(contributions.decide).toHaveBeenCalledWith('44', row.fingerprint, true, '9007199254740997')
+  })
+
+  it('平台只请求副本，从独立核对到转工作稿均不访问租户数据', async () => {
+    store.userInfo.permissions = ['ai:skill:query', 'ai:skill:edit', 'ai:experience:platform']
+    contributions.copies.mockResolvedValue({ list: [{ id: '60', title: '通用复核', instructions: '检查遗漏',
+      description: '审核', basePass: 2, candidatePass: 3, samples: 4, fingerprint: 'h', state: 'PENDING',
+      reviewable: true, createTime: 1698000000 }], total: 1 })
+    contributions.adopt.mockResolvedValue(78)
+    const wrapper = mount(ContributionDrawer, { props: { modelValue: true, platform: true }, global })
+    await flushPromises()
+    await button(wrapper, '审阅副本').trigger('click')
+    expect(wrapper.text()).toContain('候选通过 3 个')
+    expect(button(wrapper, '转平台工作稿').attributes('disabled')).toBeDefined()
+    wrapper.getComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+    await button(wrapper, '转平台工作稿').trigger('click')
+    await flushPromises()
+    expect(contributions.adopt).toHaveBeenCalledWith('60', 'h', 'shared-60')
+    expect(contributions.queue).not.toHaveBeenCalled()
+    expect(api.preview).not.toHaveBeenCalled()
+    expect(methods.trace).not.toHaveBeenCalled()
+    expect(wrapper.emitted('success')).toEqual([[78]])
   })
 })
