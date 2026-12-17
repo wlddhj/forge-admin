@@ -33,6 +33,20 @@ public class AiEvaluationBatch extends TenantBaseDO {
     private String pilotState;
     /** 仅试点期间占用，同租户同一 Agent 仅一个。 */
     private Long activeAgentId;
+    /** 仅现行正式版占用。同一租户、Agent、因素共用唯一索引。 */
+    private Long releasedAgentId;
+    /** 上一份同因素的正式批次，首版为空。 */
+    private Long previousReleaseId;
+    /** 正式版累计追加的指导，不含平台原文。 */
+    private String releaseGuidance;
+    /** 正式发布人，区别于启动试点的 publishBy。 */
+    private Long releaseBy;
+    /** 正式发布的时间。 */
+    private LocalDateTime releaseTime;
+    /** 正式发布的依据。 */
+    private String releaseNote;
+    /** 试点结束时的真实运行汇总，旧版结束的试点无快照。 */
+    private String pilotMetrics;
     /** 确认试点的人。 */
     private Long publishBy;
     /** 试点生效时间。 */

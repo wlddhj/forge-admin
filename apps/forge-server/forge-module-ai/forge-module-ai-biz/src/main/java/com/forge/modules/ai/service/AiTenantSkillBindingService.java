@@ -47,6 +47,16 @@ public class AiTenantSkillBindingService {
         return new SkillDtos.Directory(inherited(teamId, row), refs(row), catalog.available(), AgentSkillUpdateRequest.LIMIT);
     }
 
+    /** 正式发布前锁住已试点的显式版本和绑定，防止并发撤权或改绑，不重复改写绑定记录。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void requireExplicit(long agentId, List<String> expected) {
+        long tenant = TenantSkillScope.checkUser(tenants);
+        requireTarget(tenant, 0, agentId, true);
+        catalog.resolve(expected, false, true);
+        var row = find(tenant, 0, agentId, true);
+        if (inherited(0, row) || !refs(row).equals(expected)) throw conflict();
+    }
+
     /** 首次写入依靠唯一键和目标行锁，后续写入还要比较旧绑定及其继承状态。 */
     @Transactional(rollbackFor = Exception.class)
     public void update(long teamId, long agentId, SkillDtos.Selection selection) {

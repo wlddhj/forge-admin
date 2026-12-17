@@ -31,6 +31,13 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_batch (
     plan_json MEDIUMTEXT NOT NULL,
     pilot_state VARCHAR(16) NOT NULL,
     active_agent_id BIGINT DEFAULT NULL,
+    released_agent_id BIGINT DEFAULT NULL,
+    previous_release_id BIGINT DEFAULT NULL,
+    release_guidance MEDIUMTEXT DEFAULT NULL,
+    release_by BIGINT DEFAULT NULL,
+    release_time DATETIME DEFAULT NULL,
+    release_note VARCHAR(300) DEFAULT NULL,
+    pilot_metrics TEXT DEFAULT NULL,
     publish_by BIGINT DEFAULT NULL,
     publish_time DATETIME DEFAULT NULL,
     publish_note VARCHAR(300) DEFAULT NULL,
@@ -43,6 +50,7 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_batch (
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     deleted TINYINT NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
+    UNIQUE KEY uk_eval_release (tenant_id,released_agent_id,factor),
     UNIQUE KEY uk_eval_agent_pilot (tenant_id,active_agent_id),
     UNIQUE KEY uk_eval_task (tenant_id,task_id)
 );

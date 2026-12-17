@@ -97,6 +97,22 @@ public class EvaluationPlanner {
         return new Prepared(plan, base, candidate);
     }
 
+    /** 试点已经生效，按线上实际值计算候选指纹。不能再叠加一次指导或用原计划替换现有绑定。 */
+    public void verifyLive(Plan plan, Dataset dataset) {
+        var current = capabilities.resolve(plan.start().agentId(), null, false);
+        var view = current.view();
+        boolean inherited = !"SKILL".equals(plan.start().choice().factor()) && plan.inherited();
+        if (!view.business() || current.definition() == null || view.globalOnly() || !view.enabled()
+                || !scenarios.matches(current.config().getAgentCode(), dataset.scenario())
+                || current.definition().evaluationScenario().strategy() != dataset.grading()
+                || !view.issues().isEmpty() || !view.revision().equals(plan.revision()) || inherited != view.inherited()
+                || !describe(current, current.decision(), Objects.toString(current.config().getSystemPrompt(), ""),
+                        view.skills().stream().map(Skill::ref).toList(), current.skillPrompt(), dataset.grading())
+                        .arm().fingerprint().equals(plan.candidate().fingerprint())) {
+            throw new BusinessException(409, "当前生效配置与试点候选不一致，请核对模型、指导、技能和授权后重新评测");
+        }
+    }
+
     private Side side(AgentCapabilityService.Resolved current, Choice choice, boolean candidate, Strategy strategy) {
         var config = current.config();
         var model = current.decision();
@@ -121,10 +137,15 @@ public class EvaluationPlanner {
             }
             default -> throw new BusinessException("不支持的对照类型");
         }
+        return describe(current, model, guidance, refs, skillPrompt, strategy);
+    }
+
+    private Side describe(AgentCapabilityService.Resolved current, AiModelConfig model, String guidance,
+                          List<String> refs, String skillPrompt, Strategy strategy) {
         var summary = new Model(model.getId(), model.getModelName(), overlay.modelStamp(model),
                 model.getInputPrice(), model.getOutputPrice());
         String system = skillPrompt + guidance + "\n" + EvaluationFormats.instruction(strategy);
-        String template = config.getUserPromptTemplate();
+        String template = current.config().getUserPromptTemplate();
         String fingerprint = hash(Arrays.asList(EvaluationRules.version(strategy), current.view().revision(), summary,
                 system, template, refs, current.definition().requiredInstructions(), current.definition().phases()));
         return new Side(new Arm(summary, refs, fingerprint), resolver.withOutputTokenLimit(model,

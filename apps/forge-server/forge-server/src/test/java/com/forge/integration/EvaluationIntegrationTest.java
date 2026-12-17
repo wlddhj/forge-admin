@@ -46,6 +46,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
@@ -93,7 +94,7 @@ import static org.mockito.Mockito.*;
 /** 真实租户拦截、审批权限、任务调度、检查点事务和配置生效链路。仅用虚构样本与模拟模型。 */
 class EvaluationIntegrationTest {
     private static final String[] ALL = {"ai:evaluation:query", "ai:evaluation:edit", "ai:evaluation:run",
-            "ai:evaluation:review", "ai:evaluation:report", "ai:evaluation:publish", "ai:evaluation:export",
+            "ai:evaluation:review", "ai:evaluation:report", "ai:evaluation:publish", "ai:evaluation:release", "ai:evaluation:export",
             "ai:agent:query", "ai:agent:run", "ai:agent:trial", "ai:agent:config",
             "ai:tenant-skill:query", "ai:tenant-skill:bind"};
     private static final Choice CONFIG = new Choice("CONFIG", null, null, "说明统计口径", null, null);
@@ -138,11 +139,12 @@ class EvaluationIntegrationTest {
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"),
-                new ClassPathResource("mapper/ai/AiEvaluationSetMapper.xml"));
+                new ClassPathResource("mapper/ai/AiEvaluationSetMapper.xml"),
+                new ClassPathResource("mapper/ai/AiEvaluationBatchMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiAgentConfigMapper.class, AiModelConfigMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
                 AiTenantSkillBindingMapper.class, AiTenantSkillVersionMapper.class,
-                AiEvaluationBatchMapper.class, AiEvaluationItemMapper.class)) {
+                AiEvaluationItemMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         login(7, 2, ALL);
@@ -187,7 +189,7 @@ class EvaluationIntegrationTest {
         var store = managed(new EvaluationStore(tenants, sets, batches, items));
         var planner = new EvaluationPlanner(capabilities, scenarios, models, resolver, tenantSkills, overlay, json);
         var rules = new EvaluationRules(json);
-        var reports = managed(new EvaluationReports(store, sets, batches, items, taskMapper, rules, json, scenarios));
+        var reports = managed(new EvaluationReports(store, sets, batches, items, taskMapper, rules, json, scenarios, planner));
         var handler = new EvaluationTask(store, planner, rules, llm, mock(AiUsageRecorder.class), json);
         var actor = mock(AgentTaskActor.class);
         doAnswer(call -> { login(7, 2, ALL); return null; }).when(actor).restore(71L, 7L);
@@ -197,9 +199,11 @@ class EvaluationIntegrationTest {
         var sources = new EvaluationSources(runs, store, scenarios, sets);
         var assistant = new EvaluationAssistant(store, sources, scenarios, rules, capabilities, resolver, llm, usage, json,
                 Validation.buildDefaultValidatorFactory().getValidator());
-        var service = managed(new EvaluationService(store, reports, rules, planner, handler, tasks, sets, batches,
-                items, agents, bindings, new AiSharedConfigAccess(tenants), json, scenarios, sources));
-        var proxy = new ProxyFactory(new AiEvaluationController(service, reports, sources, assistant));
+        var service = managed(new EvaluationService(store, rules, planner, handler, tasks, sets, batches,
+                items, json, scenarios, sources));
+        var rollouts = managed(new EvaluationRollouts(store, reports, planner, batches, agents, bindings,
+                new AiSharedConfigAccess(tenants), json));
+        var proxy = new ProxyFactory(new AiEvaluationController(service, reports, rollouts, sources, assistant));
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiEvaluationController) proxy.getProxy();
@@ -510,7 +514,7 @@ class EvaluationIntegrationTest {
         long set = save(null, "流程");
         var first = api.start(new Start(set, businessId, CONFIG)).getData();
         assertThrows(BusinessException.class, () -> api.start(new Start(set, businessId, CONFIG)));
-        assertEquals(1, api.batches(1, 20).getData().total());
+        assertEquals(1, api.batches(1, 20, null).getData().total());
         var report = run(first);
         save(set, "新版");
         assertThrows(BusinessException.class, () -> save(set, "并发修订"));
@@ -609,5 +613,195 @@ class EvaluationIntegrationTest {
             assertEquals("REVERTED", api.report(id).getData().batch().pilotState());
             assertThrows(BusinessException.class, () -> api.pilot(id, pilot));
         }
+    }
+
+
+    private Report startPilot(Choice choice) {
+        var report = run(api.start(new Start(save(null, "试点跟踪"), businessId, choice)).getData());
+        long id = report.batch().id();
+        report.items().forEach(item -> api.review(id, item.id(), new Review("ACCEPT", "核对完整")));
+        api.pilot(id, confirmation(report));
+        return api.report(id).getData();
+    }
+
+    private Pilot confirmation(Report report) {
+        return new Pilot(businessId, report.plan().fingerprint(), "已抽检实际业务结果");
+    }
+
+    /** 构造运行和独立的模型步骤，覆盖同一个运行多次调用、异租户同批次和非试点流量。 */
+    private void record(long id, Long batch, String state, long modelId) {
+        db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,agent_id,pilot_batch_id,status) VALUES(?,7,71,?,?,?)",
+                id, businessId, batch, state);
+        db.update("""
+                INSERT INTO ai_agent_run_step(tenant_id,run_id,seq,node_name,step_type,model_id,duration_ms,tokens_in,tokens_out)
+                VALUES(7,?,1,'decision','LLM',?,250,100,50)
+                """, id, modelId);
+    }
+
+    @Test
+    void releaseNeedsRealEvidencePermissionAndAValidCandidate() {
+        var report = startPilot(CONFIG);
+        long id = report.batch().id();
+        var confirm = confirmation(report);
+        assertEquals(0, report.rollout().stats().total());
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+        record(1, null, "SUCCEEDED", 9);
+        record(2, id, "SUCCEEDED", 9);
+        record(3, id, "SUCCEEDED", 9);
+        record(4, id, "FAILED", 9);
+        record(5, id, "WAITING_APPROVAL", 9);
+        db.update("UPDATE ai_agent_run SET tenant_id=8 WHERE id=2");
+        db.update("UPDATE ai_agent_run SET agent_id=999 WHERE id=3");
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+        record(6, id, "SUCCEEDED", 9);
+        db.update("""
+                INSERT INTO ai_agent_run_step(tenant_id,run_id,seq,node_name,step_type,model_id,duration_ms,tokens_in,tokens_out)
+                VALUES(7,6,2,'decision','LLM',9,350,200,50),(7,6,3,'lookup','TOOL',NULL,100,0,0),
+                      (8,6,4,'decision','LLM',9,20,9000,2),(7,6,5,'summary','LLM',NULL,NULL,0,0)
+                """);
+        var actual = api.report(id).getData().rollout();
+        assertTrue(actual.releaseBlockers().isEmpty());
+        assertEquals(3, actual.stats().total());
+        assertEquals(1, actual.stats().succeeded());
+        assertEquals(1, actual.stats().failed());
+        assertEquals(1, actual.stats().waiting());
+        assertEquals(4, actual.stats().calls());
+        assertEquals(1100, actual.stats().durationMs());
+        assertEquals(500, actual.stats().tokensIn());
+        assertEquals(200, actual.stats().tokensOut());
+        assertEquals(0, new BigDecimal("0.09").compareTo(actual.cost()));
+        login(7, 2, "ai:evaluation:query", "ai:evaluation:report", "ai:evaluation:publish", "ai:agent:query", "ai:agent:config");
+        assertThrows(AccessDeniedException.class, () -> api.release(id, confirm));
+        login(7, 1, ALL);
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+        login(8, 2, ALL);
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+        login(7, 2, ALL);
+        assertThrows(BusinessException.class, () -> api.release(id, new Pilot(businessId, "old", "旧报告")));
+        db.update("UPDATE ai_agent_config SET remark='新修订' WHERE id=?", businessId);
+        assertNull(overlay.applyTo(configs.getById(businessId)));
+        assertTrue(api.report(id).getData().rollout().releaseBlockers().stream().anyMatch(r -> r.contains("候选不一致")));
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+        db.update("UPDATE ai_agent_config SET remark=NULL WHERE id=?", businessId);
+        db.update("UPDATE ai_agent_run_step SET tokens_out=NULL WHERE run_id=4");
+        assertNull(api.report(id).getData().rollout().cost());
+        api.rollback(id, confirm);
+        db.update("UPDATE ai_agent_run SET status='SUCCEEDED' WHERE id=5");
+        assertEquals(1, api.report(id).getData().rollout().stats().waiting());
+    }
+
+    @Test
+    void releasePreservesAllThreeFactorsAndSupportsASeparateNextPilot() {
+        long run = 40;
+        for (var choice : List.of(CONFIG, new Choice("MODEL", 9L, 10L, null, null, null),
+                new Choice("SKILL", null, null, null, null, "builtin:action-list@1"))) {
+            var report = startPilot(choice);
+            long id = report.batch().id();
+            var confirm = confirmation(report);
+            var live = configs.getById(businessId);
+            var tracker = overlay.applyTo(live);
+            assertNotNull(tracker);
+            var current = capabilities.preview(businessId, null, false);
+            assertEquals("SKILL".equals(choice.factor()), !current.inherited());
+            if ("CONFIG".equals(choice.factor())) {
+                assertEquals(id, tracker.match(model, Optional.empty()));
+                assertNull(tracker.match(model, Optional.of(List.of())));
+            }
+            record(++run, id, "SUCCEEDED", report.plan().candidate().model().id());
+            api.release(id, confirm);
+            assertThrows(BusinessException.class, () -> api.release(id, confirm));
+            assertThrows(BusinessException.class, () -> api.rollback(id, confirm));
+            var after = configs.getById(businessId);
+            assertNull(overlay.applyTo(after));
+            assertEquals(live.getSystemPrompt(), after.getSystemPrompt());
+            assertEquals(live.getModelBindings(), after.getModelBindings());
+            assertTrue(after.getSystemPrompt().contains(CONFIG.guidance()));
+            if (!"CONFIG".equals(choice.factor())) assertTrue(after.getModelBindings().contains("10"));
+            db.update("DELETE FROM ai_agent_run WHERE pilot_batch_id=?", id);
+            var closed = api.report(id).getData();
+            assertEquals("RELEASED", closed.batch().pilotState());
+            assertEquals(1, closed.rollout().stats().succeeded());
+            assertEquals(confirm.note(), closed.rollout().releaseNote());
+            login(8, 2, ALL);
+            var other = configs.getById(businessId);
+            assertNull(overlay.applyTo(other));
+            assertEquals(configs.revision(configs.getById(businessId)), configs.revision(other));
+            assertTrue(capabilities.preview(businessId, null, false).inherited());
+            login(7, 2, ALL);
+            if ("SKILL".equals(choice.factor())) {
+                api.withdraw(id, confirm);
+                assertTrue(capabilities.preview(businessId, null, false).inherited());
+                assertThrows(BusinessException.class, () -> api.withdraw(id, confirm));
+            }
+        }
+    }
+
+    @Test
+    void withdrawnModelRestoresDefaultAndNeverReusesStaleReleaseRequests() {
+        var report = startPilot(new Choice("MODEL", 9L, 10L, null, null, null));
+        long id = report.batch().id();
+        record(53, id, "SUCCEEDED", 10);
+        var confirm = confirmation(report);
+        var config = configs.getById(businessId);
+        var inFlight = configs.getById(businessId);
+        var tracking = overlay.applyTo(inFlight);
+        assertNull(tracking.match(model, Optional.empty()));
+        api.release(id, confirm);
+        api.withdraw(id, confirm);
+        var restored = configs.getById(businessId);
+        assertNull(overlay.applyTo(restored));
+        assertEquals(config.getModelBindings(), restored.getModelBindings());
+        assertTrue(inFlight.getModelBindings().contains("10"));
+        assertThrows(BusinessException.class, () -> api.release(id, confirm));
+    }
+
+    @Test
+    void guidanceAccumulatesOnceAndWithdrawRestoresThePreviousRelease() {
+        var first = startPilot(CONFIG);
+        long one = first.batch().id();
+        record(61, one, "SUCCEEDED", 9);
+        api.release(one, confirmation(first));
+        var original = configs.getById(businessId);
+        overlay.applyTo(original);
+        var second = startPilot(new Choice("CONFIG", null, null, "合并重复事项", null, null));
+        long two = second.batch().id();
+        assertThrows(BusinessException.class, () -> api.withdraw(one, confirmation(first)));
+        record(62, two, "SUCCEEDED", 9);
+        api.release(two, confirmation(second));
+        assertEquals("SUPERSEDED", api.report(one).getData().batch().pilotState());
+        assertEquals(one, api.report(two).getData().rollout().previousReleaseId());
+        assertEquals(two, api.batches(1, 20, "RELEASED").getData().records().getFirst().id());
+        assertEquals(0, api.batches(1, 20, "ACTIVE").getData().total());
+        assertThrows(BusinessException.class, () -> api.withdraw(one, confirmation(first)));
+        var combined = configs.getById(businessId);
+        overlay.applyTo(combined);
+        assertEquals(original.getSystemPrompt() + "\n合并重复事项", combined.getSystemPrompt());
+        api.withdraw(two, confirmation(second));
+        var restored = configs.getById(businessId);
+        overlay.applyTo(restored);
+        assertEquals(original.getSystemPrompt(), restored.getSystemPrompt());
+        assertEquals("RELEASED", api.report(one).getData().batch().pilotState());
+        api.withdraw(one, confirmation(first));
+        var base = configs.getById(businessId);
+        overlay.applyTo(base);
+        assertEquals(configs.revision(configs.getById(businessId)), configs.revision(base));
+    }
+
+    @Test
+    void skillReleaseAndWithdrawRespectManualChanges() {
+        var report = startPilot(new Choice("SKILL", null, null, null, null, "builtin:action-list@1"));
+        long id = report.batch().id();
+        var tracker = overlay.applyTo(configs.getById(businessId));
+        assertEquals(id, tracker.match(model, Optional.of(List.of("builtin:action-list@1"))));
+        assertNull(tracker.match(model, Optional.empty()));
+        record(72, id, "SUCCEEDED", 9);
+        db.update("UPDATE ai_tenant_skill_binding SET bindings='[]'");
+        assertFalse(api.report(id).getData().rollout().releaseBlockers().isEmpty());
+        assertThrows(BusinessException.class, () -> api.release(id, confirmation(report)));
+        db.update("UPDATE ai_tenant_skill_binding SET bindings=?", json.writeValueAsString(report.plan().candidate().skills()));
+        api.release(id, confirmation(report));
+        db.update("UPDATE ai_tenant_skill_binding SET bindings='[]'");
+        assertThrows(BusinessException.class, () -> api.withdraw(id, confirmation(report)));
+        assertEquals("[]", db.queryForObject("SELECT bindings FROM ai_tenant_skill_binding", String.class));
     }
 }

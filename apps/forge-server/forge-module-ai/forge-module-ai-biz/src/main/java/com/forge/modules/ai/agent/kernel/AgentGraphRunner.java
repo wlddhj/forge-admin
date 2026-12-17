@@ -94,6 +94,8 @@ public class AgentGraphRunner {
         private final long deadlineNanos;
         private final boolean preferFastResponse;
         private final BusinessRunProfile profile;
+        /** 试点请求提前解析模型，后续执行直接复用，避免归属核验与实际调用读到两份配置。 */
+        private Map<String, AiModelConfig> pilotModels;
         private final ConcurrentLinkedQueue<ToolObservation> observations = new ConcurrentLinkedQueue<>();
         private String answer;
         private final BusinessCompletion complete;
@@ -182,6 +184,11 @@ public class AgentGraphRunner {
         }
         run.setStartTime(LocalDateTime.now());
         var override = skills.override(agentConfig);
+        if (business != null && business.profile != null && business.profile.observation() != null) {
+            var cache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
+            business.pilotModels = cache.resolveNodeModels(agentConfig, objectMapper, business.preferFastResponse, false).models();
+            run.setPilotBatchId(business.profile.observation().match(business.pilotModels.get("decision"), override));
+        }
         if (override.isPresent()) {
             lifecycle.insertWithSkills(run, () -> skills.snapshotOverride(override.get(), run, objectMapper));
         } else if (AgentSkillCatalog.hasPlatformBinding(agentConfig)) {
@@ -449,8 +456,9 @@ public class AgentGraphRunner {
         };
 
         RunScopedCache runCache = new RunScopedCache(agentConfigMapper, modelConfigMapper, modelResolver);
-        var nodeModels = runCache.resolveNodeModels(agentConfig, objectMapper,
-                business != null && business.preferFastResponse, assistantChat).models();
+        var nodeModels = business != null && business.pilotModels != null ? business.pilotModels
+                : runCache.resolveNodeModels(agentConfig, objectMapper,
+                        business != null && business.preferFastResponse, assistantChat).models();
         if (business != null && business.profile != null && business.profile.maxOutputTokens() != null) {
             nodeModels.replaceAll((node, model) -> modelResolver.withOutputTokenLimit(model, business.profile.maxOutputTokens()));
         }

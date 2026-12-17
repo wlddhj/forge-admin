@@ -556,7 +556,12 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 2. **设规则**　先写用户问题和模拟材料，再列出回答必须包含和禁止出现的短语，每组各 1 至 10 条，每条最多 160 字。每行一个短语。事实类题目还要提供证据原文和下一步关键词，可选中材料中的一段文字，点「从材料引用」。默认收起试点门槛，首次可保留默认值。
 3. **选差异**　同一业务 Agent 下对比两个文本决策模型、当前指导与追加指导、无技能与一个技能或同一技能的两个版本。选择技能时空白侧表示不绑定。每批最多 40 次计划调用，逐样本先基准后候选。模型仅接收配置、输入问题和模拟工具返回，不接入真实工具、业务命令或通知。输入会发给所选模型，请勿录入敏感信息。
 4. **读报告**　任务中心可跟踪本人进度、取消或重试失败任务。评测报告展示本租户批次，支持从任务结果定位。展开问题查看模拟返回和评分依据。两侧变化字段以底色标出，可展开原始输出。筛选「退化」查看自动通过变为未通过或人工认可变为驳回的样本。
-5. **复核与试点**　逐项提交一次认可或驳回及理由。复核意见与自动判定独立保留。审阅通过后选择当前租户、原评测 Agent，填写试点依据。只有基准与实际配置一致且仍能重建两侧指纹时才能启用。需要停止时，在原报告选择「回退」，核对目标并填写原因。
+5. **复核与试点**　逐项提交一次认可或驳回及理由。复核意见与自动判定独立保留。审阅通过后选择当前租户、原评测 Agent，填写试点依据。只有基准与实际配置一致且仍能重建两侧指纹时才能启用。需要停止时，在原报告选择「回退试点」，核对目标并填写原因。
+6. **看试点效果**　在「评测报告」按发布状态筛选「试点中」，打开对应报告。请从该 Agent 的实际业务入口发起请求，例如技能创建助手对应的 AI 生成技能。回到报告点「刷新」查看真实运行。评测、试跑、出题和辅助评分均不计入。
+7. **正式发布**　至少有一次成功的真实试点运行后，抽查业务结果、失败情况和费用。点「正式发布」，核对目标并填入依据。系统在提交时重新检查原评测门槛、当前生效配置及权限。通过后结束试点，保留当前租户的候选配置，释放试点名额。后续评测可使用该正式版作基准。
+8. **撤回发布**　在「已发布」的报告点「撤回发布」，填写原因。同一 Agent 有进行中的试点时请先结束试点。只能从同一因素的现行版逐版撤回，上一版会从「已替代」恢复为「已发布」。试点回退、正式发布和撤回只影响当前租户的新请求，在途运行及审批保留原快照。
+
+**试点实效口径**　以新运行实际采用的试点批次为准，不根据起止时间推算。一次业务运行可以调用多次模型。运行成功率的分母为成功、失败、输出无效与已取消的运行总数，运行中和待审批单列。成功只代表这次运行成功结束，仍要人工判断输出质量。模型平均耗时按已计时的模型调用计算，排除工具和没有调用模型的本地汇总。费用按候选模型的评测单价估算，缺用量或单价显示未知。试点中读取留存的运行与步骤，受日志保留期影响。发布或回退时保存当时汇总，后续审批、日志清理和正式版请求不会改写该依据。升级前已结束的试点没有实效快照。
 
 **场景和评分方式**　场景来自已部署、已启用且声明了评测模板的业务 Agent。完整安装共 6 个场景、44 条公开合成样本。停用目标不会删除历史版本或报告。版本固定评分策略，参见[接入指南](../development/agent-development-guide.md#34-接入评测中心)。
 
@@ -604,7 +609,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 知识与技能 | 平台技能 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
 | 运行监控 | 运行历史 | `views/ai/agent/run` | Agent 和团队运行记录、步骤明细和本人运行的经验提炼 |
 | 运行监控 | 用量统计 | `views/ai/usage` | 按日期、模型和用户查看调用明细和汇总 |
-| 运行监控 | 评测中心 | `views/ai/evaluation` | 评测集与报告、人工复核、试点和回退 |
+| 运行监控 | 评测中心 | `views/ai/evaluation` | 评测集与报告、人工复核、试点实效、正式发布与撤回 |
 | 平台设置 | 模型配置 | `views/ai/model` | 新增、编辑、启停、设置默认模型和探测模型状态 |
 | 平台设置 | SQL 白名单 | `views/ai/sql-whitelist` | 维护 SQL 工具可查询的表 |
 
@@ -836,16 +841,17 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | `GET /sets` | 无 | 查看本租户评测集版本目录，场景名称由后端返回 |
 | `GET /sets/{id}`、`POST /sets` | `edit` | 查看样本或追加修订，旧版本不覆盖 |
 | `GET /options`、`POST /batches` | `run` 及 Agent 试跑权限 | 选择可用项，冻结版本并入队 |
-| `GET /batches`、`GET /batches/{id}` | `report` | 查看批次、统计、退化样本、趋势和复核意见 |
+| `GET /batches`、`GET /batches/{id}` | `report` | 按可选的 `pilotState` 筛选批次，查看评测统计、试点实效、发布记录和复核意见 |
 | `POST /batches/{id}/rerun` | `report` 及发起评测所需权限 | 按原指纹生成新批次 |
 | `POST /batches/{id}/items/{itemId}/review` | `report`、`review` | 复核一侧结果 |
 | `POST /batches/{id}/export` | `report`、`export` | 重新授权后导出 JSON，单独记录操作日志 |
 | `POST /batches/{id}/pilot`、`POST /batches/{id}/rollback` | `report`、`publish`、`ai:agent:query` 及原配置或绑定权限 | 核对目标与评测指纹，试点或回退 |
+| `POST /batches/{id}/release`、`POST /batches/{id}/withdraw` | 试点所需权限及 `release` | 将候选转为当前租户的正式版，或撤回现行版 |
 
 - Agent 试跑需要 `ai:agent:query`、`ai:agent:run`、`ai:agent:trial`。附加指导还需 `ai:agent:config`。技能对照、试点及回退需要 `ai:tenant-skill:query` 和 `ai:tenant-skill:bind`。仍须有权查看生效技能。只能选择内置、已授权且已发布的平台版本或本租户已发布版本。
 - 后台任务类型为 `ai-evaluation`。每侧独立调用决策模型，超时 12 秒，模板和技能输出上限为 2048 token，其他为 768 token，保留至多 6000 个字符。单项结果和进度检查点一同保存。样本、规则或配置变化时不能无提示地替换版本。通用任务结果仅返回批次编号。任务过期后报告单独保留，已归档任务不能新开试点。
 - 出题和裁判各自超时 20 秒，输出上限分别为 1400 和 600 token，模型原上限更低时取较小值。两者记入日用量，不计入对照组的 token 和费用。并发评分只允许一次调用，异常中断后最多等待一分钟重试。
-- 每个租户的同一 Agent 同时只允许一项试点。模型和指导试点需 `ai:agent:config`，多租户环境限平台管理员。新请求加载租户覆盖项，共享配置保持原值。全局配置修订或候选模型参数变化后不再套用相应覆盖。技能试点沿用原显式绑定服务及版本审核、授权约束，回退时比较现有绑定，遇到手工改绑会拒绝覆盖。旧绑定若已失效须先按原技能流程处理。
+- 每个租户的同一 Agent 同时只允许一项试点。模型、指导与技能各自可有一个现行正式版。模型和指导的试点、发布与撤回需 `ai:agent:config`，多租户环境限平台管理员。新请求先加载正式版，再应用试点，共享配置保持原值。指导按版本累计追加。全局配置修订或候选模型参数变化后不再套用相应覆盖。技能试点写入原显式绑定，保留版本审核和授权约束。正式发布时核对绑定，回退和撤回时比较现有绑定，遇到手工改绑会拒绝覆盖。旧绑定若已失效须先按原技能流程处理。
 
 ---
 
@@ -896,14 +902,14 @@ ai:
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
 | `ai_experience` | 脱敏经验与采纳记录 | `tenant_id`、`run_id` 唯一。记录验收人、方法指纹、审阅结果和私有工作稿编号、编码及初始指纹 |
-| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
+| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`pilot_batch_id`（命中的租户试点批次）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
 | `ai_agent_approval_resume` | 对话和团队的工具审批恢复队列 | `todo_id`（恢复幂等键）、`run_id`、决定、租约和领取次数，执行或收尾完成后移除 |
 | `ai_agent_task` | 用户提交的后台长任务 | `task_type`、业务范围、发起人、活跃分组、进度、租约、输入、检查点、结果 |
 | `ai_evaluation_set` | 评测集版本 | 租户、系列、修订、场景、评分策略、样本及可选来源运行编号、门槛与内容指纹 |
-| `ai_evaluation_batch` | 评测及试点批次 | 版本、任务、原批次、双侧配置摘要、试点目标与回退记录 |
+| `ai_evaluation_batch` | 评测及试点批次 | 版本、任务、原批次、双侧配置摘要、试点目标、实效快照、正式版、同因素上一版与撤回记录 |
 | `ai_evaluation_item` | 单侧判定 | 批次、样本序号、组别、输出、原因、时延、用量、估价、AI 裁判意见、评分占用截止时间和人工复核意见 |
 | `ai_agent_checkpoint` | 检查点（LangGraph4j） | `run_id`、`thread_id`、`checkpoint_id`、`state`（状态快照 JSON）——审批恢复依据 |
 | `ai_agent_job_execution` | 通用任务执行流水 | `tenant_id`、`job_id`、`window_time`、`attempt_no` 唯一，记录触发人、状态、运行编号和截止时间 |
@@ -967,6 +973,8 @@ ai:
 脚本在业务任务及运行表添加心跳列，在运行表添加当前步骤列，创建 `ai_task_event`、`ai_task_event_kind` 字典和 11 个单语句触发器。需要 DDL 和 `TRIGGER` 权限，启用二进制日志时先由数据库管理员核对实例的触发器创建策略。保留触发器定义者对来源表和事件表的必要访问权限。触发器与任务写入同事务，写入事件失败也会阻止原状态更新。上线前验证事件表容量、写入与回滚，重复执行只重建同名触发器并保留历史。回退后端时保留新增列、字典与事件表。如需停记，暂停写入并只移除该脚本列出的触发器，确认任务恢复正常后再开放提交。
 
 **5B-1+ 评测能力增强**　已有 5B-1 库先备份，在更新后端前运行[评测增强增量脚本](../../sql/upgrade-20261217-ai-evaluation-plus.sql)或等价的 `V2026121710__ai_evaluation_plus.sql`，给 `ai_evaluation_item` 增加可空的 `judge_json` 和 `judge_until`。更早的版本先完成下方 5B-1 建表步骤。新库使用最新 `sql/init-ai.sql`。所有运行节点更新后再开放新场景，避免旧节点领取新协议任务。回退先停止新任务、处理在途评测和试点，保留新增列、样本版本及报告。旧版无法执行新增场景。
+
+5B-1.2 已有评测库在升级后端前执行[租户试点实效与正式发布脚本](../../sql/upgrade-20261217-ai-evaluation-release.sql)或等价的 `V2026121714__ai_evaluation_release.sql`。增加运行归属、批次留档和版本字段，扩展 `ai_evaluation_pilot` 字典。历史运行不回填。新库执行最新的 `sql/init.sql` 和 `sql/init-ai.sql`。所有节点升级完成后刷新字典与权限缓存，按需配置套餐和角色并重新登录。新增的 `ai:evaluation:release` 默认只授予内置平台角色，原试点权限不自动扩权。降级前停止新发布，回退试点并撤回各因素正式版，保留快照与操作记录。
 
 **5B-1 评测中心**　旧库完成 5A-3 后备份，运行[评测中心增量脚本](../../sql/upgrade-20261217-ai-evaluation.sql)或等价的 `V2026121709__ai_evaluation.sql`。新库使用 `sql/init-ai.sql`。先建立三张租户表，再部署所有后端节点和管理端。脚本新增五类字典及菜单，默认只为内置平台角色分配新权限。已有 5B-1 环境先更新后端，再更新管理端。各节点都从业务 Agent 加载场景后，运行[场景字典清理脚本](../../sql/upgrade-20261217-ai-evaluation-scenario-cleanup.sql)逻辑删除旧的内置字典 `ai_evaluation_scenario` 及其字典项，保留评测集中的场景编码。检查套餐、角色、字典缓存并重新登录。回退前停止发起评测，处理排队及执行中的任务，先从原报告回退试点，确认技能绑定，再撤销授权并回退应用。保留评测集、报告和审计记录。
 

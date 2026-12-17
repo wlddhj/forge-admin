@@ -75,6 +75,7 @@ public class AgentRuntimeImpl implements AgentRuntime {
             throw new BusinessException("业务资源标识超过 128 字符");
         }
         var config = enabledConfig(spec.code());
+        var observation = overlay.applyTo(config);
         I input = authorizeAndLoad.get();
         var prepared = definition.prepare(input, scope);
         if (prepared.tools().stream().anyMatch(t -> !spec.tools().contains(t.definition()))) {
@@ -93,7 +94,8 @@ public class AgentRuntimeImpl implements AgentRuntime {
         config.setMaxSteps(budget.steps());
         config.setToolsPerStep(budget.toolsPerStep());
         config.setTimeoutSeconds(budget.seconds());
-        var profile = BusinessRunProfile.of(phase, required, admin, config.getUserPromptTemplate(), config.getTimeoutSeconds());
+        var profile = BusinessRunProfile.of(phase, required, admin, config.getUserPromptTemplate(),
+                config.getTimeoutSeconds(), observation);
         var value = new AtomicReference<R>();
         var result = runner.runBusiness(config, request, null, definition.preferFastResponse(), profile,
                 definition.guard(input), (run, answer, observations) -> {
@@ -158,7 +160,6 @@ public class AgentRuntimeImpl implements AgentRuntime {
         // 同一事务的 MyBatis 一级缓存可能复用实体，试点只能作用于请求副本。
         var scoped = new AiAgentConfig();
         org.springframework.beans.BeanUtils.copyProperties(config, scoped);
-        overlay.applyTo(scoped);
         return scoped;
     }
 

@@ -209,6 +209,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_config` (
 -- ========================================
 CREATE TABLE IF NOT EXISTS `ai_agent_run` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `pilot_batch_id` bigint DEFAULT NULL COMMENT '实际使用试点配置的评测批次，其他运行为空',
   `agent_id` bigint DEFAULT NULL COMMENT 'Agent配置ID(团队运行为NULL)',
   `team_id` bigint DEFAULT NULL COMMENT '团队ID(团队协作运行时)',
   `conversation_id` bigint DEFAULT NULL COMMENT '关联会话ID',
@@ -229,6 +230,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_run` (
   `create_time` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `update_time` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
   `deleted` tinyint DEFAULT 0 COMMENT '删除标记',
+  KEY idx_run_pilot (tenant_id,pilot_batch_id,agent_id,deleted),
   PRIMARY KEY (`id`),
   KEY `idx_agent_id` (`agent_id`),
   KEY `idx_team_id` (`team_id`),
@@ -1531,6 +1533,13 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_batch (
     plan_json MEDIUMTEXT NOT NULL COMMENT '不含密钥和技能正文的配置、绑定及指纹快照',
     pilot_state VARCHAR(16) NOT NULL COMMENT '试点状态，字典 ai_evaluation_pilot',
     active_agent_id BIGINT DEFAULT NULL COMMENT '仅试点期间占用，同租户同一 Agent 仅一个',
+    released_agent_id BIGINT DEFAULT NULL COMMENT '仅现行正式版占用，每个租户和 Agent 的每个因素限一版',
+    previous_release_id BIGINT DEFAULT NULL COMMENT '被替代的同因素正式批次，撤回时恢复',
+    release_guidance MEDIUMTEXT DEFAULT NULL COMMENT '正式版累计附加指导，不含平台指令',
+    release_by BIGINT DEFAULT NULL COMMENT '正式发布人',
+    release_time DATETIME DEFAULT NULL COMMENT '正式发布时间',
+    release_note VARCHAR(300) DEFAULT NULL COMMENT '正式发布依据',
+    pilot_metrics TEXT DEFAULT NULL COMMENT '结束试点时的真实运行统计快照，历史批次可为空',
     publish_by BIGINT DEFAULT NULL COMMENT '确认试点的人',
     publish_time DATETIME DEFAULT NULL COMMENT '试点生效时间',
     publish_note VARCHAR(300) DEFAULT NULL COMMENT '审阅报告后的试点依据',
@@ -1543,6 +1552,7 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_batch (
     update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     deleted TINYINT NOT NULL DEFAULT 0 COMMENT '逻辑删除标志',
     PRIMARY KEY (id),
+    UNIQUE KEY uk_eval_release (tenant_id,released_agent_id,factor),
     UNIQUE KEY uk_eval_agent_pilot (tenant_id,active_agent_id),
     UNIQUE KEY uk_eval_task (tenant_id,task_id),
     KEY idx_eval_history (tenant_id,set_id,factor,id),
@@ -1631,4 +1641,25 @@ SELECT r.id,m.id FROM sys_role r JOIN sys_menu m ON m.deleted=0
 WHERE r.id=1 AND r.role_code='SUPER_ADMIN' AND r.deleted=0 AND @eval_menu IS NOT NULL
   AND (m.id IN (@eval_parent,@eval_menu) OR (m.parent_id=@eval_menu AND m.menu_type=2
        AND m.permission IN ('ai:evaluation:edit','ai:evaluation:run','ai:evaluation:report','ai:evaluation:review','ai:evaluation:export','ai:evaluation:publish')));
+COMMIT;
+
+-- 5B-1.2 租户正式发布与撤回。
+START TRANSACTION;
+INSERT INTO sys_dict_data (dict_type,dict_label,dict_value,dict_sort,list_class,status)
+SELECT t.dict_type,d.title,d.val,d.seq,d.style,1 FROM sys_dict_type t CROSS JOIN (
+    SELECT '已发布' title, 'RELEASED' val, 4 seq, 'success' style
+    UNION ALL SELECT '已替代','SUPERSEDED',5,'info'
+) d WHERE t.dict_type='ai_evaluation_pilot' AND t.deleted=0 AND t.is_system=1
+    AND NOT EXISTS (SELECT 1 FROM sys_dict_data x WHERE x.dict_type=t.dict_type AND x.dict_value=d.val AND x.deleted=0);
+
+-- 仅在标准评测菜单下新增独立权限。已有试点权限不自动获得正式发布权。
+SET @release_menu = (SELECT MIN(id) FROM sys_menu WHERE deleted=0 AND menu_type=1
+    AND component_path='/views/ai/evaluation/index' AND route_path='/ai/evaluation' AND permission='ai:evaluation:query' HAVING COUNT(*)=1);
+INSERT INTO sys_menu (menu_name,parent_id,route_path,component_path,icon,sort_order,menu_type,permission,status,visible,is_external,is_cached)
+SELECT '正式发布与撤回',@release_menu,'','','',7,2,'ai:evaluation:release',1,1,0,0 FROM DUAL
+WHERE @release_menu IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sys_menu WHERE permission='ai:evaluation:release');
+INSERT IGNORE INTO sys_role_menu (role_id,menu_id)
+SELECT r.id,m.id FROM sys_role r JOIN sys_menu m ON m.deleted=0
+WHERE r.id=1 AND r.role_code='SUPER_ADMIN' AND r.deleted=0 AND m.parent_id=@release_menu
+    AND m.menu_type=2 AND m.permission='ai:evaluation:release';
 COMMIT;

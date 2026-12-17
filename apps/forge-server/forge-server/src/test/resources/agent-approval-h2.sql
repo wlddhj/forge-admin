@@ -207,6 +207,7 @@ CREATE TABLE ai_agent_team_member (
 );
 
 CREATE TABLE ai_agent_run (
+    pilot_batch_id BIGINT DEFAULT NULL,
     id bigint NOT NULL AUTO_INCREMENT,
     parent_task_id bigint DEFAULT NULL,
     agent_id bigint DEFAULT NULL,

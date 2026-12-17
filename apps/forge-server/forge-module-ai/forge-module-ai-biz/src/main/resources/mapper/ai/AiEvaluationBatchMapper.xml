@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiEvaluationBatchMapper">
+    <!-- 运行按主键去重，模型耗时与用量按步骤累加。步骤表没有逻辑删除列。
+         仅带模型编号的步骤属于实际模型调用，排除本地汇总节点。缺步骤、用量不完整或模型不符时保留运行数量，但不能按候选单价给出完整费用。 -->
+    <select id="pilotStats" resultType="com.forge.modules.ai.dto.agent.Evaluation$PilotStats">
+        SELECT COUNT(DISTINCT r.id) AS total,
+               COUNT(DISTINCT CASE WHEN r.status='SUCCEEDED' THEN r.id END) AS succeeded,
+               COUNT(DISTINCT CASE WHEN r.status='FAILED' THEN r.id END) AS failed,
+               COUNT(DISTINCT CASE WHEN r.status='INVALID_OUTPUT' THEN r.id END) AS invalid,
+               COUNT(DISTINCT CASE WHEN r.status='CANCELLED' THEN r.id END) AS cancelled,
+               COUNT(DISTINCT CASE WHEN r.status='RUNNING' THEN r.id END) AS running,
+               COUNT(DISTINCT CASE WHEN r.status='WAITING_APPROVAL' THEN r.id END) AS waiting,
+               COUNT(s.id) AS calls, COUNT(s.duration_ms) AS timed, COALESCE(SUM(s.duration_ms),0) AS durationMs,
+               COALESCE(SUM(s.tokens_in),0) AS tokensIn, COALESCE(SUM(s.tokens_out),0) AS tokensOut,
+               COUNT(CASE WHEN s.model_id IS NULL OR s.model_id != #{model}
+                         OR s.tokens_in IS NULL OR s.tokens_out IS NULL OR s.tokens_in + s.tokens_out = 0
+                         THEN 1 END) AS missingUsage,
+               MAX(r.start_time) AS lastStartTime
+        FROM ai_agent_run r
+        LEFT JOIN ai_agent_run_step s ON s.tenant_id = r.tenant_id AND s.run_id = r.id AND s.step_type = 'LLM' AND s.model_id IS NOT NULL
+        WHERE r.deleted = 0 AND r.tenant_id = #{tenant} AND r.agent_id = #{agent} AND r.pilot_batch_id = #{batch}
+    </select>
+</mapper>

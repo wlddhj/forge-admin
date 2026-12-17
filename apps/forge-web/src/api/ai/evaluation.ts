@@ -87,7 +87,7 @@ export interface Batch extends Omit<SetRow, 'seriesKey' | 'fingerprint'> {
   state: AgentTask['status'] | 'ARCHIVED'
   completed: number
   originId?: string
-  pilotState: 'NONE' | 'ACTIVE' | 'REVERTED'
+  pilotState: 'NONE' | 'ACTIVE' | 'REVERTED' | 'RELEASED' | 'SUPERSEDED'
 }
 
 /** 版本指纹由后端生成，重跑不提交前端草稿。 */
@@ -129,7 +129,41 @@ export interface Metrics {
   cost?: number | null
 }
 
+/** 真实试点运行去重统计。模型步骤总耗时单位为毫秒，最近启动时间为毫秒时间戳。 */
+export interface PilotStats {
+  total: number
+  succeeded: number
+  failed: number
+  invalid: number
+  cancelled: number
+  running: number
+  waiting: number
+  calls: number
+  timed: number
+  durationMs: string
+  tokensIn: string
+  tokensOut: string
+  missingUsage: number
+  lastStartTime?: number
+}
+
+/** 当前租户的试点决定。历史批次可能缺少快照，估算金额（元）为空表示无法核算。 */
+export interface Rollout {
+  stats?: PilotStats
+  cost?: number | null
+  releaseBlockers: string[]
+  previousReleaseId?: string
+  /** 正式发布时间，毫秒时间戳。 */
+  releaseTime?: number
+  releaseNote?: string
+}
+
+/** 每种操作独立调用授权端点，避免旧弹窗将试点回退误发为撤回正式版。 */
+export type PilotAction = 'pilot' | 'rollback' | 'release' | 'withdraw'
+
+/** 评测报告和可选的试点实效。试点、回退时间均为毫秒时间戳。 */
 export interface Report {
+  rollout?: Rollout
   batch: Batch
   dataset: Dataset
   plan: {
@@ -179,8 +213,9 @@ export const evaluationApi = {
   /** 只发送当前选中的对照项，不携带其他面板值。 */
   start: (setId: string, agentId: string, choice: Choice) =>
     request.post<Ticket>(batches, { setId, agentId, choice }).then(r => r.data),
-  batches: (pageNum: number, pageSize: number, signal: AbortSignal) =>
-    request.get<Page<Batch>>(batches, { params: { pageNum, pageSize }, signal }).then(r => r.data),
+  /** 服务端按发布状态过滤，清空时包含所有批次。 */
+  batches: (pageNum: number, pageSize: number, signal: AbortSignal, pilotState?: string) =>
+    request.get<Page<Batch>>(batches, { params: { pageNum, pageSize, pilotState }, signal }).then(r => r.data),
   report: (id: string, signal: AbortSignal) =>
     request.get<Report>(`${batches}/${id}`, { signal }).then(r => r.data),
   rerun: (id: string) => request.post<Ticket>(`${batches}/${id}/rerun`).then(r => r.data),
@@ -189,7 +224,7 @@ export const evaluationApi = {
     request.post<Report>(`${batches}/${id}/export`, undefined, { signal }).then(r => r.data),
   review: (id: string, item: string, verdict: Verdict, comment: string) =>
     request.post<void>(`${batches}/${id}/items/${item}/review`, { verdict, comment }),
-  /** 试点和回退使用报告指纹二次确认，只对当前租户生效。 */
-  pilot: (id: string, rollback: boolean, agentId: string, fingerprint: string, note: string) =>
-    request.post<void>(`${batches}/${id}/${rollback ? 'rollback' : 'pilot'}`, { agentId, fingerprint, note })
+  /** 试点、回退、正式发布和撤回使用报告指纹二次确认，只对当前租户生效。 */
+  pilot: (id: string, action: PilotAction, agentId: string, fingerprint: string, note: string) =>
+    request.post<void>(`${batches}/${id}/${action}`, { agentId, fingerprint, note })
 }

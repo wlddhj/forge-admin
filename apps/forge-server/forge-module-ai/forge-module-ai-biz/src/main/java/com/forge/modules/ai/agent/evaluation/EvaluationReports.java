@@ -7,10 +7,12 @@ import com.forge.modules.ai.dto.agent.Evaluation;
 import com.forge.modules.ai.dto.agent.Evaluation.Batch;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Judgment;
+import com.forge.modules.ai.dto.agent.Evaluation.PilotStats;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
 import com.forge.modules.ai.dto.agent.Evaluation.Point;
 import com.forge.modules.ai.dto.agent.Evaluation.Report;
 import com.forge.modules.ai.dto.agent.Evaluation.ResultRow;
+import com.forge.modules.ai.dto.agent.Evaluation.Rollout;
 import com.forge.modules.ai.dto.agent.Evaluation.SetRow;
 import com.forge.modules.ai.entity.AiAgentTask;
 import com.forge.modules.ai.entity.AiEvaluationBatch;
@@ -20,11 +22,14 @@ import com.forge.modules.ai.mapper.AiAgentTaskMapper;
 import com.forge.modules.ai.mapper.AiEvaluationBatchMapper;
 import com.forge.modules.ai.mapper.AiEvaluationItemMapper;
 import com.forge.modules.ai.mapper.AiEvaluationSetMapper;
+import com.forge.modules.ai.service.EvaluationPlanner;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +48,7 @@ public class EvaluationReports {
     private final EvaluationRules rules;
     private final ObjectMapper json;
     private final EvaluationScenarios scenarios;
+    private final EvaluationPlanner planner;
 
     /** 历史版本可以复测，按创建顺序倒排。 */
     public Evaluation.Page<SetRow> sets(int number, int size) {
@@ -68,10 +74,12 @@ public class EvaluationReports {
     }
 
     /** 批次与任务只按本租户、类型、发起人、目标编号对应，不会返回通用任务的输入和检查点。 */
-    public Evaluation.Page<Batch> batches(int number, int size) {
+    /** 发布状态在数据库分页前筛选，始终限定本租户。 */
+    public Evaluation.Page<Batch> batches(int number, int size, String pilotState) {
         var page = batches.selectPage(page(number, size), new LambdaQueryWrapper<AiEvaluationBatch>()
                 .eq(AiEvaluationBatch::getTenantId, store.tenant())
-                .select(AiEvaluationBatch.class, f -> !"planJson".equals(f.getProperty()))
+                .eq(pilotState != null && !pilotState.isBlank(), AiEvaluationBatch::getPilotState, pilotState)
+                .select(AiEvaluationBatch.class, f -> !List.of("planJson", "releaseGuidance", "pilotMetrics").contains(f.getProperty()))
                 .orderByDesc(AiEvaluationBatch::getId));
         return new Evaluation.Page<>(summaries(page.getRecords()), page.getTotal());
     }
@@ -114,7 +122,47 @@ public class EvaluationReports {
         var candidate = rules.metrics(results, "CANDIDATE", batch.sampleCount());
         var blockers = rules.blockers(batch, plan.matchesBaseline(), data.limits(), base, candidate);
         return new Report(batch, data, plan, results.stream().map(this::result).toList(), base, candidate,
-                trend(batch), blockers, row.getPublishNote(), row.getPublishTime(), row.getRollbackNote(), row.getRollbackTime());
+                trend(batch), blockers, row.getPublishNote(), row.getPublishTime(), row.getRollbackNote(), row.getRollbackTime(),
+                rollout(row, plan, data, blockers));
+    }
+
+    /** 只有在试点期间查询运行。结束后读取决策快照，避免日志清理或迟到审批改写发布依据。 */
+    private Rollout rollout(AiEvaluationBatch row, Plan plan, Dataset dataset, List<String> blockers) {
+        if ("NONE".equals(row.getPilotState())) return null;
+        var reasons = new ArrayList<String>();
+        PilotStats stats;
+        if ("ACTIVE".equals(row.getPilotState())) {
+            stats = liveStats(row, plan);
+            reasons.addAll(blockers);
+            if (stats.succeeded() == 0) reasons.add("至少需要一次成功的真实试点运行");
+            // 发布事务在锁定目标后重新生成报告。无法核对现状时仍可读旧报告、回退，不能发布。
+            if (!EvaluationPlanner.has("ai:agent:query")) {
+                reasons.add("缺少核对当前 Agent 的权限");
+            } else {
+                try {
+                    planner.verifyLive(plan, dataset);
+                } catch (BusinessException unavailable) {
+                    reasons.add("当前配置与候选不一致或不可用，请检查模型、指导、技能和授权");
+                }
+            }
+        } else {
+            stats = row.getPilotMetrics() == null ? null : json.readValue(row.getPilotMetrics(), PilotStats.class);
+        }
+        var model = plan.candidate().model();
+        BigDecimal cost = null;
+        if (stats != null && stats.calls() > 0 && stats.missingUsage() == 0
+                && model.inputPrice() != null && model.inputPrice().signum() > 0
+                && model.outputPrice() != null && model.outputPrice().signum() > 0) {
+            cost = model.inputPrice().multiply(BigDecimal.valueOf(stats.tokensIn()))
+                    .add(model.outputPrice().multiply(BigDecimal.valueOf(stats.tokensOut())))
+                    .movePointLeft(3).setScale(9, RoundingMode.HALF_UP);
+        }
+        return new Rollout(stats, cost, reasons, row.getPreviousReleaseId(), row.getReleaseTime(), row.getReleaseNote());
+    }
+
+    /** 只接受通过 store.batch 读取的当前租户批次。回退不以原评测任务仍存在为前提。 */
+    PilotStats liveStats(AiEvaluationBatch row, Plan plan) {
+        return batches.pilotStats(row.getTenantId(), row.getAgentId(), row.getId(), plan.candidate().model().id());
     }
 
     private ResultRow result(AiEvaluationItem i) {

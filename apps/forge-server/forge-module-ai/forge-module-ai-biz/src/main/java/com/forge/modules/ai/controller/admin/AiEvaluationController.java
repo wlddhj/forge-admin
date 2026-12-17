@@ -3,6 +3,8 @@ package com.forge.modules.ai.controller.admin;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.evaluation.EvaluationReports;
+import com.forge.modules.ai.agent.evaluation.EvaluationRollouts;
+import com.forge.modules.ai.agent.evaluation.EvaluationRollouts.Action;
 import com.forge.modules.ai.agent.evaluation.EvaluationService;
 import com.forge.modules.ai.agent.evaluation.EvaluationSources;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
@@ -46,6 +48,7 @@ import java.util.List;
 public class AiEvaluationController {
     private final EvaluationService service;
     private final EvaluationReports reports;
+    private final EvaluationRollouts rollouts;
     private final EvaluationSources sources;
     private final EvaluationAssistant assistant;
 
@@ -150,13 +153,13 @@ public class AiEvaluationController {
         return Result.success(service.rerun(id));
     }
 
-    /** 查询评测批次和进度。 */
+    /** 按试点或发布状态筛选本租户批次，未指定时包含全部历史记录。 */
     @Operation(summary = "查询评测批次和进度")
     @GetMapping("/batches")
     @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:report')")
     public Result<Page<Batch>> batches(@RequestParam(defaultValue = "1") int pageNum,
-            @RequestParam(defaultValue = "20") int pageSize) {
-        return Result.success(reports.batches(pageNum, pageSize));
+            @RequestParam(defaultValue = "20") int pageSize, @RequestParam(required = false) String pilotState) {
+        return Result.success(reports.batches(pageNum, pageSize, pilotState));
     }
 
     /** 查看评测报告与历史趋势。 */
@@ -198,7 +201,7 @@ public class AiEvaluationController {
     @OperationLog(title = "确认当前租户试点", businessType = OperationLog.BusinessType.UPDATE,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<Void> pilot(@PathVariable long id, @Valid @RequestBody Pilot request) {
-        service.pilot(id, request, false);
+        rollouts.transition(id, request, Action.START);
         return Result.success();
     }
 
@@ -210,7 +213,31 @@ public class AiEvaluationController {
     @OperationLog(title = "回退当前租户试点", businessType = OperationLog.BusinessType.UPDATE,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<Void> rollback(@PathVariable long id, @Valid @RequestBody Pilot request) {
-        service.pilot(id, request, true);
+        rollouts.transition(id, request, Action.ROLLBACK);
+        return Result.success();
+    }
+
+    /** 正式发布当前租户试点，需要独立发布权限和原目标操作权限。 */
+    @Operation(summary = "正式发布当前租户试点")
+    @PostMapping("/batches/{id}/release")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:report') "
+            + "and hasAuthority('ai:evaluation:publish') and hasAuthority('ai:evaluation:release') and hasAuthority('ai:agent:query')")
+    @OperationLog(title = "正式发布当前租户试点", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Void> release(@PathVariable long id, @Valid @RequestBody Pilot request) {
+        rollouts.transition(id, request, Action.RELEASE);
+        return Result.success();
+    }
+
+    /** 撤回当前租户的现行正式版，需要独立发布权限和原目标操作权限。 */
+    @Operation(summary = "撤回当前租户的现行正式版")
+    @PostMapping("/batches/{id}/withdraw")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:report') "
+            + "and hasAuthority('ai:evaluation:publish') and hasAuthority('ai:evaluation:release') and hasAuthority('ai:agent:query')")
+    @OperationLog(title = "撤回当前租户的现行正式版", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Void> withdraw(@PathVariable long id, @Valid @RequestBody Pilot request) {
+        rollouts.transition(id, request, Action.WITHDRAW);
         return Result.success();
     }
 }

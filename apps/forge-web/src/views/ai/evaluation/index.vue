@@ -9,6 +9,10 @@
               <el-radio-button value="sets">评测集</el-radio-button>
               <el-radio-button value="batches">评测报告</el-radio-button>
             </el-radio-group>
+            <el-select v-if="reports" v-model="pilotState" clearable placeholder="发布状态" aria-label="发布状态"
+              :style="{ width: isMobile ? '104px' : '140px' }" @change="filterReports">
+              <el-option v-for="state in states" :key="state.dictValue" :value="state.dictValue" :label="state.dictLabel" />
+            </el-select>
             <el-button v-if="!reports && hasPermission('ai:evaluation:edit')" type="primary" @click="edit()">新建评测集</el-button>
           </div>
         </template>
@@ -49,7 +53,7 @@
                 </template>
               </template>
             </vxe-column>
-            <vxe-column field="pilotState" title="试点" width="102">
+            <vxe-column field="pilotState" title="发布状态" width="102">
               <template #default="{ row }"><dict-value :dict-type="DICT_TYPE.AI_EVALUATION_PILOT" :value="row.pilotState" /></template>
             </vxe-column>
           </template>
@@ -83,7 +87,7 @@
           </template>
         </vxe-column>
         <template #empty>
-          <el-empty :image-size="76" :description="failed ? '加载失败，请刷新重试' : reports ? '还没有评测报告' : '暂无评测集，可从流程巡检或合同评审示例开始'" />
+          <el-empty :image-size="76" :description="failed ? '加载失败，请刷新重试' : reports ? '暂无符合条件的评测报告' : '暂无评测集，可从流程巡检或合同评审示例开始'" />
         </template>
       </vxe-table>
       <TablePagination v-model:page-num="pageNum" v-model:page-size="pageSize" :total="total" @change="getList()" />
@@ -101,6 +105,7 @@ import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { evaluationApi, type Batch, type SetRow, type Ticket } from '@/api/ai/evaluation'
 import { agentTaskApi } from '@/api/ai/agentTask'
 import { useTaskResult } from '@/composables/useTaskResult'
+import { useDict } from '@/composables/useDict'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -132,6 +137,8 @@ const total = ref(0)
 const rows = ref<(SetRow | Batch)[]>([])
 const tab = ref<'sets' | 'batches'>('sets')
 const reports = computed(() => tab.value === 'batches')
+const pilotState = ref<string>()
+const { dictData: states } = useDict(DICT_TYPE.AI_EVALUATION_PILOT)
 const canReport = computed(() => hasPermission('ai:evaluation:report'))
 const loading = ref(false)
 const failed = ref(false)
@@ -153,7 +160,9 @@ async function getList(background = false) {
   pending = request
   loading.value = !background
   try {
-    const page = await evaluationApi[tab.value](pageNum.value, pageSize.value, request.signal)
+    const page = reports.value
+      ? await evaluationApi.batches(pageNum.value, pageSize.value, request.signal, pilotState.value)
+      : await evaluationApi.sets(pageNum.value, pageSize.value, request.signal)
     if (request.signal.aborted) return
     rows.value = page.records
     total.value = Number(page.total)
@@ -173,7 +182,13 @@ async function getList(background = false) {
   }
 }
 
+function filterReports() {
+  pageNum.value = 1
+  void getList()
+}
+
 function switchTab(value: unknown) {
+  pilotState.value = undefined
   tab.value = value === 'batches' && canReport.value ? 'batches' : 'sets'
   pageNum.value = 1
   rows.value = []

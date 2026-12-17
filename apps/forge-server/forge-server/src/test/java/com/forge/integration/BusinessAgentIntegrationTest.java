@@ -183,6 +183,7 @@ public class BusinessAgentIntegrationTest {
     private final TenantProperties tenants = new TenantProperties();
     private final SysUserService users = mock(SysUserService.class);
     private final LlmClient llm = mock(LlmClient.class);
+    private final EvaluationOverlay overlay = mock(EvaluationOverlay.class);
     private final NativeToolCalling nativeTools = mock(NativeToolCalling.class);
     private final SysUser requester = user(REQUESTER);
     private final JsonMapper json;
@@ -286,8 +287,7 @@ public class BusinessAgentIntegrationTest {
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json, List.of()));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
         var runner = graph(configs, steps);
-        runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands,
-                org.mockito.Mockito.mock(EvaluationOverlay.class));
+        runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands, overlay);
         beans.addBean("runtime", runtime);
         controller = new ContractContractController(null, agent, runtime);
         clauseSearch = new ContractReferenceClauses(session.getMapper(CtTemplateMapper.class),
@@ -1170,6 +1170,8 @@ public class BusinessAgentIntegrationTest {
                 response(Map.of("code", "bad-link", "name", "链接", "description", "概要", "instructions", "https://example.org")),
                 response(Map.of("code", "extra", "name", "越权", "description", "概要", "instructions", "检查", "revision", 1)));
 
+        // 仅首个请求命中试点。真实图必须使用归属核验时解析的决策模型，回调本身不能进入审计正文。
+        when(overlay.applyTo(any())).thenReturn((model, binding) -> model != null ? 81L : null).thenReturn(null);
         var result = runtime.runOn(creator, "platform", () -> goal);
         assertEquals("SUCCEEDED", result.status().name());
         var content = result.value().content();
@@ -1177,10 +1179,14 @@ public class BusinessAgentIntegrationTest {
         assertEquals("1. 核对各周待办。\n2. 标记增幅超过 2.5% 的事项。", content.instructions());
         assertTrue(result.observations().isEmpty());
         var run = runs.selectById(result.runId());
+        assertEquals(81L, run.getPilotBatchId());
+        assertFalse(json.writeValueAsString(run).contains("pilotBatchId"));
+        assertFalse(run.getExecutionProfile().contains("observation"));
         assertEquals("技能创建助手", run.getInputSummary());
         assertFalse(run.getExecutionProfile().contains(goal.goal()));
         assertFalse(run.getFinalAnswer().contains("核对各周待办"));
         var inline = runtime.runOn(creator, "platform", () -> goal);
+        assertNull(runs.selectById(inline.runId()).getPilotBatchId());
         assertEquals("1. 收集任务。\n2. 按状态分类。\n3. 逐项概括。\n4. 核实进度。", inline.value().content().instructions());
         for (String reason : List.of("BUSINESS_REJECTED", "BUSINESS_REJECTED", "BUSINESS_REJECTED", "INVALID_FORMAT")) {
             var invalid = runtime.runOn(creator, "platform", () -> goal);

@@ -77,7 +77,7 @@ public final class Evaluation {
     /** 逐项人工意见不覆盖自动判定。 */
     public record Review(@NotNull @Pattern(regexp = "ACCEPT|REJECT") String verdict,
                          @NotBlank @Size(max = 300) String comment) {}
-    /** 试点和回退二次确认目标与评测指纹。 */
+    /** 试点、正式发布、回退与撤回共用的目标、评测指纹和操作依据。 */
     public record Pilot(@Positive long agentId, @NotBlank @Size(max = 64) String fingerprint,
                         @NotBlank @Size(max = 300) String note) {}
 
@@ -120,8 +120,21 @@ public final class Evaluation {
     /** 同版同因素的历史点保留两侧的版本指纹及统计。 */
     public record Point(long batchId, LocalDateTime createdAt, String baseHash, String candidateHash,
                         Metrics base, Metrics candidate) {}
-    /** 明细包含精确版本、人工意见、试点门槛与回退留痕。 */
+    /**
+     * 按真实运行计数。waiting 包含待审批，running 仅为运行中。模型步骤单独按次统计，
+     * durationMs 为有耗时记录的 timed 次调用总毫秒数，missingUsage 含没有任何可核对步骤的运行。
+     */
+    public record PilotStats(int total, int succeeded, int failed, int invalid, int cancelled, int running,
+                             int waiting, int calls, int timed, long durationMs, long tokensIn, long tokensOut,
+                             int missingUsage, LocalDateTime lastStartTime) {}
+
+    /** 结束试点后展示当时的统计，单价或用量不完整时估算金额（元）为空。历史试点可能没有统计。 */
+    public record Rollout(PilotStats stats, BigDecimal cost, List<String> releaseBlockers, Long previousReleaseId,
+                          LocalDateTime releaseTime, String releaseNote) {}
+
+    /** 明细包含精确版本、人工意见、试点门槛与发布、回退留痕。未试点时 rollout 为空。 */
     public record Report(Batch batch, Dataset dataset, Plan plan, List<ResultRow> items,
                          Metrics base, Metrics candidate, List<Point> trend, List<String> blockers,
-                         String publishNote, LocalDateTime publishTime, String rollbackNote, LocalDateTime rollbackTime) {}
+                         String publishNote, LocalDateTime publishTime, String rollbackNote, LocalDateTime rollbackTime,
+                         Rollout rollout) {}
 }

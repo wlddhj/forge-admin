@@ -16,6 +16,10 @@
           <el-progress :percentage="Math.floor(report.batch.completed * 50 / report.batch.sampleCount)" />
           {{ report.batch.completed }} / {{ report.batch.sampleCount * 2 }} 次调用
         </div>
+        <template v-if="report.rollout">
+          <PilotMetrics :report="report" :rollout="report.rollout" />
+          <strong>离线评测结果</strong>
+        </template>
         <ReportMetrics :report="report" />
         <section v-if="limits" class="gate">
           <strong>试点条件</strong> 结构 ≥ {{ limits.minStructure }}% · 业务 ≥ {{ limits.minBusiness }}% · 人工驳回 ≤ {{ limits.maxRejected }}%
@@ -23,8 +27,6 @@
           <div v-if="report.batch.pilotState === 'NONE'" :class="report.blockers.length ? 'hint' : 'passed'">
             {{ report.blockers.length ? report.blockers.join('，') : '候选已通过门槛，可由有权限的人员确认试点。' }}
           </div>
-          <div v-if="report.publishTime">试点 · {{ formatDateTime(report.publishTime, true) }} · {{ report.publishNote }}</div>
-          <div v-if="report.rollbackTime">回退 · {{ formatDateTime(report.rollbackTime, true) }} · {{ report.rollbackNote }}</div>
         </section>
         <div class="line filters">
           <strong>逐项对比</strong>
@@ -82,24 +84,36 @@
         <template v-if="report">
           <el-button v-if="hasPermission('ai:evaluation:export')" :loading="exporting" @click="download">导出 JSON</el-button>
           <el-button v-if="canRun() && !active(report.batch)" :loading="rerunning" @click="rerun">按原配置重跑</el-button>
-          <el-button v-if="canPilot && report.batch.pilotState === 'NONE'" type="primary" :disabled="!!report.blockers.length"
-            @click="piloting = true">
-试点
-</el-button>
-          <el-button v-if="canPilot && report.batch.pilotState === 'ACTIVE'" type="danger" plain @click="piloting = true">回退</el-button>
+          <template v-if="canPilot">
+            <el-button v-if="report.batch.pilotState === 'NONE'" type="primary" :disabled="!!report.blockers.length"
+              @click="decide('pilot')">
+              试点
+            </el-button>
+            <template v-else-if="report.batch.pilotState === 'ACTIVE'">
+              <el-button type="danger" plain @click="decide('rollback')">回退试点</el-button>
+              <el-button v-if="canRelease" type="primary" :disabled="report.rollout?.releaseBlockers.length !== 0"
+                @click="decide('release')">
+                正式发布
+              </el-button>
+            </template>
+            <el-button v-else-if="canRelease && report.batch.pilotState === 'RELEASED'" type="danger" plain
+              @click="decide('withdraw')">
+              撤回发布
+            </el-button>
+          </template>
         </template>
       </div>
     </template>
     <ReviewDialog v-if="reviewing && item && report" :id="id" v-model="reviewing" :item="item" :title="title"
       :sample="report.dataset.samples[item.sampleNo - 1]!" :strategy="report.dataset.strategy" @judged="load()" @success="updated" />
-    <PilotDialog v-if="piloting && report" v-model="piloting" :report="report" :rollback="report.batch.pilotState === 'ACTIVE'" @success="updated" />
+    <PilotDialog v-if="piloting && report" v-model="piloting" :report="report" :action="action" @success="updated" />
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { evaluationApi, type Report, type ResultRow, type Ticket } from '@/api/ai/evaluation'
+import { evaluationApi, type PilotAction, type Report, type ResultRow, type Ticket } from '@/api/ai/evaluation'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { DICT_TYPE } from '@/constants/dict'
@@ -112,6 +126,7 @@ import SamplePreview from './SamplePreview.vue'
 import AnswerComparison from './AnswerComparison.vue'
 import ReportMetrics from './ReportMetrics.vue'
 import ReviewDialog from './ReviewDialog.vue'
+import PilotMetrics from './PilotMetrics.vue'
 import PilotDialog from './PilotDialog.vue'
 
 defineOptions({ name: 'ReportDrawer' })
@@ -128,6 +143,7 @@ const rerunning = ref(false)
 const exporting = ref(false)
 const reviewing = ref(false)
 const piloting = ref(false)
+const action = ref<PilotAction>('pilot')
 const title = ref('')
 const item = shallowRef<ResultRow>()
 const limits = computed(() => report.value?.dataset.limits)
@@ -135,6 +151,8 @@ const canPilot = computed(() => hasPermission('ai:evaluation:publish') && hasPer
   && (report.value?.batch.factor === 'SKILL'
     ? hasPermission('ai:tenant-skill:bind') && hasPermission('ai:tenant-skill:query')
     : hasPermission('ai:agent:config') && (!enabled.value || isPlatformAdmin(user.userInfo))))
+// 正式发布和撤回需要独立授权，原试点权限只能开始或回退试点。
+const canRelease = computed(() => canPilot.value && hasPermission('ai:evaluation:release'))
 const filter = ref('all')
 const all = computed(() => report.value ? pairs(report.value) : [])
 const tests: Record<string, (pair: Pair) => boolean> = {
@@ -188,6 +206,10 @@ function review(row: ResultRow | undefined, name: string) {
   item.value = row
   title.value = name
   reviewing.value = true
+}
+function decide(next: PilotAction) {
+  action.value = next
+  piloting.value = true
 }
 function updated() {
   emit('success')
@@ -248,6 +270,7 @@ p { margin: 5px 0; }
 @media (max-width: 700px) {
   .columns { grid-template-columns: minmax(0, 1fr); }
   .footer { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .footer .el-button:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .filters :deep(.el-radio-button__inner) { padding: 6px; }
 }
 </style>

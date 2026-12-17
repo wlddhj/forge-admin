@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.forge.framework.tenant.core.db.TenantBaseDO;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -31,13 +32,17 @@ public class AiAgentRun extends TenantBaseDO {
 
     private Long agentId;
 
+    /** 仅真实业务运行命中试点时写入，审批恢复沿用。运行接口不传出评测批次。 */
+    @JsonIgnore
+    private Long pilotBatchId;
+
     /** 团队协作运行时指向 ai_agent_team.id（此时 agentId 为空） */
     private Long teamId;
 
     private Long conversationId;
 
     /** 所属业务长任务。仅供内部聚合，不通过运行接口泄露上层任务编号。 */
-    @com.fasterxml.jackson.annotation.JsonIgnore
+    @JsonIgnore
     private Long parentTaskId;
 
     private Long userId;
