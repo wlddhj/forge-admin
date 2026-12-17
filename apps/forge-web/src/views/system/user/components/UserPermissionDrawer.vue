@@ -75,7 +75,6 @@
                 :row-config="{ keyField: 'id' }" :show-overflow="false" :scroll-y="{ enabled: false }"
                 show-header-overflow="tooltip" stripe border="none">
                 <vxe-column v-if="!isMobile" type="seq" title="序号" width="52" align="center" />
-                <vxe-column v-if="!isMobile" field="id" title="角色 ID" min-width="82" />
                 <vxe-column field="name" title="角色名称" :min-width="isMobile ? 102 : 120">
                   <template #default="{ row: role }">
                     {{ role.name }}
