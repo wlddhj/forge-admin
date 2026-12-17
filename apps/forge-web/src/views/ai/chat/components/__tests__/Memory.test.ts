@@ -6,7 +6,7 @@ import MemoryDrawer from '../MemoryDrawer.vue'
 import MemoryFormDialog from '../MemoryFormDialog.vue'
 
 const api = vi.hoisted(() => ({
-  setting: vi.fn(), toggle: vi.fn(), list: vi.fn(), history: vi.fn(), save: vi.fn(), remove: vi.fn()
+  setting: vi.fn(), toggle: vi.fn(), list: vi.fn(), history: vi.fn(), suggest: vi.fn(), save: vi.fn(), remove: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: ['ai:memory:use'] } })
 vi.mock('@/api/ai/memory', () => ({ memoryApi: api }))
@@ -30,42 +30,118 @@ const entry = {
 }
 const button = (form: VueWrapper, label: string) => form.findAll('button').find(b => b.text() === label)!
 const open = () => mount(MemoryDrawer, { props: { modelValue: true }, global })
+const fromAnswer = () => mount(MemoryFormDialog, {
+  props: { scope: 'PERSONAL', sourceRunId: entry.sourceRunId, modelValue: true }, global
+})
 const confirm = (form: VueWrapper) => form.findComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', true)
 
 describe('长期记忆', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     store.tenantId = 7
-    store.userInfo.permissions = ['ai:memory:use']
+    store.userInfo.permissions = ['ai:memory:use', 'ai:agent:run']
     api.setting.mockResolvedValue({ enabled: false, revision: 0 })
     api.list.mockResolvedValue({ list: [entry], total: 1 })
   })
   afterEach(() => { vi.restoreAllMocks() })
 
-  it('从运行添加时不复制回答，内容变化后重新确认，原样保留长编号', async () => {
-    const form = mount(MemoryFormDialog, { props: { scope: 'PERSONAL', sourceRunId: entry.sourceRunId, modelValue: true }, global })
+  it('从本轮运行提取两项建议，保留长编号，编辑后重新确认才保存', async () => {
+    api.suggest.mockResolvedValue({ content: '先给结论', keyword: '分析' })
+    const form = fromAnswer()
+    expect(form.text()).toContain('AI 正在')
+    expect(api.suggest).toHaveBeenCalledWith(entry.sourceRunId)
+    await flushPromises()
     const content = form.get('textarea')
-    expect((content.element as HTMLTextAreaElement).value).toBe('')
-    await content.setValue('先给结论')
+    const keyword = form.get('input.el-input__inner')
+    expect((content.element as HTMLTextAreaElement).value).toBe('先给结论')
+    expect((keyword.element as HTMLInputElement).value).toBe('分析')
     expect(button(form, '确认保存').attributes('disabled')).toBeDefined()
+    expect(api.save).not.toHaveBeenCalled()
     confirm(form)
     await flushPromises()
     await content.setValue('先给结论，再列依据')
     expect(button(form, '确认保存').attributes('disabled')).toBeDefined()
     confirm(form)
     await flushPromises()
+    await keyword.setValue('网站')
+    expect(button(form, '确认保存').attributes('disabled')).toBeDefined()
+    confirm(form)
+    await flushPromises()
     await button(form, '确认保存').trigger('click')
     await flushPromises()
     expect(api.save).toHaveBeenCalledWith('PERSONAL', {
-      keyword: '', content: '先给结论，再列依据', revision: 0, confirmed: true, sourceRunId: entry.sourceRunId, validDays: 30
+      keyword: '网站', content: '先给结论，再列依据', revision: 0, confirmed: true, sourceRunId: entry.sourceRunId, validDays: 30
     }, undefined)
     expect(form.emitted('success')).toHaveLength(1)
+    form.unmount()
+  })
+
+  it('生成失败允许重试，未发现偏好时可手动填写并确认', async () => {
+    api.suggest.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce({ content: '', keyword: '' })
+    const form = fromAnswer()
+    await flushPromises()
+    expect(form.text()).toContain('提取失败')
+    await button(form, '重新提取').trigger('click')
+    await flushPromises()
+    expect(api.suggest).toHaveBeenCalledTimes(2)
+    expect(form.text()).toContain('未发现可复用的偏好')
+    await form.get('textarea').setValue('用中文回答')
+    expect(form.text()).not.toContain('重新提取')
+    confirm(form)
+    await flushPromises()
+    await button(form, '确认保存').trigger('click')
+    expect(api.save).toHaveBeenCalledWith('PERSONAL',
+      expect.objectContaining({ content: '用中文回答', keyword: '', sourceRunId: entry.sourceRunId }), undefined)
+    form.unmount()
+  })
+
+  it('提取期间开始手动输入时，迟到的建议不能覆盖任一字段', async () => {
+    let finish!: (data: unknown) => void
+    api.suggest.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const form = fromAnswer()
+    await form.get('input.el-input__inner').setValue('手动触发词')
+    finish({ content: '迟到的偏好', keyword: '迟到的触发词' })
+    await flushPromises()
+    expect((form.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect((form.get('input.el-input__inner').element as HTMLInputElement).value).toBe('手动触发词')
+    expect(api.save).not.toHaveBeenCalled()
+    form.unmount()
+  })
+
+  it('切换来源后只回填新建议，撤销运行权限时关闭并丢弃建议', async () => {
+    let finish!: (data: unknown) => void
+    api.suggest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ content: '新建议', keyword: '' })
+    const form = fromAnswer()
+    await form.setProps({ sourceRunId: '192' })
+    await flushPromises()
+    finish({ content: '旧建议', keyword: '旧触发词' })
+    await flushPromises()
+    expect((form.get('textarea').element as HTMLTextAreaElement).value).toBe('新建议')
+    store.userInfo.permissions = ['ai:memory:use']
+    await flushPromises()
+    expect(form.emitted('update:modelValue')).toEqual([[false]])
+    expect((form.get('textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect(api.save).not.toHaveBeenCalled()
+    form.unmount()
+  })
+
+  it('从长期记忆面板手动新增无需运行权限且不生成建议', async () => {
+    store.userInfo.permissions = ['ai:memory:use']
+    const form = mount(MemoryFormDialog, { props: { scope: 'PERSONAL', modelValue: true }, global })
+    expect(api.suggest).not.toHaveBeenCalled()
+    await form.get('textarea').setValue('回答要简短')
+    confirm(form)
+    await flushPromises()
+    await button(form, '确认保存').trigger('click')
+    expect(api.save).toHaveBeenCalledWith('PERSONAL', expect.objectContaining({ sourceRunId: null }), undefined)
     form.unmount()
   })
 
   it('发布事实必须有发布权和触发词，不能复用个人来源', async () => {
     store.userInfo.permissions.push('ai:memory:publish')
     const form = mount(MemoryFormDialog, { props: { scope: 'TENANT', sourceRunId: entry.sourceRunId, modelValue: true }, global })
+    expect(api.suggest).not.toHaveBeenCalled()
     await form.get('textarea').setValue('周三开例会')
     confirm(form)
     await flushPromises()
@@ -80,6 +156,7 @@ describe('长期记忆', () => {
 
   it('修正过期条目传原编号与版本，不替换原始来源', async () => {
     const form = mount(MemoryFormDialog, { props: { scope: 'PERSONAL', entry, modelValue: true }, global })
+    expect(api.suggest).not.toHaveBeenCalled()
     await form.get('textarea').setValue('新内容')
     confirm(form)
     await flushPromises()

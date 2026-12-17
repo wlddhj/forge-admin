@@ -93,11 +93,13 @@
                   <template v-if="item.answer">
                     <el-divider style="margin: 8px 0" />
                     <MarkdownRenderer :content="item.answer" />
-                    <el-button v-if="canUseMemory && item.status === 'DONE' && item.runId" link type="primary"
-                      size="small" class="save-preference" @click="remember(item.runId)">
-                      添加个人偏好
-                    </el-button>
-                    <ExperienceAction v-if="item.status === 'DONE' && item.runId" :run-id="item.runId" />
+                    <div v-if="item.status === 'DONE' && item.runId" class="answer-actions">
+                      <el-button v-if="canSuggestMemory" link type="primary" size="small"
+                        title="用默认文本模型从本轮问答提取偏好，核对后再保存" @click="remember(item.runId)">
+                        添加个人偏好
+                      </el-button>
+                      <ExperienceAction :run-id="item.runId" />
+                    </div>
                   </template>
                 </div>
               </template>
@@ -185,7 +187,7 @@
       </div>
     </section>
     <MemoryDrawer v-if="memoryOpen && canUseMemory" v-model="memoryOpen" />
-    <MemoryFormDialog v-if="rememberOpen && canUseMemory" v-model="rememberOpen" scope="PERSONAL"
+    <MemoryFormDialog v-if="rememberOpen && canSuggestMemory" v-model="rememberOpen" scope="PERSONAL"
       :source-run-id="sourceRunId" />
   </div>
 </template>
@@ -220,11 +222,12 @@ const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const canCreateConversation = computed(() => hasPermission('ai:chat:create'))
 const canUseMemory = computed(() => hasPermission('ai:memory:use'))
+const canSuggestMemory = computed(() => canUseMemory.value && hasPermission('ai:agent:run'))
 const memoryOpen = ref(false)
 const rememberOpen = ref(false)
 const sourceRunId = ref<MemoryId>()
 
-// 只关联成功运行编号，不自动提取或复制模型回答、图片和文档片段。
+// 只传当前回答的运行编号，弹窗打开时由服务端校验归属并提取建议。
 function remember(runId: MemoryId) {
   sourceRunId.value = runId
   rememberOpen.value = true
@@ -236,7 +239,7 @@ function closeMemory() {
   memoryOpen.value = rememberOpen.value = false
 }
 
-watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory], closeMemory)
+watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory, canSuggestMemory], closeMemory)
 onDeactivated(closeMemory)
 
 const historyRef = ref<InstanceType<typeof ChatHistory>>()
@@ -965,7 +968,12 @@ watch(selectedModelId, () => {
   color: var(--el-text-color-regular);
 }
 
-.save-preference { margin-top: 10px; }
+// 按钮按权限独立显示，统一由操作行留出与回答的间距。
+.answer-actions:not(:empty) {
+  display: flex;
+  align-items: center;
+  margin-top: 10px;
+}
 
 .chat-title {
   overflow: hidden;

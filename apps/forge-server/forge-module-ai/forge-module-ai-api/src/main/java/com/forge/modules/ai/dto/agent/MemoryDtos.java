@@ -20,6 +20,9 @@ public final class MemoryDtos {
     /** 修改召回开关，携带读到的版本以防旧页面覆盖退出决定。 */
     public record Toggle(@NotNull Boolean enabled, @NotNull @Min(0) Integer revision) {}
 
+    /** 根据一次成功问答生成的待核对偏好。无合适建议时两个字段均为空，不能据此授予保存同意。 */
+    public record Suggestion(String content, String keyword) {}
+
     /** 新建版本为 0。有效天数从本次确认算起，来源只能在新建个人偏好时指定。 */
     public record Save(@NotBlank @Size(max = 200) String content,
                        @Size(max = 40) String keyword,

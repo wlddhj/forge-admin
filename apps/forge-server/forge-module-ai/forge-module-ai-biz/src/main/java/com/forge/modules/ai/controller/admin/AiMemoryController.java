@@ -8,6 +8,7 @@ import com.forge.modules.ai.dto.agent.MemoryDtos.Activity;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Entry;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Suggestion;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Toggle;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -74,6 +75,16 @@ public class AiMemoryController {
     public Result<PageResult<Activity>> history(@RequestParam(defaultValue = "1") @Min(1) long pageNum,
                                                 @RequestParam(defaultValue = "20") @Min(1) @Max(1000) long pageSize) {
         return Result.success(service.history(pageNum, pageSize));
+    }
+
+    /** 仅接收来源运行编号，返回可编辑建议。生成不保存记忆，也不更改召回开关。 */
+    @Operation(summary = "从本轮问答提取个人偏好和触发词")
+    @PostMapping("/suggest/{runId}")
+    @PreAuthorize(USE + " and hasAuthority('ai:agent:run')")
+    @OperationLog(title = "提取个人偏好建议", businessType = OperationLog.BusinessType.OTHER,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Suggestion> suggest(@PathVariable @Positive long runId) {
+        return Result.success(service.suggest(runId));
     }
 
     /** 确认新的个人偏好或发布一条租户事实。 */

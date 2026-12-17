@@ -15,11 +15,16 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.memory.MemoryService;
+import com.forge.modules.ai.agent.memory.PreferenceExtractor;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.api.model.AiTextRequest;
+import com.forge.modules.ai.api.model.AiTextResult;
+import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.controller.admin.AiMemoryController;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Suggestion;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Toggle;
 import com.forge.modules.ai.dto.request.SqlWhitelistRequest;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -44,6 +49,7 @@ import org.springframework.security.authorization.method.AuthorizationManagerBef
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
@@ -59,6 +65,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 通过真实租户拦截器、方法鉴权和事务核对记忆可见范围，模拟用户目录的实时权限。 */
@@ -71,6 +78,7 @@ class MemoryIntegrationTest {
     private TransactionTemplate tx;
     private AiMemoryController api;
     private MemoryRecall recall;
+    private final AiTextRuntime runtime = mock(AiTextRuntime.class);
     private boolean revoked;
 
     @BeforeEach
@@ -101,7 +109,8 @@ class MemoryIntegrationTest {
             return null;
         }).when(actor).restore(anyLong(), anyLong());
         recall = managed(new MemoryRecall(mapper, actor, tenants));
-        var service = managed(new MemoryService(tenants, mapper, session.getMapper(AiAgentRunMapper.class)));
+        var service = managed(new MemoryService(tenants, mapper, session.getMapper(AiAgentRunMapper.class),
+                new PreferenceExtractor(runtime)));
         var controller = new ProxyFactory(new AiMemoryController(service));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiMemoryController) controller.getProxy();
@@ -246,6 +255,35 @@ class MemoryIntegrationTest {
     }
 
     @Test
+    void suggestionUsesOnlySelectedTurnOutsideTransactionAndNeverGrantsConsent() {
+        jdbc.update("INSERT INTO ai_agent_run(id,team_id,user_id,tenant_id,status,input_summary,final_answer) VALUES "
+                + "(1,11,71,7,'SUCCEEDED','网站分析时请给出依据','这是个单页应用'),"
+                + "(2,11,71,7,'SUCCEEDED','其他问题','其他回答')");
+        when(runtime.generate(any())).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            AiTextRequest request = call.getArgument(0);
+            assertTrue(request.jsonObject());
+            assertEquals("ai.memory.suggest", request.source());
+            assertTrue(request.input().contains("网站分析时请给出依据"));
+            assertTrue(request.input().contains("这是个单页应用"));
+            assertFalse(request.input().contains("其他"));
+            return new AiTextResult(AiTextResult.Status.SUCCESS,
+                    "{\"content\":\" 分析网站时给出依据 \",\"keyword\":\"网站\"}", 1L, "model", "test", 12, 8, null);
+        });
+        var result = tx.execute(status -> api.suggest(1).getData());
+        assertEquals(new Suggestion("分析网站时给出依据", "网站"), result);
+        assertEquals(0, api.list(PERSONAL, 1, 20).getData().getTotal());
+        assertEquals(0, api.history(1, 20).getData().getTotal());
+        assertEquals(new Setting(false, 0), api.setting().getData());
+        var edited = new Save("先说明网站用途，再列依据", "网站", 30, 1L, 0, true);
+        api.create(PERSONAL, edited);
+        assertEquals(edited.content(), api.list(PERSONAL, 1, 20).getData().getList().getFirst().content());
+        jdbc.update("UPDATE ai_agent_run SET deleted=1 WHERE id=1");
+        assertThrows(BusinessException.class, () -> api.create(PERSONAL, edited));
+        assertThrows(BusinessException.class, () -> api.suggest(1));
+    }
+
+    @Test
     void onlyOwnSuccessfulConversationCanBeConfirmedAsSource() {
         jdbc.update("INSERT INTO ai_agent_run(id,user_id,tenant_id,trigger_type,status) VALUES "
                 + "(1,71,7,'CONVERSATION','SUCCEEDED'),(2,72,7,'CONVERSATION','SUCCEEDED'),"
@@ -253,7 +291,14 @@ class MemoryIntegrationTest {
         for (long source = 2; source <= 5; source++) {
             var bad = new Save("无效来源", "", 10, source, 0, true);
             assertThrows(BusinessException.class, () -> api.create(PERSONAL, bad));
+            assertThrows(BusinessException.class, () -> api.suggest(bad.sourceRunId()));
         }
+        login(71, 7, USE);
+        assertThrows(AccessDeniedException.class, () -> api.suggest(1));
+        login(71, 7, "ai:agent:run");
+        assertThrows(AccessDeniedException.class, () -> api.suggest(1));
+        verifyNoInteractions(runtime);
+        login(71, 7, USE, "ai:agent:run");
         var valid = new Save("自己确认的内容", "项目", 10, 1L, 0, true);
         api.create(PERSONAL, valid);
         assertEquals(1L, api.list(PERSONAL, 1, 20).getData().getList().getFirst().sourceRunId());

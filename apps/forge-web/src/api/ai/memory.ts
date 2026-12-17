@@ -1,4 +1,4 @@
-import request from '@/utils/request'
+import { request } from '@/utils/request'
 
 /** 保留后端长整型标识，避免在来源运行编号上丢失精度。 */
 export type MemoryId = number | string
@@ -21,6 +21,12 @@ export interface MemoryEntry {
   expired: boolean
   revision: number
   updateTime: number
+}
+
+/** 本轮问答的 AI 建议。未提取到可复用偏好时，两项均为空。 */
+export interface MemorySuggestion {
+  content: string
+  keyword: string
 }
 
 /** 点击确认时提交。validDays 从本次确认重新起算，来源只在新建个人偏好时可选。 */
@@ -60,6 +66,9 @@ export const memoryApi = {
   /** 获取本人的采纳和使用历史。 */
   history: (pageNum: number, pageSize: number) =>
     request.get<Page<MemoryActivity>>(base + '/history', { params: { pageNum, pageSize } }).then(r => r.data),
+  /** 按运行编号提取个人偏好。错误由弹窗就地提示，关闭后不再弹出延迟的失败消息。 */
+  suggest: (runId: MemoryId) =>
+    request.post<MemorySuggestion>(base + '/suggest/' + runId, undefined, { silent: true }).then(r => r.data),
   /** 确认新条目或按原版本修正，不允许变更范围。 */
   save: (scope: MemoryScope, input: MemoryInput, id?: MemoryId) =>
     id == null ? request.post<MemoryId>(base + '/' + scope, input) : request.put<MemoryId>(base + '/' + scope + '/' + id, input),

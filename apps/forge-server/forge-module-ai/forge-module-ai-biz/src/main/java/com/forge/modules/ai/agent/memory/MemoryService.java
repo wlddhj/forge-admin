@@ -12,6 +12,7 @@ import com.forge.modules.ai.dto.agent.MemoryDtos.Activity;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Entry;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Suggestion;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Toggle;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiMemory;
@@ -20,6 +21,7 @@ import com.forge.modules.ai.mapper.AiMemoryMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -35,6 +37,7 @@ public class MemoryService {
     private final TenantProperties tenants;
     private final AiMemoryMapper memories;
     private final AiAgentRunMapper runs;
+    private final PreferenceExtractor extractor;
 
     static boolean permitted(String permission) {
         var auth = SecurityContextHolder.getContext().getAuthentication();
@@ -99,6 +102,25 @@ public class MemoryService {
         return row;
     }
 
+    /** 生成和确认各自核查来源，防止跨账号或跨租户引用，也排除自动任务和已删除的运行。 */
+    private LambdaQueryWrapper<AiAgentRun> source(long tenant, long user, long runId) {
+        return new LambdaQueryWrapper<AiAgentRun>()
+                .eq(AiAgentRun::getTenantId, tenant).eq(AiAgentRun::getUserId, user)
+                .eq(AiAgentRun::getId, runId).eq(AiAgentRun::getTriggerType, "CONVERSATION")
+                .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_SUCCEEDED);
+    }
+
+    /** 仅取用户点选的这轮问答，模型调用不持有业务事务，不读历史记忆或其他轮次。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Suggestion suggest(long runId) {
+        long tenant = tenant();
+        if (!permitted("ai:agent:run")) throw new BusinessException(403, "缺少对话运行权限");
+        var run = runs.selectOne(source(tenant, UserContext.getCurrentUserId(), runId)
+                .select(AiAgentRun::getInputSummary, AiAgentRun::getFinalAnswer));
+        if (run == null) throw new BusinessException(404, "来源运行不可用");
+        return extractor.extract(run.getInputSummary(), run.getFinalAnswer());
+    }
+
     /** 新建需明确确认，纠错重新计算有效期。权限和来源都从可信坐标核对，禁止偏好直接转为共享事实。 */
     @Transactional(rollbackFor = Exception.class)
     public Long save(String scope, Long id, Save input) {
@@ -108,12 +130,8 @@ public class MemoryService {
         if (!Boolean.TRUE.equals(input.confirmed())) throw new BusinessException("请先确认记忆与可见范围");
         String keyword = Objects.toString(input.keyword(), "").strip();
         if (TENANT.equals(scope) && keyword.isBlank()) throw new BusinessException("租户事实必须填写触发词");
-        // 只关联本人已成功的交互运行。禁止共享原始运行、系统任务或借用他人运行。
         if (input.sourceRunId() != null && (id != null || !PERSONAL.equals(scope)
-                || !permitted("ai:agent:run") || !runs.exists(new LambdaQueryWrapper<AiAgentRun>()
-                .eq(AiAgentRun::getTenantId, tenant).eq(AiAgentRun::getUserId, user)
-                .eq(AiAgentRun::getId, input.sourceRunId()).eq(AiAgentRun::getTriggerType, "CONVERSATION")
-                .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_SUCCEEDED)))) {
+                || !permitted("ai:agent:run") || !runs.exists(source(tenant, user, input.sourceRunId())))) {
             throw new BusinessException(404, "来源运行不可用");
         }
         var row = id == null ? new AiMemory() : owned(tenant, scope, id, input.revision());
