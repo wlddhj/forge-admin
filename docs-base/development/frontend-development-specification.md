@@ -18,6 +18,7 @@
 - **复杂弹窗禁止内联**：表单弹窗、详情抽屉、导入/分配等业务弹窗必须抽为独立 Vue 文件
 - **封装边界清晰**：弹窗组件自包含（表单数据、校验、加载、提交全在弹窗内），父组件只控制开关与传参
 - **表格组件统一**：列表一律使用 vxe-table（不是 el-table），配 `useTableHeight` / `useTableSeq` / `vxe-toolbar`；**行内编辑表格也用 vxe-table**（编辑组件嵌 `vxe-column` 的 `#default` slot）。边界（2026-10-25 用户确认）：弹窗/抽屉/详情页内嵌的只读展示、动态列预览、勾选类辅助表格允许 el-table
+- **当前行与批量勾选相互独立**。点击数据行只切换当前行，工具栏的单条操作作用于该行。复选框只控制批量操作，勾选时不高亮整行（见第 5.3 节）。
 - **分页组件统一**：使用 `<TablePagination>`（不是 el-pagination），默认 `pageSize: 20`
 - **枚举走数据字典**：下拉选项、状态标签全部通过 `useDict` + `DICT_TYPE` + `<dict-value>` 渲染，禁止硬编码
 
@@ -258,8 +259,8 @@ export const xxxApi = {
     </el-card>
 
     <!-- 4. 移动端底部操作栏 -->
-    <MobileBottomActions :show="!!selectedRow" :item="selectedRow"
-      :item-title="selectedRow?.name" @cancel="cancelSelection">
+    <MobileBottomActions v-if="isMobile" :show="!!selectedRow" :item="selectedRow"
+      :item-title="selectedRow?.name" @cancel="clearCurrentRow">
       <template #actions="{ item }">
         <el-button v-permission="'{module}:{entity}:query'" size="small"
           @click.stop="handleView(item)">详情</el-button>
@@ -271,7 +272,7 @@ export const xxxApi = {
     </MobileBottomActions>
 
     <!-- 5. 新增/编辑表单弹窗（独立组件，见第 6 章） -->
-    <XxxFormDialog v-model="dialogVisible" :row="currentRow" @success="getList" />
+    <XxxFormDialog v-model="dialogVisible" :row="formRow" @success="getList" />
 
     <!-- 6. 详情抽屉（独立组件，见第 6 章） -->
     <XxxDetailDrawer v-model="detailVisible" :row="detailRow" />
@@ -307,7 +308,7 @@ const { tableHeight } = useTableHeight()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_COMMON_STATUS)
 
 // 表格引用
-const tableRef = ref<VxeTableInstance | null>(null)
+const tableRef = ref<VxeTableInstance<XxxEntity> | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 
 // 序号计算
@@ -325,10 +326,10 @@ const queryParams = reactive<XxxQuery>({
 const loading = ref(false)
 const tableData = ref<XxxEntity[]>([])
 const total = ref(0)
+const selectedRow = ref<XxxEntity | null>(null)
 
 // 移动端
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<XxxEntity | null>(null)
 const activeConditionsCount = computed(() => {
   let count = 0
   if (queryParams.name) count++
@@ -338,13 +339,15 @@ const activeConditionsCount = computed(() => {
 
 // 弹窗编排：只控制开关与传参，表单/详情逻辑封装在弹窗组件内（见第 6 章）
 const dialogVisible = ref(false)
-const currentRow = ref<XxxEntity | null>(null)
+const formRow = ref<XxxEntity | null>(null)
 const detailVisible = ref(false)
 const detailRow = ref<XxxEntity | null>(null)
 
 // 获取列表
 const getList = async () => {
   loading.value = true
+  clearCurrentRow()
+  // 支持当前页批量操作时，在此处同时调用第 5.3 节的 clearCheckedRows()。
   try {
     const res = await xxxApi.page(queryParams)
     tableData.value = res.data?.list || []
@@ -363,30 +366,26 @@ const handleReset = () => { queryParams.name = ''; queryParams.status = undefine
 const handleSearchFromDrawer = () => { handleQuery(); searchDrawerVisible.value = false }
 const handleResetFromDrawer = () => { handleReset(); searchDrawerVisible.value = false }
 
-// 当前行变化（移动端选中）
+// 桌面端单条操作和移动端底部操作栏共用当前行。
 const handleCurrentChange = ({ row }: { row: XxxEntity | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
+  selectedRow.value = row
 }
 
-// 取消选择
-const cancelSelection = () => {
+// 清空当前行时保留批量勾选。
+const clearCurrentRow = () => {
   selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
+  tableRef.value?.clearCurrentRow()
 }
 
 // 新增
 const handleAdd = () => {
-  currentRow.value = null
+  formRow.value = null
   dialogVisible.value = true
 }
 
 // 编辑
 const handleEdit = (row: XxxEntity) => {
-  currentRow.value = row
+  formRow.value = row
   dialogVisible.value = true
 }
 
@@ -439,7 +438,8 @@ onMounted(() => {
 | `stripe` | 斑马纹 |
 | `show-overflow="tooltip"` | 内容溢出提示 |
 | `show-header-overflow="tooltip"` | 表头溢出提示 |
-| `@current-change="handleCurrentChange"` | 行选中变化（移动端） |
+| `@current-change="handleCurrentChange"` | 更新当前行，供桌面端单条操作和移动端底部操作栏使用 |
+| `:checkbox-config="{ highlight: false, range: true }"` | 批量勾选支持拖选，勾选时不高亮整行 |
 
 **列属性：**
 
@@ -542,49 +542,72 @@ const toggleExpandAll = () => {
 const { tableHeight } = useTableHeight({ hasPagination: false })
 ```
 
-### 5.3 多选功能（批量操作）
+### 5.3 当前行与批量勾选
+
+**分别保存当前行和勾选 ID 列表，允许两者同时存在。** 各按钮仍须满足原有权限和业务条件。
+
+| 用户操作 | 表格反馈 | 工具栏操作对象 |
+|---|---|---|
+| 点击数据行 | 高亮当前行，保留已有勾选 | 单条操作只读取当前行。没有当前行时，即使勾选了一条记录也要禁用单条操作 |
+| 勾选、取消勾选、全选或拖选 | 只更新复选框，保留当前行及其高亮 | 批量操作只读取勾选的 ID。没有勾选时，即使已有当前行也要禁用批量操作 |
+
+以[用户管理](../../apps/forge-web/src/views/system/user/index.vue)为例，点击用户 A，再勾选 B、C。编辑、权限诊断、IM 绑定和重置密码仍作用于 A。批量分配角色和批量删除只作用于 B、C。行内的“分配角色”直接使用该行的 `row`，通过 `@click.stop` 避免切换当前行。
+
+在第 4 章的页面模板上增加批量操作时，沿用 `@current-change`。保留复选框的默认触发方式，不要在 `checkbox-config` 中设置 `trigger: 'row'`。如需将勾选状态存入行数据，可用 `checkField: 'checked'` 指定字段。
 
 ```vue
+<!-- 桌面端 vxe-toolbar 的 #buttons 插槽 -->
+<el-button v-permission="'{module}:{entity}:delete'" type="danger"
+  :disabled="!checkedIds.length" @click="handleBatchDelete">批量删除</el-button>
+<el-button v-permission="'{module}:{entity}:edit'" type="primary" plain
+  :disabled="!selectedRow" @click="selectedRow && handleEdit(selectedRow)">编辑</el-button>
+
+<!-- 表格仅列出与选择有关的配置 -->
 <vxe-table
-  :checkbox-config="{ reserve: true }"
+  ref="tableRef"
+  :data="tableData"
+  :row-config="{ isCurrent: true, isHover: true }"
+  :checkbox-config="{ highlight: false, range: true }"
+  @current-change="handleCurrentChange"
   @checkbox-change="handleCheckboxChange"
   @checkbox-all="handleCheckboxChange"
   @checkbox-range-end="handleCheckboxChange"
 >
-  <vxe-column type="checkbox" width="50" />
-  ...
+  <vxe-column v-if="!isMobile" type="checkbox" width="50" />
+  <!-- 业务列 -->
 </vxe-table>
 ```
 
-**checkbox-config 配置：**
-
-| 属性 | 说明 |
-|------|------|
-| `reserve: true` | 跨页保留选中状态 |
-| `checkField: 'checked'` | 指定选中状态的字段名 |
-| `highlight: true` | 选中行高亮显示 |
-
-**处理批量选择：**
-
 ```typescript
-const selectedIds = ref<number[]>([])
+const checkedIds = ref<number[]>([])
 
+// 三种勾选事件只更新批量操作对象。
 const handleCheckboxChange = () => {
-  if (tableRef.value) {
-    const selectRecords = tableRef.value.getCheckboxRecords()
-    selectedIds.value = selectRecords.map((item: any) => item.id)
-  }
+  checkedIds.value = tableRef.value?.getCheckboxRecords().map(row => row.id) ?? []
 }
 
-const cancelSelection = () => {
-  selectedRow.value = null
-  selectedIds.value = []
-  if (tableRef.value) {
-    tableRef.value.clearCheckboxRow()
-    tableRef.value.clearCurrentRow()
-  }
+const clearCheckedRows = () => {
+  checkedIds.value = []
+  tableRef.value?.clearCheckboxRow()
+}
+
+// 确认框显示的数量和最终请求使用同一份勾选列表。
+const handleBatchDelete = async () => {
+  const ids = [...checkedIds.value]
+  if (!ids.length) return
+  const confirmed = await ElMessageBox.confirm(
+    `确认删除勾选的 ${ids.length} 条记录吗？`, '提示', { type: 'warning' }
+  ).then(() => true, () => false)
+  if (!confirmed) return
+  await xxxApi.delete(ids)
+  await getList()
 }
 ```
+
+根据业务范围处理列表重载时的选择状态。
+
+- 批量操作**仅限当前页**时，翻页、筛选或刷新都要在 `getList()` 中分别调用 `clearCurrentRow()` 和 `clearCheckedRows()`，同步清除界面标记和本地状态。
+- 需要**跨页勾选**时，设置稳定的 `row-config.keyField`，在 `checkbox-config` 中开启 `reserve: true`。翻页时清除当前行，保留勾选。合并 `getCheckboxRecords()` 和 `getCheckboxReserveRecords()` 的 ID 并去重。清空全部勾选时还要调用 `clearCheckboxReserve()`。
 
 ---
 
@@ -707,7 +730,7 @@ const handleClose = () => {
 模板中只保留一行引用：
 
 ```vue
-<XxxFormDialog v-model="dialogVisible" :row="currentRow" @success="getList" />
+<XxxFormDialog v-model="dialogVisible" :row="formRow" @success="getList" />
 <XxxDetailDrawer v-model="detailVisible" :row="detailRow" />
 ```
 
@@ -718,17 +741,17 @@ import XxxFormDialog from './components/XxxFormDialog.vue'
 import XxxDetailDrawer from './components/XxxDetailDrawer.vue'
 
 const dialogVisible = ref(false)
-const currentRow = ref<XxxEntity | null>(null)
+const formRow = ref<XxxEntity | null>(null)
 const detailVisible = ref(false)
 const detailRow = ref<XxxEntity | null>(null)
 
 const handleAdd = () => {
-  currentRow.value = null
+  formRow.value = null
   dialogVisible.value = true
 }
 
 const handleEdit = (row: XxxEntity) => {
-  currentRow.value = row
+  formRow.value = row
   dialogVisible.value = true
 }
 
@@ -773,7 +796,7 @@ const dataDrawerVisible = ref(false)
 const currentDictType = ref('')
 
 const handleViewData = (row: XxxEntity) => {
-  cancelSelection()
+  if (isMobile.value) clearCurrentRow()
   currentDictType.value = row.dictType
   dataDrawerVisible.value = true
 }
@@ -812,7 +835,7 @@ const validRules = { label: [{ required: true, message: '请输入名称' }] }
   keep-source
   :data="tableData" :height="tableHeight"
   :edit-config="{}" :edit-rules="validRules"
-  :checkbox-config="{ reserve: true }"
+  :checkbox-config="{ reserve: true, highlight: false }"
   @edit-closed="onEditClosed"
 >
   <vxe-column type="checkbox" width="40" align="center" />
@@ -1136,7 +1159,8 @@ watch(dateRange, (val) => {
 | 序号列 | `<vxe-column type="seq" :seq-method="seqMethod" />` + `useTableSeq` |
 | 工具栏 | `<vxe-toolbar custom>` + `tableRef.value.connect(toolbarRef.value)` |
 | 刷新按钮 | `<vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" />` |
-| 行选中 | `@current-change="handleCurrentChange"` + `tableRef.value.clearCurrentRow()` |
+| 当前行 | `@current-change` 更新高亮行，工具栏单条操作只读取当前行 |
+| 批量勾选 | `highlight: false`，保留默认勾选触发方式，批量操作只读取勾选 ID（见第 5.3 节） |
 | 日期/时间显示 | `formatDate` / `formatDateTime`（`@/utils/dateFormat`），空值返回 `'-'`；禁止 dayjs/moment 与手写拼接（见第 9 章） |
 | 时间范围查询 | 独立 `dateRange` + `el-date-picker type="daterange"` + `value-format="YYYY-MM-DD HH:mm:ss"` + `default-time` 边界补齐 |
 
@@ -1169,7 +1193,7 @@ watch(dateRange, (val) => {
 - [ ] 导入 `VxeTableInstance` / `VxeToolbarInstance` 类型
 - [ ] 导入并使用 `useTableHeight` / `useTableSeq`
 - [ ] **无分页页面必须 `useTableHeight({ hasPagination: false })`**（默认 true 会预留 52px 分页高度，页面无 TablePagination 时表格底部多出空白；spec-guard R6 机检：spec-guard-disable-r4 豁免页与 tree-config 树形页均须设置）
-- [ ] 添加 `@current-change` 处理移动端选中
+- [ ] `@current-change` 更新当前行。无当前行时禁用工具栏单条操作，桌面端选行不弹出移动端底栏
 
 ### 11.3 树形表格附加项
 
@@ -1181,11 +1205,13 @@ watch(dateRange, (val) => {
 ### 11.4 多选表格附加项
 
 - [ ] 添加 `<vxe-column type="checkbox" />`
-- [ ] 添加 `:checkbox-config="{ reserve: true }"`
+- [ ] 设置 `highlight: false`，点击数据行不改变勾选，勾选不切换当前行或高亮整行
 - [ ] 处理 `@checkbox-change` 事件
 - [ ] 处理 `@checkbox-all` 事件
 - [ ] 处理 `@checkbox-range-end` 事件（拖选范围选择）
-- [ ] 添加 `clearCheckboxRow()` 取消选择逻辑
+- [ ] 仅勾选一条且无当前行时，单条操作仍禁用。取消全部勾选后，批量操作禁用，当前行保持不变
+- [ ] 点击 A 后勾选 B、C，验证单条操作只传 A，批量操作只传 B、C
+- [ ] 列表重载时清理当前行和勾选状态。跨页勾选场景按第 5.3 节处理
 
 ### 11.5 弹窗/抽屉项
 
@@ -1229,9 +1255,9 @@ watch(dateRange, (val) => {
 
 ### Q5: 移动端行选中不触发？
 
-检查表格是否添加了 `@current-change="handleCurrentChange"`，且处理函数中判断了 `isMobile.value`。
+检查 `row-config.isCurrent` 是否为 `true`，以及 `@current-change` 是否更新了 `selectedRow`。将 `v-if="isMobile"` 放在 `MobileBottomActions` 上，确保桌面端也能更新当前行。
 
 ---
 
-*文档版本：v2.3*
-*最后更新：2026-11-30*
+*文档版本：v2.4*
+*最后更新：2026-12-17*
