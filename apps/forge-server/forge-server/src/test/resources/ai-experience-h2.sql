@@ -1,0 +1,25 @@
+-- 仅由经验集成测试在独立 H2 建表，无参数，不访问业务库。
+CREATE TABLE IF NOT EXISTS ai_experience (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    run_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    title varchar(80) NOT NULL,
+    description varchar(240) NOT NULL,
+    instructions varchar(800) NOT NULL,
+    fingerprint char(64) NOT NULL,
+    state varchar(16) NOT NULL DEFAULT 'PENDING',
+    reason varchar(24) DEFAULT NULL,
+    reviewer_id bigint DEFAULT NULL,
+    skill_id bigint DEFAULT NULL,
+    skill_code varchar(48) DEFAULT NULL,
+    draft_hash char(64) DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_experience_run (tenant_id, run_id),
+    UNIQUE KEY uk_experience_skill (tenant_id, skill_id)
+);

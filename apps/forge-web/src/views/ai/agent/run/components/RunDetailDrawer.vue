@@ -5,6 +5,9 @@
         <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="run.status" />
         <el-tag v-if="run.triggerType" size="small" type="info" style="margin-left: 6px">{{ triggerLabel(run.triggerType) }}</el-tag>
       </div>
+      <div v-if="visible && run.triggerType === 'CONVERSATION' && run.status === 'SUCCEEDED' && run.finalAnswer && run.userId">
+        <ExperienceAction :run-id="run.id" :owner-id="run.userId" />
+      </div>
       <span>输入：{{ run.inputSummary || '-' }}</span>
       <div v-if="profile?.requiredPromptVersion && profile.adminPromptVersion" class="run-profile">
         <span>阶段 {{ profile.phase }}</span>
@@ -64,6 +67,7 @@
 import { DICT_TYPE } from '@/constants/dict'
 import type { KnowledgeCitation, ToolRisk } from '@/api/ai/agentAccess'
 import { useResponsive } from '@/composables/useResponsive'
+import ExperienceAction from '@/views/ai/components/ExperienceAction.vue'
 import AgentCitations from './AgentCitations.vue'
 import { ref, computed } from 'vue'
 import { getAgentRun, getAgentSteps } from '@/api/ai/agent'

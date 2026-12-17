@@ -152,7 +152,8 @@ class MemoryIntegrationTest {
     void sqlDirectoryCannotExposePrivateTablesEvenWhenPreviouslyWhitelisted() {
         var mapper = mock(AiSqlWhitelistMapper.class);
         var service = new AiSqlWhitelistServiceImpl(mock(AiSharedConfigAccess.class), mapper);
-        var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "business_report")
+        var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "app.`AI_EXPERIENCE`",
+                "business_report")
                 .stream().map(name -> {
                     var row = new AiSqlWhitelist();
                     row.setTableName(name);
@@ -160,7 +161,7 @@ class MemoryIntegrationTest {
                 }).toList();
         when(mapper.selectList(any())).thenReturn(rows);
         assertEquals(List.of("business_report"), service.getEnabledTables().stream().map(AiSqlWhitelist::getTableName).toList());
-        for (var row : rows.subList(0, 3)) {
+        for (var row : rows.subList(0, rows.size() - 1)) {
             var input = new SqlWhitelistRequest();
             input.setTableName(row.getTableName());
             input.setEnabled(1);

@@ -97,6 +97,7 @@
                       size="small" class="save-preference" @click="remember(item.runId)">
                       添加个人偏好
                     </el-button>
+                    <ExperienceAction v-if="item.status === 'DONE' && item.runId" :run-id="item.runId" />
                   </template>
                 </div>
               </template>
@@ -206,6 +207,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
 import ChatHistory from './components/ChatHistory.vue'
+import ExperienceAction from '../components/ExperienceAction.vue'
 import MemoryDrawer from './components/MemoryDrawer.vue'
 import MemoryFormDialog from './components/MemoryFormDialog.vue'
 import type { MemoryId } from '@/api/ai/memory'

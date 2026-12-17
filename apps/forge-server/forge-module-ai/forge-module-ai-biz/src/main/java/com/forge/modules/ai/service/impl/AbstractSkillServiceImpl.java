@@ -129,6 +129,11 @@ public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSk
     @Override
     @Transactional(rollbackFor = Exception.class)
     public Long create(SkillDtos.Draft request) {
+        return createDraft(request, null);
+    }
+
+    /** 共用编码、正文和作者校验。来源说明仅由内部调用方提供，不从技能编辑请求绑定。 */
+    protected Long createDraft(SkillDtos.Draft request, String source) {
         long user = operator();
         if (request.revision() != 0 || AgentSkillCatalog.reserved(request.code())) {
             throw new BusinessException("新技能须使用未保留的编码和初始修订号");
@@ -145,7 +150,7 @@ public abstract class AbstractSkillServiceImpl<S extends AiSkill, V extends AiSk
         } catch (DuplicateKeyException duplicate) {
             throw new BusinessException(409, "该技能编码已使用");
         }
-        append(skill, "EDIT", null, skill.getContentHash(), null, null);
+        append(skill, "EDIT", null, skill.getContentHash(), source, null);
         return skill.getId();
     }
 

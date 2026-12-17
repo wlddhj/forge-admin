@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、BOT 汇报授权与去重、长期记忆权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、BOT 汇报授权与去重、长期记忆与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -56,13 +56,14 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
+DROP TABLE ai_experience;
 DROP TABLE ai_memory, ai_memory_audit, ai_memory_setting;
 DROP TABLE ai_agent_access, ai_bot_report_rule, ai_bot_report, ai_bot_execution, ai_bot, ai_agent_job_execution;
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
-DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 375;
-DELETE FROM sys_menu WHERE id BETWEEN 350 AND 375;
-DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action');
-DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action');
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 377;
+DELETE FROM sys_menu WHERE id BETWEEN 350 AND 377;
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action','ai_experience_state','ai_experience_reason');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action','ai_experience_state','ai_experience_reason');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
 ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
 INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
@@ -83,7 +84,7 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
-        sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql; do
+        sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -161,6 +162,18 @@ SQL
     assert_sql "$database" 8 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_memory_scope','ai_memory_action')"
     assert_sql "$database" '2:1:1' "SELECT CONCAT(COUNT(*),':',MIN(role_id),':',MAX(role_id)) FROM sys_role_menu WHERE menu_id BETWEEN 374 AND 375"
     assert_sql "$database" 0 'SELECT COUNT(*) FROM sys_tenant_package_menu WHERE menu_id BETWEEN 374 AND 375'
+    # 4B 不导入历史运行。模拟一次提交和重复提交，升级后应保留唯一的原始记录。
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_experience'
+    sql "$database" <<'SQL'
+INSERT IGNORE INTO ai_experience(tenant_id,run_id,user_id,title,description,instructions,fingerprint)
+VALUES(7,901,71,'经验样例','脱敏场景','核对证据',REPEAT('a',64)),(7,901,71,'重复','其他','其他',REPEAT('b',64));
+SQL
+    sql "$database" < "$ai_migrations/V2026121703__ai_experience.sql"
+    assert_sql "$database" '1:经验样例:PENDING' "SELECT CONCAT(COUNT(*),':',MIN(title),':',MIN(state)) FROM ai_experience"
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_tenant_skill'
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_experience_state','ai_experience_reason')"
+    assert_sql "$database" '2:1:1' "SELECT CONCAT(COUNT(*),':',MIN(role_id),':',MAX(role_id)) FROM sys_role_menu WHERE menu_id IN (376,377)"
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM sys_tenant_package_menu WHERE menu_id IN (376,377)'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_access'
     sql "$database" -e "INSERT INTO ai_agent_access(tenant_id,agent_id,user_id,grants_json) VALUES(7,1,0,JSON_ARRAY())"
     # 首次安装与旧库升级均须只给角色 1 增加单独的模型试跑权限，模块迁移重复执行不新增关联。
@@ -206,6 +219,10 @@ assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=371
 sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id=375; UPDATE sys_menu SET permission='custom:memory' WHERE id=375"
 sql agent_upgrade < sql/upgrade-20261217-ai-memory.sql
 assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=375'
+
+sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id=377; UPDATE sys_menu SET permission='custom:experience' WHERE id=377"
+sql agent_upgrade < sql/upgrade-20261217-ai-experience.sql
+assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=377'
 
 # 两条安装路径使用相同列执行步骤读写、审批入队与从检查点重试。
 for database in agent_fresh agent_upgrade; do

@@ -73,6 +73,9 @@ export const DICT_TYPE = {
   /** 长期记忆的可见范围与个人采纳历史。 */
   AI_MEMORY_SCOPE: 'ai_memory_scope',
   AI_MEMORY_ACTION: 'ai_memory_action',
+  /** 经验候选的审阅结果和受控驳回原因。 */
+  AI_EXPERIENCE_STATE: 'ai_experience_state',
+  AI_EXPERIENCE_REASON: 'ai_experience_reason',
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',
   AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',

@@ -25,8 +25,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
-    // 通用 SQL 仅隔离租户，不能表达个人归属、同意版本和时效。历史误配和新配置都须拦截。
-    private static final Set<String> MEMORY_TABLES = Set.of("ai_memory", "ai_memory_setting", "ai_memory_audit");
+    // 通用 SQL 仅隔离租户，不能表达记忆归属、同意版本和经验审阅资格。历史误配和新配置都须拦截。
+    private static final Set<String> RESTRICTED_TABLES = Set.of("ai_memory", "ai_memory_setting", "ai_memory_audit",
+            "ai_experience");
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
 
     private final AiSharedConfigAccess sharedConfigAccess;
@@ -108,7 +109,7 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
                     enabledCache = whitelistMapper.selectList(new LambdaQueryWrapper<AiSqlWhitelist>()
                             .eq(AiSqlWhitelist::getEnabled, 1)
                             .orderByAsc(AiSqlWhitelist::getTableName)).stream()
-                            .filter(row -> !memoryTable(row.getTableName())).toList();
+                            .filter(row -> !restrictedTable(row.getTableName())).toList();
                     cachedAt = now;
                     cache = enabledCache;
                 }
@@ -121,13 +122,13 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
         if (tableName == null || tableName.isBlank()) {
             throw new BusinessException("表名不能为空");
         }
-        if (memoryTable(tableName)) throw new BusinessException("长期记忆表不能加入通用 SQL 白名单");
+        if (restrictedTable(tableName)) throw new BusinessException("长期记忆和经验候选表不能加入通用 SQL 白名单");
         return tableName.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static boolean memoryTable(String name) {
+    private static boolean restrictedTable(String name) {
         String plain = name.replace("`", "").replace("\"", "").replace("'", "");
-        return MEMORY_TABLES.contains(plain.substring(plain.lastIndexOf('.') + 1).strip().toLowerCase(Locale.ROOT));
+        return RESTRICTED_TABLES.contains(plain.substring(plain.lastIndexOf('.') + 1).strip().toLowerCase(Locale.ROOT));
     }
 
     private void checkDuplicate(String tableName, Long excludeId) {

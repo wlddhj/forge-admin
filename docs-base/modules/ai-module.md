@@ -38,6 +38,7 @@
 | 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
 | 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、按租户分发、引用查询、停用和紧急撤回 |
 | 租户与团队技能 | 租户发布私有版本，独立 Agent 可覆盖平台默认绑定，团队主管和每名专家分别选版 |
+| 经验复用 | 本人验收成功运行并分享脱敏方法。独立审阅人可驳回或采纳为租户技能草稿 |
 | 长期记忆 | 本人确认个人偏好，获授权成员发布租户事实。支持触发词、有效期、纠错、删除、退出和使用记录 |
 | BOT 巡检 | 当前租户内本人负责的只读岗位，手动或定时检查流程积压，按日控制次数。支持汇报草稿、积压升级和审批后站内投递 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
@@ -451,6 +452,33 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 - 记忆以用户消息中的 JSON 参考数据传给模型，不能授予工具和数据权限。新运行只登记当次选中的编号和版本。请求模型前按发起人实时权限、同意版本、条目版本、过期和删除状态重查。审批恢复和格式重试不自动改用新条目。使用过记忆的历史回答不自动进入下一轮短期上下文。
 - 记忆管理和召回需要 `ai:memory:use`。发布、修正、删除租户事实另需 `ai:memory:publish`。普通对话和 Agent 仍分别要求 `ai:chat:create`、`ai:agent:run`。管理身份不豁免个人归属。长期记忆相关表不能加入通用 AI SQL 白名单。
 
+### 2.20 经验复用
+
+从一次有效的 Agent 或团队对话中保留工作方法，供当前租户评估是否值得做成技能。例如一次流程积压核对用到了统计工具和文档查证，最后用表格汇总。候选会建议统一统计窗口、逐条核对出处、按相同维度列表比较。实际的积压数量、人员姓名和文档内容不进入候选。
+
+**提交人**
+
+1. 在「智能对话」的成功回答下点击「提炼经验」，也可以打开「运行历史 → 步骤明细」。仅支持本人在当前租户发起、有最终回答和成功模型步骤的交互运行。普通模型对话、人工审批中断、后台业务调用、定时任务和 BOT 均不可提交。
+2. 阅读仅本人可见的预览。核对结果并勾选验收和分享确认后，点击「验收并提交」。预览不写库，不开启长期记忆，也不依赖记忆开关。
+3. 在原入口查看处理结果。待审时可以撤回，驳回后可以查看原因，采纳后可见技能编码和初始工作稿指纹。每次运行只允许提交一份，重复提交返回原结果，撤回或驳回后不能重开。删除原会话会阻止待审候选转稿，已分享的方法记录和已创建的技能保留。
+
+**审阅人**
+
+1. 在「AI 管理 → 租户技能 → 经验候选」查看待审阅列表，清除状态筛选可以查看全部。来源编号用于追溯，审阅权限不提供原始运行、私人记忆和工具详情。本人不能审阅自己的候选。
+2. 点击「审阅方法」，确认方法是否通用、依据是否充分、是否和已有技能重复。驳回时选择原因。采纳时填写未使用的技能编码，编码冲突可以修改后重试。采纳成功后打开新工作稿。工作稿首条编辑记录包含候选编号，候选中的初始指纹不随后续修订改变。
+3. 在技能详情修订方法，执行对照试跑。通过结构检查后送审，由工作稿作者和送审人以外的成员审核，再由有权成员发布。在 Agent 或团队中[按角色显式绑定](#213-租户与团队技能)已发布版本后才会生效。
+
+**权限和提取边界**
+
+| 操作 | 所需权限 |
+| --- | --- |
+| 本人预览、验收提交、撤回 | `ai:agent:query` 和 `ai:experience:submit` |
+| 浏览本租户候选、驳回他人候选 | `ai:tenant-skill:query` 和 `ai:experience:review` |
+| 采纳为新草稿 | 同时具备上述审阅权限和 `ai:tenant-skill:edit` |
+| 试跑、送审、审核、发布及绑定 | 沿用租户技能对应权限，经验审阅不授予这些权限 |
+
+系统在本地识别成功步骤类型、已知工具编码和回答的表格、列表或标题结构，用固定的通用步骤生成方法。重复工具按第一次成功的顺序合并，失败步骤只提示有核验缺口，未知工具名称不输出。不会将对话、模型推理、工具参数、执行结果或记忆正文发给起草模型，也不会把它们放进候选。提取过程不调用模型，无法自动总结业务语义，适用条件和方法质量需人工核对。
+
 ---
 
 ## 3. 前端页面
@@ -463,10 +491,10 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 模型管理 | `views/ai/model` | 模型配置：新增/编辑、启停、默认模型切换、状态探测刷新 |
 | Agent 管理 | `views/ai/agent/config` | 查看生效能力、比较配置差异、只读试跑、编辑模型与预算、管理技能、绑定个人知识库、维护租户工具白名单、启停 Agent |
 | 技能中心 | `views/ai/skill` | 工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
-| 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、影响范围和本租户引用调整 |
+| 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、经验候选审阅与转稿、影响范围和本租户引用调整 |
 | Agent 团队 | `views/ai/agent-team` | 角色技能绑定、团队配置：Supervisor 提示词/模型绑定/轮次上限 + 成员子表（选 Agent/职责/工具白名单/步数上限） |
 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试、草稿提审、汇报规则和收发记录 |
-| 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉（来源列区分单 Agent 与团队） |
+| 运行历史 | `views/ai/agent/run` | Agent/团队运行记录分页、步骤明细抽屉和本人运行的经验提炼 |
 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | Agent 任务 | `views/ai/agent/job` | 单 Agent 或团队的 Cron、启停、异步提交、执行记录、取消、失败重试和运行详情 |
 
@@ -634,6 +662,19 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | PUT | `/ai/memory/{scope}/{id}` | 按当前版本修正并重新确认，保持来源及范围不变 |
 | DELETE | `/ai/memory/{scope}/{id}` | 携带查询参数 `revision` 删除指定版本。并发冲突后请刷新再核对 |
 
+### 4.11 经验复用
+
+所有接口使用登录账号和当前业务租户，权限组合见[经验复用](#220-经验复用)。`runId` 为运行编号，`id` 为候选编号。`fingerprint` 取自所见方法，提交和审阅均不接受客户端传入的正文。
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | `/ai/experience/run/{runId}` | 预览或查看本人原候选。首次预览没有候选编号 |
+| POST | `/ai/experience/run/{runId}` | 提交 `accepted=true` 和 `fingerprint`，服务端复算预览后登记 |
+| POST | `/ai/experience/{id}/withdraw` | 本人撤回待审候选 |
+| GET | `/ai/experience/list` | 本租户队列，支持 `state`、`pageNum`、`pageSize`，每页默认 20 条 |
+| POST | `/ai/experience/{id}/reject` | 提交 `fingerprint` 和 `reason`，原因使用 `ai_experience_reason` 字典 |
+| POST | `/ai/experience/{id}/adopt` | 提交 `fingerprint` 和 `code`，创建私有工作稿并返回技能编号。并发处理冲突时刷新队列 |
+
 ---
 
 ## 5. 配置项
@@ -681,6 +722,7 @@ ai:
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
+| `ai_experience` | 脱敏经验与采纳记录 | `tenant_id`、`run_id` 唯一。记录验收人、方法指纹、审阅结果和私有工作稿编号、编码及初始指纹 |
 | `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
@@ -734,6 +776,8 @@ ai:
 
 4A 先备份，旧库在启动新后端前执行[长期记忆升级 SQL](../../sql/upgrade-20261217-ai-memory.sql) 或等价的 `V2026121702__ai_memory.sql`。新库使用 `sql/init-ai.sql`。新增 `ai_memory`、`ai_memory_setting`、`ai_memory_audit` 和两类字典。智能对话菜单 301 下新增 374 使用长期记忆和 375 发布租户事实。默认只关联编号 1 的 `SUPER_ADMIN` 角色，不扩展套餐。各节点升级完成后，按需为套餐和角色分配权限，重新登录。旧会话不导入，旧账号不开启。上线前按[试点验收步骤](ai-upgrade-plan.md#4a-试点验收步骤)复核隔离和退出效果。
 
+4B 在 4A 后备份，执行[经验复用升级 SQL](../../sql/upgrade-20261217-ai-experience.sql) 或等价的 `V2026121703__ai_experience.sql`。新增 `ai_experience`、两类字典和按钮 376 验收并提交经验、377 审阅租户经验，分别位于运行历史 334 和租户技能 357。默认只关联编号 1 的 `SUPER_ADMIN`，不扩展套餐或回填历史。所有节点升级后，为套餐和角色按需授权并重新登录。请用不同账号[验收提交和审阅](ai-upgrade-plan.md#4b-试点验收步骤)。
+
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 
 ### 7.4 修改配置的生效方式
@@ -772,6 +816,7 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 任务只显示摘要或点击后提示「运行记录不存在」 | 刷新执行记录，核对当前租户、查询权限和该次执行的发起人。检查任务、`ai_agent_job_execution` 和运行记录是否仍有关联。升级前缺少执行记录的历史运行可由有权管理员在「运行历史」中查询。 |
 | Quartz 成功但未得到回答 | 查「Agent 任务 → 记录」中的跳过原因、排队状态、审批移交和关联运行。持续排队时检查 `ai_agent_job_execution` 迁移、扫描日志和工作池。 |
 | BOT 未按时执行或没有草稿 | 先核对下一窗口、静默和今日额度，再查巡检记录。失败时查关联运行、负责人权限和岗位工具白名单。停用或撤权后重新启用需再次确认。没有模板时检查工作流模块是否已部署。 |
+| 无法提炼或采纳经验 | 确认运行属于本人且有成功的模型步骤。审阅人检查当前租户和编辑权限、提交人是否为本人、来源是否已删除、编码是否占用，再刷新队列。 |
 | 记忆未生效 | 检查操作租户、本人开关、入口与使用权限、触发词、过期时间和输入预算，再看「使用记录」。纠错或重新开启后请发起新对话轮次。 |
 | BOT 汇报未送达 | 先看「我的提审」。无记录时核对是否为已开启规则的成功周期巡检。待审批时由指定成员办理，待投递时核对命令轮询和审批运行。失败时检查岗位版本、三方授权和原草稿。达到升级阈值仅投递给升级接收人。 |
 | 文档管理有记录，个人知识库搜索不到 | 确认是本人在当前租户上传的文档，且 `ai_document.status = 1`（已完成）。处理中（0）和失败（2）的文档不能绑定或检索，管理员也不能绑定他人的文档。 |
@@ -796,6 +841,7 @@ mvn test -pl forge-module-ai/forge-module-ai-biz -am -Dmaven.test.skip=false
 
 | 测试类 | 覆盖 |
 |--------|------|
+| `ExperienceIntegrationTest`（forge-server） | 脱敏预览、验收指纹、权限分离、版本追溯、并发审阅与采纳回滚 |
 | `QuartzScheduleTest`、`ScheduleDispatcherTest` | 可信计划时刻、原回调兼容、来源轮换与池满后重新投递 |
 | `JobScheduleIntegrationTest`、`AgentJobTaskTenantTest` | 同步与异步、租户与身份、并发领取、超时、撤权、取消、审批恢复、团队目标切换及失败重试 |
 | `BotPilotIntegrationTest`（forge-server） | 真实工作流查询与模拟模型、租户与身份、窗口并发、额度、重试、取消及草稿鉴权 |

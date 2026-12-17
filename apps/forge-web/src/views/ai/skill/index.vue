@@ -21,8 +21,11 @@
       <el-card shadow="never" class="table-card">
         <vxe-toolbar ref="toolbarRef" custom>
           <template #buttons>
-            <el-button v-permission="permission('edit')" type="primary" @click="openCreate(false)">新建技能</el-button>
-            <el-button v-if="canGenerate" type="primary" plain :icon="MagicStick" @click="openCreate(true)">AI 创建技能</el-button>
+            <div class="skill-actions">
+              <el-button v-permission="permission('edit')" type="primary" @click="openCreate(false)">新建技能</el-button>
+              <el-button v-if="canGenerate" type="primary" plain :icon="MagicStick" @click="openCreate(true)">AI 创建技能</el-button>
+              <el-button v-if="canReviewExperience" plain @click="experienceOpen = true">经验候选</el-button>
+            </div>
             <span v-if="!isMobile" class="hint">{{ tenant
               ? '私有技能仅在当前租户生效。发布后可在 Agent 管理或 Agent 团队中按角色绑定。'
               : '发布后可绑定至全局 Agent，也可在版本与引用中分发给指定租户。' }}</span>
@@ -68,6 +71,7 @@
           <el-button type="primary" size="small" @click="open(item.id)">查看与管理</el-button>
         </template>
       </MobileBottomActions>
+      <ExperienceDrawer v-if="experienceOpen && canReviewExperience" v-model="experienceOpen" @success="created" />
       <SkillFormDialog v-model="creating" :ai="useAi" @success="created" />
       <SkillDetailDrawer v-model="showDetail" :skill-id="skillId" @success="getList" />
     </template>
@@ -92,6 +96,7 @@ import { isPlatformAdmin } from '@/utils/adminIdentity'
 import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
+import ExperienceDrawer from './components/ExperienceDrawer.vue'
 import SkillFormDialog from './components/SkillFormDialog.vue'
 import SkillDetailDrawer from './components/SkillDetailDrawer.vue'
 import { useSkillCenter } from './useSkillCenter'
@@ -123,6 +128,9 @@ const creating = ref(false)
 const useAi = ref(false)
 // v-permission 数组按任一匹配，调用模型需要同时满足本入口的三项权限。
 const canGenerate = computed(() => ['query', 'edit', 'trial'].every(action => hasPermission(permission(action))))
+// 租户候选不得出现在平台目录。采纳时还会单独校验私有技能编辑权。
+const canReviewExperience = computed(() => tenant && hasPermission('ai:tenant-skill:query') && hasPermission('ai:experience:review'))
+const experienceOpen = ref(false)
 const showDetail = ref(false)
 const skillId = ref<SkillId>()
 let requestId = 0
@@ -184,5 +192,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.skill-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; vertical-align: middle; }
+.skill-actions .el-button { margin-left: 0; }
 .hint { font-size: 13px; color: var(--el-text-color-secondary); margin-left: 14px; }
 </style>
