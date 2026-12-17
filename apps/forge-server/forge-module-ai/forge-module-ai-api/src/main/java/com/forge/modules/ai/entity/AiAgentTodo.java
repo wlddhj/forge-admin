@@ -48,6 +48,9 @@ public class AiAgentTodo extends TenantBaseDO {
     /** 向业务候选人展示已批准命令的执行进度，仅在待办列表中批量填充。 */
     @TableField(exist = false)
     private String runStatus;
+    /** BOT 汇报必须另行鉴权读取正文，列表和通用审批日志只携带标识。 */
+    @TableField(exist = false)
+    private Boolean botReport;
     /** 已授权业务操作的失败原因，供审批人查看结果。 */
     @TableField(exist = false)
     private String runError;

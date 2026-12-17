@@ -59,11 +59,18 @@
         </div>
         <!-- 业务名称是外部数据，只按纯文本排版，收起即清除。 -->
         <section v-if="expanded === item.id" class="draft">{{ draft }}</section>
+        <el-button v-if="expanded === item.id && bot && canRun && hasPermission('ai:bot:report')" class="submit"
+          size="small" type="primary" plain @click="reporting = true">
+          提交汇报审批
+        </el-button>
       </article>
     </div>
     <template #footer>
       <TablePagination v-if="total" v-model:page-num="pageNum" v-model:page-size="pageSize" :total="total" @change="load()" />
     </template>
+    <BotReportDialog v-if="reporting && expanded != null && row && isBot(row) && canRun && hasPermission('ai:bot:report')"
+      v-model="reporting"
+      :row="row" :execution-id="expanded" />
     <RunDetailDrawer ref="runDrawer" />
   </el-drawer>
 </template>
@@ -77,6 +84,7 @@ import { botApi, type BotExecution, type BotJob } from '@/api/ai/bot'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
+import BotReportDialog from '../bot/components/BotReportDialog.vue'
 import RunDetailDrawer from '../agent/run/components/RunDetailDrawer.vue'
 
 /** 共用执行记录抽屉。传入原岗位或任务行，按来源隔离权限、接口和展示。执行变化后通知父页刷新。 */
@@ -99,6 +107,7 @@ const pageSize = ref(20)
 const loading = ref(false)
 const acting = ref(false)
 const error = ref('')
+const reporting = ref(false)
 const draft = ref('')
 const expanded = ref<ScheduleId>()
 const draftLoading = ref<ScheduleId>()
@@ -115,6 +124,7 @@ let draftId = 0
 let session = 0
 
 function clearDraft() {
+  reporting.value = false
   draftId++
   expanded.value = draftLoading.value = undefined
   draft.value = ''
@@ -137,6 +147,11 @@ watch([visible, bot, () => props.row?.id], ([open]) => {
   pageNum.value = 1
   if (open) void load()
 }, { immediate: true })
+// 页面保活时权限可能改变，撤销读取资格后立即释放正文和未返回的请求。
+watch([canRun, () => hasPermission('ai:bot:query'), () => hasPermission('workflow:instance:list')], () => {
+  if (bot.value) clearDraft()
+})
+watch(() => hasPermission('ai:bot:report'), () => { reporting.value = false })
 onBeforeUnmount(stop)
 
 async function load(poll = false) {
@@ -235,6 +250,7 @@ async function act(item: ExecutionSummary, retry: boolean) {
 .event p { margin: 8px 0; }
 .line + .line { margin-top: 10px; }
 .line .el-button { margin-left: 0; }
+.submit { margin-top: 10px; }
 .draft { margin-top: 12px; padding: 15px; border-left: 3px solid var(--el-color-primary); background: var(--el-fill-color-light); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
 .error { color: var(--el-color-danger); }
 </style>

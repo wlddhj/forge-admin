@@ -78,6 +78,13 @@ public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Co
         return observations.size() == 1 ? BACKLOG.evidence(observations.getFirst()) : null;
     }
 
+    /** 直接读取通过校验的业务证据，不能从草稿文字或模型指令提取升级条件。 */
+    @Override
+    public Long reportMetric(AgentOutcome<Conclusion> outcome) {
+        var rows = Objects.requireNonNull(evidence(outcome.observations())).ranking();
+        return rows.isEmpty() ? 0L : rows.getFirst().instanceCount();
+    }
+
     @Override
     public String draft(AgentOutcome<Conclusion> outcome) {
         var evidence = Objects.requireNonNull(evidence(outcome.observations()));

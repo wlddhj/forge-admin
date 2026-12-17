@@ -7,6 +7,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.bot.BotReportDelivery;
 import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.job.JobAccess;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
@@ -161,12 +162,13 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
         if (!assigned.isEmpty()) {
             var ids = assigned.stream().map(AiAgentTodo::getRunId).distinct().toList();
             var states = runMapper.selectList(new LambdaQueryWrapper<AiAgentRun>()
-                    .select(AiAgentRun::getId, AiAgentRun::getStatus, AiAgentRun::getErrorMsg)
+                    .select(AiAgentRun::getId, AiAgentRun::getStatus, AiAgentRun::getErrorMsg, AiAgentRun::getLastNode)
                     .in(AiAgentRun::getId, ids).eq(AiAgentRun::getTriggerType, "BUSINESS")).stream()
                     .collect(Collectors.toMap(AiAgentRun::getId, Function.identity()));
             for (var todo : assigned) {
                 var state = states.get(todo.getRunId());
                 if (state != null) {
+                    todo.setBotReport(BotReportDelivery.SOURCE.equals(state.getLastNode()));
                     todo.setRunStatus(state.getStatus());
                     todo.setRunError(state.getErrorMsg());
                 }

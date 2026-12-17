@@ -22,7 +22,9 @@
         <vxe-toolbar ref="toolbarRef" custom>
           <template #buttons>
             <el-button v-permission="'ai:bot:edit'" type="primary" :icon="Plus" @click="edit()">新建巡检岗位</el-button>
-            <span v-if="!isMobile" class="hint">仅本人负责的岗位 · 上海时间 · 只生成草稿，不自动发送</span>
+            <el-button v-if="canViewReports" @click="showReports = true">汇报记录</el-button>
+            <router-link v-if="hasPermission('ai:bot:approve')" class="todos" to="/my/agent-todos">我的待办</router-link>
+            <span v-if="!isMobile" class="hint">上海时间 · 默认保留草稿，投递前须审批</span>
           </template>
           <template #tools>
             <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
@@ -59,10 +61,10 @@
           <vxe-column field="nextFireTime" title="下一窗口" width="148">
             <template #default="{ row }">{{ row.nextFireTime ? formatDateTime(row.nextFireTime) : '—' }}</template>
           </vxe-column>
-          <vxe-column v-if="!isMobile" title="操作" width="238" fixed="right">
+          <vxe-column v-if="!isMobile" title="操作" :width="hasPermission('ai:bot:report') ? 315 : 238" fixed="right">
             <template #default="{ row }">
               <BotActions :row="row" :busy="busy" @history="history(row)" @trial="execute(row, true)"
-                @toggle="execute(row, false)" @edit="edit(row)" />
+                @toggle="execute(row, false)" @edit="edit(row)" @rule="openRule(row)" />
             </template>
           </vxe-column>
           <template #empty>
@@ -74,9 +76,11 @@
       <MobileBottomActions :show="!!selected" :item="selected" :item-title="selected?.botName" @cancel="unselect">
         <template #actions="{ item }">
           <BotActions :row="item" mobile :busy="busy" @history="history(item)" @trial="execute(item, true)"
-            @toggle="execute(item, false)" @edit="edit(item)" />
+            @toggle="execute(item, false)" @edit="edit(item)" @rule="openRule(item)" />
         </template>
       </MobileBottomActions>
+      <BotReportDialog v-if="ruleRow && configuring" v-model="configuring" :row="ruleRow" @success="getList" />
+      <BotReportDrawer v-if="showReports && canViewReports" v-model="showReports" />
       <BotFormDialog v-model="editing" :row="editRow" @success="reset" />
       <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
     </template>
@@ -98,6 +102,9 @@ import { useTenantConfig } from '@/composables/useTenantConfig'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
+import { hasPermission } from '@/directives/permission'
+import BotReportDrawer from './components/BotReportDrawer.vue'
+import BotReportDialog from './components/BotReportDialog.vue'
 import BotActions from './components/BotActions.vue'
 import BotFormDialog from './components/BotFormDialog.vue'
 import ExecutionHistoryDrawer from '../components/ExecutionHistoryDrawer.vue'
@@ -123,6 +130,10 @@ const editRow = ref<BotJob>()
 const historyRow = ref<BotJob>()
 const editing = ref(false)
 const viewing = ref(false)
+const ruleRow = ref<BotJob>()
+const showReports = ref(false)
+const configuring = ref(false)
+const canViewReports = computed(() => hasPermission('ai:bot:report') || hasPermission('ai:bot:receive'))
 let requestId = 0
 
 function unselect() {
@@ -176,6 +187,22 @@ function edit(row?: BotJob) {
   editing.value = true
 }
 
+function openRule(row: BotJob) {
+  unselect()
+  ruleRow.value = row
+  configuring.value = true
+}
+
+// 同一页面切换操作租户时不能复用原岗位、人选、历史或迟到的列表响应。
+watch([() => store.tenantId, () => store.userInfo?.userId], () => {
+  requestId++
+  editing.value = viewing.value = configuring.value = showReports.value = false
+  rows.value = []
+  total.value = 0
+  unselect()
+  if (ready.value) reset()
+})
+
 function history(row: BotJob) {
   unselect()
   historyRow.value = row
@@ -190,8 +217,8 @@ async function execute(row: BotJob, trial: boolean) {
   const prompt = trial
     ? '将按本人当前权限读取近 7 天流程积压，调用模型并占用 1 次额度。仅生成草稿，可能产生模型费用。同一分钟重复触发不会重复执行。'
     : enable
-      ? '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次，可能产生模型费用。'
-      : '暂停后不再定时执行，同时取消本次尚未完成的周期巡检。手动试跑不受影响。'
+      ? '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次，可能产生模型费用。已配置的汇报规则会在成功后自动提审。'
+      : '暂停后不再定时执行，同时取消本次尚未完成的周期巡检。尚未投递的周期汇报也将失效。手动试跑不受影响。'
   try {
     const confirmed = await ElMessageBox.confirm(prompt, title, { confirmButtonText: title, cancelButtonText: '取消' })
       .then(() => true, () => false)
@@ -221,8 +248,13 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.todos { color: var(--el-color-primary); font-size: 14px; margin-left: 12px; text-decoration: none; }
 .hint { margin-left: 14px; color: var(--el-text-color-secondary); font-size: 13px; }
 .exhausted { color: var(--el-color-warning); font-weight: 600; }
-/* 手机底栏最多五个动作，按钮均分剩余空间，保留末尾的取消。 */
+/* 手机底栏保留取消和五个岗位动作。 */
+@media (max-width: 560px) {
+  .bot-page :deep(.vxe-buttons--wrapper .el-button) { margin-left: 0; margin-right: 6px; padding: 8px; }
+  .todos { margin-left: 0; }
+}
 .bot-page :deep(.mobile-bottom-actions .actions .el-button) { flex: 1; min-width: 0; margin: 0; padding: 6px 4px; }
 </style>

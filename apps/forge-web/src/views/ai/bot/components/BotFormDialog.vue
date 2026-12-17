@@ -9,7 +9,7 @@
       </el-form-item>
       <section v-if="chosen" class="scope">
         <strong>{{ chosen.toolName }} · 只读</strong>
-        <p>{{ chosen.description }} 单次最长 {{ chosen.timeoutSeconds }} 秒，只保存草稿。</p>
+        <p>{{ chosen.description }} 单次最长 {{ chosen.timeoutSeconds }} 秒，默认只保存草稿。</p>
         <p>负责人及执行账号为 {{ owner }}，仅本人可查看和维护。</p>
       </section>
       <el-form-item label="岗位名称" prop="botName" :rules="[{ required: true, whitespace: true, message: '请输入岗位名称' }]">

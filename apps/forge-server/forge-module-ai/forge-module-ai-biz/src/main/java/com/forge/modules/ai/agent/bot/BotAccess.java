@@ -16,6 +16,7 @@ import com.forge.modules.ai.api.agent.BotTemplate;
 import com.forge.modules.ai.dto.agent.BotDtos.Template;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiBot;
+import com.forge.modules.ai.entity.AiBotReport;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiBotMapper;
 import com.forge.modules.system.api.tenant.TenantApi;
@@ -68,6 +69,12 @@ public class BotAccess {
 
     /** 仅供可信调度队列使用。行锁串行化同一实例的窗口、改配、尝试和预算。 */
     AiBot locked(long id, long tenant) { return lookup(id, tenant, null, true); }
+
+    /** 仅供完成接收人或候选人鉴权后的汇报正文定位，不能从请求中提供负责人。 */
+    AiBot reportSource(AiBotReport row) {
+        if (!Objects.equals(row.getTenantId(), tenant())) throw new BusinessException(404, "汇报不存在");
+        return lookup(row.getBotId(), row.getTenantId(), row.getOwnerId(), false);
+    }
 
     private AiBot lookup(long id, long tenant, Long owner, boolean lock) {
         var bot = bots.selectOne(new LambdaQueryWrapper<AiBot>().eq(AiBot::getTenantId, tenant)

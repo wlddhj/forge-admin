@@ -10,14 +10,12 @@ import com.forge.modules.ai.dto.agent.BotDtos.Job;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.dto.agent.BotDtos.Switch;
 import com.forge.modules.ai.dto.agent.BotDtos.Version;
-import com.forge.modules.ai.dto.request.ChatRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -40,19 +38,6 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
 
     private Job job() {
         return api.list("", "", 1, 20).getData().getList().getFirst();
-    }
-
-    private void decisions(long peak, String next) {
-        var read = response(Map.of("action", "tool", "calls", List.of(Map.of("tool", "bot_workflow_backlog", "args", Map.of()))));
-        var answer = response(Map.of("action", "final", "answer", json.writeValueAsString(Map.of("peak", peak, "next", next))));
-        var count = new AtomicInteger();
-        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
-            ChatRequest input = call.getArgument(0);
-            assertFalse(input.getContent().contains("采购审批"));
-            assertFalse(input.getContent().contains("乙租户"));
-            assertFalse(input.getContent().contains("document_search"));
-            return count.incrementAndGet() % 2 == 1 ? read : answer;
-        });
     }
 
     @Test
@@ -197,7 +182,7 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         var claim = queue.claim(new Route(TENANT, id, last().id()));
         queue.started(claim, 987L);
         queue.toggle(id, 2, false);
-        queue.complete(claim, "迟到的内容", "完成", false);
+        queue.complete(claim, "迟到的内容", "完成", false, null);
         assertEquals("CANCELLED", last().state());
         assertNull(executions.selectById(last().id()).getDraft());
         assertEquals(1, job().occupied());

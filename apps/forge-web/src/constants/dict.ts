@@ -67,6 +67,9 @@ export const DICT_TYPE = {
   AI_BOT_TRIGGER: 'ai_bot_trigger',
   AI_BOT_EXECUTION_STATE: 'ai_bot_execution_state',
   AI_BOT_BUDGET_STATE: 'ai_bot_budget_state',
+  // 站内汇报事件、审批和投递状态
+  AI_BOT_REPORT_EVENT: 'ai_bot_report_event',
+  AI_BOT_REPORT_STATE: 'ai_bot_report_state',
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',
   AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',

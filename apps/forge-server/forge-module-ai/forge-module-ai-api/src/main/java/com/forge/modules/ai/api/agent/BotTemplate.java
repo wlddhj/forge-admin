@@ -17,6 +17,9 @@ public interface BotTemplate<R> extends AgentDefinition<BotTemplate.Access, R> {
     /** 将通过验收的证据和结论转成纯文本草稿，禁止执行写操作或发送消息。 */
     String draft(AgentOutcome<R> outcome);
 
+    /** 提取已经通过工具证据校验的异常指标，未定义指标时不允许配置数值升级。 */
+    default Long reportMetric(AgentOutcome<R> outcome) { return null; }
+
     @Override
     default RunGuard guard(Access input) {
         return input.guard();

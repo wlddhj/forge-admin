@@ -64,10 +64,10 @@ public class BotWorker implements ScheduleSource {
             });
         } catch (BusinessException denied) {
             // 权限、模板、身份或租户失效后停止周期触发，不在记录里写入鉴权异常原文。
-            queue.complete(claim, null, "岗位或执行身份不可用，请核对租户、账号、Agent 与工具权限", true);
+            queue.complete(claim, null, "岗位或执行身份不可用，请核对租户、账号、Agent 与工具权限", true, null);
         } catch (RuntimeException failure) {
             log.warn("岗位执行异常 executionId={} type={}", claim.execution().getId(), failure.getClass().getSimpleName());
-            queue.complete(claim, null, "巡检未完成，请核对运行后重试", false);
+            queue.complete(claim, null, "巡检未完成，请核对运行后重试", false, null);
         }
     }
 
@@ -91,10 +91,10 @@ public class BotWorker implements ScheduleSource {
         // 结果写回前再次验权。已撤权、取消或迟到的结果不能成为可读草稿。
         access.asOwner(bot, claim.scheduled(), current -> {
             if (result.status() == AgentOutcome.Status.SUCCEEDED) {
-                queue.complete(claim, template.draft(result), "汇报草稿已生成，未发送", false);
+                queue.complete(claim, template.draft(result), "汇报草稿已生成", false, template.reportMetric(result));
             } else {
                 String message = result.failureCode() == null ? "巡检未通过核验" : result.failureCode().message();
-                queue.complete(claim, null, message, false);
+                queue.complete(claim, null, message, false, null);
             }
             return true;
         });

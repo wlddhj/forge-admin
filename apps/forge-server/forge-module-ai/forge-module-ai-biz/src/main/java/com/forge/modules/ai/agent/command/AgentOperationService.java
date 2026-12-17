@@ -23,6 +23,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
 
 /** 将已校验的业务提议冻结为一项待办。审批结果与持久化执行任务共用事务。 */
 @Service
@@ -34,6 +36,22 @@ public class AgentOperationService {
     private final AiAgentTodoMapper todos;
     private final AgentSkillCatalog skills;
     private final ObjectMapper json;
+    private final List<LocalCommand> localCommands;
+
+    /** 无需再次调用模型的业务命令。候选人之外，还要在决定和后台执行两处核对具体授权。 */
+    public interface LocalCommand {
+        /** 固定业务来源，必须与持久化命令的 source 一致。 */
+        String source();
+        /** 在原审批事务中校验候选人、权限和当前命令，拒绝时不得执行业务写入。 */
+        void checkDecision(AiAgentOperation operation, long actor, boolean approved);
+        /** 在命令行锁和事务内完成本地写入，返回仅供运行历史显示的安全摘要。 */
+        String execute(AiAgentOperation operation);
+    }
+
+    /** 未匹配的来源仍须按原 ApprovedAgent 的编码、来源、类型和版本校验。 */
+    LocalCommand handler(String source) {
+        return localCommands.stream().filter(handler -> handler.source().equals(source)).findFirst().orElse(null);
+    }
 
     /** 仅在后台写入事务内按运行快照核验，不采纳审批期间重新选择的技能。 */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
@@ -69,22 +87,35 @@ public class AgentOperationService {
         AgentJson.readCommand(payload, agent.commandType());
         op.setCommandJson(payload);
         op.setStatus("WAITING");
+        createPending(run, op, agent.spec().name(), proposal.detail(), proposal.approvers());
+        return true;
+    }
+
+    /** 在调用方事务中同时冻结命令、候选人和运行状态，业务侧不能单独生成可执行的 READY 记录。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void createPending(AiAgentRun run, AiAgentOperation op, String title, String detail, Set<Long> candidates) {
+        if (!run.getId().equals(op.getRunId()) || candidates.isEmpty() || !"WAITING".equals(op.getStatus())) {
+            throw new BusinessException("审批命令与运行或候选人不匹配");
+        }
         operations.insert(op);
         var todo = new AiAgentTodo();
         todo.setRunId(run.getId());
         todo.setTenantId(op.getTenantId());
         todo.setStatus(AiAgentTodo.STATUS_PENDING);
-        todo.setTitle(agent.spec().name());
-        todo.setContent(proposal.detail());
-        todo.setApproverIds(AgentJson.write(proposal.approvers()));
+        todo.setTitle(title);
+        todo.setContent(detail);
+        todo.setApproverIds(AgentJson.write(candidates));
         todos.insert(todo);
         transition(run.getId(), AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_WAITING_APPROVAL, null, null);
-        return true;
     }
 
     /** 随待办的条件更新一起提交。READY 本身即恢复任务，进程重启后仍可领取。 */
     @Transactional(rollbackFor = Exception.class)
     public void decide(AiAgentRun run, long approverId, boolean approved) {
+        var operation = operations.selectById(run.getId());
+        if (operation == null) throw new BusinessException(409, "审批命令不存在");
+        var local = handler(operation.getSource());
+        if (local != null) local.checkDecision(operation, approverId, approved);
         int changed = operations.update(null, new LambdaUpdateWrapper<AiAgentOperation>()
                 .eq(AiAgentOperation::getRunId, run.getId()).eq(AiAgentOperation::getStatus, "WAITING")
                 .set(AiAgentOperation::getStatus, approved ? "READY" : "REJECTED")

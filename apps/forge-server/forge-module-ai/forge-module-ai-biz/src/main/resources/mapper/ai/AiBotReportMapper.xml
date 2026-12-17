@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiBotReportMapper">
+    <select id="pending" resultType="com.forge.modules.ai.entity.AiBotReport">
+        SELECT id, tenant_id, bot_id FROM ai_bot_report
+        WHERE deleted = 0 AND blocked = 0 AND approval_run_id IS NULL AND delivered_time IS NULL
+        ORDER BY id LIMIT 16
+    </select>
+
+    <!-- 投递凭据和命令完成同事务生效，收件人不能借分页总数得知尚未送达的提议。 -->
+    <select id="page" resultType="com.forge.modules.ai.dto.agent.BotReportDtos$Summary">
+        SELECT r.id, r.execution_id, r.owner_id, r.reviewer_id, r.recipient_id, r.event_type,
+            CASE WHEN r.blocked = 1 THEN 'BLOCKED'
+                 WHEN r.delivered_time IS NOT NULL THEN 'DONE'
+                 WHEN r.approval_run_id IS NULL THEN 'NEW'
+                 WHEN o.status IN ('WAITING','READY','REJECTED') THEN o.status ELSE 'FAILED' END AS state,
+            r.approval_run_id, r.create_time, r.delivered_time
+        FROM ai_bot_report r LEFT JOIN ai_agent_operation o
+          ON o.run_id = r.approval_run_id AND o.tenant_id = r.tenant_id
+        WHERE r.deleted = 0 AND r.tenant_id = #{tenant}
+        <choose>
+            <when test="inbox">
+                AND r.recipient_id = #{actor} AND r.delivered_time IS NOT NULL
+                ORDER BY r.delivered_time DESC, r.id DESC
+            </when>
+            <otherwise>
+                AND r.owner_id = #{actor} ORDER BY r.id DESC
+            </otherwise>
+        </choose>
+    </select>
+</mapper>

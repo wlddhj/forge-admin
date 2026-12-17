@@ -19,38 +19,47 @@
       <vxe-table id="agentTodoTable" ref="tableRef" class="agent-todo-table" :data="tableData" :height="tableHeight" :loading="loading"
         :row-config="{ isHover: true }" stripe :show-overflow="false"
         :scroll-x="{ enabled: false }" :scroll-y="{ enabled: false }">
-        <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
-        <vxe-column field="id" title="待办ID" width="90" />
-        <vxe-column field="runId" title="运行ID" width="90" />
-        <vxe-column field="title" title="标题" min-width="200" />
-        <vxe-column title="内容" min-width="260">
+        <template v-if="!isMobile">
+          <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
+          <vxe-column field="id" title="待办ID" width="90" />
+          <vxe-column field="runId" title="运行ID" width="90" />
+          <vxe-column field="title" title="标题" min-width="200" />
+          <vxe-column title="内容" min-width="260">
+            <template #default="{ row }">
+              <span class="todo-content">{{ row.content }}</span>
+            </template>
+          </vxe-column>
+          <vxe-column title="状态" width="100">
+            <template #default="{ row }">
+              <dict-value :dict-type="DICT_TYPE.AI_AGENT_TODO_STATUS" :value="row.status" />
+            </template>
+          </vxe-column>
+          <vxe-column v-if="assignedOnly" title="执行状态" width="110">
+            <template #default="{ row }">
+              <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="row.runStatus" />
+            </template>
+          </vxe-column>
+          <vxe-column field="handlerName" title="处理人" width="100" />
+          <vxe-column field="handleTime" title="处理时间" width="170">
+            <template #default="{ row }">{{ row.handleTime ? formatDateTime(row.handleTime) : '-' }}</template>
+          </vxe-column>
+        </template>
+        <vxe-column :title="isMobile ? '待办与操作' : '操作'" :width="isMobile ? undefined : 195" :fixed="isMobile ? undefined : 'right'">
           <template #default="{ row }">
-            <span class="todo-content">{{ row.content }}</span>
-          </template>
-        </vxe-column>
-        <vxe-column title="状态" width="100">
-          <template #default="{ row }">
-            <dict-value :dict-type="DICT_TYPE.AI_AGENT_TODO_STATUS" :value="row.status" />
-          </template>
-        </vxe-column>
-        <vxe-column v-if="assignedOnly" title="执行状态" width="110">
-          <template #default="{ row }">
-            <dict-value :dict-type="DICT_TYPE.AI_AGENT_RUN_STATUS" :value="row.runStatus" />
-          </template>
-        </vxe-column>
-        <vxe-column field="handlerName" title="处理人" width="100" />
-        <vxe-column field="handleTime" title="处理时间" width="170">
-          <template #default="{ row }">{{ row.handleTime ? formatDateTime(row.handleTime) : '-' }}</template>
-        </vxe-column>
-        <vxe-column title="操作" width="180" fixed="right">
-          <template #default="{ row }">
+            <div v-if="isMobile" class="mobile-todo">
+              <strong>{{ row.title }}</strong>
+              <dict-value :dict-type="DICT_TYPE.AI_AGENT_TODO_STATUS" :value="row.status" />
+              <p class="todo-content">{{ row.content }}</p>
+              <span>待办 #{{ row.id }} · 运行 #{{ row.runId }}</span>
+            </div>
             <el-button type="primary" link size="small" @click="handleDetail(row)">详情</el-button>
             <template v-if="row.status === 'PENDING'">
-              <template v-if="row.approverIds">
+              <template v-if="row.approverIds && (!row.botReport || canReview)">
+                <!-- BOT 的候选人即使有通用审批权也须持有专属权限。 -->
                 <el-button type="success" link size="small" @click="handle(row, true)">通过</el-button>
                 <el-button type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
               </template>
-              <template v-else>
+              <template v-else-if="!row.botReport">
                 <el-button v-permission="'ai:agent:approve'" type="success" link size="small" @click="handle(row, true)">通过</el-button>
                 <el-button v-permission="'ai:agent:reject'" type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
               </template>
@@ -70,17 +79,27 @@
 import TodoDetailDialog from './components/TodoDetailDialog.vue'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
-import { ref, reactive, onMounted, h } from 'vue'
+import { computed, ref, reactive, onMounted, onBeforeUnmount, watch, h } from 'vue'
+import { botReportApi } from '@/api/ai/botReport'
+import { hasPermission } from '@/directives/permission'
+import { useUserStore } from '@/stores/user'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance } from 'vxe-table'
 import { getAgentTodos, agentApi } from '@/api/ai/agent'
 import type { AgentTodo } from '@/api/ai/agent'
 import { formatDateTime } from '@/utils/dateFormat'
+import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 
 defineOptions({ name: 'AiAgentTodo' })
 const props = defineProps<{ assignedOnly?: boolean }>()
+const store = useUserStore()
+const { isMobile } = useResponsive()
+const canReview = computed(() => hasPermission('ai:bot:approve') && hasPermission('ai:bot:query'))
+let scope = 0
+let pending = 0
+let confirming = false
 
 const { dictData: statusOptions } = useDict(DICT_TYPE.AI_AGENT_TODO_STATUS)
 const { tableHeight } = useTableHeight()
@@ -100,13 +119,15 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  const token = ++pending
   loading.value = true
   try {
     const result = await getAgentTodos({ assignedOnly: props.assignedOnly, status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize })
+    if (token !== pending) return
     tableData.value = result.records
     total.value = Number(result.total)
   } finally {
-    loading.value = false
+    if (token === pending) loading.value = false
   }
 }
 
@@ -120,27 +141,67 @@ const handleDetail = (row: AgentTodo) => {
   detailVisible.value = true
 }
 
-const handle = (row: AgentTodo, approved: boolean) => {
+function endScope() {
+  if (confirming) ElMessageBox.close()
+  scope++
+  pending++
+  detailVisible.value = false
+  currentTodo.value = null
+  tableData.value = []
+  total.value = 0
+}
+// 已打开的正文也受当前流程权限约束，撤权后关闭弹窗并让迟到响应失效。
+watch([() => store.tenantId, () => store.userInfo?.userId, canReview, () => hasPermission('workflow:instance:list')],
+  () => { endScope(); handleQuery() })
+onBeforeUnmount(endScope)
+
+// 普通待办沿用原摘要。BOT 通过前必须重新取回本次冻结的正文，失权时仍能明确驳回。
+const handle = async (row: AgentTodo, approved: boolean) => {
+  if (confirming) return
+  const token = scope
+  let detail = row.content || '（无调用明细）'
+  if (row.botReport && approved) {
+    try {
+      const text = await botReportApi.review(row.runId)
+      if (token !== scope || confirming || !text || !canReview.value) return
+      detail += '\n\n' + text
+    } catch {
+      if (token === scope) ElMessage.warning('无法核对汇报正文，未提交审批')
+      return
+    }
+  }
+  confirming = true
   ElMessageBox.prompt(
     h('div', null, [
-      h('div', { class: 'todo-review-detail' }, row.content || '（无调用明细）'),
+      h('div', { class: 'todo-review-detail' }, detail),
       h('div', { style: 'margin-top:10px;color:var(--el-text-color-regular);' },
         approved ? '确认执行以上操作？可填写意见。' : '确认驳回以上操作？可填写意见。')
     ]),
     approved ? '通过确认' : '驳回确认',
     { type: 'warning', inputPlaceholder: '处理意见（可选）', customStyle: { maxWidth: '640px', width: '90%' } }
   ).then(async ({ value }) => {
+    if (token !== scope) return
     const run = approved
       ? await agentApi.approveTodo(row.id, value).then(r => r.data)
       : await agentApi.rejectTodo(row.id, value).then(r => r.data)
+    if (token !== scope) return
     ElMessage.success(run.status === 'CANCELLED' ? '已驳回，业务操作已取消' : `已提交，运行 #${run.id} 将继续执行`)
     getList()
-  }).catch(() => { /* 取消 */ })
+  }).catch(() => { /* 取消 */ }).finally(() => { confirming = false })
 }
 
 </script>
 
 <style scoped lang="scss">
+.mobile-todo {
+  margin: 8px 0 6px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  strong { margin-right: 8px; }
+  p { margin: 6px 0; }
+  > span:last-child { font-size: 12px; color: var(--el-text-color-secondary); }
+}
+
 .agent-todo-table :deep(.vxe-body--column > .vxe-cell) {
   display: -webkit-box;
   -webkit-box-orient: vertical;

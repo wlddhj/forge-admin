@@ -2,6 +2,10 @@
   <el-button type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'" @click="emit('history')">
     {{ mobile ? '记录' : '记录与草稿' }}
   </el-button>
+  <el-button v-if="!active && hasPermission('ai:bot:edit') && hasPermission('ai:bot:toggle') && hasPermission('ai:bot:report')"
+    :link="!mobile" :size="mobile ? 'small' : 'default'" :disabled="busy" @click="emit('rule')">
+    {{ mobile ? '规则' : '汇报规则' }}
+  </el-button>
   <el-button v-if="canRun" type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'"
     :disabled="busy || row.occupied >= row.dailyLimit" @click="emit('trial')">
     试跑
@@ -24,7 +28,7 @@ import { hasPermission } from '@/directives/permission'
 
 // 桌面行和移动底栏共享权限。失去运行权限时仍可暂停，启用时后端还会校验业务权限。
 const props = defineProps<{ row: BotJob; busy: boolean; mobile?: boolean }>()
-const emit = defineEmits<{ history: []; trial: []; toggle: []; edit: [] }>()
+const emit = defineEmits<{ history: []; trial: []; toggle: []; edit: []; rule: [] }>()
 const active = computed(() => props.row.state === 'ACTIVE')
 const canRun = computed(() => hasPermission('ai:bot:run') && hasPermission('ai:agent:run'))
 </script>

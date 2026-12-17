@@ -56,17 +56,27 @@ public class AgentOperationWorker {
                 service.validateCommandSkills(id);
                 var op = lockReady(id);
                 if (op == null) { return; }
-                var definition = catalog.find(op.getAgentCode());
-                if (!(definition instanceof ApprovedAgent<?, ?, ?> agent) || agent.commandVersion() != op.getCommandVersion()
-                        || !agent.spec().source().equals(op.getSource()) || !agent.spec().resourceType().equals(op.getResourceType())) {
-                    throw new BusinessException("业务能力已移除或版本已变化");
+                var local = service.handler(op.getSource());
+                String summary;
+                if (local != null) {
+                    // 此类本地写入复用持久化审批队列，绝不重新请求模型生成命令或替换接收人。
+                    summary = local.execute(op);
+                } else {
+                    var definition = catalog.find(op.getAgentCode());
+                    if (!(definition instanceof ApprovedAgent<?, ?, ?> agent) || agent.commandVersion() != op.getCommandVersion()
+                            || !agent.spec().source().equals(op.getSource()) || !agent.spec().resourceType().equals(op.getResourceType())) {
+                        throw new BusinessException("业务能力已移除或版本已变化");
+                    }
+                    summary = execute(agent, op);
                 }
-                String summary = execute(agent, op);
                 if (summary == null || summary.isBlank()) {
                     throw new IllegalStateException("业务命令缺少执行确认摘要");
                 }
-                operations.update(null, new LambdaUpdateWrapper<AiAgentOperation>()
-                        .eq(AiAgentOperation::getRunId, id).set(AiAgentOperation::getStatus, "DONE"));
+                if (operations.update(null, new LambdaUpdateWrapper<AiAgentOperation>()
+                        .eq(AiAgentOperation::getRunId, id).eq(AiAgentOperation::getStatus, "READY")
+                        .set(AiAgentOperation::getStatus, "DONE")) != 1) {
+                    throw new BusinessException(409, "命令状态已变化");
+                }
                 service.transition(id, AiAgentRun.STATUS_RUNNING, AiAgentRun.STATUS_SUCCEEDED, null, summary);
             });
         } catch (RuntimeException failure) {

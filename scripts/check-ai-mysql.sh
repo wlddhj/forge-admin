@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库和代表性旧库升级。默认创建临时 MySQL 8.0 容器；传 --native 使用本机 MySQL 独立临时目录和 Unix socket。
+# 校验 AI 空库、代表性旧库升级和 BOT 汇报的授权与去重。默认创建临时 MySQL 8.0 容器；传 --native 使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理；不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -55,12 +55,12 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
-DROP TABLE ai_agent_access, ai_bot_execution, ai_bot, ai_agent_job_execution;
+DROP TABLE ai_agent_access, ai_bot_report_rule, ai_bot_report, ai_bot_execution, ai_bot, ai_agent_job_execution;
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
-DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 370;
-DELETE FROM sys_menu WHERE id BETWEEN 350 AND 370;
-DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_job_trigger','ai_job_execution_state');
-DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_job_trigger','ai_job_execution_state');
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 373;
+DELETE FROM sys_menu WHERE id BETWEEN 350 AND 373;
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
 ALTER TABLE ai_agent_run_step RENAME COLUMN `error` TO error_msg;
 INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (101,71,7);
@@ -80,7 +80,8 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-task-in-flight.sql sql/upgrade-20261209-agent-execution-profile.sql \
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
-        sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql; do
+        sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
+        sql/upgrade-20261217-bot-reports.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -128,8 +129,23 @@ VALUES (7,1,71,NOW(),1,'MANUAL',1,'QUEUED',CURRENT_DATE,'RESERVED',3,NOW());
 SQL
     sql "$database" < "$ai_migrations/V2026121606__bot_pilot.sql"
     assert_sql "$database" 'PAUSED:RESERVED' "SELECT CONCAT(b.state,':',e.budget_state) FROM ai_bot b JOIN ai_bot_execution e ON e.bot_id=b.id AND e.tenant_id=b.tenant_id"
-    assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON m.id=r.menu_id WHERE r.role_id=1 AND m.permission LIKE 'ai:bot:%'"
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON m.id=r.menu_id WHERE r.role_id=1 AND m.permission LIKE 'ai:bot:%'"
     assert_sql "$database" 14 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state')"
+    # 3B 不为旧岗位提审。相同来源、相同接收人只有一个事件，重放迁移不能清除规则或投递凭据。
+    assert_sql "$database" 0 'SELECT (SELECT COUNT(*) FROM ai_bot_report_rule) + (SELECT COUNT(*) FROM ai_bot_report)'
+    sql "$database" <<'SQL'
+INSERT INTO ai_bot_report_rule(bot_id,tenant_id,enabled,reviewer_id,recipient_id,threshold,escalation_id)
+VALUES (1,7,1,72,73,10,74);
+INSERT IGNORE INTO ai_bot_report(tenant_id,bot_id,execution_id,revision,event_type,owner_id,reviewer_id,recipient_id,draft_hash,approval_run_id,delivered_time)
+VALUES (7,1,10,1,'MANUAL',71,72,73,SHA2('draft',256),901,NOW()),
+       (7,1,10,1,'MANUAL',71,72,73,SHA2('draft',256),902,NULL);
+SQL
+    sql "$database" < "$ai_migrations/V2026121701__bot_reports.sql"
+    assert_sql "$database" '1:10:74' "SELECT CONCAT(enabled,':',threshold,':',escalation_id) FROM ai_bot_report_rule WHERE tenant_id=7 AND bot_id=1"
+    assert_sql "$database" '1:1:901' "SELECT CONCAT(COUNT(*),':',COUNT(delivered_time),':',MIN(approval_run_id)) FROM ai_bot_report"
+    assert_sql "$database" 10 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_bot_report_event','ai_bot_report_state')"
+    assert_sql "$database" '3:1:1' "SELECT CONCAT(COUNT(*),':',MIN(role_id),':',MAX(role_id)) FROM sys_role_menu WHERE menu_id BETWEEN 371 AND 373"
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM sys_tenant_package_menu WHERE menu_id BETWEEN 371 AND 373'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_agent_access'
     sql "$database" -e "INSERT INTO ai_agent_access(tenant_id,agent_id,user_id,grants_json) VALUES(7,1,0,JSON_ARRAY())"
     # 首次安装与旧库升级均须只给角色 1 增加单独的模型试跑权限，模块迁移重复执行不新增关联。
@@ -167,6 +183,11 @@ SQL
     sql "$database" < "$ai_migrations/V2026121601__agent_skills.sql"
     assert_sql "$database" 'evidence-check@1,action-list@1' "SELECT CONCAT(skill_bindings->>'\$[0]', ',', skill_bindings->>'\$[1]') FROM ai_agent_config WHERE agent_code='conversational-assistant'"
 done
+
+# 自定义菜单占用预留编号时，汇报升级不能将不相关的按钮授权给角色 1。
+sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id=371; UPDATE sys_menu SET permission='custom:action' WHERE id=371"
+sql agent_upgrade < sql/upgrade-20261217-bot-reports.sql
+assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=371'
 
 # 两条安装路径使用相同列执行步骤读写、审批入队与从检查点重试。
 for database in agent_fresh agent_upgrade; do

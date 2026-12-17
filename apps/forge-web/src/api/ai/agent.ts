@@ -109,6 +109,8 @@ export interface AgentTodo {
   handlerId: number | null
   /** 非空表示服务端按当前用户的业务候选人身份返回。 */
   approverIds?: string | null
+  /** 汇报正文仅在待审批时按运行编号单独鉴权预览。 */
+  botReport?: boolean
   runStatus?: string | null
   runError?: string | null
   handlerName: string | null

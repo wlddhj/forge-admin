@@ -45,6 +45,7 @@ public class BotQueue {
     private final BotSchedule clock;
     private final AiBotMapper bots;
     private final AiBotExecutionMapper records;
+    private final BotReportService reports;
 
     /** 本岗位的记录查询必须带完整归属，含重试来源及草稿。 */
     static LambdaQueryWrapper<AiBotExecution> scope(AiBot bot) {
@@ -172,7 +173,7 @@ public class BotQueue {
 
     /** 终态只可写入一次。取消或超时后迟到的模型响应不能发布为草稿。 */
     @Transactional(rollbackFor = Exception.class)
-    public void complete(Claim claim, String draft, String message, boolean pause) {
+    public void complete(Claim claim, String draft, String message, boolean pause, Long metric) {
         var bot = access.locked(claim.bot().getId(), claim.bot().getTenantId());
         var row = get(bot, claim.execution().getId());
         if (!RUNNING.equals(row.getState())) return;
@@ -184,6 +185,8 @@ public class BotQueue {
             throw new BusinessException("汇报草稿或运行编号无效");
         }
         end(row, draft == null ? FAILED : SUCCEEDED, message, draft);
+        // 只登记成功周期的事件，和草稿一起提交。权限复核、提审及投递在后续独立事务内进行。
+        if (draft != null && claim.scheduled()) reports.completed(bot, row, metric);
         if (pause && ACTIVE.equals(bot.getState()) && Objects.equals(row.getRevision(), bot.getRevision())) {
             changeState(bot, false);
         }
