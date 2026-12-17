@@ -45,6 +45,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
@@ -55,6 +56,10 @@ import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.controller.admin.AiEvaluationController;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
 import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
+import com.forge.modules.ai.dto.agent.Evaluation.Generate;
+import com.forge.modules.ai.dto.agent.Evaluation.JudgeRequest;
+import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.dto.agent.Evaluation.Choice;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Limits;
@@ -69,6 +74,13 @@ import com.forge.modules.ai.mapper.*;
 import com.forge.modules.ai.service.AiTenantSkillBindingService;
 import com.forge.modules.ai.service.AiUsageRecorder;
 import com.forge.modules.ai.service.EvaluationPlanner;
+import com.forge.modules.ai.service.EvaluationAssistant;
+import com.forge.modules.ai.service.AiAgentRunService;
+import jakarta.validation.Validation;
+import com.forge.modules.ai.agent.skill.SkillCreatorAgent;
+import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
+import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
+import com.forge.modules.contract.framework.ai.ContractTitleAgent;
 import com.forge.modules.workflow.framework.ai.WorkflowBacklogAgent;
 import com.forge.modules.contract.framework.ai.ContractReviewAgent;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
@@ -89,6 +101,8 @@ class EvaluationIntegrationTest {
             List.of("净减少3件"), List.of("办结3件", "已通知"), "12件降至9件", "核实新增量");
     private static final String RIGHT = """
             {"summary":"净减少 3 件","evidence":"12件降至9件","next":"核实新增量"}""";
+    private final AiAgentRunService runs = mock(AiAgentRunService.class);
+    private final AiUsageRecorder usage = mock(AiUsageRecorder.class);
     private final LlmClient llm = mock(LlmClient.class);
     private final AiModelConfig model = new AiModelConfig();
     private JsonMapper json;
@@ -123,16 +137,19 @@ class EvaluationIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"),
+                new ClassPathResource("mapper/ai/AiEvaluationSetMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiAgentConfigMapper.class, AiModelConfigMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
-                AiTenantSkillBindingMapper.class, AiTenantSkillVersionMapper.class, AiEvaluationSetMapper.class,
+                AiTenantSkillBindingMapper.class, AiTenantSkillVersionMapper.class,
                 AiEvaluationBatchMapper.class, AiEvaluationItemMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         login(7, 2, ALL);
         var agents = session.getMapper(AiAgentConfigMapper.class);
-        var catalog = new AgentCatalog(List.of(new WorkflowBacklogAgent(null), new ContractReviewAgent(json)), agents, json);
+        var catalog = new AgentCatalog(List.of(new WorkflowBacklogAgent(null), new WorkflowProgressAgent(null),
+                new ContractReviewAgent(json), new ContractTitleAgent(null, null, null), new ContractTemplateDraftAgent(),
+                new SkillCreatorAgent()), agents, json);
         catalog.run(null);
         businessId = db.queryForObject("SELECT id FROM ai_agent_config WHERE agent_code='workflow-backlog-inspection'", Long.class);
         var versions = session.getMapper(AiSkillVersionMapper.class);
@@ -177,9 +194,12 @@ class EvaluationIntegrationTest {
         tasks = managed(new AgentTaskService(taskMapper, List.of(handler), actor, tenants, json, Runnable::run));
         var bindings = managed(new AiTenantSkillBindingService(agents, null, null, session.getMapper(AiTenantSkillBindingMapper.class),
                 tenantSkills, tenants, json));
+        var sources = new EvaluationSources(runs, store, scenarios, sets);
+        var assistant = new EvaluationAssistant(store, sources, scenarios, rules, capabilities, resolver, llm, usage, json,
+                Validation.buildDefaultValidatorFactory().getValidator());
         var service = managed(new EvaluationService(store, reports, rules, planner, handler, tasks, sets, batches,
-                items, agents, bindings, new AiSharedConfigAccess(tenants), json, scenarios));
-        var proxy = new ProxyFactory(new AiEvaluationController(service, reports));
+                items, agents, bindings, new AiSharedConfigAccess(tenants), json, scenarios, sources));
+        var proxy = new ProxyFactory(new AiEvaluationController(service, reports, sources, assistant));
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiEvaluationController) proxy.getProxy();
@@ -240,7 +260,7 @@ class EvaluationIntegrationTest {
         login(7, 2, ALL);
         var report = api.report(ticket.batchId()).getData();
         assertEquals("SUCCEEDED", report.batch().state(), () -> db.queryForList("SELECT status,message FROM ai_agent_task").toString());
-        assertEquals(2, report.batch().completed());
+        assertEquals(2 * report.dataset().samples().size(), report.batch().completed());
         assertEquals(ticket, tasks.result(report.batch().taskId(), EvaluationTask.CODE));
         return report;
     }
@@ -251,13 +271,14 @@ class EvaluationIntegrationTest {
         assertThrows(AccessDeniedException.class, api::scenarios);
         login(7, 1, "ai:evaluation:query", "ai:evaluation:edit");
         var scenes = api.scenarios().getData();
-        assertEquals(List.of("WORKFLOW", "CONTRACT"), scenes.stream().map(EvaluationScenario::code).toList());
-        assertEquals(List.of(5, 2), scenes.stream().map(s -> s.samples().size()).toList());
+        assertEquals(List.of("WORKFLOW", "WORKFLOW_PROGRESS", "CONTRACT", "CONTRACT_TITLE", "CONTRACT_TEMPLATE", "SKILL_CREATOR"),
+                scenes.stream().map(EvaluationScenario::code).toList());
+        assertEquals(List.of(8, 6, 10, 6, 8, 6), scenes.stream().map(s -> s.samples().size()).toList());
         assertThrows(AccessDeniedException.class, api::options);
         assertFalse(json.writeValueAsString(scenes).contains("secret-test-marker"));
         var limits = new Limits(100, 100, 0, 20000, null);
         for (var scene : scenes) {
-            var data = new Dataset(scene.datasetName(), scene.code(), limits, scene.samples());
+            var data = new Dataset(scene.datasetName(), scene.code(), limits, scene.samples(), scene.strategy());
             long id = api.save(new Save(null, data, true)).getData();
             assertEquals(data, api.dataset(id).getData());
         }
@@ -267,8 +288,10 @@ class EvaluationIntegrationTest {
         long id = save(null, "历史记录");
         var report = run(api.start(new Start(id, businessId, CONFIG)).getData());
         db.update("UPDATE ai_agent_config SET status=0 WHERE id=?", businessId);
-        assertEquals(List.of("CONTRACT"), api.scenarios().getData().stream().map(EvaluationScenario::code).toList());
-        assertEquals(List.of("CONTRACT"), api.options().getData().agents().stream().map(Target::scenario).toList());
+        var remaining = scenes.stream().map(EvaluationScenario::code).filter(code -> !"WORKFLOW".equals(code)).toList();
+        assertEquals(remaining, api.scenarios().getData().stream().map(EvaluationScenario::code).toList());
+        assertEquals(remaining.stream().sorted().toList(),
+                api.options().getData().agents().stream().map(Target::scenario).sorted().toList());
         assertThrows(BusinessException.class, () -> save(null, "未启用"));
         assertThrows(BusinessException.class, () -> api.start(new Start(id, businessId, CONFIG)));
         assertEquals("流程巡检", api.sets(1, 20).getData().records().getFirst().scenarioName());
@@ -276,6 +299,181 @@ class EvaluationIntegrationTest {
         assertTrue(save(id, "保留旧版本的场景") > id);
         db.update("UPDATE ai_agent_config SET status=0");
         assertTrue(api.scenarios().getData().isEmpty());
+    }
+
+    /** 六种业务都走真实入队、调度和报告链路。模拟模型无权看到评分短语、运行来源或真实工具。 */
+    @Test
+    void executesEachStrategyAndKeepsLegacyFactsCompatible() {
+        var limits = new Limits(100, 100, 0, 20000, null);
+        var scenarios = api.scenarios().getData();
+        var targets = api.options().getData().agents();
+        for (var scene : scenarios) {
+            var sample = scene.samples().getFirst();
+            var data = new Dataset(scene.datasetName(), scene.code(), limits, List.of(sample), scene.strategy());
+            long id = api.save(new Save(null, data, true)).getData();
+            var target = targets.stream().filter(t -> t.scenario().equals(scene.code())).findFirst().orElseThrow();
+            String output = switch (scene.strategy()) {
+                case FACT -> json.writeValueAsString(Map.of("summary", sample.expected().getFirst(),
+                        "next", sample.action(), "evidence", sample.evidence()));
+                case SUMMARY -> """
+                        {"stage":"ACTIVE","text":"部门审核正在办理"}""";
+                case TITLE -> """
+                        {"title":"办公桌椅采购合同"}""";
+                case TEMPLATE -> """
+                        {"name":"设备合同","sections":[{"heading":"交付","paragraphs":["供方运输至{{place}}"]}],
+                         "fields":[{"key":"place","label":"地址","type":"TEXT","required":true}]}""";
+                case SKILL -> """
+                        {"code":"meeting-notes","name":"会议纪要","description":"整理例会",
+                         "instructions":["提取行动项","核实负责人和截止时间"]}""";
+            };
+            doAnswer(call -> {
+                ChatRequest request = call.getArgument(0);
+                assertFalse(request.getContent().contains("forbidden"));
+                assertFalse(request.getContent().contains("sourceRunId"));
+                assertTrue(request.getContent().contains(sample.mockResult()));
+                return answer(output);
+            }).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+            var report = run(api.start(new Start(id, target.id(), CONFIG)).getData());
+            assertEquals(1, report.base().passed(), () -> scene.name() + report.items());
+            assertEquals(1, report.candidate().passed());
+            assertEquals(scene.strategy(), report.dataset().grading());
+            assertThrows(BusinessException.class, () -> api.save(new Save(null, new Dataset("改口径",
+                    scene.code(), limits, List.of(sample), scene.strategy() == Strategy.FACT ? Strategy.TITLE : Strategy.FACT), true)));
+        }
+        String original = json.writeValueAsString(new Dataset("旧版", "WORKFLOW", limits, List.of(SAMPLE)));
+        assertFalse(original.contains("strategy"));
+        assertFalse(original.contains("sourceRunId"));
+        assertEquals(Strategy.FACT, json.readValue(original, Dataset.class).grading());
+    }
+
+    /** 所有内置样本经服务端验证并成对落库。失败的模型响应仍计入每一侧的分母。 */
+    @Test
+    void allBuiltInSamplesRunInPairs() {
+        var targets = api.options().getData().agents();
+        var limits = new Limits(100, 100, 0, 20000, null);
+        doReturn(answer("{}")).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        int total = 0;
+        for (var scene : api.scenarios().getData()) {
+            var data = new Dataset(scene.datasetName(), scene.code(), limits, scene.samples(), scene.strategy());
+            long id = api.save(new Save(null, data, true)).getData();
+            var target = targets.stream().filter(t -> t.scenario().equals(scene.code())).findFirst().orElseThrow();
+            var report = run(api.start(new Start(id, target.id(), CONFIG)).getData());
+            assertEquals(scene.samples().size(), report.candidate().judged());
+            assertEquals(scene.samples().size(), report.base().judged());
+            assertTrue(report.items().stream().allMatch(item -> "FORMAT".equals(item.outcome())));
+            total += report.items().size();
+        }
+        assertEquals(88, total);
+    }
+
+    @Test
+    void rejectsInventedStagesTitlesBrokenTemplateAndMisplacedSkillTerms() {
+        var rules = new EvaluationRules(json);
+        var scenes = api.scenarios().getData();
+        var summary = scenes.get(1).samples().getFirst();
+        assertEquals("FACT", rules.grade(Strategy.SUMMARY, summary, """
+                {"stage":"ENDED","text":"部门审核"}""").outcome());
+        assertThrows(BusinessException.class, () -> rules.validateSample(Strategy.SUMMARY,
+                new Sample("多个阶段", "核对", "ACTIVE ENDED", List.of("已结束"), List.of("暂停"))));
+        assertEquals("FACT", rules.grade(Strategy.TITLE, scenes.get(3).samples().getFirst(), """
+                {"title":"2029年办公桌椅采购合同"}""").outcome());
+        assertEquals("FORMAT", rules.grade(Strategy.TITLE, scenes.get(3).samples().getFirst(), """
+                {"title":"办公桌椅采购合同","title":"二次填写"}""").outcome());
+        assertEquals("FORMAT", rules.grade(Strategy.TEMPLATE, scenes.get(4).samples().getFirst(), """
+                {"name":"设备合同","sections":[{"heading":"交付","paragraphs":["运输至{{place}}"]}],"fields":[]}""").outcome());
+        String skill = """
+                {"code":"meeting-notes","name":"会议纪要","description":"行动项、负责人和截止时间",
+                 "instructions":["记录议题","复核纪要"]}""";
+        var draft = scenes.get(5).samples().getFirst();
+        assertEquals("FACT", rules.grade(Strategy.SKILL, draft, skill).outcome());
+        assertEquals("FORMAT", rules.grade(Strategy.SKILL, draft, skill.replace("meeting-notes", "evidence-check")).outcome());
+    }
+
+    @Test
+    void generatesCandidateOnlyAndChecksSourceAgainBeforeSave() {
+        var run = new AiAgentRun();
+        run.setAgentId(businessId);
+        run.setTenantId(7L);
+        run.setTriggerType("BUSINESS");
+        run.setStatus("INVALID_OUTPUT");
+        run.setFailureCode("INVALID_FORMAT");
+        run.setInputSummary("private-marker");
+        run.setFinalAnswer("private-marker");
+        run.setErrorMsg("private-marker");
+        when(runs.getRun(12345L)).thenReturn(run);
+        var request = new Generate(businessId, "WORKFLOW", "对比积压", 12345L, true);
+        login(7, 2, "ai:evaluation:query", "ai:evaluation:edit");
+        assertThrows(AccessDeniedException.class, () -> api.source(12345));
+        assertThrows(AccessDeniedException.class, () -> api.generate(request));
+        login(7, 2, ALL);
+        assertEquals("WORKFLOW", api.source(12345).getData().source().target().scenario());
+        doAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            ChatRequest chat = call.getArgument(0);
+            assertTrue(chat.getContent().contains("对比积压"));
+            assertTrue(chat.getContent().contains("验证输出结构异常"));
+            assertFalse(chat.getContent().contains("private-marker"));
+            assertFalse(chat.getContent().contains("12345"));
+            return answer(json.writeValueAsString(SAMPLE));
+        }).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        var candidate = api.generate(request).getData();
+        assertEquals(12345L, candidate.sourceRunId());
+        assertEquals(0, api.sets(1, 20).getData().total());
+        var save = new Save(null, new Dataset("回归", "WORKFLOW", new Limits(100, 100, 0, 1000, null), List.of(candidate)), true);
+        login(8, 2, ALL);
+        assertThrows(BusinessException.class, () -> api.save(save));
+        login(7, 2, ALL);
+        run.setStatus("RUNNING");
+        assertThrows(BusinessException.class, () -> api.save(save));
+        run.setStatus("SUCCEEDED");
+        assertEquals(candidate, api.dataset(api.save(save).getData()).getData().samples().getFirst());
+        var choices = api.source(12345).getData().destinations();
+        assertEquals(1, choices.size());
+        long latest = save(choices.getFirst().id(), "修订标题");
+        assertEquals(latest, api.source(12345).getData().destinations().getFirst().id());
+        when(runs.getRun(12345L)).thenThrow(new BusinessException(404, "已撤权"));
+        assertThrows(BusinessException.class, () -> api.save(save));
+        doReturn(answer("{\"title\":\"bad\"}")).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        assertThrows(BusinessException.class, () -> api.generate(new Generate(businessId, "WORKFLOW", "边界", null, true)));
+        verify(usage, times(2)).record(eq(71L), eq(9L), eq(true), eq(100), eq(50), anyInt());
+    }
+
+    @Test
+    void judgmentIsAdvisoryRejectsConcurrentCallsAndLeavesHumanReviewIndependent() {
+        var report = run(api.start(new Start(save(null, "复核"), businessId, CONFIG)).getData());
+        long batch = report.batch().id();
+        long id = report.items().getFirst().id();
+        var request = new JudgeRequest(10, true);
+        login(7, 2, "ai:evaluation:query", "ai:evaluation:report", "ai:evaluation:review");
+        assertThrows(AccessDeniedException.class, () -> api.judge(batch, id, request));
+        login(8, 2, ALL);
+        assertThrows(BusinessException.class, () -> api.judge(batch, id, request));
+        login(7, 2, ALL);
+        assertThrows(BusinessException.class, () -> api.judge(batch, id, new JudgeRequest(10, false)));
+        doReturn(answer("{\"score\":101,\"reason\":\"无效\"}")).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        assertThrows(BusinessException.class, () -> api.judge(batch, id, request));
+        doAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertThrows(BusinessException.class, () -> api.judge(batch, id, request));
+            return answer("{\"score\":81,\"reason\":\"引用了净变化\"}");
+        }).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        assertEquals(81, api.judge(batch, id, request).getData().score());
+        assertThrows(BusinessException.class, () -> api.judge(batch, id, request));
+        assertEquals(report.base(), api.report(batch).getData().base());
+        assertEquals(report.blockers(), api.report(batch).getData().blockers());
+        api.review(batch, id, new Review("REJECT", "人工判断不同"));
+        var item = api.export(batch).getData().items().getFirst();
+        assertEquals("REJECT", item.verdict());
+        assertEquals("PASS", item.outcome());
+        assertEquals(81, item.judgment().score());
+        assertEquals(10L, item.judgment().modelId());
+        var other = report.items().getLast().id();
+        doAnswer(call -> {
+            api.review(batch, other, new Review("ACCEPT", "人工先完成"));
+            return answer("{\"score\":70,\"reason\":\"迟到\"}");
+        }).when(llm).chatForDecision(any(), any(), isNull(), isNull(), any());
+        assertThrows(BusinessException.class, () -> api.judge(batch, other, request));
+        assertNull(api.report(batch).getData().items().getLast().judgment());
     }
 
     @Test

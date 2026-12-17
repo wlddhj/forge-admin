@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.dto.agent.Evaluation;
 import com.forge.modules.ai.dto.agent.Evaluation.Batch;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Judgment;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
 import com.forge.modules.ai.dto.agent.Evaluation.Point;
 import com.forge.modules.ai.dto.agent.Evaluation.Report;
@@ -119,7 +120,8 @@ public class EvaluationReports {
     private ResultRow result(AiEvaluationItem i) {
         return new ResultRow(i.getId(), i.getSampleNo(), i.getSide(), i.getOutcome(), i.getOutputText(), i.getReason(),
                 i.getDurationMs(), i.getInputTokens(), i.getOutputTokens(), i.getEstimatedCost(), i.getVerdict(),
-                i.getCommentText(), i.getReviewTime());
+                i.getCommentText(), i.getReviewTime(),
+                i.getJudgeJson() == null ? null : json.readValue(i.getJudgeJson(), Judgment.class));
     }
 
     /** 同一版本、同一 Agent 和同一因素才可对比。未完成的历史批次不绘制成质量下降。 */
@@ -130,7 +132,7 @@ public class EvaluationReports {
                 .le(AiEvaluationBatch::getId, batch.id()).orderByDesc(AiEvaluationBatch::getId).last("LIMIT 10"));
         if (recent.isEmpty()) return List.of();
         var grouped = items.selectList(new LambdaQueryWrapper<AiEvaluationItem>()
-                .select(AiEvaluationItem.class, f -> !List.of("outputText", "reason", "commentText").contains(f.getProperty()))
+                .select(AiEvaluationItem.class, f -> !List.of("outputText", "reason", "commentText", "judgeJson", "judgeUntil").contains(f.getProperty()))
                 .eq(AiEvaluationItem::getTenantId, store.tenant())
                 .in(AiEvaluationItem::getBatchId, recent.stream().map(AiEvaluationBatch::getId).toList()))
                 .stream().collect(Collectors.groupingBy(AiEvaluationItem::getBatchId));

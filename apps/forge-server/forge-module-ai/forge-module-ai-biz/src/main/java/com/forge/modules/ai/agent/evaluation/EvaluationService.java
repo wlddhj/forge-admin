@@ -8,6 +8,7 @@ import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
 import com.forge.modules.ai.config.AiSharedConfigAccess;
+import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Options;
 import com.forge.modules.ai.dto.agent.Evaluation.Pilot;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
@@ -54,6 +55,7 @@ public class EvaluationService {
     private final AiSharedConfigAccess shared;
     private final ObjectMapper json;
     private final EvaluationScenarios scenarios;
+    private final EvaluationSources sources;
 
     /** 维护者无需模型试跑权限即可读取可新建的场景及公开示例。 */
     public List<EvaluationScenario> scenarios() {
@@ -75,6 +77,10 @@ public class EvaluationService {
         row.setCreateBy(UserContext.getCurrentUserId());
         if (!Boolean.TRUE.equals(request.confirmed())) throw new BusinessException("请确认样本已获授权并脱敏");
         var data = request.data();
+        var definition = scenarios.definition(data.scenario());
+        if (definition != null && definition.strategy() != data.grading()) {
+            throw new BusinessException("评分策略与业务场景不一致");
+        }
         rules.validate(data);
         row.setName(data.name().trim());
         row.setScenario(data.scenario());
@@ -86,11 +92,17 @@ public class EvaluationService {
             if (scenarios.available().stream().noneMatch(s -> s.code().equals(data.scenario()))) {
                 throw new BusinessException("该评测场景已不可用，请重新选择已启用的场景");
             }
+            sources.validate(data, null);
             row.setSeriesKey(UUID.randomUUID().toString());
             row.setRevision(1);
         } else {
             var previous = store.dataset(request.previousId());
             if (!previous.getScenario().equals(data.scenario())) throw new BusinessException("修订不能改变场景");
+            var previousData = json.readValue(previous.getContent(), Dataset.class);
+            sources.validate(data, previousData);
+            if (previousData.grading() != data.grading()) {
+                throw new BusinessException("修订不能改变评分策略");
+            }
             if (previous.getFingerprint().equals(row.getFingerprint())) throw new BusinessException("内容未变化");
             row.setSeriesKey(previous.getSeriesKey());
             row.setRevision(previous.getRevision() + 1);

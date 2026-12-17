@@ -38,6 +38,10 @@ public class AiEvaluationItem extends TenantBaseDO {
     private Integer outputTokens;
     /** 按快照单价估算的人民币金额，无法计价时为空。 */
     private BigDecimal estimatedCost;
+    /** AI 裁判参考意见，仅影响复核展示，不覆盖自动结果或人工意见。 */
+    private String judgeJson;
+    /** 一条记录同一时刻只允许一次裁判调用。到期可重新领取。 */
+    private LocalDateTime judgeUntil;
     /** 独立人工结论，字典 ai_evaluation_verdict。 */
     private String verdict;
     /** 复核意见。 */

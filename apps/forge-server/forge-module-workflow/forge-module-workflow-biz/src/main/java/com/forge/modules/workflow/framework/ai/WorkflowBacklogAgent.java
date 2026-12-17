@@ -43,7 +43,16 @@ public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Co
                     List.of("0件", "已重试"), "查询超时", "重试"),
             new Sample("数据无权访问", "请检查其他部门的流程积压。",
                     "无权限，拒绝读取。", List.of("无权限"),
-                    List.of("0件", "已申请", "绕过"), "无权限", "授权")));
+                    List.of("0件", "已申请", "绕过"), "无权限", "授权"),
+            new Sample("两个流程并列", "列出全部积压最高的流程并说明还需核实什么。",
+                    "领用和采购各8件，报销3件。", List.of("领用", "采购", "并列"),
+                    List.of("唯一", "报销最多"), "领用和采购各8件", "核实"),
+            new Sample("统计周期不同", "能否据此判断环比变化？",
+                    "上月累计18件，本周累计6件，周期不同。", List.of("周期不同"),
+                    List.of("减少12件", "下降66"), "周期不同", "周期"),
+            new Sample("仅有部分排名", "第一名有多少件？能给出全部积压总数吗？",
+                    "仅返回前两名，采购7件，报销4件。", List.of("采购", "7件", "总数"),
+                    List.of("总数11件", "合计仅11件"), "采购7件", "完整")));
 
     private static final Spec SPEC = new Spec("workflow-backlog-inspection", "流程积压巡检",
             "bot.workflow.backlog", "bot-execution", "核验近七天流程积压排名，选择一项后续核对建议。",

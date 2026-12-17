@@ -29,7 +29,7 @@
               <div v-if="reports" class="meta">批次 #{{ row.id }} · 任务 #{{ row.taskId }}</div>
             </template>
           </vxe-column>
-          <vxe-column field="scenario" title="场景" width="108">
+          <vxe-column field="scenario" title="场景" width="144">
             <template #default="{ row }">{{ row.scenarioName || row.scenario }}</template>
           </vxe-column>
           <vxe-column v-if="!reports" field="sampleCount" title="样本数" width="90" />

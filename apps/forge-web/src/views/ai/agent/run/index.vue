@@ -15,8 +15,14 @@
     </el-card>
 
     <el-card shadow="never" class="table-card">
+      <vxe-toolbar ref="toolbarRef" :custom="!isMobile">
+        <template #tools>
+          <vxe-button circle icon="vxe-icon-refresh" title="刷新" @click="getList()" />
+        </template>
+      </vxe-toolbar>
       <vxe-table id="agentRunTable" ref="tableRef" :data="tableData" :height="tableHeight" :loading="loading"
-        :row-config="{ isHover: true }" stripe show-overflow="tooltip">
+        :custom-config="{ mode: 'modal' }" :row-config="{ isCurrent: true, isHover: true }" :column-config="{ resizable: true }"
+        stripe show-overflow="tooltip" show-header-overflow="tooltip" @current-change="handleCurrentChange">
         <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
         <vxe-column field="id" title="运行ID" width="90" />
         <vxe-column title="来源" width="150">
@@ -61,12 +67,14 @@
 <script setup lang="ts">
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
-import { ref, reactive, onMounted, watch } from 'vue'
+import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentRuns } from '@/api/ai/agent'
 import type { AgentRun } from '@/api/ai/agent'
 import { formatDateTime } from '@/utils/dateFormat'
+import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import RunDetailDrawer from './components/RunDetailDrawer.vue'
@@ -80,7 +88,9 @@ const { seqMethod } = useTableSeq({
   pageSize: computed(() => queryParams.pageSize)
 })
 
-const tableRef = ref<VxeTableInstance | null>(null)
+const { isMobile } = useResponsive()
+const tableRef = ref<VxeTableInstance>()
+const { handleCurrentChange, clearCurrentRow } = useTableCurrentRow<AgentRun>(tableRef, isMobile)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const drawerRef = ref<InstanceType<typeof RunDetailDrawer>>()
 const loading = ref(false)
@@ -90,7 +100,8 @@ const queryParams = reactive({ status: '', pageNum: 1, pageSize: 10 })
 const route = useRoute()
 
 onMounted(async () => {
-  tableRef.value?.connect(toolbarRef.value!)
+  // 直达来源运行时，工具栏与表格都完成挂载才进行关联。
+  if (toolbarRef.value) tableRef.value?.connect(toolbarRef.value)
   await getList()
   await openLinkedRun()
 })
@@ -112,6 +123,7 @@ const getList = async () => {
   loading.value = true
   try {
     const result = await getAgentRuns({ status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize })
+    clearCurrentRow()
     tableData.value = result.records
     total.value = Number(result.total)
   } finally {

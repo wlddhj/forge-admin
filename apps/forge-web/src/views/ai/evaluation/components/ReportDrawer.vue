@@ -40,9 +40,8 @@
           </div>
           <details>
             <summary>{{ pair.sample.input }}</summary>
-            <p>模拟返回 {{ pair.sample.mockResult }}</p>
-            <p>预期事实 {{ pair.sample.expected.join('、') }}  禁止结论 {{ pair.sample.forbidden.join('、') }}</p>
-            <p>证据片段 {{ pair.sample.evidence }}  下一步 {{ pair.sample.action }}</p>
+            <p v-if="pair.sample.sourceRunId">来源运行 #{{ pair.sample.sourceRunId }}</p>
+            <SamplePreview :sample="pair.sample" :strategy="report.dataset.strategy" />
           </details>
           <div class="columns">
             <section v-for="side in sides" :key="side" class="answer">
@@ -58,8 +57,13 @@
                 </template>
               </div>
               <template v-if="pair[side]">
-                <AnswerComparison :answer="pair[side]!" :reference="pair[side === 'base' ? 'candidate' : 'base']" />
+                <AnswerComparison :strategy="report.dataset.strategy" :answer="pair[side]!" :reference="pair[side === 'base' ? 'candidate' : 'base']" />
                 <div :class="pair[side]?.outcome === 'PASS' ? 'hint' : 'bad'">{{ pair[side]?.reason }}</div>
+                <div v-if="pair[side]?.judgment" class="review">
+                  <strong>AI 参考 {{ pair[side]!.judgment!.score }} 分</strong>
+                  <span class="hint"> · {{ pair[side]!.judgment!.modelName }} · {{ formatDateTime(pair[side]!.judgment!.judgedAt, true) }}</span>
+                  <div>{{ pair[side]!.judgment!.reason }}</div>
+                </div>
                 <div v-if="pair[side]?.verdict" class="review">
                   <dict-value :dict-type="DICT_TYPE.AI_EVALUATION_VERDICT" :value="pair[side]?.verdict" />
                   {{ pair[side]?.comment }} <span class="hint">{{ formatDateTime(pair[side]?.reviewedAt, true) }}</span>
@@ -86,7 +90,8 @@
         </template>
       </div>
     </template>
-    <ReviewDialog v-if="reviewing && item && report" :id="id" v-model="reviewing" :item="item" :title="title" @success="updated" />
+    <ReviewDialog v-if="reviewing && item && report" :id="id" v-model="reviewing" :item="item" :title="title"
+      :sample="report.dataset.samples[item.sampleNo - 1]!" :strategy="report.dataset.strategy" @judged="load()" @success="updated" />
     <PilotDialog v-if="piloting && report" v-model="piloting" :report="report" :rollback="report.batch.pilotState === 'ACTIVE'" @success="updated" />
   </el-drawer>
 </template>
@@ -103,6 +108,7 @@ import { useUserStore } from '@/stores/user'
 import { isPlatformAdmin } from '@/utils/adminIdentity'
 import { formatDateTime } from '@/utils/dateFormat'
 import { active, canRun, pairs, regressed, type Pair } from '../evaluation'
+import SamplePreview from './SamplePreview.vue'
 import AnswerComparison from './AnswerComparison.vue'
 import ReportMetrics from './ReportMetrics.vue'
 import ReviewDialog from './ReviewDialog.vue'

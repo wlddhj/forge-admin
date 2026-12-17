@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_item (
     input_tokens INT DEFAULT NULL,
     output_tokens INT DEFAULT NULL,
     estimated_cost DECIMAL(20,9) DEFAULT NULL,
+    judge_json TEXT DEFAULT NULL,
+    judge_until DATETIME DEFAULT NULL,
     verdict VARCHAR(12) DEFAULT NULL,
     comment_text VARCHAR(300) DEFAULT NULL,
     reviewer_id BIGINT DEFAULT NULL,

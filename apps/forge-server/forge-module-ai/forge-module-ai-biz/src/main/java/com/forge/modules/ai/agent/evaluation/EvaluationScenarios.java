@@ -34,6 +34,9 @@ public class EvaluationScenarios {
         }
     }
 
+    /** 读取场景的固定协议，查询历史版本时允许对应 Agent 已停用。 */
+    public EvaluationScenario definition(String code) { return byCode.get(code); }
+
     /** 无定义或未声明评测能力的 Agent 不得作为评测目标。 */
     public boolean matches(String agentCode, String scenario) {
         var scene = byAgent.get(agentCode);

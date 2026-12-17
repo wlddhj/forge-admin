@@ -49,6 +49,19 @@ describe('AI 评测中心', () => {
     expect(sampleProblem({ ...s, forbidden: ['盘点'] })?.message).toContain('盘点')
   })
 
+  it('按输出协议校验材料，生成类可省略证据和建议，报告突出显示标题变化', () => {
+    const sample = { ...scene.samples[0]!, action: '', evidence: '' }
+    expect(sampleProblem(sample, 'TITLE')).toBeUndefined()
+    expect(sampleProblem(sample, 'SUMMARY')?.field).toBe('mockResult')
+    expect(sampleProblem({ ...sample, mockResult: 'ACTIVE，等待确认' }, 'SUMMARY')).toBeUndefined()
+    expect(sampleProblem({ ...sample, mockResult: 'INACTIVE' }, 'SUMMARY')?.field).toBe('mockResult')
+    const answer = { ...result(1, 'CANDIDATE', 'PASS', ''), output: '{"title":"办公桌采购合同"}' }
+    const reference = { ...answer, output: '{"title":"采购合同"}' }
+    const view = mount(AnswerComparison, { props: { answer, reference, strategy: 'TITLE' } })
+    expect(view.get('.changed').text()).toContain('办公桌采购合同')
+    view.unmount()
+  })
+
   it('结果乱序和半途失败不会造成两侧错位，人工驳回也能定位退化', () => {
     const base = result(1, 'BASE', 'PASS', '净减少3件')
     const candidate = result(1, 'CANDIDATE', 'FACT', '办结3件')

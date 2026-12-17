@@ -16,22 +16,38 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { ResultRow } from '@/api/ai/evaluation'
+import type { ResultRow, Strategy } from '@/api/ai/evaluation'
 
 defineOptions({ name: 'AnswerComparison' })
-const props = defineProps<{ answer: ResultRow; reference?: ResultRow }>()
-const names = [
-  { key: 'summary', label: '结论' }, { key: 'evidence', label: '证据' }, { key: 'next', label: '下一步' }
-] as const
+const props = defineProps<{ answer: ResultRow; reference?: ResultRow; strategy?: Strategy }>()
+// 依照冻结的协议逐字段比较，未知输出始终可展开原文。
+const fieldsByStrategy: Record<Strategy, Record<string, string>> = {
+  FACT: { summary: '结论', evidence: '证据', next: '下一步' },
+  SUMMARY: { stage: '阶段', text: '摘要' },
+  TITLE: { title: '标题' },
+  TEMPLATE: { name: '名称', sections: '条款', fields: '变量' },
+  SKILL: { code: '编码', name: '名称', description: '用途', instructions: '步骤' }
+}
+const names = computed(() => Object.entries(fieldsByStrategy[props.strategy || 'FACT']).map(([key, label]) => ({ key, label })))
 
-/** 仅拆分服务端判定结构合格的字符串，其他输出按原样转义显示，不将模型内容当作 HTML。 */
+/** 仅拆分服务端判定结构合格的答卷。条款、变量和步骤只渲染文本，禁止执行模型返回的 HTML。 */
 function parse(row?: ResultRow) {
   if (!row || row.outcome === 'FORMAT' || row.outcome === 'FAILED') return
   try {
-    const text = JSON.parse(row.output)
-    if (text && names.every(f => typeof text[f.key] === 'string')) {
-      return text as Record<typeof names[number]['key'], string>
+    const text: Record<string, unknown> = JSON.parse(row.output)
+    const result: Record<string, string> = {}
+    for (const { key } of names.value) {
+      const value = text[key]
+      if (typeof value === 'string') result[key] = value
+      else if (Array.isArray(value)) {
+        result[key] = value.map((item, index) => {
+          if (key === 'instructions') return (index + 1) + '. ' + item
+          if (key === 'sections') return [item.heading, ...item.paragraphs].join('\n')
+          return [item.key, item.label, item.type, item.required ? '必填' : '选填'].join(' · ')
+        }).join('\n') || '无'
+      } else return
     }
+    return result
   } catch {
     return undefined
   }
@@ -44,7 +60,7 @@ const other = computed(() => parse(props.reference))
 dl { margin: 10px 0 6px; max-height: 300px; overflow: auto; }
 dl div { display: grid; grid-template-columns: 52px minmax(0, 1fr); padding: 4px 6px; border-radius: 4px; }
 dt, summary { color: var(--el-text-color-secondary); font-size: 12px; }
-dd { margin: 0; white-space: pre-wrap; color: var(--el-text-color-primary); }
+dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--el-text-color-primary); }
 .changed { background: var(--el-color-warning-light-9); }
 .changed dt { color: var(--el-color-warning-dark-2); }
 details { margin: 6px 0; }

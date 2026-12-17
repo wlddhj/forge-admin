@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" :title="row ? '保存为新版本' : '新建评测集'" width="800px" :fullscreen="isMobile"
+  <el-dialog v-model="visible" :title="sourceRunId ? '加入评测集' : row ? '保存为新版本' : '新建评测集'" width="800px" :fullscreen="isMobile"
     top="4vh" append-to-body destroy-on-close :close-on-click-modal="false">
     <el-skeleton v-if="loading" :rows="5" animated />
     <el-empty v-else-if="failed || !data.scenario" :image-size="68"
@@ -8,9 +8,20 @@
     </el-empty>
     <el-form v-else ref="formRef" :model="data" :disabled="saving"
       label-position="top" class="editor" @submit.prevent>
+      <template v-if="origin">
+        <el-form-item label="保存到" required>
+          <el-select :model-value="destination" filterable :loading="switching" :disabled="switching" @change="chooseDestination">
+            <el-option value="new" label="新建评测集" />
+            <el-option v-for="set in origin.destinations" :key="set.id" :value="set.id"
+              :label="set.name + ' v' + set.revision + ' · 已有 ' + set.sampleCount + ' 条'" />
+          </el-select>
+          <p class="hint">{{ original ? '新样本将追加为新版本，原有样本和门槛保持不变。' : '也可追加到同场景、未满 20 条的最新版本。' }}</p>
+        </el-form-item>
+      </template>
       <div class="basic">
         <el-form-item label="业务场景" required>
-          <span v-if="row">{{ row.scenarioName || row.scenario }}</span>
+          <span v-if="origin">{{ scene?.name }}</span>
+          <span v-else-if="row">{{ row.scenarioName || row.scenario }}</span>
           <el-radio-group v-else-if="scenarios.length <= 2" :model-value="data.scenario" @change="changeScenario">
             <el-radio-button v-for="s in scenarios" :key="s.code" :value="s.code">{{ s.name }}</el-radio-button>
           </el-radio-group>
@@ -19,10 +30,16 @@
           </el-select>
         </el-form-item>
         <el-form-item label="评测集名称" prop="name" :rules="required">
-          <el-input v-model="data.name" maxlength="80" :placeholder="scene?.datasetName || '请输入评测集名称'" />
+          <el-input v-model="data.name" :disabled="!!original || switching || saving" maxlength="80" :placeholder="scene?.datasetName || '请输入评测集名称'" />
         </el-form-item>
       </div>
-      <p class="hint scope">{{ row ? '修订沿用原业务场景，保存后生成新版本。' : '只显示已接入评测且已启用的业务 Agent 所支持的场景。' }}</p>
+      <div class="line scope">
+        <span class="hint">{{ rubric(data.strategy).hint }}</span>
+        <el-button v-if="canRun()" class="right" type="primary" plain size="small"
+          :disabled="!canGenerate || switching || saving" @click="generating = true">
+          AI 生成样本
+        </el-button>
+      </div>
 
       <!-- 新建时默认勾选合成样本。进入编辑后只处理所选内容，修订已有版本不会混入示例。 -->
       <template v-if="choosing">
@@ -41,19 +58,12 @@
                 {{ expanded === i ? '收起' : '查看示例' }}
               </el-button>
             </div>
-            <dl v-if="expanded === i">
-              <dt>用户提问</dt><dd>{{ entry.input }}</dd>
-              <dt>给 AI 的材料</dt><dd>{{ entry.mockResult }}</dd>
-              <dt>正确结论</dt><dd>{{ entry.expected.join('、') }}</dd>
-              <dt>禁止说法</dt><dd>{{ entry.forbidden.join('、') }}</dd>
-              <dt>引用证据</dt><dd>{{ entry.evidence }}</dd>
-              <dt>建议需提及</dt><dd>{{ entry.action }}</dd>
-            </dl>
+            <SamplePreview v-if="expanded === i" :sample="entry" :strategy="data.strategy" />
           </div>
         </el-checkbox-group>
       </template>
       <template v-else>
-        <div class="line selector">
+        <div v-if="!origin" class="line selector">
           <el-select v-model="index" aria-label="当前样本">
             <el-option v-for="(entry, i) in data.samples" :key="i" :value="i" :label="(i + 1) + '. ' + (entry.title || '未命名样本')" />
           </el-select>
@@ -62,10 +72,10 @@
           <el-button link type="danger" :disabled="data.samples.length < 2" @click="remove">移除</el-button>
           <el-button v-if="!row" link type="primary" @click="restoreExamples">重选示例</el-button>
         </div>
-        <SampleEditor :key="index" ref="editor" v-model="data.samples[index]" :hint="scene?.samples[0]" :validate="validate" />
+        <SampleEditor :key="index" ref="editor" v-model="data.samples[index]" :strategy="data.strategy" :hint="scene?.samples[0]" :validate="validate" />
       </template>
 
-      <details ref="advanced" class="advanced">
+      <details v-if="!original" ref="advanced" class="advanced">
         <summary>试点门槛 <span class="hint">{{ row ? '沿用当前版本，可展开调整' : '首次使用可保留默认值' }}</span></summary>
         <p class="hint">只用于判断候选组能否试点，不限制评测时的实际用量。费用上限留空时不检查金额。</p>
         <div class="limits">
@@ -81,11 +91,15 @@
         </div>
       </details>
     </el-form>
+    <GenerateSampleDialog v-if="generating" v-model="generating" :scenario="data.scenario"
+      :strategy="data.strategy" :hint="scene?.samples[0]?.input" :source-run-id="sourceRunId"
+      :source-agent-id="origin?.source.target.id" :adopt-label="adoptLabel" :allow-single="choosing && !!included.length"
+      @success="adopt" />
     <template #footer>
       <div class="line footer">
         <el-checkbox v-if="data.scenario" v-model="confirmed" :disabled="loading || saving || !included.length">确认全部样本为合成或经授权的脱敏内容</el-checkbox>
         <el-button class="right" @click="visible = false">取消</el-button>
-        <el-button v-if="data.scenario" type="primary" :loading="saving" :disabled="!confirmed || !included.length" @click="save">保存评测集</el-button>
+        <el-button v-if="data.scenario" type="primary" :loading="saving" :disabled="!confirmed || !included.length || switching" @click="save">保存评测集</el-button>
       </div>
     </template>
   </el-dialog>
@@ -94,13 +108,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
-import { evaluationApi, type Sample, type ScenarioOption, type SetRow } from '@/api/ai/evaluation'
+import { evaluationApi, type Dataset, type ImportOptions, type Sample, type ScenarioOption, type SetRow } from '@/api/ai/evaluation'
 import { useResponsive } from '@/composables/useResponsive'
-import { cleanSample, example, sampleProblem } from '../evaluation'
+import { canRun, cleanSample, example, rubric, sampleProblem } from '../evaluation'
+import GenerateSampleDialog from './GenerateSampleDialog.vue'
+import SamplePreview from './SamplePreview.vue'
 import SampleEditor from './SampleEditor.vue'
 
 defineOptions({ name: 'DatasetDialog' })
-const props = defineProps<{ row?: SetRow }>()
+/** row 用于修订，sourceRunId 用于从运行新增一条回归题。两种入口均不会覆盖已有版本。 */
+const props = defineProps<{ row?: SetRow; sourceRunId?: string }>()
 const visible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ success: [] }>()
 const { isMobile } = useResponsive()
@@ -114,6 +131,12 @@ const percentages = [
   { field: 'maxRejected', label: '驳回率上限 %' }
 ] as const
 const data = ref(example())
+const origin = ref<ImportOptions>()
+const destination = ref('new')
+const newName = ref('')
+const original = ref<Dataset>()
+const switching = ref(false)
+const generating = ref(false)
 const scene = computed(() => scenarios.value.find(s => s.code === data.value.scenario))
 const choosing = ref(!props.row)
 const expanded = ref(0)
@@ -121,9 +144,16 @@ const selected = ref<number[]>([])
 // 勾选顺序不改变题序，所选项既是编辑起点，也是直接保存时的完整提交范围。
 const included = computed(() => choosing.value
   ? data.value.samples.filter((_, i) => selected.value.includes(i)) : data.value.samples)
+const index = ref(0)
+const replaceBlank = computed(() => !choosing.value && JSON.stringify(data.value.samples[index.value]) === JSON.stringify(blank()))
+const canGenerate = computed(() => !!origin.value || replaceBlank.value || included.value.length < 20)
+const adoptLabel = computed(() => {
+  if (replaceBlank.value || !included.value.length) return '采用并编辑'
+  if (origin.value) return '替换当前题'
+  return choosing.value ? '追加到已选' : '追加并编辑'
+})
 const confirmed = ref(false)
 const validate = ref(false)
-const index = ref(0)
 const loading = ref(true)
 const failed = ref(false)
 const saving = ref(false)
@@ -143,8 +173,19 @@ async function load() {
       const options = await evaluationApi.scenarios(request.signal)
       if (request.signal.aborted) return
       scenarios.value = options
-      data.value = example(options[0])
-      showExamples()
+      if (props.sourceRunId) {
+        const loaded = await evaluationApi.source(props.sourceRunId, request.signal)
+        if (request.signal.aborted) return
+        const target = options.find(s => s.code === loaded.source.target.scenario)
+        if (!target) throw new Error('来源场景已停用')
+        origin.value = loaded
+        data.value = example(target)
+        data.value.name = (target.datasetName + '回归').slice(0, 80)
+        beginEdit(true)
+      } else {
+        data.value = example(options[0])
+        showExamples()
+      }
     }
   } catch {
     if (!request.signal.aborted) failed.value = true
@@ -155,6 +196,42 @@ async function load() {
 
 // 确认仅对看过的内容生效，修改或换题后需重新核对，切换预览无需再次确认。
 watch([data, selected], () => { confirmed.value = false }, { deep: true })
+
+/** 追加前读取完整原版，保留原题序和试点门槛。切换目标不会清除刚填的回归题。 */
+async function chooseDestination(value: string) {
+  if (switching.value || saving.value || value === destination.value) return
+  switching.value = true
+  try {
+    const previous = value === 'new' ? undefined : await evaluationApi.dataset(value, request.signal)
+    if (request.signal.aborted) return
+    if (previous && (previous.scenario !== data.value.scenario || previous.samples.length >= 20
+      || (previous.strategy || 'FACT') !== (data.value.strategy || 'FACT'))) {
+      return ElMessage.warning('目标评测集不可追加，请重新选择')
+    }
+    if (!original.value) newName.value = data.value.name
+    original.value = previous
+    destination.value = value
+    data.value.name = previous?.name ?? newName.value
+    confirmed.value = false
+  } finally {
+    switching.value = false
+  }
+}
+
+/** 默认追加，已有编辑内容只在来源入口明确选择替换时改变。 */
+function adopt(sample: Sample, single: boolean) {
+  if (single || origin.value) {
+    data.value.samples = [sample]
+    index.value = 0
+  } else if (replaceBlank.value) {
+    data.value.samples[index.value] = sample
+  } else {
+    data.value.samples = [...included.value, sample]
+    index.value = data.value.samples.length - 1
+  }
+  choosing.value = validate.value = confirmed.value = false
+  void nextTick(() => editor.value?.focusTitle())
+}
 
 function showExamples() {
   index.value = expanded.value = 0
@@ -181,7 +258,7 @@ async function restoreExamples() {
 }
 
 function blank(): Sample {
-  return { title: '', input: '', mockResult: '', expected: [], forbidden: [], evidence: '', action: '' }
+  return { sourceRunId: props.sourceRunId, title: origin.value?.source.hint ?? '', input: '', mockResult: '', expected: [], forbidden: [], evidence: '', action: '' }
 }
 function beginEdit(empty: boolean) {
   data.value.samples = empty ? [blank()] : included.value
@@ -200,26 +277,27 @@ async function remove() {
 
 /** 同时检查未显示的样本，提交时只清理副本，校验失败跳转到具体问题。 */
 async function save() {
-  if (saving.value || !confirmed.value || !included.value.length || !await formRef.value?.validate().catch(() => false)) return
-  const { limits } = data.value
+  if (saving.value || switching.value || !confirmed.value || !included.value.length || !await formRef.value?.validate().catch(() => false)) return
+  const { limits } = original.value ?? data.value
   if (!limits.maxTokens || percentages.some(({ field }) => limits[field] == null)) {
     if (advanced.value) advanced.value.open = true
     advanced.value?.scrollIntoView?.({ block: 'nearest' })
     return ElMessage.warning('请补齐试点门槛')
   }
   const samples = included.value.map(cleanSample)
-  const invalid = samples.findIndex(s => sampleProblem(s))
+  const invalid = samples.findIndex(s => sampleProblem(s, data.value.strategy))
   if (invalid !== -1) {
     if (choosing.value) beginEdit(false)
     index.value = invalid
     validate.value = true
     await nextTick()
     editor.value?.focusProblem()
-    return ElMessage.warning(`第 ${invalid + 1} 条样本，${sampleProblem(samples[invalid])?.message}`)
+    return ElMessage.warning(`第 ${invalid + 1} 条样本，${sampleProblem(samples[invalid], data.value.strategy)?.message}`)
   }
   saving.value = true
   try {
-    await evaluationApi.save({ ...data.value, samples }, confirmed.value, props.row?.id)
+    const payload = original.value ? { ...original.value, samples: [...original.value.samples, ...samples] } : { ...data.value, samples }
+    await evaluationApi.save(payload, confirmed.value, original.value ? destination.value : props.row?.id)
     if (request.signal.aborted) return
     ElMessage.success('评测集已保存')
     visible.value = false
@@ -241,13 +319,11 @@ async function save() {
 .line .right { margin-left: auto; }
 .hint { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
 p.hint { margin: 4px 0 10px; }
-p.scope { margin: 0 0 16px; }
+.scope { margin: 0 0 12px; }
+.scope .hint { flex: 1; min-width: 170px; }
 .examples { border: 1px solid var(--el-border-color-light); border-radius: 6px; }
 .entry { padding: 4px 12px; }
 .entry + .entry { border-top: 1px solid var(--el-border-color-lighter); }
-.entry dl { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px; padding: 10px 12px; margin: 0 0 6px; font-size: 13px; line-height: 1.6; background: var(--el-fill-color-light); border-radius: 4px; }
-.entry dt { color: var(--el-text-color-secondary); }
-.entry dd { margin: 0; color: var(--el-text-color-primary); overflow-wrap: anywhere; }
 .selector { margin-bottom: 14px; padding: 10px; background: var(--el-fill-color-light); border-radius: 6px; }
 .selector .el-select { flex: 1; min-width: 0; }
 .advanced { margin-top: 12px; }
@@ -259,6 +335,6 @@ p.scope { margin: 0 0 16px; }
   .limits { grid-template-columns: 1fr 1fr; }
   .selector .el-select, .footer .el-checkbox { flex-basis: 100%; }
   .footer :deep(.el-checkbox__label) { white-space: normal; text-align: left; }
-  .entry dl { grid-template-columns: 78px minmax(0, 1fr); padding: 8px; }
+  .selector .el-select { min-width: 100%; }
 }
 </style>

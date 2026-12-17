@@ -8,6 +8,10 @@
       <div v-if="visible && run.triggerType === 'CONVERSATION' && run.status === 'SUCCEEDED' && run.finalAnswer && run.userId">
         <ExperienceAction :run-id="run.id" :owner-id="run.userId" />
       </div>
+      <div v-if="canImport">
+        <el-button type="primary" link @click="importing = true">加入评测集</el-button>
+        <DatasetDialog v-if="importing" v-model="importing" :source-run-id="String(run.id)" />
+      </div>
       <span>输入：{{ run.inputSummary || '-' }}</span>
       <div v-if="profile?.requiredPromptVersion && profile.adminPromptVersion" class="run-profile">
         <span>阶段 {{ profile.phase }}</span>
@@ -67,6 +71,8 @@
 import { DICT_TYPE } from '@/constants/dict'
 import type { KnowledgeCitation, ToolRisk } from '@/api/ai/agentAccess'
 import { useResponsive } from '@/composables/useResponsive'
+import { hasPermission } from '@/directives/permission'
+import DatasetDialog from '@/views/ai/evaluation/components/DatasetDialog.vue'
 import ExperienceAction from '@/views/ai/components/ExperienceAction.vue'
 import AgentCitations from './AgentCitations.vue'
 import { ref, computed } from 'vue'
@@ -79,6 +85,11 @@ const { isMobile } = useResponsive()
 const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
+const importing = ref(false)
+// 仅业务运行终态提供入口。点击后和保存前均由后端按原编号重新鉴权，不将运行正文传给编辑器。
+const canImport = computed(() => visible.value && run.value?.triggerType === 'BUSINESS' && !!run.value.agentId
+  && ['SUCCEEDED', 'INVALID_OUTPUT', 'FAILED'].includes(run.value.status)
+  && ['ai:agent:query', 'ai:evaluation:query', 'ai:evaluation:edit'].every(p => hasPermission(p)))
 
 /** 运行按需保存技能指纹和业务阶段。历史记录可能仅有其中一项或没有快照。 */
 interface SkillStamp { ref: string; sha256: string }
@@ -113,6 +124,7 @@ let requestId = 0
 
 /** 详情与步骤均通过授权后再展示。快速切换运行编号时不混用两次请求的结果。 */
 const open = async (target: AgentRun | number | string) => {
+  importing.value = false
   const current = ++requestId
   const id = typeof target === 'object' ? target.id : target
   try {

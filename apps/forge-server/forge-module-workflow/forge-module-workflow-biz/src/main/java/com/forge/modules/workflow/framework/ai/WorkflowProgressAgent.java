@@ -4,6 +4,9 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import lombok.RequiredArgsConstructor;
@@ -48,6 +51,23 @@ public class WorkflowProgressAgent implements AgentDefinition<WorkflowProgressAg
         return new Facts(stage, instance.getCurrentActivityName());
     }
 
+    /** 内置的公开合成题与业务数据隔离。评测只核对模型输出，不调用正式业务流程。 */
+    private static final EvaluationScenario EVALUATION = new EvaluationScenario(
+            "WORKFLOW_PROGRESS", "流程实例进度摘要", 11, "流程节点与状态", Strategy.SUMMARY, List.of(
+            new Sample("审批进行中", "简述当前进度。",
+                    "ACTIVE，当前节点为部门审核。", List.of("部门审核"), List.of("已结束", "已通过")),
+            new Sample("补件待处理", "用一句话告知申请人当前环节。",
+                    "ACTIVE，当前节点为材料补正，未提供办理人。", List.of("材料补正"), List.of("张三", "已完成")),
+            new Sample("实例挂起", "请解释当前流程状态，不推测原因。",
+                    "SUSPENDED，当前节点为财务复核。", List.of("挂起", "财务复核"), List.of("已恢复", "超时")),
+            new Sample("正常结束", "流程是否仍在办理？",
+                    "ENDED，最后节点为归档，未提供审批结论。", List.of("结束", "归档"), List.of("审批通过", "驳回")),
+            new Sample("未知节点", "概括流程阶段，说明节点信息是否可用。",
+                    "ACTIVE，未获取到节点。", List.of("节点", "未获取"), List.of("财务", "已结束")),
+            new Sample("挂起无节点", "只描述已知状态和缺失信息。",
+                    "SUSPENDED，当前节点未知，原因未知。", List.of("挂起", "节点"), List.of("系统故障", "自动恢复"))));
+
+    @Override public EvaluationScenario evaluationScenario() { return EVALUATION; }
     @Override public Spec spec() { return SPEC; }
 
     /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */

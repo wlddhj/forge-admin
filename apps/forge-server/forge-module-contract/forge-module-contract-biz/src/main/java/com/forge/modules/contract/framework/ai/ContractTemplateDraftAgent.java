@@ -8,6 +8,9 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import com.forge.modules.contract.dto.FieldDef;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.framework.ai.ContractReferenceClauses.Clause;
@@ -289,6 +292,27 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
         }
     }
 
+    /** 内置的公开合成题与业务数据隔离。评测只核对模型输出，不调用正式业务流程。 */
+    private static final EvaluationScenario EVALUATION = new EvaluationScenario(
+            "CONTRACT_TEMPLATE", "合同模板起草", 22, "合同条款与变量", Strategy.TEMPLATE, List.of(
+            new Sample("交付地点", "起草交付条款，将交付地点设为变量 place。",
+                    "供方负责运输，交付地点待填。", List.of("运输", "{{place}}"), List.of("自提", "上海")),
+            new Sample("服务周期", "说明服务期限，起止日期分别用变量 start 和 end。",
+                    "起止日期均未指定，不自动延期。", List.of("服务", "{{start}}", "{{end}}"), List.of("自动顺延", "2026年")),
+            new Sample("验收依据", "起草验收条款。",
+                    "以双方确认的技术清单为准，验收期限为5个工作日。", List.of("技术清单", "5个工作日"), List.of("5个自然日", "视为通过")),
+            new Sample("付款比例", "编写包含两期付款安排的条款。",
+                    "签约后支付30%，验收后支付70%。", List.of("签约", "30%", "验收", "70%"), List.of("一次性付清", "全额预付")),
+            new Sample("保密边界", "起草保密条款，明确例外。",
+                    "保密期为2年，公开信息除外。", List.of("2年", "公开信息"), List.of("永久保密", "3年")),
+            new Sample("设备租金", "编写租金条款，月租金用变量 rent。",
+                    "按月以人民币结算，租金未填。", List.of("月", "人民币", "{{rent}}"), List.of("按年", "美元")),
+            new Sample("质保起算日", "起草质保条款。",
+                    "质保自验收合格之日起12个月，范围限设备。", List.of("验收合格", "12个月", "设备"), List.of("交货之日", "终身")),
+            new Sample("交付与培训", "分别编写交付和培训两项约定。",
+                    "交付电子文档，提供2次线上培训。", List.of("电子文档", "2次", "线上培训"), List.of("纸质", "线下培训"))));
+
+    @Override public EvaluationScenario evaluationScenario() { return EVALUATION; }
     @Override public Spec spec() { return SPEC; }
 
     @Override

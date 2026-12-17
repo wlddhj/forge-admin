@@ -4,9 +4,15 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.evaluation.EvaluationReports;
 import com.forge.modules.ai.agent.evaluation.EvaluationService;
+import com.forge.modules.ai.agent.evaluation.EvaluationSources;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import com.forge.modules.ai.dto.agent.Evaluation.Batch;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Generate;
+import com.forge.modules.ai.dto.agent.Evaluation.ImportOptions;
+import com.forge.modules.ai.dto.agent.Evaluation.JudgeRequest;
+import com.forge.modules.ai.dto.agent.Evaluation.Judgment;
 import com.forge.modules.ai.dto.agent.Evaluation.Options;
 import com.forge.modules.ai.dto.agent.Evaluation.Page;
 import com.forge.modules.ai.dto.agent.Evaluation.Pilot;
@@ -16,6 +22,7 @@ import com.forge.modules.ai.dto.agent.Evaluation.Save;
 import com.forge.modules.ai.dto.agent.Evaluation.SetRow;
 import com.forge.modules.ai.dto.agent.Evaluation.Start;
 import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
+import com.forge.modules.ai.service.EvaluationAssistant;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,6 +46,40 @@ import java.util.List;
 public class AiEvaluationController {
     private final EvaluationService service;
     private final EvaluationReports reports;
+    private final EvaluationSources sources;
+    private final EvaluationAssistant assistant;
+
+    /** 从业务运行进入时，只提供已授权的目标场景与固定提示。 */
+    @Operation(summary = "定位运行对应的评测场景")
+    @GetMapping("/sources/{runId}")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:edit') and hasAuthority('ai:agent:query')")
+    public Result<ImportOptions> source(@PathVariable long runId) {
+        return Result.success(sources.options(runId));
+    }
+
+    /** 一次调用仅返回一条候选。正式保存仍需用户核对和独立提交。 */
+    @Operation(summary = "生成评测样本候选")
+    @PostMapping("/samples/generate")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:run') "
+            + "and hasAuthority('ai:agent:query') and hasAuthority('ai:agent:run') "
+            + "and hasAuthority('ai:agent:trial') and hasAuthority('ai:evaluation:edit')")
+    @OperationLog(title = "生成评测样本候选", businessType = OperationLog.BusinessType.OTHER,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Sample> generate(@Valid @RequestBody Generate request) {
+        return Result.success(assistant.generate(request));
+    }
+
+    /** 仅报告复核人员能请求裁判，另需模型试跑权限。 */
+    @Operation(summary = "获取 AI 裁判参考意见")
+    @PostMapping("/batches/{id}/items/{itemId}/judge")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:run') "
+            + "and hasAuthority('ai:agent:query') and hasAuthority('ai:agent:run') "
+            + "and hasAuthority('ai:agent:trial') and hasAuthority('ai:evaluation:report') and hasAuthority('ai:evaluation:review')")
+    @OperationLog(title = "AI 裁判辅助复核", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Judgment> judge(@PathVariable long id, @PathVariable long itemId, @Valid @RequestBody JudgeRequest request) {
+        return Result.success(assistant.judge(id, itemId, request));
+    }
 
     /** 按当前部署和启用状态返回业务场景，供有权维护评测集的用户选用。 */
     @Operation(summary = "查询可用评测场景和示例")

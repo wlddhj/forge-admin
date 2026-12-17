@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.evaluation;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
 import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.ai.client.LlmClient;
@@ -65,7 +66,8 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
         var set = store.dataset(batch.getSetId());
         var plan = json.readValue(batch.getPlanJson(), Plan.class);
         var sides = planner.prepare(plan.start(), set, plan);
-        var samples = json.readValue(set.getContent(), Dataset.class).samples();
+        var data = json.readValue(set.getContent(), Dataset.class);
+        var samples = data.samples();
         if (context.completed() != (context.checkpoint() == null ? 0 : context.checkpoint().saved())) {
             throw new AgentTaskFailure("评测进度不一致，请重新评测", null);
         }
@@ -73,7 +75,7 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
             int number = i / 2 + 1;
             boolean base = i % 2 == 0;
             context.progress("样本 " + number + " / " + samples.size() + (base ? " · 基准" : " · 候选"));
-            var item = invoke(context.userId(), samples.get(number - 1), base ? sides.base() : sides.candidate());
+            var item = invoke(context.userId(), data.grading(), samples.get(number - 1), base ? sides.base() : sides.candidate());
             item.setBatchId(batch.getId());
             item.setSampleNo(number);
             item.setSide(base ? "BASE" : "CANDIDATE");
@@ -85,7 +87,7 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
     /** 用固定字段顺序序列化，模型收到的内容不随 JVM 的 Map 迭代顺序变化。 */
     private record Input(String question, String mockResult) {}
 
-    private AiEvaluationItem invoke(long user, Sample sample, Side side) {
+    private AiEvaluationItem invoke(long user, Strategy strategy, Sample sample, Side side) {
         var item = new AiEvaluationItem();
         // 不序列化整个样本，预期事实、禁止结论和评分锚点不能进入模型输入。
         var body = json.writeValueAsString(new Input(sample.input(), sample.mockResult()));
@@ -121,7 +123,7 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
         item.setOutputText(truncated ? output.substring(0, MAX_OUTPUT - 1) + "…" : output);
         var grade = !ok ? new EvaluationRules.Grade("FAILED", "模型调用失败或超时")
                 : truncated ? new EvaluationRules.Grade("FORMAT", "输出超长，仅保留前段")
-                : rules.grade(sample, output);
+                : rules.grade(strategy, sample, output);
         item.setOutcome(grade.outcome());
         item.setReason(grade.reason());
         return item;

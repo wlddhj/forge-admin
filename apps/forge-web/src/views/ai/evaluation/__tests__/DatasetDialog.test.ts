@@ -6,7 +6,10 @@ import type { ScenarioOption, SetRow } from '@/api/ai/evaluation'
 import { example } from '../evaluation'
 import DatasetDialog from '../components/DatasetDialog.vue'
 
-const api = vi.hoisted(() => ({ scenarios: vi.fn(), dataset: vi.fn(), save: vi.fn() }))
+const api = vi.hoisted(() => ({
+  scenarios: vi.fn(), dataset: vi.fn(), save: vi.fn(), options: vi.fn(), generate: vi.fn(), source: vi.fn()
+}))
+vi.mock('@/directives/permission', () => ({ hasPermission: () => true }))
 vi.mock('@/api/ai/evaluation', () => ({ evaluationApi: api }))
 vi.mock('@/composables/useResponsive', () => ({ useResponsive: () => ({ isMobile: ref(false) }) }))
 const scene: ScenarioOption = {
@@ -18,9 +21,9 @@ const scene: ScenarioOption = {
 }
 
 let wrapper: VueWrapper
-async function open(row?: SetRow) {
+async function open(row?: SetRow, sourceRunId?: string) {
   wrapper = mount(DatasetDialog, {
-    props: { modelValue: true, row },
+    props: { modelValue: true, row, sourceRunId },
     global: {
       plugins: [ElementPlus],
       stubs: { ElDialog: { template: '<div><slot /><slot name="footer" /></div>' } }
@@ -73,6 +76,59 @@ describe('新建和修订评测集', () => {
     await button('从材料引用').trigger('click')
     const evidence = wrapper.findAll('.sample-editor input')[1]!.element as HTMLInputElement
     expect(evidence.value).toBe('库存 20 件')
+  })
+
+  it('生成只提供预览，确认采用后允许编辑，保存前重新核对', async () => {
+    const sample = { ...scene.samples[0]!, title: '只用这道题', evidence: '', action: '' }
+    api.scenarios.mockResolvedValue([{ ...scene, strategy: 'TITLE', samples: [sample] }])
+    api.options.mockResolvedValue({ agents: [{ id: '42', scenario: scene.code, name: '标题建议' }] })
+    api.generate.mockResolvedValue(sample)
+    await open()
+    await button('AI 生成样本').trigger('click')
+    await flushPromises()
+    const focus = wrapper.get('textarea')
+    await focus.setValue('核对批次')
+    const confirm = wrapper.getComponent({ name: 'GenerateSampleDialog' }).get('input[type=checkbox]')
+    await confirm.setValue(true)
+    await button('生成候选').trigger('click')
+    await flushPromises()
+    expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({ agentId: '42', focus: '核对批次', confirmed: true }), expect.anything())
+    expect(api.save).not.toHaveBeenCalled()
+    await button('仅用此题').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.sample-editor textarea')).toHaveLength(4)
+    expect(wrapper.text()).not.toContain('下一步建议')
+    expect(button('保存评测集').attributes('disabled')).toBeDefined()
+    await wrapper.get('.sample-editor input').setValue('核对修订后的标题')
+    await wrapper.get('.footer input[type=checkbox]').setValue(true)
+    await button('保存评测集').trigger('click')
+    await flushPromises()
+    expect(api.save.mock.calls[0]?.[0].samples).toEqual([{ ...sample, title: '核对修订后的标题' }])
+  })
+
+  it('从运行加入时先定位场景，追加保留旧题、门槛和长整型来源', async () => {
+    const run = '9007199254740993'
+    const previous = example(scene)
+    previous.limits.maxTokens = 4321
+    api.source.mockResolvedValue({ source: { target: { id: '4', scenario: scene.code }, hint: '核对状态' },
+      destinations: [{ id: '7', revision: 3, sampleCount: 2, name: '原版' }] })
+    api.dataset.mockResolvedValue(previous)
+    await open(undefined, run)
+    expect(wrapper.text()).toContain(run)
+    expect(wrapper.find('.examples').exists()).toBe(false)
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('change', '7')
+    await flushPromises()
+    const materials = wrapper.findAll('.sample-editor textarea')
+    for (const [i, value] of ['库存多少', '库存7件', '7件', '8件'].entries()) {
+      await materials[i]!.setValue(value)
+    }
+    await button('从材料引用').trigger('click')
+    await wrapper.findAll('.sample-editor input')[2]!.setValue('核实')
+    await wrapper.get('.footer input[type=checkbox]').setValue(true)
+    await button('保存评测集').trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith({ ...previous, samples: [...previous.samples,
+      expect.objectContaining({ sourceRunId: run, title: '核对状态', evidence: '库存7件' })] }, true, '7')
   })
 
   it('修订只按原版本读取，停用场景仍能展示名称和原始样本', async () => {

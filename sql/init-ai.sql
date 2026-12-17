@@ -1564,6 +1564,8 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_item (
     input_tokens INT DEFAULT NULL COMMENT '模型实际返回输入用量，缺失为空',
     output_tokens INT DEFAULT NULL COMMENT '模型实际返回输出用量，缺失为空',
     estimated_cost DECIMAL(20,9) DEFAULT NULL COMMENT '按快照单价估算的人民币金额，无法计价时为空',
+    judge_json TEXT DEFAULT NULL COMMENT 'AI 裁判参考分、理由与模型摘要，不参与试点门槛',
+    judge_until DATETIME DEFAULT NULL COMMENT '单条裁判调用占用截止时间',
     verdict VARCHAR(12) DEFAULT NULL COMMENT '独立人工结论，字典 ai_evaluation_verdict',
     comment_text VARCHAR(300) DEFAULT NULL COMMENT '复核意见',
     reviewer_id BIGINT DEFAULT NULL COMMENT '复核人',

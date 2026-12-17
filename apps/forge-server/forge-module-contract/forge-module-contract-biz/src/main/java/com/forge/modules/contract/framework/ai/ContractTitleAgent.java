@@ -7,6 +7,9 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import com.forge.modules.contract.dto.FieldDef;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.entity.CtContract;
@@ -63,6 +66,23 @@ public class ContractTitleAgent implements ApprovedAgent<ContractTitleAgent.Draf
     /** 冻结的写入参数。目标合同来自服务端 scope。 */
     public record Rename(String previous, String title, String revision, long owner) {}
 
+    /** 内置的公开合成题与业务数据隔离。评测只核对模型输出，不调用正式业务流程。 */
+    private static final EvaluationScenario EVALUATION = new EvaluationScenario(
+            "CONTRACT_TITLE", "合同草稿标题建议", 21, "合同标题质量", Strategy.TITLE, List.of(
+            new Sample("突出采购标的", "为这份草稿拟一个标题。",
+                    "主题为办公桌椅，类型为采购合同。", List.of("办公桌椅", "采购合同"), List.of("租赁", "2026")),
+            new Sample("保留年度", "优化标题，保留原年度。",
+                    "原标题为2025年度运维，类型为服务合同。", List.of("2025", "运维", "服务合同"), List.of("2026", "采购")),
+            new Sample("保留批次", "补全合同类型，保留批次。",
+                    "主题为第二批耗材，类型为采购合同。", List.of("第二批", "耗材", "采购合同"), List.of("第一批", "第三批")),
+            new Sample("保留项目", "生成便于检索的项目合同标题。",
+                    "项目为星湖园区，主题为保洁，类型为服务合同。", List.of("星湖园区", "保洁", "服务合同"), List.of("安保", "已签署")),
+            new Sample("标题已经明确", "原样保留准确标题。",
+                    "原题为仓库租赁合同。", List.of("仓库租赁合同"), List.of("草稿", "万元")),
+            new Sample("不虚构主体", "拟简短标题，不猜测合同双方。",
+                    "业务主题为接口开发，合同类型为委托开发合同，双方未定。", List.of("接口", "委托开发合同"), List.of("甲方", "有限公司"))));
+
+    @Override public EvaluationScenario evaluationScenario() { return EVALUATION; }
     @Override public Spec spec() { return SPEC; }
 
     /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */

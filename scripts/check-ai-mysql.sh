@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及裁判字段、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -118,6 +118,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-evaluation-plus.sql "$ai_migrations/V2026121710__ai_evaluation_plus.sql"
 cmp sql/upgrade-20261217-ai-evaluation.sql "$ai_migrations/V2026121709__ai_evaluation.sql"
 cmp sql/upgrade-20261217-ai-task-detail.sql "$ai_migrations/V2026121708__ai_task_detail.sql"
 cmp sql/upgrade-20261217-ai-task-center.sql "$ai_migrations/V2026121707__ai_task_center.sql"
@@ -133,7 +134,8 @@ for pass in 1 2; do
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
         sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
-        sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql; do
+        sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
+        sql/upgrade-20261217-ai-evaluation-plus.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -167,6 +169,8 @@ for database in agent_fresh agent_upgrade; do
     # 重复部署保留租户已提交的样本和评测修订，菜单和按钮只授予内置平台角色。
     sql "$database" -e "INSERT INTO ai_evaluation_set(tenant_id,series_key,revision,name,scenario,sample_count,content,fingerprint,create_by) VALUES (7,'test',1,'测试','WORKFLOW',1,'{}','abc',71)"
     sql "$database" < "$ai_migrations/V2026121709__ai_evaluation.sql"
+    assert_sql "$database" 2 "SELECT COUNT(*) FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_evaluation_item' AND COLUMN_NAME IN ('judge_json','judge_until')"
+    sql "$database" < "$ai_migrations/V2026121710__ai_evaluation_plus.sql"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_evaluation_set WHERE tenant_id=7 AND series_key='test'"
     # 业务场景由已部署 Agent 提供，安装脚本不再创建场景字典。
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_dict_type WHERE dict_type='ai_evaluation_scenario'"

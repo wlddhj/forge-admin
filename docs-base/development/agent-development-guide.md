@@ -122,8 +122,10 @@ private record PageArgument(int size) {
 业务 Agent 默认不参加对照评测。参照 [WorkflowBacklogAgent](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowBacklogAgent.java) 实现 `AgentDefinition.evaluationScenario()`，返回一个静态的 [EvaluationScenario](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/EvaluationScenario.java)。声明只包含业务场景和公开合成数据，不读取租户对象，不调用模型或工具。
 
 - 给出稳定的场景编码、名称、排序、建议的评测集名称及 1 至 20 条样本。编码以大写字母开头，只含大写字母、数字和下划线，最多 24 个字符。已有编码关系到存量版本及报告，不能随展示文案改变。多个 Agent 共享场景时须使用相同的声明。
-- 每条样本提供用户问题、模拟材料、预期事实、禁止说法、证据原文和建议关键词。证据须能在材料里逐字找到。规则和示例见[评测中心](../modules/ai-module.md#224-评测中心)。
-- 部署并启用业务 Agent 后，`GET /ai/evaluation/scenarios` 自动返回相应模板，无需为场景注册数据字典或维护前端分支。目录查询不运行 `prepare`。检查停用后新建和运行不可选，已有版本和报告仍能查询。
+- 样本必须提供题名、问题、模拟材料、必含和禁止短语。公开示例不允许携带 `sourceRunId`。只有事实类需要填写 `evidence` 和 `action`，其余用五参数的 `Sample` 构造器。保存时同时校验场景、策略和来源授权。
+- 选择 `EvaluationScenario.Strategy`。默认 `FACT` 按 `summary/evidence/next` 判分。进度摘要 `SUMMARY` 核对 `stage/text`，标题 `TITLE` 只核对 `title`，模板 `TEMPLATE` 检查 `name/sections/fields` 和变量引用，技能 `SKILL` 检查 `code/name/description/instructions`。协议和评分见[评测中心](../modules/ai-module.md#224-评测中心)。
+- 新增协议时同步补齐服务端 `EvaluationFormats`、`EvaluationRules`、前端填写提示和报告字段对比。改变判分行为时调整 `EvaluationRules.version`，保持旧版指纹拒绝静默换规则。测试覆盖合规回答、业务错误、异常 JSON、跨租户访问和双侧复测。
+- 部署并启用业务 Agent 后，`GET /ai/evaluation/scenarios` 自动返回相应模板，复用已有协议时无需注册数据字典或增加前端场景分支。目录查询不运行 `prepare`。检查停用后新建和运行不可选，已有版本和报告仍能查询。
 
 ## 4. 新增通用对话 Agent 或编排图
 

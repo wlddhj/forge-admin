@@ -1,7 +1,9 @@
 package com.forge.modules.ai.dto.agent;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
@@ -29,11 +31,37 @@ public final class Evaluation {
 
     /** 样本顺序也是修订内容，提交后只能另建版本。 */
     public record Dataset(@NotBlank @Size(max = 80) String name, @NotBlank @Size(max = 24) String scenario,
-                          @Valid @NotNull Limits limits, @NotNull @Size(min = 1, max = 20) List<@Valid @NotNull Sample> samples) {}
+                          @Valid @NotNull Limits limits, @NotNull @Size(min = 1, max = 20) List<@Valid @NotNull Sample> samples,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Strategy strategy) {
+        /** 保持首版事实类内容的序列化与指纹，缺省策略只解释为 FACT。 */
+        public Dataset {
+            if (strategy == Strategy.FACT) strategy = null;
+        }
+        public Dataset(String name, String scenario, Limits limits, List<Sample> samples) {
+            this(name, scenario, limits, samples, null);
+        }
+        /** 新建、执行与复核都使用随版本冻结的规则类型。 */
+        public Strategy grading() { return strategy == null ? Strategy.FACT : strategy; }
+    }
 
     /** previousId 为空时新建，否则必须指向原系列最新版本。 */
     public record Save(@Positive Long previousId, @Valid @NotNull Dataset data,
                        @NotNull @AssertTrue(message = "请确认仅使用合成或经授权脱敏的内容") Boolean confirmed) {}
+
+    /** 只发送操作者已确认的合成或脱敏测试重点。来源运行可选，不读取运行正文。 */
+    public record Generate(@Positive long agentId, @NotBlank @Size(max = 24) String scenario,
+                           @NotBlank @Size(max = 500) String focus, @Positive Long sourceRunId,
+                           @NotNull @AssertTrue Boolean confirmed) {}
+    /** 来源只包含服务端解析的 Agent 与脱敏分类。 */
+    public record Source(Target target, String hint) {}
+    /** 同场景可追加的最新版本，不包含题目正文。 */
+    public record Destination(long id, String name, int revision, int sampleCount) {}
+    /** 从运行进入时可选择新建或追加，现有版本始终保留。 */
+    public record ImportOptions(Source source, List<Destination> destinations) {}
+    /** 单次辅助复核只接受模型编号和外发确认，答案由服务端按批次、单侧编号读取。 */
+    public record JudgeRequest(@Positive long modelId, @NotNull @AssertTrue Boolean confirmed) {}
+    /** 0 至 100 分。记录独立的裁判模型、理由和时间，不参与候选门槛。 */
+    public record Judgment(int score, String reason, long modelId, String modelName, LocalDateTime judgedAt) {}
 
     /** 模型对比要求两个编号，指导对比只填新增指导，技能对比空引用表示不绑定。 */
     public record Choice(@NotNull @Pattern(regexp = "MODEL|CONFIG|SKILL") String factor,
@@ -84,7 +112,7 @@ public final class Evaluation {
     /** 单侧原始答案仅进入有报告权限的接口。模型未报告的用量保留空值。 */
     public record ResultRow(long id, int sampleNo, String side, String outcome, String output, String reason,
                             int durationMs, Integer inputTokens, Integer outputTokens, BigDecimal cost,
-                            String verdict, String comment, LocalDateTime reviewedAt) {}
+                            String verdict, String comment, LocalDateTime reviewedAt, Judgment judgment) {}
 
     /** 以全量样本为分母，判定含调用失败；人工驳回率的分母仅为已复核数。 */
     public record Metrics(int total, int judged, int pendingReview, int reviewed, int rejected, int failed,

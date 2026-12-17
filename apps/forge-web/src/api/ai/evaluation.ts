@@ -1,11 +1,15 @@
 import { request } from '@/utils/request'
 import type { AgentTask } from './agentTask'
 
+/** 评分协议随评测集版本冻结。首版没有 strategy 字段，按 FACT 处理。 */
+export type Strategy = 'FACT' | 'SUMMARY' | 'TITLE' | 'TEMPLATE' | 'SKILL'
+
 /** 后端业务 Agent 提供的场景标识和公开合成样本，排序与可用性均以接口为准。 */
 export interface ScenarioOption {
   code: string
   name: string
   datasetName: string
+  strategy?: Strategy
   samples: Sample[]
 }
 export type Factor = 'MODEL' | 'SKILL' | 'CONFIG'
@@ -21,12 +25,15 @@ export interface Sample {
   forbidden: string[]
   evidence: string
   action: string
+  /** 仅保留获授权的来源编号，按字符串处理长整型。 */
+  sourceRunId?: string
 }
 
 /** 每次保存生成不可变版本，比例为百分数，费用为元。 */
 export interface Dataset {
   name: string
   scenario: string
+  strategy?: Strategy
   limits: { minStructure: number; minBusiness: number; maxRejected: number; maxTokens: number; maxCost?: number | null }
   samples: Sample[]
 }
@@ -48,6 +55,21 @@ export interface Options {
   agents: { id: string; name: string; scenario: string }[]
   models: { id: string; name: string }[]
   skills: { ref: string; name: string }[]
+}
+
+/** 已鉴权运行的业务归属及可追加的评测集，不带运行步骤或回答。 */
+export interface ImportOptions {
+  source: { target: Options['agents'][number]; hint: string }
+  destinations: Pick<SetRow, 'id' | 'name' | 'revision' | 'sampleCount'>[]
+}
+
+/** 裁判参考意见，judgedAt 为毫秒时间戳。 */
+export interface Judgment {
+  score: number
+  reason: string
+  modelId: string
+  modelName: string
+  judgedAt: number
 }
 
 export type Choice =
@@ -88,6 +110,7 @@ export interface ResultRow {
   verdict?: Verdict
   comment?: string
   reviewedAt?: number
+  judgment?: Judgment
 }
 
 /** 通过率用 total，驳回率只用 reviewed，缺少用量的组不能呈现为免费。 */
@@ -133,6 +156,15 @@ interface Page<T> { records: T[]; total: string }
 const root = '/ai/evaluation'
 const batches = root + '/batches'
 export const evaluationApi = {
+  /** 仅使用服务端解析的来源和同场景目录。 */
+  source: (runId: string, signal: AbortSignal) =>
+    request.get<ImportOptions>(root + '/sources/' + runId, { signal }).then(r => r.data),
+  /** 生成一条临时候选，确认前不写入评测集。 */
+  generate: (data: { agentId: string; scenario: string; sourceRunId?: string; focus: string; confirmed: boolean }, signal: AbortSignal) =>
+    request.post<Sample>(root + '/samples/generate', data, { signal, timeout: 30000 }).then(r => r.data),
+  /** 裁判只读取服务端已保存的单侧答卷，成功后独立保留参考分和理由。 */
+  judge: (id: string, itemId: string, modelId: string, confirmed: boolean, signal: AbortSignal) =>
+    request.post<Judgment>(`${batches}/${id}/items/${itemId}/judge`, { modelId, confirmed }, { signal, timeout: 30000 }).then(r => r.data),
   /** 新建时读取当前可用场景。无需用户具备模型试跑权限，空目录时不回退至本地示例。 */
   scenarios: (signal: AbortSignal) =>
     request.get<ScenarioOption[]>(root + '/scenarios', { signal }).then(r => r.data),

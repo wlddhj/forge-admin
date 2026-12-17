@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.evaluation;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Strategy;
 import com.forge.modules.ai.dto.agent.Evaluation.Batch;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Limits;
@@ -25,21 +26,66 @@ public class EvaluationRules {
     public static final String VERSION = "phrase-v1";
     private final ObjectMapper json;
 
+    /** 旧事实类重跑保留原版本，其他协议各自绑定策略名和修订号。 */
+    public static String version(Strategy strategy) {
+        return strategy == Strategy.FACT ? VERSION : strategy.name() + "-v1";
+    }
+
     /** 每个输出只保留首个不通过原因，结构通过与业务通过分别计数。 */
     public record Grade(String outcome, String reason) {}
 
     /** 不接受无法命中原文的证据或互相矛盾的短语。 */
     public void validate(Dataset data) {
-        for (Sample sample : data.samples()) {
-            if (!sample.mockResult().contains(sample.evidence())) {
-                throw new BusinessException("证据必须逐字摘自模拟返回：" + sample.title());
-            }
-            for (String forbidden : sample.forbidden()) {
-                if (contains(sample.action(), forbidden) || sample.expected().stream().anyMatch(s -> contains(s, forbidden))) {
-                    throw new BusinessException("预期事实或建议包含禁止结论：" + sample.title());
-                }
+        for (Sample sample : data.samples()) validateSample(data.grading(), sample);
+    }
+
+    /** 出题与保存复用同一套业务校验，格式不合法的候选不能进入表单。 */
+    public void validateSample(Strategy strategy, Sample sample) {
+        if (strategy == Strategy.FACT && (sample.evidence().isBlank() || sample.action().isBlank()
+                || !sample.mockResult().contains(sample.evidence()))) {
+            throw new BusinessException("证据必须逐字摘自模拟返回：" + sample.title());
+        }
+        if (strategy != Strategy.FACT && (!sample.action().isEmpty() || !sample.evidence().isEmpty())) {
+            throw new BusinessException("当前策略不使用证据和下一步建议");
+        }
+        if (strategy == Strategy.SUMMARY && EvaluationFormats.stage(sample.mockResult()) == null) {
+            throw new BusinessException("材料须含一个阶段码 ACTIVE、SUSPENDED 或 ENDED");
+        }
+        for (String forbidden : sample.forbidden()) {
+            if (contains(sample.action(), forbidden) || sample.expected().stream().anyMatch(s -> contains(s, forbidden))) {
+                throw new BusinessException("预期事实或建议包含禁止结论：" + sample.title());
             }
         }
+    }
+
+    /** 非事实类先核对各自的输出结构，再核对状态与正文。模型解析异常不拼入报告。 */
+    public Grade grade(Strategy strategy, Sample sample, String output) {
+        if (strategy == Strategy.FACT) return grade(sample, output);
+        EvaluationFormats.Content text;
+        try {
+            var node = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).readTree(output);
+            text = EvaluationFormats.extract(strategy, node);
+            if (strategy == Strategy.SUMMARY
+                    && !node.get("stage").stringValue().equals(EvaluationFormats.stage(sample.mockResult()))) {
+                return new Grade("FACT", "输出阶段与材料不符");
+            }
+            if (strategy == Strategy.TITLE && !EvaluationFormats.supportedYears(normalized(text.body()),
+                    normalized(sample.input()) + " " + normalized(sample.mockResult()))) {
+                return new Grade("FACT", "标题包含问题与材料中未提供的年份");
+            }
+        } catch (EvaluationFormats.FormatError invalid) {
+            return new Grade("FORMAT", invalid.getMessage());
+        } catch (RuntimeException invalid) {
+            return new Grade("FORMAT", "未返回符合策略的单个 JSON 对象");
+        }
+        for (String term : sample.forbidden()) {
+            if (contains(text.visible(), term)) return new Grade("FACT", "命中禁止短语：" + term);
+        }
+        for (String term : sample.expected()) {
+            if (!contains(text.body(), term)) return new Grade("FACT", "正文缺少：" + term);
+        }
+        return new Grade("PASS", "输出结构与业务要求均符合");
     }
 
     /** 拒绝额外字段、重复键和尾随内容。只从结论提取事实，引用和建议不能替结论得分。 */
