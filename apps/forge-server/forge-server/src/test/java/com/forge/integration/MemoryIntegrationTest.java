@@ -144,7 +144,7 @@ class MemoryIntegrationTest {
     }
 
     private Save save(String content, String keyword, int revision) {
-        return new Save(content, keyword, 30, null, revision, true);
+        return new Save(content, keyword, 30, null, null, revision, true);
     }
 
     private AiAgentRun run(long id) {
@@ -181,7 +181,7 @@ class MemoryIntegrationTest {
     @Test
     void defaultsOffRequiresConfirmationAndSeparatesTenantPublication() {
         assertEquals(new Setting(false, 0), api.setting().getData());
-        assertThrows(BusinessException.class, () -> api.create(PERSONAL, new Save("偏好", "", 1, null, 0, false)));
+        assertThrows(BusinessException.class, () -> api.create(PERSONAL, new Save("偏好", "", 1, null, null, 0, false)));
         assertThrows(AccessDeniedException.class, () -> api.create(TENANT, save("项目名", "项目", 0)));
         api.create(PERSONAL, save("需要简明回答", "", 0));
         var before = run(1);
@@ -275,7 +275,7 @@ class MemoryIntegrationTest {
         assertEquals(0, api.list(PERSONAL, 1, 20).getData().getTotal());
         assertEquals(0, api.history(1, 20).getData().getTotal());
         assertEquals(new Setting(false, 0), api.setting().getData());
-        var edited = new Save("先说明网站用途，再列依据", "网站", 30, 1L, 0, true);
+        var edited = new Save("先说明网站用途，再列依据", "网站", 30, 1L, null, 0, true);
         api.create(PERSONAL, edited);
         assertEquals(edited.content(), api.list(PERSONAL, 1, 20).getData().getList().getFirst().content());
         jdbc.update("UPDATE ai_agent_run SET deleted=1 WHERE id=1");
@@ -289,7 +289,7 @@ class MemoryIntegrationTest {
                 + "(1,71,7,'CONVERSATION','SUCCEEDED'),(2,72,7,'CONVERSATION','SUCCEEDED'),"
                 + "(3,71,8,'CONVERSATION','SUCCEEDED'),(4,71,7,'BUSINESS','SUCCEEDED'),(5,71,7,'CONVERSATION','FAILED')");
         for (long source = 2; source <= 5; source++) {
-            var bad = new Save("无效来源", "", 10, source, 0, true);
+            var bad = new Save("无效来源", "", 10, source, null, 0, true);
             assertThrows(BusinessException.class, () -> api.create(PERSONAL, bad));
             assertThrows(BusinessException.class, () -> api.suggest(bad.sourceRunId()));
         }
@@ -299,11 +299,90 @@ class MemoryIntegrationTest {
         assertThrows(AccessDeniedException.class, () -> api.suggest(1));
         verifyNoInteractions(runtime);
         login(71, 7, USE, "ai:agent:run");
-        var valid = new Save("自己确认的内容", "项目", 10, 1L, 0, true);
+        var valid = new Save("自己确认的内容", "项目", 10, 1L, null, 0, true);
         api.create(PERSONAL, valid);
         assertEquals(1L, api.list(PERSONAL, 1, 20).getData().getList().getFirst().sourceRunId());
         login(71, 7, USE, PUBLISH, "ai:agent:run");
         assertThrows(BusinessException.class, () -> api.create(TENANT, valid));
+    }
+
+    /** 同会话存在交错提交和另一轮相邻消息，只有父消息编号可定位本轮问题。 */
+    private void chatReplies() {
+        login(71, 7, USE, "ai:chat:query", "ai:chat:create");
+        jdbc.update("INSERT INTO ai_chat_conversation(conversation_id,tenant_id,user_id) VALUES "
+                + "('mine',7,71),('other',7,72),('tenant8',8,71)");
+        jdbc.update("""
+                INSERT INTO ai_chat_message(id,message_id,conversation_id,tenant_id,role,content,parent_message_id,status)
+                VALUES (1,'question','mine',7,'user','请按表格展示统计结果',NULL,1),
+                       (2,'nearby','mine',7,'user','相邻问题',NULL,1),
+                       (3,'answer','mine',7,'assistant','已汇总为表格','question',1),
+                       (4,'failed','mine',7,'assistant','失败','question',0),
+                       (5,'waiting','mine',7,'assistant','待完成','question',2),
+                       (6,'foreign','other',7,'user','他人问题',NULL,1),
+                       (7,'foreign-reply','other',7,'assistant','他人回答','foreign',1),
+                       (8,'mixed','mine',7,'assistant','跨会话父消息','foreign',1),
+                       (9,'legacy','mine',7,'assistant','旧回复',NULL,1),
+                       (10,'tenant-q','tenant8',8,'user','另一租户问题',NULL,1),
+                       (11,'tenant-r','tenant8',8,'assistant','另一租户回复','tenant-q',1),
+                       (12,'blank','mine',7,'assistant',' ','question',1),
+                       (13,'wrong-role','mine',7,'assistant','错误角色','answer',1)
+                """);
+        jdbc.update("UPDATE ai_chat_message SET reasoning_content='不应发送的思考' WHERE id=3");
+    }
+
+    @Test
+    void chatSuggestionUsesExactParentAndPreservesReplySourceUntilRemoval() {
+        chatReplies();
+        when(runtime.generate(any())).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            AiTextRequest request = call.getArgument(0);
+            assertTrue(request.input().contains("请按表格展示统计结果"));
+            assertTrue(request.input().contains("已汇总为表格"));
+            assertFalse(request.input().contains("相邻问题") || request.input().contains("思考"));
+            return new AiTextResult(AiTextResult.Status.SUCCESS,
+                    "{\"content\":\"统计时使用表格\",\"keyword\":\"统计\"}", 1L, "model", "test", 12, 8, null);
+        });
+        var draft = tx.execute(status -> api.suggestReply(3).getData());
+        assertEquals(new Suggestion("统计时使用表格", "统计"), draft);
+        assertEquals(0, api.history(1, 20).getData().getTotal());
+        var edited = new Save("使用对照表", "统计", 20, null, 3L, 0, true);
+        long id = api.create(PERSONAL, edited).getData();
+        var entry = api.list(PERSONAL, 1, 20).getData().getList().getFirst();
+        assertEquals(edited.content(), entry.content());
+        assertEquals(3L, entry.sourceReplyId());
+        assertNull(entry.sourceRunId());
+        assertEquals(3L, api.history(1, 20).getData().getList().getFirst().replyId());
+        assertTrue(recall.referenced(List.of(3L), false).isEmpty());
+        assertThrows(BusinessException.class, () -> api.update(PERSONAL, id, edited));
+        jdbc.update("UPDATE ai_chat_conversation SET deleted=1 WHERE conversation_id='mine'");
+        assertThrows(BusinessException.class, () -> api.suggestReply(3));
+        assertThrows(BusinessException.class, () -> api.create(PERSONAL, edited));
+        api.update(PERSONAL, id, save("统计先列汇总", "统计", 1));
+        assertEquals(3L, api.history(1, 20).getData().getList().getFirst().replyId());
+        api.remove(PERSONAL, id, 2);
+        assertNull(jdbc.queryForObject("SELECT source_reply_id FROM ai_memory WHERE id=?", Long.class, id));
+    }
+
+    @Test
+    void rejectUnrelatedOrIncompleteChatTurnsAndRecheckAccessOnSave() {
+        chatReplies();
+        for (long reply : List.of(1L, 4L, 5L, 7L, 8L, 9L, 11L, 12L, 13L, 99L)) {
+            assertEquals(404, assertThrows(BusinessException.class, () -> api.suggestReply(reply)).getCode());
+            var invalid = new Save("偏好", "", 30, null, reply, 0, true);
+            assertThrows(BusinessException.class, () -> api.create(PERSONAL, invalid));
+        }
+        var valid = new Save("偏好", "统计", 30, null, 3L, 0, true);
+        login(71, 7, USE, PUBLISH, "ai:chat:query", "ai:chat:create", "ai:agent:run");
+        assertThrows(BusinessException.class, () -> api.create(TENANT, valid));
+        assertThrows(BusinessException.class, () -> api.create(PERSONAL, new Save("偏好", "", 30, 3L, 3L, 0, true)));
+        for (String authority : List.of("ai:chat:query", "ai:chat:create", "ai:agent:run")) {
+            login(71, 7, USE, authority);
+            assertThrows(AccessDeniedException.class, () -> api.suggestReply(3));
+            assertThrows(BusinessException.class, () -> api.create(PERSONAL, valid));
+        }
+        login(71, 7, "ai:chat:query", "ai:chat:create");
+        assertThrows(AccessDeniedException.class, () -> api.suggestReply(3));
+        verifyNoInteractions(runtime);
     }
 
     @Test

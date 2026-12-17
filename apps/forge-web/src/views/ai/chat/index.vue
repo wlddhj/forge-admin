@@ -94,10 +94,7 @@
                     <el-divider style="margin: 8px 0" />
                     <MarkdownRenderer :content="item.answer" />
                     <div v-if="item.status === 'DONE' && item.runId" class="answer-actions">
-                      <el-button v-if="canSuggestMemory" link type="primary" size="small"
-                        title="用默认文本模型从本轮问答提取偏好，核对后再保存" @click="remember(item.runId)">
-                        添加个人偏好
-                      </el-button>
+                      <MemoryAction :run-id="item.runId" />
                       <ExperienceAction :run-id="item.runId" />
                     </div>
                   </template>
@@ -125,6 +122,10 @@
                 </div>
                 <MarkdownRenderer v-if="msg.content" :content="msg.content" />
                 <span v-if="msg.status === 0">回复未完成</span>
+                <!-- 流式占位不提供入口，收到完成帧并读回正式回复后才允许提取。 -->
+                <div v-if="msg.role === 'assistant'" class="answer-actions">
+                  <MemoryAction :reply="msg" />
+                </div>
               </div>
               <div class="message-time">{{ formatDateTime(msg.createTime) }}</div>
             </div>
@@ -187,8 +188,6 @@
       </div>
     </section>
     <MemoryDrawer v-if="memoryOpen && canUseMemory" v-model="memoryOpen" />
-    <MemoryFormDialog v-if="rememberOpen && canSuggestMemory" v-model="rememberOpen" scope="PERSONAL"
-      :source-run-id="sourceRunId" />
   </div>
 </template>
 
@@ -211,7 +210,7 @@ import AgentStepTimeline from './components/AgentStepTimeline.vue'
 import ChatHistory from './components/ChatHistory.vue'
 import ExperienceAction from '../components/ExperienceAction.vue'
 import MemoryDrawer from './components/MemoryDrawer.vue'
-import MemoryFormDialog from './components/MemoryFormDialog.vue'
+import MemoryAction from './components/MemoryAction.vue'
 import type { MemoryId } from '@/api/ai/memory'
 import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
 import type { AgentConfig, AgentEventFrame, AgentConversation } from '@/api/ai/agent'
@@ -222,24 +221,14 @@ const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const canCreateConversation = computed(() => hasPermission('ai:chat:create'))
 const canUseMemory = computed(() => hasPermission('ai:memory:use'))
-const canSuggestMemory = computed(() => canUseMemory.value && hasPermission('ai:agent:run'))
 const memoryOpen = ref(false)
-const rememberOpen = ref(false)
-const sourceRunId = ref<MemoryId>()
 
-// 只传当前回答的运行编号，弹窗打开时由服务端校验归属并提取建议。
-function remember(runId: MemoryId) {
-  sourceRunId.value = runId
-  rememberOpen.value = true
-}
-
-// 切离缓存页面、变更身份或失权时销毁记忆面板和编辑草稿，避免再次激活后显示旧内容。
+// 切离缓存页面、变更身份或失权时清空长期记忆面板。
 function closeMemory() {
-  sourceRunId.value = undefined
-  memoryOpen.value = rememberOpen.value = false
+  memoryOpen.value = false
 }
 
-watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory, canSuggestMemory], closeMemory)
+watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory], closeMemory)
 onDeactivated(closeMemory)
 
 const historyRef = ref<InstanceType<typeof ChatHistory>>()
@@ -282,7 +271,7 @@ const reasoningActive = ref(false)
 const reasoningSeconds = ref(0)
 const streamingReasoningExpanded = ref(true)
 /** 历史消息中展开思考块的 msg.id 集合（默认折叠） */
-const expandedReasoningIds = ref<Set<number>>(new Set())
+const expandedReasoningIds = ref<Set<MessageResponse['id']>>(new Set())
 let reasoningTimer: number | null = null
 
 const startThinking = () => {
@@ -330,7 +319,7 @@ const stopConnectingWatch = () => {
   connectingModel.value = false
 }
 
-const toggleReasoning = (msgId: number) => {
+const toggleReasoning = (msgId: MessageResponse['id']) => {
   const next = new Set(expandedReasoningIds.value)
   if (next.has(msgId)) {
     next.delete(msgId)

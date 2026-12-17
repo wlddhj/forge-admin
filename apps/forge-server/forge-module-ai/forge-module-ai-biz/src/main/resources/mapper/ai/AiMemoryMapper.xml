@@ -1,6 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.ai.mapper.AiMemoryMapper">
+    <!-- 回复主键与运行编号属于不同表。用父消息业务编号配对，不能按主键相邻或时间推测原问题。 -->
+    <select id="ownedChatTurn" resultType="com.forge.modules.ai.dto.agent.MemoryDtos$ChatTurn">
+        SELECT q.content AS question, r.content AS answer
+        FROM ai_chat_message r
+        JOIN ai_chat_conversation c ON c.conversation_id = r.conversation_id AND c.tenant_id = r.tenant_id
+        JOIN ai_chat_message q ON q.message_id = r.parent_message_id AND q.conversation_id = r.conversation_id
+            AND q.tenant_id = r.tenant_id
+        WHERE r.id = #{reply} AND r.tenant_id = #{tenant} AND c.user_id = #{user} AND c.deleted = 0
+          AND r.role = 'assistant' AND r.status = 1 AND q.role = 'user' AND q.status = 1
+    </select>
+
     <select id="setting" resultType="com.forge.modules.ai.dto.agent.MemoryDtos$Setting">
         SELECT is_enabled AS enabled, revision FROM ai_memory_setting
         WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0
@@ -20,7 +31,8 @@
     </update>
 
     <update id="erase">
-        UPDATE ai_memory SET content = '', keyword = '', source_run_id = NULL, revision = revision + 1, deleted = 1
+        UPDATE ai_memory SET content = '', keyword = '', source_run_id = NULL, source_reply_id = NULL,
+            revision = revision + 1, deleted = 1
         WHERE id = #{row.id} AND tenant_id = #{row.tenantId} AND user_id = #{row.userId}
           AND scope_type = #{row.scopeType} AND revision = #{row.revision} AND deleted = 0
     </update>

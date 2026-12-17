@@ -39,6 +39,7 @@ import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -168,6 +169,20 @@ class AiChatServiceOwnershipTest {
         assertThrows(BusinessException.class, () -> service.sendMessage(request));
         verify(messageMapper, never()).insert(any(AiMessage.class));
         verify(llmClient, never()).chat(any(), any());
+    }
+
+    @Test
+    void 消息列表只标记已有父问题编号的回复() {
+        ownedConversation().setUserId(OUTSIDER);
+        var reply = new AiMessage();
+        reply.setRole("assistant");
+        reply.setParentMessageId("question");
+        var legacy = new AiMessage();
+        legacy.setRole("assistant");
+        when(messageMapper.selectList(any())).thenReturn(List.of(reply, legacy));
+        var messages = service.getMessages(CONV_ID);
+        assertTrue(messages.getFirst().isQuestionLinked());
+        assertFalse(messages.getLast().isQuestionLinked());
     }
 
     @Test

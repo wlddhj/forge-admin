@@ -36,7 +36,7 @@
           </div>
           <div class="content">{{ entry.content }}</div>
           <div class="line">
-            <span class="meta">#{{ entry.id }} · 版本 {{ entry.revision }} · {{ entry.sourceRunId ? '来源运行 #' + entry.sourceRunId : '手动录入' }}</span>
+            <span class="meta">#{{ entry.id }} · 版本 {{ entry.revision }} · {{ memorySourceLabel(entry) || '手动录入' }}</span>
             <div v-if="writable" class="actions">
               <el-button type="primary" link :disabled="changing" @click="edit(entry)">修正</el-button>
               <el-button type="danger" link :disabled="changing" @click="remove(entry)">删除</el-button>
@@ -51,7 +51,7 @@
           <p v-if="event.memoryId">
             {{ getDictLabel(event.scopeType || '') }} #{{ event.memoryId }} · 版本 {{ event.revision }}
             <span v-if="event.runId"> · {{ event.actionType === 'RECALL' ? '运行' : '来源运行' }} #{{ event.runId }}</span>
-            <span v-if="event.replyId"> · 对话回复 #{{ event.replyId }}</span>
+            <span v-if="event.replyId"> · {{ event.actionType === 'RECALL' ? '对话回复' : '来源回复' }} #{{ event.replyId }}</span>
           </p>
         </article>
       </section>
@@ -77,6 +77,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import DictValue from '@/components/DictValue.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import MemoryFormDialog from './MemoryFormDialog.vue'
+import { memorySourceLabel } from './memorySource'
 
 // 每次打开加载本人的设置和当前页。关闭、切换租户或撤权时清除正文以及待确认操作。
 const visible = defineModel<boolean>({ required: true })

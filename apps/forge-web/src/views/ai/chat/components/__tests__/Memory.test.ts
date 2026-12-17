@@ -2,11 +2,12 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import MemoryAction from '../MemoryAction.vue'
 import MemoryDrawer from '../MemoryDrawer.vue'
 import MemoryFormDialog from '../MemoryFormDialog.vue'
 
 const api = vi.hoisted(() => ({
-  setting: vi.fn(), toggle: vi.fn(), list: vi.fn(), history: vi.fn(), suggest: vi.fn(), save: vi.fn(), remove: vi.fn()
+  setting: vi.fn(), toggle: vi.fn(), list: vi.fn(), history: vi.fn(), suggest: vi.fn(), suggestReply: vi.fn(), save: vi.fn(), remove: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: ['ai:memory:use'] } })
 vi.mock('@/api/ai/memory', () => ({ memoryApi: api }))
@@ -28,6 +29,11 @@ const entry = {
   id: '9007199254740993', scopeType: 'PERSONAL' as const, content: '<b>只给本人看</b>', keyword: '采购',
   expired: true, revision: 7, sourceRunId: '9007199254740994', updateTime: 1789000000, expireTime: 1789100000
 }
+const reply = {
+  id: '9007199254740994', conversationId: 9, role: 'assistant' as const, status: 1, questionLinked: true,
+  content: '本轮回答', reasoningContent: '思考内容', createTime: '2026-12-17'
+}
+const chatPermissions = ['ai:memory:use', 'ai:chat:query', 'ai:chat:create']
 const button = (form: VueWrapper, label: string) => form.findAll('button').find(b => b.text() === label)!
 const open = () => mount(MemoryDrawer, { props: { modelValue: true }, global })
 const fromAnswer = () => mount(MemoryFormDialog, {
@@ -44,6 +50,83 @@ describe('长期记忆', () => {
     api.list.mockResolvedValue({ list: [entry], total: 1 })
   })
   afterEach(() => { vi.restoreAllMocks() })
+
+  it('普通对话使用回复主键提取，无需 Agent 权限，核对后只保存编辑结果', async () => {
+    store.userInfo.permissions = chatPermissions
+    api.suggestReply.mockResolvedValue({ content: '按表格展示', keyword: '统计' })
+    const action = mount(MemoryAction, { props: { reply }, global })
+    expect(api.suggestReply).not.toHaveBeenCalled()
+    await button(action, '添加个人偏好').trigger('click')
+    await flushPromises()
+    expect(api.suggestReply).toHaveBeenCalledWith(reply.id)
+    expect(api.suggest).not.toHaveBeenCalled()
+    expect(action.text()).toContain('来源回复 #' + reply.id)
+    expect((action.get('textarea').element as HTMLTextAreaElement).value).toBe('按表格展示')
+    expect((action.get('input.el-input__inner').element as HTMLInputElement).value).toBe('统计')
+    expect(button(action, '确认保存').attributes('disabled')).toBeDefined()
+    expect(api.save).not.toHaveBeenCalled()
+    await action.get('textarea').setValue('先列汇总再列明细')
+    confirm(action)
+    await flushPromises()
+    await button(action, '确认保存').trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith('PERSONAL', {
+      keyword: '统计', content: '先列汇总再列明细', revision: 0, confirmed: true, validDays: 30,
+      sourceRunId: null, sourceReplyId: reply.id
+    }, undefined)
+    expect(action.find('textarea').exists()).toBe(false)
+    action.unmount()
+  })
+
+  it('普通对话仅本人已获查询与发送权限且回复完成、有正文和父问题时显示入口', async () => {
+    const action = mount(MemoryAction, { props: { reply }, global })
+    expect(action.find('button').exists()).toBe(false)
+    for (const key of chatPermissions) {
+      store.userInfo.permissions = chatPermissions.filter(p => p !== key)
+      await flushPromises()
+      expect(action.find('button').exists()).toBe(false)
+    }
+    store.userInfo.permissions = chatPermissions
+    for (const change of [{ role: 'user' as const }, { status: 0 }, { status: 2 }, { status: undefined },
+      { content: '  ' }, { questionLinked: false }]) {
+      await action.setProps({ reply: { ...reply, ...change } })
+      expect(action.find('button').exists()).toBe(false)
+    }
+    expect(api.suggestReply).not.toHaveBeenCalled()
+    action.unmount()
+  })
+
+  it('普通回复切换后销毁旧草稿，取消不保存，编号相同的运行也使用独立提取接口', async () => {
+    store.userInfo.permissions = [...chatPermissions, 'ai:agent:run']
+    let finish!: (data: unknown) => void
+    api.suggestReply.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    api.suggest.mockResolvedValue({ content: '来自运行', keyword: '' })
+    const action = mount(MemoryAction, { props: { reply }, global })
+    await button(action, '添加个人偏好').trigger('click')
+    await action.setProps({ reply: undefined, runId: reply.id })
+    expect(action.find('textarea').exists()).toBe(false)
+    await button(action, '添加个人偏好').trigger('click')
+    finish({ content: '旧回复', keyword: '旧词' })
+    await flushPromises()
+    expect(api.suggest).toHaveBeenCalledWith(reply.id)
+    expect((action.get('textarea').element as HTMLTextAreaElement).value).toBe('来自运行')
+    await button(action, '取消').trigger('click')
+    expect(api.save).not.toHaveBeenCalled()
+    action.unmount()
+  })
+
+  it('查看和修正普通回复来源的偏好时保留来源且不重新调用模型', async () => {
+    store.userInfo.permissions = ['ai:memory:use']
+    api.list.mockResolvedValue({ list: [{ ...entry, sourceRunId: null, sourceReplyId: reply.id }], total: 1 })
+    const box = open()
+    await flushPromises()
+    expect(box.text()).toContain('来源回复 #' + reply.id)
+    await button(box, '修正').trigger('click')
+    expect(box.getComponent(MemoryFormDialog).text()).toContain('来源回复 #' + reply.id)
+    expect(api.suggestReply).not.toHaveBeenCalled()
+    expect(api.suggest).not.toHaveBeenCalled()
+    box.unmount()
+  })
 
   it('从本轮运行提取两项建议，保留长编号，编辑后重新确认才保存', async () => {
     api.suggest.mockResolvedValue({ content: '先给结论', keyword: '分析' })
@@ -70,7 +153,7 @@ describe('长期记忆', () => {
     await button(form, '确认保存').trigger('click')
     await flushPromises()
     expect(api.save).toHaveBeenCalledWith('PERSONAL', {
-      keyword: '网站', content: '先给结论，再列依据', revision: 0, confirmed: true, sourceRunId: entry.sourceRunId, validDays: 30
+      keyword: '网站', content: '先给结论，再列依据', revision: 0, confirmed: true, sourceRunId: entry.sourceRunId, sourceReplyId: null, validDays: 30
     }, undefined)
     expect(form.emitted('success')).toHaveLength(1)
     form.unmount()

@@ -12,9 +12,9 @@ export interface ConversationResponse {
   updateTime: string
 }
 
-// 消息响应
+/** 已保存的对话消息。长整型主键可按字符串返回，作为偏好来源时原样传递。 */
 export interface MessageResponse {
-  id: number
+  id: number | string
   conversationId: number
   role: 'user' | 'assistant' | 'system'
   content: string
@@ -22,6 +22,8 @@ export interface MessageResponse {
   reasoningContent?: string
   /** 0 失败或中断，1 已完成。 */
   status?: number
+  /** 是否记录了父问题编号。旧回复或本地临时消息可能没有关联。 */
+  questionLinked?: boolean
   createTime: string
 }
 

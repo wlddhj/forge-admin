@@ -87,6 +87,16 @@ public class AiMemoryController {
         return Result.success(service.suggest(runId));
     }
 
+    /** 普通对话按回复主键提取。读取原问答与发起模型调用分别要求查询和发送权限。 */
+    @Operation(summary = "从普通对话回复提取个人偏好和触发词")
+    @PostMapping("/suggest/reply/{replyId}")
+    @PreAuthorize(USE + " and hasAuthority('ai:chat:query') and hasAuthority('ai:chat:create')")
+    @OperationLog(title = "从普通对话提取个人偏好", businessType = OperationLog.BusinessType.OTHER,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public Result<Suggestion> suggestReply(@PathVariable @Positive long replyId) {
+        return Result.success(service.suggestReply(replyId));
+    }
+
     /** 确认新的个人偏好或发布一条租户事实。 */
     @Operation(summary = "确认保存记忆")
     @PostMapping("/{scope}")

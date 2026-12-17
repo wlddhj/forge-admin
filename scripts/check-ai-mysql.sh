@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、BOT 汇报授权与去重、长期记忆与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -91,6 +91,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-memory-reply.sql "$ai_migrations/V2026121705__ai_memory_reply.sql"
 cmp sql/upgrade-20261217-ai-menu-groups.sql "$ai_migrations/V2026121704__ai_menu_groups.sql"
 for pass in 1 2; do
     for script in "$migrations/V2026120803__agent_approved_operations.sql" \
@@ -100,7 +101,7 @@ for pass in 1 2; do
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
         sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
-        sql/upgrade-20261217-ai-menu-groups.sql; do
+        sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -199,6 +200,14 @@ SQL
     sql "$database" < "$ai_migrations/V2026121702__ai_memory.sql"
     assert_sql "$database" '1,0' "SELECT GROUP_CONCAT(is_enabled ORDER BY tenant_id) FROM ai_memory_setting WHERE user_id=71"
     assert_sql "$database" '先给结论' 'SELECT m.content FROM ai_memory m JOIN ai_memory_audit a ON a.memory_id=m.id AND a.tenant_id=m.tenant_id AND a.revision=m.revision WHERE a.run_id=901'
+    # 手动偏好、普通回复与 Agent 运行可独立追溯，同号来源在重跑迁移后也不能混淆。
+    sql "$database" <<'SQL'
+INSERT INTO ai_memory(tenant_id,user_id,scope_type,content,source_run_id,source_reply_id,expire_time)
+VALUES(7,71,'PERSONAL','按表格展示',902,NULL,NOW() + INTERVAL 1 DAY),
+      (7,71,'PERSONAL','用中文答复',NULL,902,NOW() + INTERVAL 1 DAY);
+SQL
+    sql "$database" < "$ai_migrations/V2026121705__ai_memory_reply.sql"
+    assert_sql "$database" '0:0,902:0,0:902' "SELECT GROUP_CONCAT(CONCAT(COALESCE(source_run_id,0),':',COALESCE(source_reply_id,0)) ORDER BY id) FROM ai_memory"
     assert_sql "$database" 8 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_memory_scope','ai_memory_action')"
     assert_sql "$database" '2:1:1' "SELECT CONCAT(COUNT(*),':',MIN(role_id),':',MAX(role_id)) FROM sys_role_menu WHERE menu_id BETWEEN 374 AND 375"
     assert_sql "$database" 0 'SELECT COUNT(*) FROM sys_tenant_package_menu WHERE menu_id BETWEEN 374 AND 375'

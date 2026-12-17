@@ -9,6 +9,7 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Activity;
+import com.forge.modules.ai.dto.agent.MemoryDtos.ChatTurn;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Entry;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
@@ -79,7 +80,7 @@ public class MemoryService {
         var result = memories.selectPage(new Page<>(page, size), filter);
         var now = LocalDateTime.now();
         return PageResult.of(result.getRecords().stream().map(row -> new Entry(row.getId(), row.getScopeType(),
-                row.getKeyword(), row.getContent(), row.getSourceRunId(), row.getExpireTime(),
+                row.getKeyword(), row.getContent(), row.getSourceRunId(), row.getSourceReplyId(), row.getExpireTime(),
                 !row.getExpireTime().isAfter(now), row.getRevision(), row.getUpdateTime())).toList(),
                 result.getTotal(), page, size);
     }
@@ -121,6 +122,40 @@ public class MemoryService {
         return extractor.extract(run.getInputSummary(), run.getFinalAnswer());
     }
 
+    /** 提取与保存各自复核普通对话的权限和问答归属。无法定位原问题时，不借用前一条消息。 */
+    private ChatTurn requireOwnedChatTurn(long tenant, long user, long replyId) {
+        if (!permitted("ai:chat:query") || !permitted("ai:chat:create")) {
+            throw new BusinessException(403, "需要普通对话查询和发送权限");
+        }
+        var turn = memories.ownedChatTurn(tenant, user, replyId);
+        if (turn == null || turn.question().isBlank() || turn.answer().isBlank()) {
+            throw new BusinessException(404, "来源回复不可用");
+        }
+        return turn;
+    }
+
+    /** 只提取当前回复对应的问答。生成建议不写记忆，模型调用不占用业务事务。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Suggestion suggestReply(long replyId) {
+        var turn = requireOwnedChatTurn(tenant(), UserContext.getCurrentUserId(), replyId);
+        return extractor.extract(turn.question(), turn.answer());
+    }
+
+    /** 手动录入无来源。仅新建个人偏好可关联一种来源，纠错不能替换已确认的来源。 */
+    private void validateSource(long tenant, long user, String scope, Long id, Save input) {
+        Long run = input.sourceRunId();
+        Long reply = input.sourceReplyId();
+        if (run == null && reply == null) return;
+        if (id != null || !PERSONAL.equals(scope) || (run != null && reply != null)) {
+            throw new BusinessException("仅新增个人偏好时可关联一条来源");
+        }
+        if (reply != null) {
+            requireOwnedChatTurn(tenant, user, reply);
+        } else if (!permitted("ai:agent:run") || !runs.exists(source(tenant, user, run))) {
+            throw new BusinessException(404, "来源运行不可用");
+        }
+    }
+
     /** 新建需明确确认，纠错重新计算有效期。权限和来源都从可信坐标核对，禁止偏好直接转为共享事实。 */
     @Transactional(rollbackFor = Exception.class)
     public Long save(String scope, Long id, Save input) {
@@ -130,10 +165,7 @@ public class MemoryService {
         if (!Boolean.TRUE.equals(input.confirmed())) throw new BusinessException("请先确认记忆与可见范围");
         String keyword = Objects.toString(input.keyword(), "").strip();
         if (TENANT.equals(scope) && keyword.isBlank()) throw new BusinessException("租户事实必须填写触发词");
-        if (input.sourceRunId() != null && (id != null || !PERSONAL.equals(scope)
-                || !permitted("ai:agent:run") || !runs.exists(source(tenant, user, input.sourceRunId())))) {
-            throw new BusinessException(404, "来源运行不可用");
-        }
+        validateSource(tenant, user, scope, id, input);
         var row = id == null ? new AiMemory() : owned(tenant, scope, id, input.revision());
         row.setContent(input.content().strip());
         row.setKeyword(keyword);
@@ -145,6 +177,7 @@ public class MemoryService {
             row.setUserId(user);
             row.setScopeType(scope);
             row.setSourceRunId(input.sourceRunId());
+            row.setSourceReplyId(input.sourceReplyId());
             changed(memories.insert(row));
         } else {
             changed(memories.update(null, new LambdaUpdateWrapper<AiMemory>()
@@ -153,7 +186,8 @@ public class MemoryService {
                     .set(AiMemory::getContent, row.getContent()).set(AiMemory::getKeyword, keyword)
                     .set(AiMemory::getExpireTime, row.getExpireTime()).set(AiMemory::getRevision, row.getRevision())));
         }
-        memories.logAction(tenant, user, id == null ? "CONFIRM" : "CORRECT", row, null, row.getSourceRunId(), null);
+        memories.logAction(tenant, user, id == null ? "CONFIRM" : "CORRECT", row, null,
+                row.getSourceRunId(), row.getSourceReplyId());
         return row.getId();
     }
 

@@ -31,6 +31,8 @@ public class AiMemory extends TenantBaseDO {
     private String content;
     /** 可选的个人来源运行，租户事实仅允许手工录入。 */
     private Long sourceRunId;
+    /** 本人普通对话的助手回复主键，与来源运行互斥。只保留编号，不随原会话删除。 */
+    private Long sourceReplyId;
     /** 达到该时刻即不再参与召回。 */
     private LocalDateTime expireTime;
     /** 每次纠错和删除递增，旧审批不能引用新版本。 */

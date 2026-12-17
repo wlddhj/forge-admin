@@ -18,6 +18,8 @@ public class MessageResponse {
     private String reasoningContent;
     /** 回复是否完整。0 失败或断流，1 完成。 */
     private Integer status;
+    /** 助手回复是否记录了父问题编号。旧回复缺失时不显示从问答提取偏好的入口。 */
+    private boolean questionLinked;
     private Integer inputTokens;
     private Integer outputTokens;
     private LocalDateTime createTime;

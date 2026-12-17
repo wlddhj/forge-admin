@@ -3,6 +3,7 @@ package com.forge.modules.ai.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Activity;
+import com.forge.modules.ai.dto.agent.MemoryDtos.ChatTurn;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
 import com.forge.modules.ai.entity.AiMemory;
 import org.apache.ibatis.annotations.Mapper;
@@ -13,6 +14,9 @@ import java.util.List;
 /** 长期记忆、个人开关及不含原文的采纳记录。所有外键查询仍显式限定租户。 */
 @Mapper
 public interface AiMemoryMapper extends BaseMapper<AiMemory> {
+    /** 沿回复的父消息定位当前租户、本人的已完成问答，缺失或不匹配时返回空。 */
+    ChatTurn ownedChatTurn(@Param("tenant") long tenant, @Param("user") long user, @Param("reply") long reply);
+
     /** 读取本人设置，未选择过返回空。 */
     Setting setting(@Param("tenant") long tenant, @Param("user") long user);
 

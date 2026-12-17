@@ -4,7 +4,7 @@
     <el-alert :type="shared ? 'warning' : 'info'" :closable="false" show-icon
       :title="shared ? '发布后，当前租户中有长期记忆权限的成员都能查看。' : '仅本人在当前租户使用。开启召回后，匹配的内容会发送给对话模型。'" />
     <div v-if="origin" class="origin" role="status">
-      <span>来源运行 #{{ origin }}</span>
+      <span>{{ origin }}</span>
       <span v-if="state === 'loading'" class="extracting">
         <el-icon class="is-loading"><Loading /></el-icon>
         AI 正在从本轮问答提取偏好和触发词…
@@ -51,29 +51,36 @@ import { Loading } from '@element-plus/icons-vue'
 import { memoryApi, type MemoryEntry, type MemoryId, type MemoryScope } from '@/api/ai/memory'
 import { useUserStore } from '@/stores/user'
 import { hasPermission } from '@/directives/permission'
+import { canSuggestMemory, memorySourceLabel } from './memorySource'
 
-// 新建时只接收范围和来源编号。纠错时固定原范围和来源，保存成功后通知父页面刷新。
-const props = defineProps<{ scope: MemoryScope; entry?: MemoryEntry; sourceRunId?: MemoryId }>()
+// 新建个人偏好可传入一个来源编号，手动录入不传。纠错时固定原范围和来源，保存后通知父页面刷新。
+const props = defineProps<{
+  scope: MemoryScope
+  entry?: MemoryEntry
+  sourceRunId?: MemoryId
+  sourceReplyId?: MemoryId
+}>()
 const visible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ success: [] }>()
 const store = useUserStore()
 const shared = computed(() => props.scope === 'TENANT')
 const title = computed(() => (props.entry ? '修正' : shared.value ? '发布' : '添加') + (shared.value ? '租户事实' : '个人偏好'))
-const origin = computed(() => shared.value ? null : props.entry?.sourceRunId ?? props.sourceRunId)
+const origin = computed(() => shared.value ? '' : memorySourceLabel(props.entry ?? props))
 const content = ref('')
 const keyword = ref('')
 const days = ref<number | undefined>(30)
 const confirmed = ref(false)
 const saving = ref(false)
 const state = ref<'idle' | 'loading' | 'suggested' | 'empty' | 'failed'>('idle')
-const fromRun = computed(() => !shared.value && !props.entry && props.sourceRunId != null)
+const fromAnswer = computed(() => !shared.value && !props.entry
+  && (props.sourceRunId != null || props.sourceReplyId != null))
 const canSave = computed(() => hasPermission('ai:memory:use') && (!shared.value || hasPermission('ai:memory:publish'))
-  && (!fromRun.value || hasPermission('ai:agent:run')))
+  && (!fromAnswer.value || canSuggestMemory(props)))
 const ready = computed(() => canSave.value && state.value !== 'loading' && confirmed.value && !!content.value.trim()
   && (!shared.value || !!keyword.value.trim()) && !!days.value && days.value >= 1 && days.value <= 365)
 let sequence = 0
 
-watch([visible, () => props.entry, () => props.scope, () => props.sourceRunId], () => {
+watch([visible, () => props.entry, () => props.scope, () => props.sourceRunId, () => props.sourceReplyId], () => {
   sequence++
   state.value = 'idle'
   content.value = props.entry?.content || ''
@@ -81,7 +88,7 @@ watch([visible, () => props.entry, () => props.scope, () => props.sourceRunId], 
   days.value = 30
   confirmed.value = false
   // 管理页手动新增、修正已有条目（含带来源的条目）和发布租户事实都不调用模型。
-  if (visible.value && fromRun.value) void suggest()
+  if (visible.value && fromAnswer.value) void suggest()
 }, { immediate: true })
 // 任何内容变化都要重新确认，不能沿用上一个版本的授权。
 watch([content, keyword, days], () => { confirmed.value = false }, { flush: 'sync' })
@@ -100,12 +107,14 @@ function manualInput() {
 
 // 只接受仍属于当前弹窗和来源的建议。重试、关闭、切换身份或手动输入都会使旧请求失效。
 async function suggest() {
-  if (!visible.value || !canSave.value || !fromRun.value || props.sourceRunId == null || state.value === 'loading') return
+  if (!visible.value || !canSave.value || !fromAnswer.value || state.value === 'loading') return
   const token = ++sequence
   state.value = 'loading'
   confirmed.value = false
   try {
-    const draft = await memoryApi.suggest(props.sourceRunId)
+    const draft = props.sourceReplyId != null
+      ? await memoryApi.suggestReply(props.sourceReplyId)
+      : await memoryApi.suggest(props.sourceRunId!)
     if (token !== sequence) return
     content.value = draft.content
     keyword.value = draft.keyword
@@ -124,7 +133,8 @@ async function save() {
     await memoryApi.save(props.scope, {
       content: content.value.trim(), keyword: keyword.value.trim(), validDays: days.value,
       revision: props.entry?.revision ?? 0, confirmed: confirmed.value,
-      sourceRunId: shared.value || props.entry ? null : props.sourceRunId ?? null
+      sourceRunId: fromAnswer.value ? props.sourceRunId ?? null : null,
+      sourceReplyId: fromAnswer.value ? props.sourceReplyId ?? null : null
     }, props.entry?.id)
     if (token !== sequence) return
     ElMessage.success(shared.value ? '租户事实已发布' : '个人偏好已保存，可在长期记忆中管理')

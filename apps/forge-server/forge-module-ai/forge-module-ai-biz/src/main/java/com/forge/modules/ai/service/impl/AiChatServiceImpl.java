@@ -584,6 +584,7 @@ public class AiChatServiceImpl implements AiChatService {
         response.setContent(message.getContent());
         response.setReasoningContent(message.getReasoningContent());
         response.setStatus(message.getStatus());
+        response.setQuestionLinked(message.getParentMessageId() != null && !message.getParentMessageId().isBlank());
         response.setInputTokens(message.getInputTokens());
         response.setOutputTokens(message.getOutputTokens());
         response.setCreateTime(message.getCreateTime());
