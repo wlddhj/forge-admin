@@ -6,6 +6,9 @@ export const DICT_TYPE = {
   /** 用户状态：0=禁用 1=正常 */
   SYS_NORMAL_DISABLE: 'sys_normal_disable',
 
+  /** 通用是否标记，1 表示是，0 表示否。 */
+  SYS_YES_NO: 'sys_yes_no',
+
   /** 用户性别：0=男 1=女 2=未知 */
   SYS_USER_SEX: 'sys_user_sex',
 

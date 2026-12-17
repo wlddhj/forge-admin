@@ -75,6 +75,7 @@ public class SysDictTypeController {
         return Result.success();
     }
 
+    /** 按逗号分隔的 ID 删除字典类型。请求中包含系统内置字典时整批拒绝。 */
     @Operation(summary = "删除字典类型")
     @DeleteMapping("/{ids}")
     @PreAuthorize("hasAuthority('system:dict:delete')")

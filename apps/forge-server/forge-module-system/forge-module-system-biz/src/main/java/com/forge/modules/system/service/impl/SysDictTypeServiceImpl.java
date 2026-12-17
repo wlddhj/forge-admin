@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/** 维护字典类型，保护内置字典，并在类型变更后同步翻译缓存。 */
 @Service
 @RequiredArgsConstructor
 public class SysDictTypeServiceImpl extends ServiceImpl<SysDictTypeMapper, SysDictType> implements SysDictTypeService {
@@ -117,13 +118,24 @@ public class SysDictTypeServiceImpl extends ServiceImpl<SysDictTypeMapper, SysDi
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteDictTypes(List<Long> ids) {
-        // 删前收集受影响类型编码（删后无法回查）
-        List<String> dictTypes = listByIds(ids).stream()
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        // 在同一事务中锁定待删记录，只删除已校验的类型，避免并发修改内置标记或编码。
+        List<SysDictType> types = sysDictTypeMapper.selectList(new LambdaQueryWrapper<SysDictType>()
+                .in(SysDictType::getId, ids).last("FOR UPDATE"));
+        if (types.isEmpty()) {
+            return;
+        }
+        if (types.stream().anyMatch(type -> Integer.valueOf(1).equals(type.getIsSystem()))) {
+            throw new BusinessException(400, "系统内置字典不能删除");
+        }
+
+        removeByIds(types.stream().map(SysDictType::getId).toList());
+        types.stream()
                 .map(SysDictType::getDictType)
                 .distinct()
-                .toList();
-        removeByIds(ids);
-        dictTypes.forEach(dictTransCacheRefresher::removeTypeAfterCommit);
+                .forEach(dictTransCacheRefresher::removeTypeAfterCommit);
     }
 
     @Override

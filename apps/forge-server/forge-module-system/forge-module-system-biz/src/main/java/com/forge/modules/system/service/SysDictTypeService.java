@@ -22,6 +22,7 @@ public interface SysDictTypeService {
 
     void updateDictType(DictTypeRequest request);
 
+    /** 按 ID 批量逻辑删除字典类型。只要包含系统内置字典，整批拒绝，停用后也不能删除。 */
     void deleteDictTypes(List<Long> ids);
 
     void updateStatus(Long id, Integer status);

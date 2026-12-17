@@ -769,7 +769,8 @@ INSERT INTO `sys_dict_type` (`id`, `dict_name`, `dict_type`, `status`, `is_syste
 (10, '数据权限', 'sys_data_scope', 1, 1, '数据权限范围'),
 (11, '参数类型', 'sys_config_type', 1, 1, '配置参数类型'),
 (12, '标签样式', 'sys_tag_type', 1, 1, '表格标签样式'),
-(13, '存储类型', 'sys_storage_type', 1, 1, '文件存储类型');
+(13, '存储类型', 'sys_storage_type', 1, 1, '文件存储类型'),
+(14, '是否标记', 'sys_yes_no', 1, 1, '通用是否标记');
 
 -- 初始化字典数据
 INSERT INTO `sys_dict_data` (`id`, `dict_type`, `dict_label`, `dict_value`, `dict_sort`, `list_class`, `status`) VALUES
@@ -817,7 +818,10 @@ INSERT INTO `sys_dict_data` (`id`, `dict_type`, `dict_label`, `dict_value`, `dic
 	(37, 'sys_notice_type', '公告', '2', 2, 'success', 1),
 	-- 通知状态
 	(38, 'sys_notice_status', '关闭', '0', 1, 'danger', 1),
-	(39, 'sys_notice_status', '正常', '1', 2, 'success', 1);
+	(39, 'sys_notice_status', '正常', '1', 2, 'success', 1),
+-- 通用是否标记
+(40, 'sys_yes_no', '是', '1', 1, 'primary', 1),
+(41, 'sys_yes_no', '否', '0', 2, 'info', 1);
 
 -- 初始化系统配置
 INSERT INTO `sys_config` (`id`, `config_name`, `config_key`, `config_value`, `config_type`, `config_group`, `is_system`, `status`, `remark`) VALUES

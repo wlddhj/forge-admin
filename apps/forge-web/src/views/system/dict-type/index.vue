@@ -102,6 +102,13 @@
         <!-- 字典名称 -->
         <vxe-column field="dictName" title="字典名称" width="150" />
 
+        <!-- 紧邻名称，窄屏也能看到禁删依据。停用后仍保留内置标记。 -->
+        <vxe-column field="isSystem" title="系统内置" width="100" align="center">
+          <template #default="{ row }">
+            <dict-value :dict-type="DICT_TYPE.SYS_YES_NO" :value="row.isSystem ?? 0" />
+          </template>
+        </vxe-column>
+
         <!-- 字典类型 -->
         <vxe-column field="dictType" title="字典类型" width="180" />
 
@@ -109,9 +116,9 @@
         <vxe-column field="dataCount" title="记录数" width="80" align="center" />
 
         <!-- 状态 -->
-        <vxe-column title="状态" width="80">
+        <vxe-column field="status" title="状态" width="80">
           <template #default="{ row }">
-            <el-tag :type="row.status === 1 ? 'success' : 'danger'">{{ row.status === 1 ? '启用' : '禁用' }}</el-tag>
+            <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="row.status" />
           </template>
         </vxe-column>
 
@@ -204,6 +211,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict, reloadDictCache } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
+import DictValue from '@/components/DictValue.vue'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'

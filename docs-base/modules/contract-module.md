@@ -146,6 +146,7 @@ sql/upgrade-20261117-contract-category.sql        # ct_category 树表 + 字典�
 sql/upgrade-20261117-contract-remark.sql          # remark 列
 sql/upgrade-20261208-contract-orientation-width.sql   # 支持完整的 LANDSCAPE 横向值
 sql/upgrade-20261209-agent-long-tasks.sql             # 共用后台任务和旧合同任务迁移
+sql/upgrade-20261217-contract-category-dict-cleanup.sql  # 分类树迁移后逻辑删除已停用的 contract_category 字典及字典项
 ```
 
 - 项目未启用 Flyway 自动迁移（模块内 `db/migration/` 目录仅作结构演进留档），**升级 SQL 一律手工执行**。
