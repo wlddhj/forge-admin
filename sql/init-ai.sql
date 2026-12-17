@@ -2,7 +2,7 @@
 -- forge-admin AI模块初始化脚本
 -- 数据库版本: MySQL 8.0+
 -- 创建时间: 2026-06-17
--- 更新时间: 2026-07-09
+-- 更新时间: 2026-12-17
 -- 依赖文件: sql/init.sql
 --
 -- 与 Flyway 迁移的差异（说明）：
@@ -10,8 +10,7 @@
 -- 2. Flyway 脚本 V2026061701__ai_module_tables.sql 中的 schema 与 entity 存在
 --    字段差异（如 ai_model_config 使用 api_url/entity 使用 api_endpoint），
 --    实际生产部署以迁移为准并人工补齐 entity 期望的列；本脚本仅用于全新建库
--- 3. 菜单结构以 V2026061703__fix_ai_module_menu.sql 为准（删除了 305-308 对话管理
---    和 315-317 用量统计菜单）
+-- 3. 全新建库直接初始化 AI 分组和用量统计。旧库请执行 upgrade-20261217-ai-menu-groups.sql。
 -- ========================================
 
 SET NAMES utf8mb4;
@@ -385,7 +384,12 @@ CREATE TABLE IF NOT EXISTS `ai_agent_checkpoint` (
 -- ========================================
 -- AI管理目录（顶级目录）
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(300, 'AI管理', 0, '/ai', 'Layout', '/ai/chat', 'MagicStick', 3, 0, NULL, 1, 1, 0, 0);
+(300, 'AI管理', 0, '/ai', 'Layout', '/ai/chat', 'MagicStick', 3, 0, NULL, 1, 1, 0, 0),
+(380, '智能体与自动化', 300, '/ai/automation', 'Layout', NULL, 'Connection', 3, 0, NULL, 1, 1, 0, 0),
+(381, '知识与技能', 300, '/ai/knowledge', 'Layout', NULL, 'FolderOpened', 4, 0, NULL, 1, 1, 0, 0),
+(382, '运行监控', 300, '/ai/monitor', 'Layout', NULL, 'DataLine', 5, 0, NULL, 1, 1, 0, 0),
+(383, '平台设置', 300, '/ai/settings', 'Layout', NULL, 'Setting', 6, 0, NULL, 1, 1, 0, 0),
+(384, '用量统计', 382, '/ai/usage', '/views/ai/usage/index', NULL, 'DataAnalysis', 2, 1, 'ai:usage:query', 1, 1, 0, 1);
 
 -- 智能对话菜单
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
@@ -400,7 +404,7 @@ INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component
 
 -- 文档管理菜单
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(310, '文档管理', 300, '/ai/document', '/views/ai/document/index', NULL, 'Document', 2, 1, 'ai:document:list', 1, 1, 0, 0);
+(310, '文档管理', 381, '/ai/document', '/views/ai/document/index', NULL, 'Document', 1, 1, 'ai:document:list', 1, 1, 0, 0);
 
 -- 文档管理按钮权限
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
@@ -411,7 +415,7 @@ INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component
 
 -- 模型配置菜单
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(320, '模型配置', 300, '/ai/model', '/views/ai/model/index', NULL, 'Setup', 3, 1, 'ai:model:list', 1, 1, 0, 0);
+(320, '模型配置', 383, '/ai/model', '/views/ai/model/index', NULL, 'Setup', 1, 1, 'ai:model:list', 1, 1, 0, 0);
 
 -- 模型配置按钮权限
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
@@ -425,8 +429,8 @@ INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component
 -- 角色菜单关联（超级管理员拥有所有AI菜单）
 -- ========================================
 INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
--- AI 主菜单
-(1, 300),
+-- AI 主菜单、分组和用量统计
+(1, 300), (1, 380), (1, 381), (1, 382), (1, 383), (1, 384),
 -- 智能对话
 (1, 301), (1, 302), (1, 303), (1, 304), (1, 305),
 -- 文档管理
@@ -436,12 +440,12 @@ INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 
 -- Agent 编排（页面 331/334/336 + 按钮 332/333/335/337/338/339）
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(331, 'Agent管理',  300, '/ai/agent/config', '/views/ai/agent/config/index', NULL, 'Monitor', 4, 1, 'ai:agent:list', 1, 1, 0, 0),
+(331, '智能体管理', 380, '/ai/agent/config', '/views/ai/agent/config/index', NULL, 'Monitor', 1, 1, 'ai:agent:list', 1, 1, 0, 0),
 (332, 'Agent查询',  331, '', '', NULL, '', 1, 2, 'ai:agent:query',  1, 1, 0, 0),
 (333, 'Agent配置',  331, '', '', NULL, '', 2, 2, 'ai:agent:config', 1, 1, 0, 0),
-(334, '运行历史',  300, '/ai/agent/run', '/views/ai/agent/run/index', NULL, 'DataLine', 5, 1, 'ai:agent:list', 1, 1, 0, 0),
+(334, '运行历史', 382, '/ai/agent/run', '/views/ai/agent/run/index', NULL, 'DataLine', 1, 1, 'ai:agent:list', 1, 1, 0, 0),
 (335, '运行查询',  334, '', '', NULL, '', 1, 2, 'ai:agent:query', 1, 1, 0, 0),
-(336, '人工待办',  300, '/ai/agent/todo', '/views/ai/agent/todo/index', NULL, 'Checked', 6, 1, 'ai:agent:list', 1, 1, 0, 0),
+(336, '人工待办', 300, '/ai/agent/todo', '/views/ai/agent/todo/index', NULL, 'Checked', 2, 1, 'ai:agent:list', 1, 1, 0, 0),
 (337, '待办审批',  336, '', '', NULL, '', 1, 2, 'ai:agent:approve', 1, 1, 0, 0),
 (338, '待办驳回',  336, '', '', NULL, '', 2, 2, 'ai:agent:reject',  1, 1, 0, 0),
 (339, 'Agent对话', 301, '', '', NULL, '', 4, 2, 'ai:agent:run',  1, 1, 0, 0);
@@ -577,7 +581,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_team_member` (
 
 -- SQL 白名单菜单使用 340-344，Agent 任务使用 346-349，与增量安装口径一致。
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(340, 'SQL白名单', 300, '/ai/sql-whitelist', '/views/ai/sql-whitelist/index', NULL, 'Lock', 7, 1, 'ai:sql-whitelist:list', 1, 1, 0, 0),
+(340, 'SQL 白名单', 383, '/ai/sql-whitelist', '/views/ai/sql-whitelist/index', NULL, 'Lock', 2, 1, 'ai:sql-whitelist:list', 1, 1, 0, 0),
 (341, '白名单查询', 340, '', '', NULL, '', 1, 2, 'ai:sql-whitelist:query', 1, 1, 0, 0),
 (342, '白名单新增', 340, '', '', NULL, '', 2, 2, 'ai:sql-whitelist:add', 1, 1, 0, 0),
 (343, '白名单编辑', 340, '', '', NULL, '', 3, 2, 'ai:sql-whitelist:edit', 1, 1, 0, 0),
@@ -588,7 +592,7 @@ INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 
 -- Agent 任务菜单（挂 AI 管理 300）
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(346, 'Agent任务', 300, '/ai/agent/job', '/views/ai/agent/job/index', NULL, 'AlarmClock', 7, 1, 'ai:agent:job:list', 1, 1, 0, 0),
+(346, '定时任务', 380, '/ai/agent/job', '/views/ai/agent/job/index', NULL, 'AlarmClock', 3, 1, 'ai:agent:job:list', 1, 1, 0, 0),
 (347, '任务查询', 346, '', '', NULL, '', 1, 2, 'ai:agent:query',    1, 1, 0, 0),
 (348, '任务配置', 346, '', '', NULL, '', 2, 2, 'ai:agent:job:config', 1, 1, 0, 0),
 (349, '立即执行', 346, '', '', NULL, '', 3, 2, 'ai:agent:job:run',   1, 1, 0, 0);
@@ -598,7 +602,7 @@ INSERT INTO `sys_role_menu` (`role_id`, `menu_id`) VALUES
 
 -- Agent 团队菜单（挂 AI 管理 300，页面 2551 + 按钮 2552-2555）
 INSERT INTO `sys_menu` (`id`, `menu_name`, `parent_id`, `route_path`, `component_path`, `redirect_path`, `icon`, `sort_order`, `menu_type`, `permission`, `status`, `visible`, `is_external`, `is_cached`) VALUES
-(2551, 'Agent团队', 300, '/ai/agent-team', '/views/ai/agent-team/index', NULL, 'User', 8, 1, 'ai:team:query',  1, 1, 0, 0),
+(2551, '智能体团队', 380, '/ai/agent-team', '/views/ai/agent-team/index', NULL, 'User', 2, 1, 'ai:team:query',  1, 1, 0, 0),
 (2552, '团队查询', 2551, '', '', NULL, '', 1, 2, 'ai:team:query',  1, 1, 0, 0),
 (2553, '团队新增', 2551, '', '', NULL, '', 2, 2, 'ai:team:add',    1, 1, 0, 0),
 (2554, '团队编辑', 2551, '', '', NULL, '', 3, 2, 'ai:team:edit',   1, 1, 0, 0),
@@ -700,7 +704,7 @@ SELECT d.kind, d.label, d.val, d.seq, d.style, 1 FROM (
 );
 
 INSERT IGNORE INTO sys_menu (id, menu_name, parent_id, route_path, component_path, icon, sort_order, menu_type, permission, status, visible, is_external, is_cached) VALUES
-(350, '技能中心', 300, '/ai/skill', '/views/ai/skill/index', 'Collection', 9, 1, 'ai:skill:query', 1, 1, 0, 0),
+(350, '平台技能', 381, '/ai/skill', '/views/ai/skill/index', 'Collection', 3, 1, 'ai:skill:query', 1, 1, 0, 0),
 (351, '技能编辑', 350, '', '', '', 1, 2, 'ai:skill:edit', 1, 1, 0, 0),
 (352, '技能试跑', 350, '', '', '', 2, 2, 'ai:skill:trial', 1, 1, 0, 0),
 (353, '技能审核', 350, '', '', '', 3, 2, 'ai:skill:review', 1, 1, 0, 0),
@@ -816,7 +820,7 @@ CREATE TABLE IF NOT EXISTS ai_tenant_skill_binding (
 
 INSERT IGNORE INTO sys_menu (id, menu_name, parent_id, route_path, component_path, icon, sort_order, menu_type, permission, status, visible, is_external, is_cached) VALUES
 (356, '平台技能分发', 350, '', '', '', 6, 2, 'ai:skill:grant', 1, 1, 0, 0),
-(357, '租户技能', 300, '/ai/tenant-skill', '/views/ai/tenant-skill/index', 'Notebook', 10, 1, 'ai:tenant-skill:query', 1, 1, 0, 0),
+(357, '租户技能', 381, '/ai/tenant-skill', '/views/ai/tenant-skill/index', 'Notebook', 2, 1, 'ai:tenant-skill:query', 1, 1, 0, 0),
 (358, '私有技能编辑', 357, '', '', '', 1, 2, 'ai:tenant-skill:edit', 1, 1, 0, 0),
 (359, '私有技能试跑', 357, '', '', '', 2, 2, 'ai:tenant-skill:trial', 1, 1, 0, 0),
 (360, '私有技能审核', 357, '', '', '', 3, 2, 'ai:tenant-skill:review', 1, 1, 0, 0),
@@ -957,7 +961,7 @@ SELECT d.kind, d.title, d.val, d.seq, d.style, 1 FROM (
 );
 
 INSERT IGNORE INTO sys_menu (id, menu_name, parent_id, route_path, component_path, icon, sort_order, menu_type, permission, status, visible, is_external, is_cached) VALUES
-(367, 'BOT 巡检', 300, '/ai/bot', '/views/ai/bot/index', 'AlarmClock', 11, 1, 'ai:bot:query', 1, 1, 0, 0),
+(367, 'BOT 巡检', 380, '/ai/bot', '/views/ai/bot/index', 'AlarmClock', 4, 1, 'ai:bot:query', 1, 1, 0, 0),
 (368, '维护岗位', 367, '', '', '', 1, 2, 'ai:bot:edit', 1, 1, 0, 0),
 (369, '试跑与重试', 367, '', '', '', 2, 2, 'ai:bot:run', 1, 1, 0, 0),
 (370, '启停巡检', 367, '', '', '', 3, 2, 'ai:bot:toggle', 1, 1, 0, 0);

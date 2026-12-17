@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { usePermissionStore } from '@/stores/permission'
 import type { MenuTree } from '@/types/system'
+import { isNavNode } from '@/utils/navigationMenu'
 
 export interface FullscreenMenuItem {
   id: number
@@ -26,9 +27,6 @@ export interface FullscreenMenuCategory {
   count: number
   groups: FullscreenMenuGroup[]
 }
-
-/** 可导航节点：非按钮且未隐藏 */
-const isNavNode = (m: MenuTree) => m.menuType !== 2 && m.visible !== 0
 
 /** 路径拼接：外链/绝对路径短路，相对路径逐级累计（与 SidebarMenuItem 一致） */
 export function joinPath(parent: string, p: string): string {

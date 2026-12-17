@@ -302,6 +302,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getDashboardStats, getLatestNotices, type DashboardStats, type Notice } from '@/api/system'
 import type { MenuTree } from '@/types/system'
+import { isNavNode } from '@/utils/navigationMenu'
 import { ElMessage } from 'element-plus'
 import TodoTaskCard from './components/TodoTaskCard.vue'
 
@@ -315,6 +316,7 @@ const extractMenuItems = (menus: MenuTree[]): { id: number; label: string; icon:
   const items: { id: number; label: string; icon: string; path: string }[] = []
   const traverse = (list: MenuTree[]) => {
     for (const menu of list) {
+      if (!isNavNode(menu)) continue
       if (menu.menuType === 1 && menu.routePath) {
         // 确保 ID 是数字类型
         const id = typeof menu.id === 'string' ? parseInt(menu.id, 10) : menu.id
@@ -338,15 +340,9 @@ const extractMenuItems = (menus: MenuTree[]): { id: number; label: string; icon:
 const groupedFunctions = computed(() => {
   const groups: { groupName: string; groupId: number; icon: string; items: { id: number; label: string; icon: string; path: string }[] }[] = []
   for (const menu of userStore.menus) {
-    if (menu.menuType === 0 && menu.children?.length) {
-      const children = menu.children
-        .filter(child => child.menuType === 1 && child.routePath)
-        .map(child => ({
-          id: typeof child.id === 'string' ? parseInt(child.id, 10) : child.id,
-          label: child.menuName,
-          icon: child.icon || 'Menu',
-          path: child.routePath
-        }))
+    if (menu.menuType === 0 && menu.children?.length && isNavNode(menu)) {
+      // 收藏编辑器按一级目录归类，递归收集分组内的页面，沿用原菜单 ID。
+      const children = extractMenuItems(menu.children)
       if (children.length > 0) {
         groups.push({
           groupId: typeof menu.id === 'string' ? parseInt(menu.id, 10) : menu.id,

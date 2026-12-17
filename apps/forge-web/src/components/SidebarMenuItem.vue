@@ -11,7 +11,7 @@
       :parent-path="fullPath"
     />
   </el-sub-menu>
-  <el-menu-item v-else :index="fullPath">
+  <el-menu-item v-else-if="isNavNode(menu)" :index="fullPath">
     <IconPreview v-if="menu.icon" :icon="menu.icon" :size="18" />
     <span>{{ menu.menuName || menu.meta?.title }}</span>
   </el-menu-item>
@@ -20,16 +20,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import IconPreview from '@/components/IconPreview.vue'
+import { isNavNode } from '@/utils/navigationMenu'
 
 const props = defineProps<{
   menu: any
   parentPath?: string
 }>()
 
-// 过滤按钮与隐藏项；目录节点（含多级）由此进入递归分支
-const visibleChildren = computed(() =>
-  (props.menu.children || []).filter((c: any) => c.menuType !== 2 && c.visible !== 0)
-)
+// 侧栏、顶栏和移动端共用此递归组件，空目录不能退化为可点击的页面。
+const visibleChildren = computed(() => (props.menu.children || []).filter(isNavNode))
 
 const fullPath = computed(() => {
   const p = props.menu.routePath || props.menu.path || ''

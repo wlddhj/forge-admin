@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、BOT 汇报授权与去重、长期记忆与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、BOT 汇报授权与去重、长期记忆与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -62,6 +62,17 @@ DROP TABLE ai_agent_access, ai_bot_report_rule, ai_bot_report, ai_bot_execution,
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
 DELETE FROM sys_role_menu WHERE menu_id BETWEEN 350 AND 377;
 DELETE FROM sys_menu WHERE id BETWEEN 350 AND 377;
+-- 还原旧版平铺菜单，模拟预留编号冲突、局部授权和自定义页面名称。
+UPDATE sys_menu SET parent_id = 300 WHERE parent_id BETWEEN 380 AND 383;
+UPDATE sys_menu SET menu_name = CASE id WHEN 331 THEN 'Agent管理' WHEN 2551 THEN 'Agent团队'
+    WHEN 346 THEN 'Agent任务' WHEN 340 THEN 'SQL白名单' END WHERE id IN (331,2551,346,340);
+UPDATE sys_menu SET menu_name = '我的资料', visible = 0 WHERE id = 310;
+DELETE FROM sys_role_menu WHERE menu_id BETWEEN 380 AND 384;
+DELETE FROM sys_menu WHERE id BETWEEN 380 AND 384;
+INSERT INTO sys_menu (id, menu_name, parent_id, route_path, menu_type, permission)
+VALUES (380, '已有菜单', 0, '/custom', 1, 'custom:list');
+INSERT INTO sys_role_menu (role_id, menu_id) VALUES (9901,331), (9902,336);
+INSERT INTO sys_tenant_package_menu (tenant_package_id, menu_id) VALUES (9901,310), (9901,334);
 DELETE FROM sys_dict_data WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action','ai_experience_state','ai_experience_reason');
 DELETE FROM sys_dict_type WHERE dict_type IN ('ai_skill_state','ai_skill_action','ai_tool_risk','ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state','ai_bot_report_event','ai_bot_report_state','ai_job_trigger','ai_job_execution_state','ai_memory_scope','ai_memory_action','ai_experience_state','ai_experience_reason');
 ALTER TABLE ai_agent_run DROP COLUMN execution_profile, DROP COLUMN failure_code;
@@ -77,6 +88,10 @@ SQL
 
 migrations=apps/forge-server/forge-server/src/main/resources/db/migration
 ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/resources/db/migration
+sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
+sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
+legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-menu-groups.sql "$ai_migrations/V2026121704__ai_menu_groups.sql"
 for pass in 1 2; do
     for script in "$migrations/V2026120803__agent_approved_operations.sql" \
         sql/upgrade-20261209-agent-tool-approval-resume.sql sql/upgrade-20261209-agent-long-tasks.sql \
@@ -84,7 +99,8 @@ for pass in 1 2; do
         sql/upgrade-20261209-agent-run-step-error-column.sql "$ai_migrations/V2026120907__agent_task_deadlines.sql" \
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
-        sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql; do
+        sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
+        sql/upgrade-20261217-ai-menu-groups.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -101,6 +117,30 @@ assert_sql() {
 assert_sql agent_upgrade legacy-error 'SELECT `error` FROM ai_agent_run_step WHERE run_id=101 AND tenant_id=7'
 assert_sql agent_upgrade '201:1' "SELECT CONCAT(todo_id,':',legacy_unverified) FROM ai_agent_approval_resume WHERE run_id=101 AND status='QUEUED'"
 assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',completed_count,':',JSON_UNQUOTE(JSON_EXTRACT(checkpoint_json,'$.chapters[0]'))) FROM ai_agent_task WHERE id=301 AND active_key IS NULL"
+
+# 按路径校验分组与顺序，兼容旧版自增编号。比较新库与旧库的页面及操作授权边界。
+for database in agent_fresh agent_upgrade; do
+    assert_sql "$database" '智能对话,人工待办,智能体与自动化,知识与技能,运行监控,平台设置' \
+        "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=300"
+    assert_sql "$database" '智能体管理,智能体团队,定时任务,BOT 巡检' \
+        "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
+    assert_sql "$database" '310,357,350' "SELECT GROUP_CONCAT(id ORDER BY sort_order) FROM sys_menu WHERE parent_id=381"
+    assert_sql "$database" '运行历史,用量统计' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=382"
+    assert_sql "$database" '模型配置,SQL 白名单' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=383"
+    assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE r.role_id=1 AND m.parent_id=300 AND m.menu_type=0 AND m.permission IS NULL"
+done
+assert_sql agent_upgrade '我的资料:0' "SELECT CONCAT(menu_name,':',visible) FROM sys_menu WHERE id=310"
+assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=380'
+assert_sql agent_upgrade '/ai/agent/config,/ai/automation' "SELECT GROUP_CONCAT(route_path ORDER BY route_path) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=9901"
+assert_sql agent_upgrade 336 'SELECT menu_id FROM sys_role_menu WHERE role_id=9902'
+assert_sql agent_upgrade '310,334,381,382' 'SELECT GROUP_CONCAT(menu_id ORDER BY menu_id) FROM sys_tenant_package_menu WHERE tenant_package_id=9901'
+assert_sql agent_upgrade "382,$legacy_usage_id" 'SELECT GROUP_CONCAT(menu_id ORDER BY menu_id) FROM sys_role_menu WHERE role_id=9903'
+
+# 未安装旧版用量统计的库只补登记页面，不为已有角色或套餐新增查询权限。
+sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id=$legacy_usage_id; DELETE FROM sys_menu WHERE id=$legacy_usage_id"
+sql agent_upgrade < "$ai_migrations/V2026121704__ai_menu_groups.sql"
+assert_sql agent_upgrade 1 "SELECT COUNT(*) FROM sys_menu WHERE parent_id=382 AND permission='ai:usage:query'"
+assert_sql agent_upgrade 0 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission='ai:usage:query'"
 
 # 两条安装路径默认不绑定技能，重复升级须保留已配置的版本与顺序。
 for database in agent_fresh agent_upgrade; do
