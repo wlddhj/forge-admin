@@ -122,10 +122,10 @@
             <el-icon><Plus /></el-icon>
             新增
           </el-button>
-          <el-button v-permission="'system:user:edit'" type="info" :disabled="selectedUserIds.length === 0" @click="handleBatchAssignRoles">
-            分配角色
+          <el-button v-permission="'system:user:edit'" type="info" :disabled="checkedUserIds.length === 0" @click="handleBatchAssignRoles">
+            批量分配角色
           </el-button>
-          <el-button v-permission="'system:user:delete'" type="danger" :disabled="selectedUserIds.length === 0" @click="handleBatchDelete">
+          <el-button v-permission="'system:user:delete'" type="danger" :disabled="checkedUserIds.length === 0" @click="handleBatchDelete">
             <el-icon><Delete /></el-icon>
             批量删除
           </el-button>
@@ -153,7 +153,7 @@
         </template>
       </vxe-toolbar>
 
-      <!-- 桌面端点击行和复选框共用勾选状态，移动端仍由当前行驱动底部操作栏。 -->
+      <!-- 仅当前行高亮。复选框独立维护批量操作对象，勾选时保留当前行。 -->
       <vxe-table
         id="sysUserTable"
         ref="tableRef"
@@ -162,8 +162,8 @@
         :height="tableHeight"
         :loading="loading"
         :seq-config="{seqMethod}"
-        :row-config="{ isCurrent: isMobile, isHover: true }"
-        :checkbox-config="{ highlight: true, range: true, trigger: isMobile ? 'default' : 'row' }"
+        :row-config="{ isCurrent: true, isHover: true }"
+        :checkbox-config="{ highlight: false, range: true }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
@@ -266,11 +266,12 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       class="user-actions"
-      :show="!!selectedRow"
-      :item="selectedRow"
-      :item-title="selectedRow?.nickname || selectedRow?.username"
-      @cancel="cancelSelection"
+      :show="!!selectedUser"
+      :item="selectedUser"
+      :item-title="selectedUser?.nickname || selectedUser?.username"
+      @cancel="clearCurrentUser"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -345,7 +346,7 @@
       v-model="assignDrawerVisible"
       :mode="assignMode"
       :user="assignTargetUser"
-      :user-ids="selectedUserIds"
+      :user-ids="checkedUserIds"
       @success="getList"
       @closed="assignDrawerAlive = false"
     />
@@ -425,9 +426,30 @@ const loading = ref(false)
 const tableData = ref<User[]>([])
 const total = ref(0)
 
+// 单用户操作始终指向当前行，批量分配角色和批量删除只读取勾选的用户 ID。
+const selectedUser = ref<User | null>(null)
+const checkedUserIds = ref<number[]>([])
+
+const handleCurrentChange = ({ row }: { row: User | null }) => {
+  selectedUser.value = row
+}
+
+const handleCheckboxChange = () => {
+  checkedUserIds.value = tableRef.value?.getCheckboxRecords().map(user => user.id) ?? []
+}
+
+const clearCurrentUser = () => {
+  selectedUser.value = null
+  tableRef.value?.clearCurrentRow()
+}
+
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<User | null>(null)
+
+// 打开弹窗时收起手机端底栏，桌面端保留当前行以便继续操作同一用户。
+const closeMobileActions = () => {
+  if (isMobile.value) clearCurrentUser()
+}
 
 // 计算激活的搜索条件数量
 const activeConditionsCount = computed(() => {
@@ -497,17 +519,8 @@ const assignDrawerVisible = ref(false)
 const assignMode = ref<'single' | 'batch'>('single')
 const assignTargetUser = ref<User | null>(null)
 
-// 批量操作和单用户操作共用当前页勾选结果。列表刷新期间禁止对旧数据发起操作。
-const checkedUsers = ref<User[]>([])
-const selectedUserIds = computed(() => checkedUsers.value.map(user => user.id))
-const selectedUser = computed(() => !loading.value && checkedUsers.value.length === 1 ? checkedUsers.value[0] : null)
-
-const handleCheckboxChange = () => {
-  checkedUsers.value = tableRef.value?.getCheckboxRecords() ?? []
-}
-
 const handleAssignRoles = (row: User) => {
-  cancelSelection()
+  closeMobileActions()
   assignMode.value = 'single'
   assignTargetUser.value = row
   assignDrawerAlive.value = true
@@ -522,7 +535,7 @@ const diagnosisVisible = ref(false)
 const diagnosisTarget = ref<User | null>(null)
 const handleDiagnose = (row: User) => {
   if (!canDiagnoseUser(row)) return
-  cancelSelection()
+  closeMobileActions()
   diagnosisTarget.value = row
   diagnosisVisible.value = true
 }
@@ -531,7 +544,7 @@ const imBindingVisible = ref(false)
 const imBindingUser = ref<User | null>(null)
 
 const handleImBinding = (row: User) => {
-  cancelSelection()
+  closeMobileActions()
   imBindingUser.value = row
   imBindingVisible.value = true
 }
@@ -553,9 +566,10 @@ onMounted(() => {
 // 获取列表
 const getList = async () => {
   loading.value = true
-  // 翻页、筛选和保存后重新查询时，同步清除勾选标记和工具栏操作对象。
+  // 翻页、筛选和保存后重查时，清空当前行和批量勾选，避免操作上一页的用户。
+  clearCurrentUser()
   tableRef.value?.clearCheckboxRow()
-  checkedUsers.value = []
+  checkedUserIds.value = []
   try {
     const res = await getUserList(queryParams)
     tableData.value = res.list
@@ -603,7 +617,7 @@ const handleAdd = () => {
 
 // 编辑
 const handleEdit = async (row: User) => {
-  cancelSelection()
+  closeMobileActions()
   resetForm()
   // 获取用户详情（包含角色ID）
   const userDetail = await getUser(row.id)
@@ -619,20 +633,20 @@ const handleDelete = (row: User) => {
   }).then(async () => {
     await deleteUser([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   })
 }
 
 // 批量删除（桌面端勾选）；移动端无勾选列，仍走底部操作栏的单行删除
 const handleBatchDelete = () => {
-  ElMessageBox.confirm(`确定要删除选中的 ${selectedUserIds.value.length} 个用户吗？删除后将无法恢复。`, '提示', {
+  const ids = checkedUserIds.value
+  ElMessageBox.confirm(`确定要删除勾选的 ${ids.length} 个用户吗？删除后将无法恢复。`, '提示', {
     type: 'warning'
   }).then(async () => {
-    await deleteUser(selectedUserIds.value)
+    await deleteUser(ids)
     ElMessage.success('批量删除成功')
     getList()
-  })
+  }, () => { /* 用户取消批量删除 */ })
 }
 
 // 重置密码
@@ -684,7 +698,6 @@ const handleUnlock = (row: User) => {
   }).then(async () => {
     await unlockUser(row.id)
     ElMessage.success('解锁成功')
-    cancelSelection()
     getList()
   })
 }
@@ -754,21 +767,6 @@ const resetForm = () => {
   form.positionIds = []
   form.roleIds = []
   form.status = 1
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: User | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 // 初始化
