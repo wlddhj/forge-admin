@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.framework.mybatis.annotation.DataPermission;
+import com.forge.modules.system.dto.user.MemberGrant;
 import com.forge.modules.system.dto.user.PermissionSource;
 import com.forge.modules.system.entity.SysUser;
 import org.apache.ibatis.annotations.Mapper;
@@ -45,6 +46,12 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
     List<String> selectPermissionCodesByUserId(@Param("userId") Long userId,
                                                @Param("menuIds") List<Long> menuIds,
                                                @Param("excludeMenuIds") List<Long> excludeMenuIds);
+
+    /** 批量查询调用方已限定的成员和权限码，空套餐须在调用前排除。 */
+    List<MemberGrant> selectMemberGrants(@Param("userIds") List<Long> userIds,
+                                         @Param("permissions") Set<String> permissions,
+                                         @Param("menuIds") Set<Long> menuIds,
+                                         @Param("excludeMenuIds") Set<Long> excludeMenuIds);
 
     /** 列出用户绑定的全部未删除角色和菜单对应的权限来源，停用项仅用于解释，禁止据此授权。 */
     List<PermissionSource> selectPermissionSources(@Param("userId") Long userId);

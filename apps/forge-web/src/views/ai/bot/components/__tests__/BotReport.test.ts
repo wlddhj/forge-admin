@@ -3,13 +3,14 @@ import ElementPlus from 'element-plus'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotJob } from '@/api/ai/bot'
+import type { ReportCandidates } from '@/api/ai/botReport'
 import type { AgentTodo } from '@/api/ai/agent'
 import BotReportDialog from '../BotReportDialog.vue'
 import BotReportDrawer from '../BotReportDrawer.vue'
 import TodoDetailDialog from '../../../agent/todo/components/TodoDetailDialog.vue'
 
 const api = vi.hoisted(() => ({
-  list: vi.fn(), received: vi.fn(), review: vi.fn(), rule: vi.fn(), configure: vi.fn(), submit: vi.fn()
+  list: vi.fn(), received: vi.fn(), review: vi.fn(), rule: vi.fn(), candidates: vi.fn(), configure: vi.fn(), submit: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [] as string[] } })
 vi.mock('@/api/ai/botReport', () => ({ botReportApi: api }))
@@ -26,6 +27,14 @@ const global = {
 }
 const job = { id: '9007199254740999', botName: '巡检岗位', state: 'PAUSED', revision: 1 } as BotJob
 const rule = { enabled: true, revision: 4, reviewerId: '72', recipientId: '73', threshold: 5, escalationId: '74' }
+const choices: ReportCandidates = {
+  reviewers: [{ id: '72', nickname: '审批人' }, { id: '75', nickname: '兼任' }],
+  recipients: [{ id: '71', nickname: '本人' }, { id: '73', nickname: '接收人' },
+    { id: '74', nickname: '升级人' }, { id: '75', nickname: '兼任' }]
+}
+// 检查用户实际可以选择的编号，避免只核对渲染后的文字。
+const options = (form: VueWrapper, index: number) => form.findAllComponents({ name: 'ElSelect' })[index]
+  .findAllComponents({ name: 'ElOption' }).map(item => item.props('value'))
 const summary = {
   id: '9007199254740997', executionId: '81', ownerId: '71', recipientId: '73', reviewerId: '72',
   state: 'DONE', eventType: 'SCHEDULE', createTime: 1797360001, deliveredTime: 1797360002, approvalRunId: '191'
@@ -41,6 +50,7 @@ describe('BOT 汇报', () => {
     store.tenantId = 7
     store.userInfo.permissions = ['ai:bot:receive', 'workflow:instance:list']
     api.rule.mockResolvedValue({ ...rule })
+    api.candidates.mockResolvedValue(choices)
     api.list.mockResolvedValue({ list: [summary], total: 1 })
   })
 
@@ -59,16 +69,32 @@ describe('BOT 汇报', () => {
     form.unmount()
   })
 
+  it('开启原先关闭的规则时才加载人选，不允许未选完就保存', async () => {
+    api.rule.mockResolvedValue({ revision: 3, enabled: false })
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true }, global })
+    await flushPromises()
+    expect(api.candidates).not.toHaveBeenCalled()
+    const toggle = form.findComponent({ name: 'ElSwitch' })
+    toggle.vm.$emit('update:modelValue', true)
+    toggle.vm.$emit('change', true)
+    await flushPromises()
+    expect(api.candidates).toHaveBeenCalledWith(job.id)
+    expect(options(form, 0)).toEqual(['72', '75'])
+    await click(form, '保存规则')
+    expect(api.configure).not.toHaveBeenCalled()
+    form.unmount()
+  })
+
   it('取消升级后能将原升级接收人改为常规接收人', async () => {
     api.rule.mockResolvedValue({ ...rule, recipientId: '74', escalationId: '73' })
     const form = mount(BotReportDialog, { props: { row: job, modelValue: true }, global })
     await flushPromises()
     const recipient = form.findAllComponents({ name: 'ElSelect' })[1]
-    const candidate = () => recipient.findAllComponents({ name: 'ElOption' })[2]
-    expect(candidate().props('disabled')).toBe(true)
+    expect(options(form, 1)).not.toContain('73')
+    expect(options(form, 2)).not.toContain('74')
     form.findComponent({ name: 'ElCheckbox' }).vm.$emit('update:modelValue', false)
     await flushPromises()
-    expect(candidate().props('disabled')).toBe(false)
+    expect(options(form, 1)).toContain('73')
     recipient.vm.$emit('update:modelValue', '73')
     await click(form, '保存规则')
     expect(api.configure).toHaveBeenCalledWith(job.id, { ...rule, threshold: null, escalationId: null })
@@ -81,14 +107,87 @@ describe('BOT 汇报', () => {
     await flushPromises()
     expect(api.rule).not.toHaveBeenCalled()
     const [reviewer, recipient] = form.findAllComponents({ name: 'ElSelect' })
-    const choices = reviewer.findAllComponents({ name: 'ElOption' })
-    expect(choices[0].props('disabled')).toBe(true)
+    expect(api.candidates).toHaveBeenCalledWith(job.id)
+    expect(options(form, 0)).toEqual(['72', '75'])
+    expect(options(form, 1)).toEqual(['71', '73', '74', '75'])
+    reviewer.vm.$emit('update:modelValue', '75')
+    await flushPromises()
+    expect(options(form, 1)).not.toContain('75')
     reviewer.vm.$emit('update:modelValue', '72')
     recipient.vm.$emit('update:modelValue', '73')
     await flushPromises()
     await click(form, '提交审批')
     expect(api.submit).toHaveBeenCalledWith(job.id, summary.id, { reviewerId: '72', recipientId: '73' })
     expect(api.configure).not.toHaveBeenCalled()
+    form.unmount()
+  })
+
+  it('旧审批人失权时清空原人选，重新选择后保留常规、升级接收人和阈值', async () => {
+    api.candidates.mockResolvedValue({ ...choices, reviewers: [{ id: '75', nickname: '替补' }] })
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true }, global })
+    await flushPromises()
+    expect(form.text()).toContain('审批人 #72 已不可选')
+    expect(options(form, 0)).toEqual(['75'])
+    await click(form, '保存规则')
+    expect(api.configure).not.toHaveBeenCalled()
+    form.findAllComponents({ name: 'ElSelect' })[0].vm.$emit('update:modelValue', '75')
+    await flushPromises()
+    await click(form, '保存规则')
+    expect(api.configure).toHaveBeenCalledWith(job.id, { ...rule, reviewerId: '75' })
+    form.unmount()
+  })
+
+  it('无审批人时说明授权要求，刷新不会切回未过滤的人员目录', async () => {
+    api.candidates.mockResolvedValueOnce({ ...choices, reviewers: [] })
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true, executionId: '81' }, global })
+    await flushPromises()
+    expect(form.text()).toContain('暂无可选的审批人')
+    expect(form.text()).toContain('租户套餐')
+    expect(options(form, 0)).toEqual([])
+    await click(form, '刷新人选')
+    expect(options(form, 0)).toEqual(['72', '75'])
+    form.unmount()
+  })
+
+  it('候选接口失败后仍可关闭已开启的规则', async () => {
+    api.candidates.mockRejectedValue(new Error('access denied'))
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true }, global })
+    await flushPromises()
+    expect(form.text()).toContain('未能获取可选成员')
+    form.findComponent({ name: 'ElSwitch' }).vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await click(form, '保存规则')
+    expect(api.configure).toHaveBeenCalledWith(job.id, {
+      revision: 4, enabled: false, reviewerId: null, recipientId: null, threshold: null, escalationId: null
+    })
+    form.unmount()
+  })
+
+  it('保存前权限变化会更新候选，保留弹窗等待纠正', async () => {
+    api.configure.mockRejectedValue(new Error('审批人 张三（#72）缺少 审批汇报权限'))
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true }, global })
+    await flushPromises()
+    api.candidates.mockResolvedValue({ ...choices, reviewers: [] })
+    await click(form, '保存规则')
+    expect(api.candidates).toHaveBeenCalledTimes(2)
+    expect(form.text()).toContain('审批人 #72 已不可选')
+    expect(form.text()).toContain('暂无可选的审批人')
+    expect(form.emitted('success')).toBeUndefined()
+    form.unmount()
+  })
+
+  it('切换租户后忽略迟到的审批人和接收人列表', async () => {
+    let finish!: (value: ReportCandidates) => void
+    api.candidates.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const form = mount(BotReportDialog, { props: { row: job, modelValue: true, executionId: '81' }, global })
+    await flushPromises()
+    store.tenantId = 8
+    await flushPromises()
+    finish(choices)
+    await flushPromises()
+    expect(form.emitted('update:modelValue')).toEqual([[false]])
+    expect(options(form, 0)).toEqual([])
+    expect(options(form, 1)).toEqual([])
     form.unmount()
   })
 

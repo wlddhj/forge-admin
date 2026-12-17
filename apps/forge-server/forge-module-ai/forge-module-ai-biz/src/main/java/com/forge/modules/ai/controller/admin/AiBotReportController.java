@@ -5,6 +5,7 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.bot.BotReportDelivery;
 import com.forge.modules.ai.agent.bot.BotReportService;
+import com.forge.modules.ai.dto.agent.BotReportDtos.Candidates;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Rule;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Submit;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Summary;
@@ -35,9 +36,18 @@ public class AiBotReportController {
     private static final String QUERY = "hasAuthority('ai:bot:query')";
     private static final String REPORT = QUERY + " and hasAuthority('ai:bot:report')";
     private static final String EDIT = REPORT + " and hasAuthority('ai:bot:edit') and hasAuthority('ai:bot:toggle')";
+    private static final String SUBMIT = REPORT + " and hasAuthority('ai:bot:run') and hasAuthority('ai:agent:run')";
     private static final String RECEIVE = QUERY + " and hasAuthority('ai:bot:receive')";
     private final BotReportService reports;
     private final BotReportDelivery delivery;
+
+    /** 按岗位负责人的可见范围和成员的有效授权分别列出审批、接收候选人。 */
+    @Operation(summary = "查询汇报候选成员")
+    @GetMapping("/{id}/report-candidates")
+    @PreAuthorize(SUBMIT)
+    public Result<Candidates> candidates(@PathVariable long id) {
+        return Result.success(delivery.candidates(id));
+    }
 
     /** 读取本人岗位的规则和最新岗位版本。 */
     @Operation(summary = "读取周期汇报规则")
@@ -61,7 +71,7 @@ public class AiBotReportController {
     /** 手动提交本人的已验证草稿，幂等返回汇报编号。 */
     @Operation(summary = "从成功巡检提审汇报")
     @PostMapping("/{id}/executions/{execution}/reports")
-    @PreAuthorize(REPORT + " and hasAuthority('ai:bot:run') and hasAuthority('ai:agent:run')")
+    @PreAuthorize(SUBMIT)
     @OperationLog(title = "BOT 汇报提审", businessType = OperationLog.BusinessType.INSERT,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<Long> submit(@PathVariable long id, @PathVariable long execution, @Valid @RequestBody Submit input) {

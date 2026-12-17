@@ -6,10 +6,17 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** BOT 站内汇报。调用方只选择人员和升级条件，不得提供正文、租户、审批结果或事件标识。 */
 public final class BotReportDtos {
     private BotReportDtos() {}
+
+    /** 选人仅展示可见成员的昵称和编号，不暴露角色、权限来源或套餐信息。 */
+    public record Candidate(Long id, String nickname) {}
+
+    /** 审批人已排除负责人。常规和升级接收人共用接收候选列表。 */
+    public record Candidates(List<Candidate> reviewers, List<Candidate> recipients) {}
 
     /** 单次提交。指定一名审批人和一名接收人，负责人不能自审。 */
     public record Submit(@NotNull @Positive Long reviewerId, @NotNull @Positive Long recipientId) {}

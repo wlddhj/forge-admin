@@ -13,12 +13,14 @@ import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.mapper.AiAgentOperationMapper;
 import com.forge.modules.system.dto.user.CachedUserAuth;
 import com.forge.modules.system.dto.user.UserSimpleResponse;
+import com.forge.modules.system.service.SysUserService.MemberPermissions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -63,7 +65,7 @@ class BotReportIntegrationTest extends ScheduleTestSupport {
         var account = user(id);
         when(users.getById(id)).thenReturn(account);
         when(auth.loadFresh(account)).thenReturn(CachedUserAuth.builder().userId(id).tenantId(TENANT)
-                .username("成员" + id).accountType(0).permissionCodes(List.of(codes)).build());
+                .username("成员" + id).nickname("成员" + id).accountType(0).permissionCodes(List.of(codes)).build());
     }
 
     private void owner() { login(REQUESTER, TENANT, PERMISSIONS.toArray(String[]::new)); }
@@ -92,6 +94,47 @@ class BotReportIntegrationTest extends ScheduleTestSupport {
         api.toggle(id, new Switch(2, true));
         now = now.plusMinutes(1);
         worker.poll();
+    }
+
+    @Test
+    void candidateListsSeparateReviewAndReceiptAndRequireTheActualOwner() {
+        when(users.visibleMemberPermissions(Set.of(QUERY, APPROVE, RECEIVE, WORKFLOW))).thenReturn(List.of(
+                new MemberPermissions(REQUESTER, "本人", Set.of(QUERY, WORKFLOW, APPROVE, RECEIVE)),
+                new MemberPermissions(REVIEWER, "审批", Set.of(QUERY, WORKFLOW, APPROVE)),
+                new MemberPermissions(RECIPIENT, "接收", Set.of(QUERY, WORKFLOW, RECEIVE)),
+                new MemberPermissions(ESCALATION, "无流程权限", Set.of(QUERY, APPROVE, RECEIVE)),
+                new MemberPermissions(75L, "无巡检权限", Set.of(WORKFLOW, APPROVE, RECEIVE))));
+        var choices = reportApi.candidates(id).getData();
+        assertEquals(1, choices.reviewers().size());
+        assertEquals(REVIEWER, choices.reviewers().getFirst().id());
+        assertEquals(List.of(REQUESTER, RECIPIENT), choices.recipients().stream().map(item -> item.id()).toList());
+        login(REQUESTER, TENANT, QUERY, "ai:agent:run", "ai:bot:run");
+        assertThrows(AccessDeniedException.class, () -> reportApi.candidates(id));
+        login(RECIPIENT, TENANT, PERMISSIONS.toArray(String[]::new));
+        assertEquals(404, assertThrows(BusinessException.class, () -> reportApi.candidates(id)).getCode());
+        login(REQUESTER, 8L, PERMISSIONS.toArray(String[]::new));
+        assertEquals(404, assertThrows(BusinessException.class, () -> reportApi.candidates(id)).getCode());
+    }
+
+    @Test
+    void savingReportsTheSelectedMemberAndEveryMissingPermissionAfterRevocation() {
+        var rule = new Rule(1, true, REVIEWER, RECIPIENT, 1, ESCALATION);
+        member(REVIEWER, WORKFLOW);
+        var missing = assertThrows(BusinessException.class, () -> reportApi.configure(id, rule));
+        assertEquals(403, missing.getCode());
+        assertEquals("审批人 成员72（#72）缺少 BOT 巡检、审批汇报权限", missing.getMessage());
+        member(REVIEWER, QUERY, WORKFLOW, APPROVE);
+        member(RECIPIENT, QUERY, WORKFLOW);
+        assertTrue(assertThrows(BusinessException.class, () -> reportApi.configure(id, rule))
+                .getMessage().contains("常规接收人 成员73（#73）缺少 接收汇报"));
+        assertTrue(assertThrows(BusinessException.class, () -> reportApi.submit(id, draft(), SUBMIT))
+                .getMessage().startsWith("接收人 成员73（#73）"));
+        member(RECIPIENT, QUERY, WORKFLOW, RECEIVE);
+        member(ESCALATION, QUERY, RECEIVE);
+        assertTrue(assertThrows(BusinessException.class, () -> reportApi.configure(id, rule))
+                .getMessage().contains("升级接收人 成员74（#74）缺少 流程实例查询"));
+        assertFalse(reportApi.rule(id).getData().enabled());
+        assertEquals(0L, todos.selectCount(null));
     }
 
     @Test

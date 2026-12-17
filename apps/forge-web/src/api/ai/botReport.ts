@@ -1,6 +1,18 @@
 import request from '@/utils/request'
 import type { BotId } from './bot'
 
+/** 已通过当前岗位选人校验的成员。只展示可见目录中的昵称和编号。 */
+export interface ReportMember {
+  id: BotId
+  nickname: string | null
+}
+
+/** 负责人不能审批自己的汇报。常规接收和升级接收共用同一资格。 */
+export interface ReportCandidates {
+  reviewers: ReportMember[]
+  recipients: ReportMember[]
+}
+
 /** 手动提审只传审批人和接收人，长整型编号在浏览器内保持原精度。 */
 export interface ReportSubmit {
   reviewerId: BotId
@@ -34,6 +46,8 @@ const reports = base + '/reports'
 
 /** 站内汇报和审批预览。审批决定沿用 Agent 人工待办。 */
 export const botReportApi = {
+  /** 按当前岗位和操作租户查询可选人员，保存时由后端再次核对权限。 */
+  candidates: (id: BotId) => request.get<ReportCandidates>(base + '/' + id + '/report-candidates').then(r => r.data),
   /** 查询岗位规则和版本，不读取历史正文。 */
   rule: (id: BotId) => request.get<ReportRule>(base + '/' + id + '/report-rule').then(r => r.data),
   /** 仅暂停且没有在途巡检时可以保存，服务端验证版本。 */

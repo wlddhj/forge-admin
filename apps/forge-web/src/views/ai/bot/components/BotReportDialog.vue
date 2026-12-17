@@ -6,21 +6,20 @@
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
       <el-form v-else label-position="top" :disabled="saving || loading">
         <el-form-item v-if="!manual" class="toggle">
-          <el-switch v-model="form.enabled" active-text="周期巡检成功后自动提审" />
+          <el-switch v-model="form.enabled" active-text="周期巡检成功后自动提审" @change="refreshMembers" />
         </el-form-item>
         <p v-if="!manual && !form.enabled" class="note">关闭后只保留本人草稿。手动试跑和失败重试始终需要单独提审。</p>
         <template v-else>
-          <p class="note">审批通过后投递到指定成员的站内收件箱。审批人不能是负责人或接收人。</p>
+          <p class="note">审批通过后投递到站内收件箱。审批人须与负责人和接收人不同。</p>
+          <el-alert v-if="memberNotice" type="warning" :title="memberNotice" :closable="false" />
           <el-form-item label="审批人" required>
             <el-select v-model="form.reviewerId" filterable clearable placeholder="选择一名独立审批人">
-              <el-option v-for="user in people" :key="user.id" :value="user.id" :label="label(user)"
-                :disabled="same(user.id, store.userInfo?.userId) || same(user.id, form.recipientId) || same(user.id, form.escalationId)" />
+              <el-option v-for="user in reviewers" :key="user.id" :value="user.id" :label="label(user)" />
             </el-select>
           </el-form-item>
           <el-form-item :label="manual ? '接收人' : '常规接收人'" required>
             <el-select v-model="form.recipientId" filterable clearable placeholder="选择一名站内接收人">
-              <el-option v-for="user in people" :key="user.id" :value="user.id" :label="label(user)"
-                :disabled="same(user.id, form.reviewerId) || same(user.id, form.escalationId)" />
+              <el-option v-for="user in recipients" :key="user.id" :value="user.id" :label="label(user)" />
             </el-select>
           </el-form-item>
           <template v-if="!manual">
@@ -29,20 +28,22 @@
               <div>首位流程积压达到 <el-input-number v-model="form.threshold" :min="1" :max="1000000" :precision="0" controls-position="right" /> 件</div>
               <el-form-item label="升级接收人" required>
                 <el-select v-model="form.escalationId" filterable clearable placeholder="只向这位成员投递，仍须审批">
-                  <el-option v-for="user in people" :key="user.id" :value="user.id" :label="label(user)"
-                    :disabled="same(user.id, form.reviewerId) || same(user.id, form.recipientId)" />
+                  <el-option v-for="user in escalationRecipients" :key="user.id" :value="user.id" :label="label(user)" />
                 </el-select>
               </el-form-item>
             </section>
           </template>
-          <p class="note">两方均需有流程实例查询权，并分别具备汇报审批或接收权限。提交时会重新校验。</p>
+          <p class="note">
+            仅列出有 BOT 巡检和流程实例查询权限，且具备审批汇报或接收汇报权限的成员。
+            <el-button link type="primary" @click="refreshMembers">刷新人选</el-button>
+          </p>
         </template>
       </el-form>
     </div>
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
       <el-button v-if="error" @click="load">重新加载</el-button>
-      <el-button v-else type="primary" :loading="saving" :disabled="loading" @click="save">{{ manual ? '提交审批' : '保存规则' }}</el-button>
+      <el-button v-else type="primary" :loading="saving" :disabled="loading || !complete" @click="save">{{ manual ? '提交审批' : '保存规则' }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -50,9 +51,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { getAllUsersSimple, type UserSimple } from '@/api/system'
 import type { BotJob, BotId } from '@/api/ai/bot'
-import { botReportApi, type ReportRule } from '@/api/ai/botReport'
+import { botReportApi, type ReportCandidates, type ReportMember, type ReportRule } from '@/api/ai/botReport'
 import { useUserStore } from '@/stores/user'
 import { hasPermission } from '@/directives/permission'
 
@@ -64,33 +64,89 @@ const store = useUserStore()
 const manual = computed(() => props.executionId != null)
 const empty = (): ReportRule => ({ revision: 0, enabled: false, reviewerId: null, recipientId: null, threshold: null, escalationId: null })
 const form = ref<ReportRule>(empty())
-const people = ref<UserSimple[]>([])
+const members = ref<ReportCandidates>({ reviewers: [], recipients: [] })
+const memberError = ref('')
+const removed = ref('')
 const escalate = ref(false)
 const error = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const same = (a: BotId, b?: BotId | null) => b != null && String(a) === String(b)
-const label = (user: UserSimple) => (user.nickname || '用户') + ' · #' + user.id
+const label = (user: ReportMember) => (user.nickname || '用户') + ' · #' + user.id
+const active = computed(() => manual.value || form.value.enabled)
+// 服务端已按职责过滤。再排除当前表单中承担互斥职责的人选，编号兼容长整型字符串。
+const reviewers = computed(() => members.value.reviewers.filter(u => !same(u.id, store.userInfo?.userId)
+  && !same(u.id, form.value.recipientId) && !same(u.id, form.value.escalationId)))
+const recipients = computed(() => members.value.recipients.filter(u => !same(u.id, form.value.reviewerId)
+  && !same(u.id, form.value.escalationId)))
+const escalationRecipients = computed(() => members.value.recipients.filter(u => !same(u.id, form.value.reviewerId)
+  && !same(u.id, form.value.recipientId)))
+const contains = (list: ReportMember[], id?: BotId | null) => list.some(u => same(u.id, id))
+const complete = computed(() => !active.value || (!memberError.value
+  && contains(reviewers.value, form.value.reviewerId) && contains(recipients.value, form.value.recipientId)
+  && (!escalate.value || (!!form.value.threshold && contains(escalationRecipients.value, form.value.escalationId)))))
+const memberNotice = computed(() => {
+  if (loading.value) return ''
+  if (memberError.value) return memberError.value
+  const invalid = !complete.value ? removed.value : ''
+  if (!reviewers.value.length || !recipients.value.length || (escalate.value && !escalationRecipients.value.length)) {
+    const role = !reviewers.value.length ? '审批人' : !recipients.value.length ? '接收人' : '升级接收人'
+    return invalid + '暂无可选的' + role + '。请检查人选是否重复，或请管理员核对成员的数据范围、角色和租户套餐。'
+  }
+  return invalid
+})
 let sequence = 0
 
+// 加载规则与选人分开处理。成员失权或目录暂不可用时，负责人仍能关闭原规则。
 async function load() {
   const token = ++sequence
   form.value = empty()
-  error.value = ''
-  people.value = []
+  error.value = memberError.value = removed.value = ''
+  members.value = { reviewers: [], recipients: [] }
   escalate.value = false
   if (!visible.value) return
   loading.value = true
   try {
-    const [members, rule] = await Promise.all([getAllUsersSimple(), manual.value ? null : botReportApi.rule(props.row.id)])
-    if (token !== sequence) return
-    people.value = members
-    if (rule) {
+    if (!manual.value) {
+      const rule = await botReportApi.rule(props.row.id)
+      if (token !== sequence) return
       form.value = { ...rule }
       escalate.value = rule.threshold != null
     }
+    if (active.value) await refreshMembers()
   } catch {
-    if (token === sequence) error.value = '加载失败，请重新检查成员和汇报权限。'
+    if (token === sequence) error.value = '规则加载失败，请检查权限后重试。'
+  } finally {
+    if (token === sequence) loading.value = false
+  }
+}
+
+async function refreshMembers() {
+  if (!visible.value || !active.value) return
+  const token = ++sequence
+  loading.value = true
+  memberError.value = removed.value = ''
+  try {
+    const choices = await botReportApi.candidates(props.row.id)
+    if (token !== sequence) return
+    members.value = choices
+    // 刷新后显式移除已失效的人选，保留合法选择和阈值，不用其他成员自动替换。
+    const invalid: string[] = []
+    const check = (key: 'reviewerId' | 'recipientId' | 'escalationId', name: string, list: ReportMember[]) => {
+      const id = form.value[key]
+      if (id == null) return
+      const match = list.find(user => same(user.id, id))
+      if (!match) invalid.push(name + ' #' + id)
+      form.value[key] = match?.id ?? null
+    }
+    check('reviewerId', '审批人', choices.reviewers)
+    check('recipientId', '接收人', choices.recipients)
+    check('escalationId', '升级接收人', choices.recipients)
+    if (invalid.length) removed.value = invalid.join('、') + ' 已不可选，请重新选择。'
+  } catch {
+    if (token !== sequence) return
+    members.value = { reviewers: [], recipients: [] }
+    memberError.value = '未能获取可选成员，请核对权限后刷新人选。'
   } finally {
     if (token === sequence) loading.value = false
   }
@@ -110,9 +166,8 @@ onBeforeUnmount(() => { sequence++ })
 async function save() {
   if (saving.value || loading.value || !visible.value || error.value) return
   const { revision, enabled, reviewerId, recipientId, threshold, escalationId } = form.value
-  const active = manual.value || enabled
-  const upgrade = active && !manual.value && escalate.value
-  if (active && (!reviewerId || !recipientId || (upgrade && (!threshold || !escalationId)))) {
+  const upgrade = active.value && !manual.value && escalate.value
+  if (!complete.value) {
     ElMessage.warning('请补全审批人、接收人和已启用的升级条件')
     return
   }
@@ -124,7 +179,7 @@ async function save() {
       if (token === sequence) ElMessage.success('汇报 #' + id + '，可在汇报记录中查看状态')
     } else if (!manual.value) {
       await botReportApi.configure(props.row.id, {
-        enabled, revision, reviewerId: active ? reviewerId : null, recipientId: active ? recipientId : null,
+        enabled, revision, reviewerId: enabled ? reviewerId : null, recipientId: enabled ? recipientId : null,
         threshold: upgrade ? threshold : null, escalationId: upgrade ? escalationId : null
       })
       if (token === sequence) ElMessage.success(enabled ? '规则已保存，启用周期巡检后生效' : '已关闭自动提审')
@@ -133,7 +188,8 @@ async function save() {
     visible.value = false
     emit('success')
   } catch {
-    // 请求层提示具体原因，保留本次人选以便更正。
+    // 请求层展示具体原因。提交期间人选资格可能变化，刷新时只移除已失效的选择。
+    if (token === sequence && active.value) await refreshMembers()
   } finally {
     saving.value = false
   }

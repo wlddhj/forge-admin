@@ -17,6 +17,7 @@ import com.forge.modules.system.auth.dto.FirstLoginChangePasswordRequest;
 import com.forge.modules.system.auth.properties.PasswordPolicyProperties;
 import com.forge.modules.system.auth.service.LoginAttemptService;
 import com.forge.modules.system.auth.util.PasswordValidator;
+import com.forge.modules.system.dto.user.MemberGrant;
 import com.forge.modules.system.dto.user.UserAvatarRequest;
 import com.forge.modules.system.dto.user.UserExport;
 import com.forge.modules.system.dto.user.UserImportDTO;
@@ -59,6 +60,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -706,6 +708,38 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
         return result;
     }
+
+    /** 先按操作者数据范围过滤，按账号归属和平台身份复用套餐边界，避免逐人加载认证快照。 */
+    @Override
+    @DataPermission
+    public List<MemberPermissions> visibleMemberPermissions(Set<String> permissions) {
+        if (CollUtil.isEmpty(permissions)) return List.of();
+        var visible = lambdaQuery().eq(SysUser::getStatus, 1)
+                .select(SysUser::getId, SysUser::getNickname, SysUser::getTenantId, SysUser::getAccountType)
+                .list();
+        // 平台账号仍受插件限制，普通账号的空套餐不能退化成无限制。
+        var groups = visible.stream().collect(Collectors.groupingBy(user ->
+                new MenuScope(user.getTenantId(), UserContext.isPlatformAccount(user.getAccountType()))));
+        var result = new ArrayList<MemberPermissions>();
+        for (var members : groups.values()) {
+            var boundary = menuPolicy.resolve(members.getFirst());
+            if (boundary.empty()) continue;
+            for (var batch : CollUtil.split(members, 500)) {
+                var ids = batch.stream().map(SysUser::getId).toList();
+                var grants = sysUserMapper.selectMemberGrants(ids, permissions, boundary.allowed(), boundary.excluded())
+                        .stream().collect(Collectors.groupingBy(MemberGrant::userId,
+                                Collectors.mapping(MemberGrant::permission, Collectors.toSet())));
+                for (var member : batch) {
+                    var codes = grants.get(member.getId());
+                    if (codes != null) result.add(new MemberPermissions(member.getId(), member.getNickname(), codes));
+                }
+            }
+        }
+        return result;
+    }
+
+    /** 只有归属租户和平台身份相同的候选人能共用登录菜单边界。 */
+    private record MenuScope(Long tenantId, boolean platform) {}
 
     /** 工作流选人只暴露当前数据范围内的启用用户。引擎自身的候选人解析仍使用独立归属规则。 */
     @Override

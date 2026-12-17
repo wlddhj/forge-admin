@@ -436,6 +436,37 @@ class AdminAccessTest {
     }
 
     @Test
+    void memberPickerUsesActualMenuGrantsWithoutLeavingDepartmentOrTenant() {
+        actor.setMaxDataScope(DataScope.DEPT);
+        actor.setDeptId(5L);
+        jdbc.update("INSERT INTO sys_user_role(tenant_id,user_id,role_id) VALUES (1,12,3),(1,13,3)");
+        jdbc.update("INSERT INTO sys_menu VALUES (8,'outside',1,0,'套餐外'),(9,'plugin',1,0,'插件')");
+        jdbc.update("INSERT INTO sys_role_menu(role_id,menu_id) VALUES (3,8),(3,9)");
+        jdbc.update("UPDATE sys_user SET account_type=2 WHERE id=11");
+        var menus = mock(SysMenuService.class);
+        doReturn(Set.of(6L, 7L, 9L)).when(menus).getPackageAllowedMenuIds(1L);
+        var plugins = mock(PluginMenuFilter.class);
+        doReturn(List.of(9L)).when(plugins).getExcludedPluginMenuIds(1L);
+        menuPolicy = new PermissionMenuPolicy(menus, Optional.of(plugins));
+        SysUserService service = withPermissions(userService(mock(UserAuthCacheService.class)));
+        var requested = Set.of("ai:agent:query", "outside", "plugin", "hidden");
+        var found = service.visibleMemberPermissions(requested);
+        assertEquals(2, found.size());
+        for (var member : found) {
+            assertTrue(Set.of(11L, 12L).contains(member.id()));
+            var expected = member.id() == 11L ? Set.of("ai:agent:query", "outside") : Set.of("ai:agent:query");
+            assertEquals(expected, member.permissions());
+        }
+        doReturn(Set.of()).when(menus).getPackageAllowedMenuIds(1L);
+        assertEquals(1, service.visibleMemberPermissions(requested).size());
+        jdbc.update("UPDATE sys_user SET status=0 WHERE id=11");
+        assertTrue(service.visibleMemberPermissions(requested).isEmpty());
+        jdbc.update("UPDATE sys_user SET status=1 WHERE id=11");
+        jdbc.update("UPDATE sys_role SET status=0 WHERE id=3");
+        assertTrue(service.visibleMemberPermissions(requested).isEmpty());
+    }
+
+    @Test
     void dashboardSelectionAndDepartmentBindingsFollowManagedScope() {
         actor.setMaxDataScope(DataScope.DEPT);
         actor.setDeptId(5L);

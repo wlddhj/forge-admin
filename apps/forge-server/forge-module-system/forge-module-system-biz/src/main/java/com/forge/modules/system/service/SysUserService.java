@@ -7,6 +7,7 @@ import com.forge.modules.system.entity.SysUser;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 用户服务接口
@@ -139,6 +140,12 @@ public interface SysUserService extends IService<SysUser> {
 
     /** 按用户列表数据范围返回启用用户的 ID 和昵称，供选人控件使用。 */
     List<UserSimpleResponse> getAllUsersSimple();
+
+    /** 仅供业务模块选人，权限集合只含本次查询要求的有效权限码，不对前端暴露。 */
+    record MemberPermissions(Long id, String nickname, Set<String> permissions) {}
+
+    /** 按当前数据范围批量查询启用成员对指定权限的授权，套餐和插件边界与登录一致。 */
+    List<MemberPermissions> visibleMemberPermissions(Set<String> permissions);
 
     /**
      * 获取管理范围内的用户角色 ID 列表（分配角色回显用）
