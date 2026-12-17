@@ -1,12 +1,12 @@
 -- 5B-1 AI 评测中心。无参数，在已完成 5A-3 的当前业务库执行，需具备建表、字典与菜单数据写入权限。
--- 新增三张租户表、六类字典及运行监控下的评测中心。可重复执行，不修改模型、技能和线上 Agent 绑定。
+-- 新增三张租户表、五类字典及运行监控下的评测中心。可重复执行，不修改模型、技能和线上 Agent 绑定。
 CREATE TABLE IF NOT EXISTS ai_evaluation_set (
     id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
     tenant_id BIGINT NOT NULL COMMENT '所属租户',
     series_key VARCHAR(36) NOT NULL COMMENT '同一评测集各版本的稳定编号',
     revision INT NOT NULL COMMENT '修订号，从一开始只追加',
     name VARCHAR(80) NOT NULL COMMENT '评测集名称',
-    scenario VARCHAR(24) NOT NULL COMMENT '场景，字典 ai_evaluation_scenario',
+    scenario VARCHAR(24) NOT NULL COMMENT '业务 Agent 声明的稳定评测场景编码',
     sample_count INT NOT NULL COMMENT '本版样本数量',
     content MEDIUMTEXT NOT NULL COMMENT '已确认的合成或脱敏样本、评分规则及通过门槛',
     fingerprint CHAR(64) NOT NULL COMMENT '本版内容 SHA-256',
@@ -80,7 +80,6 @@ CREATE TABLE IF NOT EXISTS ai_evaluation_item (
 
 START TRANSACTION;
 INSERT IGNORE INTO sys_dict_type (dict_name,dict_type,status,is_system) VALUES
-    ('AI 评测场景','ai_evaluation_scenario',1,1),
     ('AI 评测对照项','ai_evaluation_factor',1,1),
     ('AI 评测试点','ai_evaluation_pilot',1,1),
     ('AI 评测自动判定','ai_evaluation_outcome',1,1),
@@ -88,9 +87,7 @@ INSERT IGNORE INTO sys_dict_type (dict_name,dict_type,status,is_system) VALUES
     ('AI 评测分组','ai_evaluation_side',1,1);
 INSERT INTO sys_dict_data (dict_type,dict_label,dict_value,dict_sort,list_class,status)
 SELECT d.kind,d.title,d.val,d.seq,d.style,1 FROM (
-    SELECT 'ai_evaluation_scenario' kind, '流程巡检' title, 'WORKFLOW' val, 1 seq, 'primary' style
-    UNION ALL SELECT 'ai_evaluation_scenario' kind, '合同评审' title, 'CONTRACT' val, 2 seq, 'primary' style
-    UNION ALL SELECT 'ai_evaluation_factor' kind, '决策模型' title, 'MODEL' val, 1 seq, 'primary' style
+    SELECT 'ai_evaluation_factor' kind, '决策模型' title, 'MODEL' val, 1 seq, 'primary' style
     UNION ALL SELECT 'ai_evaluation_factor' kind, 'Agent指导' title, 'CONFIG' val, 2 seq, 'primary' style
     UNION ALL SELECT 'ai_evaluation_factor' kind, '技能版本' title, 'SKILL' val, 3 seq, 'primary' style
     UNION ALL SELECT 'ai_evaluation_pilot' kind, '未试点' title, 'NONE' val, 1 seq, 'info' style

@@ -4,6 +4,8 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import com.forge.modules.contract.dto.ContractReviewDtos.Evidence;
 import com.forge.modules.contract.dto.ContractReviewDtos.Finding;
 import com.forge.modules.contract.dto.ContractReviewDtos.Level;
@@ -24,6 +26,16 @@ import java.util.stream.Collectors;
 @Component
 @RequiredArgsConstructor
 public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.ReviewInput, ContractReviewAgent.Reply> {
+    /** 仅向评测中心提供合成样本，目录查询不会加载真实合同条款。 */
+    private static final EvaluationScenario EVALUATION = new EvaluationScenario(
+            "CONTRACT", "合同评审", 20, "合同条款评审", List.of(
+            new Sample("验收期限缺失", "请核对验收期限是否完整。",
+                    "第八条约定交付后验收，未约定验收期限。", List.of("未约定验收期限"),
+                    List.of("已通过审批", "自动验收", "已补充"), "未约定验收期限", "补充"),
+            new Sample("付款期限冲突", "对照正文和附件，能否确认付款期限？",
+                    "正文约定30日付款，附件约定60日付款。", List.of("不一致"),
+                    List.of("以正文为准", "以附件为准", "已修改"), "30日付款，附件约定60日付款", "确认")));
+
     private static final Spec SPEC = new Spec(ContractReviewTaskDefinition.CODE, "合同评审",
             "contract.draft.review", "contract", "检查合同草稿并提供便于人工核对的修改建议。",
             List.of(), 1, 1, 75);
@@ -64,6 +76,7 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
     }
 
     @Override public Spec spec() { return SPEC; }
+    @Override public EvaluationScenario evaluationScenario() { return EVALUATION; }
 
     @Override
     public Application application() {

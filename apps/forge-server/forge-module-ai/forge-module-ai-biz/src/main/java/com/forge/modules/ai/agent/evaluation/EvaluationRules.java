@@ -1,11 +1,11 @@
 package com.forge.modules.ai.agent.evaluation;
 
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import com.forge.modules.ai.dto.agent.Evaluation.Batch;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Limits;
 import com.forge.modules.ai.dto.agent.Evaluation.Metrics;
-import com.forge.modules.ai.dto.agent.Evaluation.Sample;
 import com.forge.modules.ai.entity.AiEvaluationItem;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;

@@ -19,6 +19,9 @@ public interface AgentDefinition<I, R> {
     /** 业务模块按当前身份声明入口。默认不公开，声明只读元数据，不加载业务对象或执行 Agent。 */
     default Application application() { return null; }
 
+    /** 声明可用模拟材料评测的业务场景。默认不参与，禁止在此读取租户数据或触发真实调用。 */
+    default EvaluationScenario evaluationScenario() { return null; }
+
     /** 目录专用文案和必须同时具备的菜单、操作权限。导航使用定义编码，不接受可配置 URL。 */
     record Application(String name, String description, Set<String> permissions) {
         public Application {

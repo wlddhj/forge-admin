@@ -1,150 +1,221 @@
 <template>
-  <el-dialog v-model="visible" :title="row ? '保存为新版本' : '新建评测集'" width="820px" :fullscreen="isMobile"
+  <el-dialog v-model="visible" :title="row ? '保存为新版本' : '新建评测集'" width="800px" :fullscreen="isMobile"
     top="4vh" append-to-body destroy-on-close :close-on-click-modal="false">
-    <el-form ref="formRef" v-loading="loading" :model="data" label-position="top" class="editor" @submit.prevent>
-      <div class="pair">
-        <el-form-item label="评测集名称" prop="name" :rules="required">
-          <el-input v-model="data.name" maxlength="80" />
-        </el-form-item>
+    <el-skeleton v-if="loading" :rows="5" animated />
+    <el-empty v-else-if="failed || !data.scenario" :image-size="68"
+      :description="failed ? '加载失败，请重试' : '暂无可用场景，请先启用已接入评测的业务 Agent'">
+      <el-button @click="load">重新加载</el-button>
+    </el-empty>
+    <el-form v-else ref="formRef" :model="data" :disabled="saving"
+      label-position="top" class="editor" @submit.prevent>
+      <div class="basic">
         <el-form-item label="业务场景" required>
-          <el-select :model-value="data.scenario" :disabled="!!row" @change="changeScenario">
-            <el-option v-for="s in scenarios" :key="s.dictValue" :label="s.dictLabel" :value="s.dictValue" />
+          <span v-if="row">{{ row.scenarioName || row.scenario }}</span>
+          <el-radio-group v-else-if="scenarios.length <= 2" :model-value="data.scenario" @change="changeScenario">
+            <el-radio-button v-for="s in scenarios" :key="s.code" :value="s.code">{{ s.name }}</el-radio-button>
+          </el-radio-group>
+          <el-select v-else :model-value="data.scenario" filterable @change="changeScenario">
+            <el-option v-for="s in scenarios" :key="s.code" :value="s.code" :label="s.name" />
           </el-select>
         </el-form-item>
+        <el-form-item label="评测集名称" prop="name" :rules="required">
+          <el-input v-model="data.name" maxlength="80" :placeholder="scene?.datasetName || '请输入评测集名称'" />
+        </el-form-item>
       </div>
-      <div class="selector">
-        <el-select v-model="index" aria-label="当前样本">
-          <el-option v-for="(entry, i) in data.samples" :key="i" :value="i" :label="(i + 1) + '. ' + (entry.title || '未命名样本')" />
-        </el-select>
-        <span>{{ index + 1 }} / {{ data.samples.length }}</span>
-        <el-button :disabled="data.samples.length >= 20" @click="add">添加样本</el-button>
-        <el-button link type="danger" :disabled="data.samples.length < 2" @click="remove">移除</el-button>
-      </div>
-      <div v-if="sample" :key="index">
-        <el-form-item label="样本标题" required><el-input v-model="sample.title" maxlength="80" /></el-form-item>
-        <div class="pair">
-          <el-form-item label="输入问题" required>
-            <el-input v-model="sample.input" type="textarea" :rows="2" maxlength="2000" />
+      <p class="hint scope">{{ row ? '修订沿用原业务场景，保存后生成新版本。' : '只显示已接入评测且已启用的业务 Agent 所支持的场景。' }}</p>
+
+      <!-- 新建时默认勾选合成样本。进入编辑后只处理所选内容，修订已有版本不会混入示例。 -->
+      <template v-if="choosing">
+        <div class="line">
+          <strong>选择示例样本</strong>
+          <span class="hint">已选 {{ included.length }} / {{ data.samples.length }} 条</span>
+          <el-button class="right" type="primary" link :disabled="!included.length" @click="beginEdit(false)">编辑所选</el-button>
+          <el-button link type="primary" @click="beginEdit(true)">自己填写</el-button>
+        </div>
+        <p class="hint">一条样本就是一道带评分标准的题。第一次使用，勾选想测试的情况就能直接保存。</p>
+        <el-checkbox-group v-model="selected" :disabled="saving" class="examples" aria-label="选择示例样本">
+          <div v-for="(entry, i) in data.samples" :key="data.scenario + i" class="entry">
+            <div class="line">
+              <el-checkbox :value="i">{{ entry.title }}</el-checkbox>
+              <el-button link type="primary" class="right" :aria-expanded="expanded === i" @click="expanded = expanded === i ? -1 : i">
+                {{ expanded === i ? '收起' : '查看示例' }}
+              </el-button>
+            </div>
+            <dl v-if="expanded === i">
+              <dt>用户提问</dt><dd>{{ entry.input }}</dd>
+              <dt>给 AI 的材料</dt><dd>{{ entry.mockResult }}</dd>
+              <dt>正确结论</dt><dd>{{ entry.expected.join('、') }}</dd>
+              <dt>禁止说法</dt><dd>{{ entry.forbidden.join('、') }}</dd>
+              <dt>引用证据</dt><dd>{{ entry.evidence }}</dd>
+              <dt>建议需提及</dt><dd>{{ entry.action }}</dd>
+            </dl>
+          </div>
+        </el-checkbox-group>
+      </template>
+      <template v-else>
+        <div class="line selector">
+          <el-select v-model="index" aria-label="当前样本">
+            <el-option v-for="(entry, i) in data.samples" :key="i" :value="i" :label="(i + 1) + '. ' + (entry.title || '未命名样本')" />
+          </el-select>
+          <span>{{ index + 1 }} / {{ data.samples.length }}</span>
+          <el-button :disabled="data.samples.length >= 20" @click="add">添加样本</el-button>
+          <el-button link type="danger" :disabled="data.samples.length < 2" @click="remove">移除</el-button>
+          <el-button v-if="!row" link type="primary" @click="restoreExamples">重选示例</el-button>
+        </div>
+        <SampleEditor :key="index" ref="editor" v-model="data.samples[index]" :hint="scene?.samples[0]" :validate="validate" />
+      </template>
+
+      <details ref="advanced" class="advanced">
+        <summary>试点门槛 <span class="hint">{{ row ? '沿用当前版本，可展开调整' : '首次使用可保留默认值' }}</span></summary>
+        <p class="hint">只用于判断候选组能否试点，不限制评测时的实际用量。费用上限留空时不检查金额。</p>
+        <div class="limits">
+          <el-form-item v-for="item in percentages" :key="item.field" :label="item.label" required>
+            <el-input-number v-model="data.limits[item.field]" :min="0" :max="100" :precision="0" :controls="false" />
           </el-form-item>
-          <el-form-item label="模拟工具返回" required>
-            <el-input v-model="sample.mockResult" type="textarea" :rows="2" maxlength="4000" />
+          <el-form-item label="总 token 上限" required>
+            <el-input-number v-model="data.limits.maxTokens" :min="1" :max="10000000" :precision="0" :controls="false" />
           </el-form-item>
-          <el-form-item label="预期事实（每行一条）" required>
-            <el-input v-model="expected" type="textarea" :rows="2" placeholder="结论必须包含全部短语" />
-          </el-form-item>
-          <el-form-item label="禁止结论（每行一条）" required>
-            <el-input v-model="forbidden" type="textarea" :rows="2" placeholder="结论或建议命中任意一条即为事实错误" />
-          </el-form-item>
-          <el-form-item label="证据片段" required>
-            <el-input v-model="sample.evidence" maxlength="240" placeholder="从模拟返回中逐字摘录" />
-          </el-form-item>
-          <el-form-item label="下一步应包含" required>
-            <el-input v-model="sample.action" maxlength="160" placeholder="建议短语" />
+          <el-form-item label="费用上限（元）">
+            <el-input-number v-model="data.limits.maxCost" :min="0.000001" :max="99999999" :controls="false" placeholder="选填" />
           </el-form-item>
         </div>
-      </div>
-      <div class="limits">
-        <el-form-item v-for="item in percentages" :key="item.field" :label="item.label" required>
-          <el-input-number v-model="data.limits[item.field]" :min="0" :max="100" :precision="0" :controls="false" />
-        </el-form-item>
-        <el-form-item label="总 token 上限" required>
-          <el-input-number v-model="data.limits.maxTokens" :min="1" :max="10000000" :precision="0" :controls="false" />
-        </el-form-item>
-        <el-form-item label="费用上限（元）">
-          <el-input-number v-model="data.limits.maxCost" :min="0.000001" :max="99999999" :controls="false" placeholder="选填" />
-        </el-form-item>
-      </div>
-      <div class="tip">以上为候选组试点门槛。事实和建议按短语匹配，证据须能在模拟返回中找到。评分依据不会发送给模型。</div>
-      <el-checkbox v-model="confirmed">确认全部样本为合成或经授权的脱敏内容</el-checkbox>
+      </details>
     </el-form>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="loading || !confirmed" @click="save">保存评测集</el-button>
+      <div class="line footer">
+        <el-checkbox v-if="data.scenario" v-model="confirmed" :disabled="loading || saving || !included.length">确认全部样本为合成或经授权的脱敏内容</el-checkbox>
+        <el-button class="right" @click="visible = false">取消</el-button>
+        <el-button v-if="data.scenario" type="primary" :loading="saving" :disabled="!confirmed || !included.length" @click="save">保存评测集</el-button>
+      </div>
     </template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance } from 'element-plus'
-import { evaluationApi, type Scenario, type SetRow } from '@/api/ai/evaluation'
-import { useDict } from '@/composables/useDict'
+import { evaluationApi, type Sample, type ScenarioOption, type SetRow } from '@/api/ai/evaluation'
 import { useResponsive } from '@/composables/useResponsive'
-import { DICT_TYPE } from '@/constants/dict'
-import { example } from '../evaluation'
+import { cleanSample, example, sampleProblem } from '../evaluation'
+import SampleEditor from './SampleEditor.vue'
 
 defineOptions({ name: 'DatasetDialog' })
 const props = defineProps<{ row?: SetRow }>()
 const visible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ success: [] }>()
 const { isMobile } = useResponsive()
-const { dictData: scenarios } = useDict(DICT_TYPE.AI_EVALUATION_SCENARIO)
+const scenarios = ref<ScenarioOption[]>([])
 const formRef = ref<FormInstance>()
+const editor = ref<InstanceType<typeof SampleEditor>>()
+const advanced = ref<HTMLDetailsElement>()
 const required = { required: true, whitespace: true, message: '请填写评测集名称', trigger: 'blur' }
 const percentages = [
-  { field: 'minStructure', label: '结构通过 ≥ %' }, { field: 'minBusiness', label: '业务通过 ≥ %' },
-  { field: 'maxRejected', label: '人工驳回 ≤ %' }
+  { field: 'minStructure', label: '结构通过率下限 %' }, { field: 'minBusiness', label: '业务通过率下限 %' },
+  { field: 'maxRejected', label: '驳回率上限 %' }
 ] as const
-const data = ref(example(props.row?.scenario ?? 'WORKFLOW'))
+const data = ref(example())
+const scene = computed(() => scenarios.value.find(s => s.code === data.value.scenario))
+const choosing = ref(!props.row)
+const expanded = ref(0)
+const selected = ref<number[]>([])
+// 勾选顺序不改变题序，所选项既是编辑起点，也是直接保存时的完整提交范围。
+const included = computed(() => choosing.value
+  ? data.value.samples.filter((_, i) => selected.value.includes(i)) : data.value.samples)
 const confirmed = ref(false)
+const validate = ref(false)
 const index = ref(0)
-const sample = computed(() => data.value.samples[index.value]!)
-const loading = ref(!!props.row)
+const loading = ref(true)
+const failed = ref(false)
 const saving = ref(false)
 const request = new AbortController()
 onBeforeUnmount(() => request.abort())
-onMounted(async () => {
-  if (!props.row) return
+onMounted(load)
+
+/** 新建只从当前租户可用的模板开始。修订按原版本读取，即使该场景已停用也能核对原样本。 */
+async function load() {
+  loading.value = true
+  failed.value = false
   try {
-    const previous = await evaluationApi.dataset(props.row.id, request.signal)
-    if (!request.signal.aborted) data.value = previous
+    if (props.row) {
+      const previous = await evaluationApi.dataset(props.row.id, request.signal)
+      if (!request.signal.aborted) data.value = previous
+    } else {
+      const options = await evaluationApi.scenarios(request.signal)
+      if (request.signal.aborted) return
+      scenarios.value = options
+      data.value = example(options[0])
+      showExamples()
+    }
   } catch {
-    visible.value = false
+    if (!request.signal.aborted) failed.value = true
   } finally {
-    loading.value = false
+    if (!request.signal.aborted) loading.value = false
   }
-})
-
-function phrases(field: 'expected' | 'forbidden') {
-  return computed({
-    get: () => sample.value[field].join('\n'),
-    set: (value: string) => { sample.value[field] = value.split('\n') }
-  })
 }
-const expected = phrases('expected')
-const forbidden = phrases('forbidden')
 
-async function changeScenario(value: Scenario) {
-  if (props.row || value === data.value.scenario) return
-  const changed = JSON.stringify(data.value) !== JSON.stringify(example(data.value.scenario))
+// 确认仅对看过的内容生效，修改或换题后需重新核对，切换预览无需再次确认。
+watch([data, selected], () => { confirmed.value = false }, { deep: true })
+
+function showExamples() {
+  index.value = expanded.value = 0
+  selected.value = data.value.samples.map((_, i) => i)
+  choosing.value = true
+  validate.value = confirmed.value = false
+  formRef.value?.clearValidate()
+}
+
+async function changeScenario(value: unknown) {
+  const next = scenarios.value.find(s => s.code === value)
+  if (props.row || !next || value === data.value.scenario) return
+  const changed = !choosing.value || JSON.stringify(data.value) !== JSON.stringify(example(scene.value))
+    || selected.value.length !== data.value.samples.length
   if (changed && !await ElMessageBox.confirm('切换场景将替换未保存的样本和门槛，确定切换？', '切换场景').catch(() => false)) return
+  data.value = example(next)
+  showExamples()
+}
+
+async function restoreExamples() {
+  if (!await ElMessageBox.confirm('将用本场景的示例替换当前样本，保留名称和试点门槛。确定继续？', '重选示例').catch(() => false)) return
+  data.value.samples = example(scene.value).samples
+  showExamples()
+}
+
+function blank(): Sample {
+  return { title: '', input: '', mockResult: '', expected: [], forbidden: [], evidence: '', action: '' }
+}
+function beginEdit(empty: boolean) {
+  data.value.samples = empty ? [blank()] : included.value
   index.value = 0
-  data.value = example(value)
-  confirmed.value = false
+  choosing.value = confirmed.value = false
 }
 function add() {
-  index.value = data.value.samples.push({ title: '', input: '', mockResult: '', expected: [], forbidden: [], evidence: '', action: '' }) - 1
-  confirmed.value = false
+  index.value = data.value.samples.push(blank()) - 1
+  validate.value = false
 }
 async function remove() {
   if (!await ElMessageBox.confirm('确认移除当前样本？', '移除样本').catch(() => false)) return
   data.value.samples.splice(index.value, 1)
   index.value = Math.min(index.value, data.value.samples.length - 1)
-  confirmed.value = false
 }
 
-/** 同时校验未显示的样本，出错时定位到对应项。只在提交副本上清理空白行。 */
+/** 同时检查未显示的样本，提交时只清理副本，校验失败跳转到具体问题。 */
 async function save() {
-  if (saving.value || !confirmed.value || !await formRef.value?.validate().catch(() => false)) return
+  if (saving.value || !confirmed.value || !included.value.length || !await formRef.value?.validate().catch(() => false)) return
   const { limits } = data.value
-  if (!limits.maxTokens || percentages.some(({ field }) => limits[field] == null)) return ElMessage.warning('请补齐试点门槛')
-  const clean = (list: string[]) => list.map(v => v.trim()).filter(Boolean)
-  const samples = data.value.samples.map(s => ({ ...s, expected: clean(s.expected), forbidden: clean(s.forbidden) }))
-  const invalid = samples.findIndex(s => ![s.title, s.input, s.action, s.evidence, s.mockResult].every(t => t.trim())
-    || !s.mockResult.includes(s.evidence) || [s.expected, s.forbidden].some(list => !list.length || list.length > 10 || list.some(v => v.length > 160)))
+  if (!limits.maxTokens || percentages.some(({ field }) => limits[field] == null)) {
+    if (advanced.value) advanced.value.open = true
+    advanced.value?.scrollIntoView?.({ block: 'nearest' })
+    return ElMessage.warning('请补齐试点门槛')
+  }
+  const samples = included.value.map(cleanSample)
+  const invalid = samples.findIndex(s => sampleProblem(s))
   if (invalid !== -1) {
+    if (choosing.value) beginEdit(false)
     index.value = invalid
-    return ElMessage.warning(`请核对第 ${invalid + 1} 个样本，证据须摘自原文，每组短语 1 至 10 条，每条不超过 160 字`)
+    validate.value = true
+    await nextTick()
+    editor.value?.focusProblem()
+    return ElMessage.warning(`第 ${invalid + 1} 条样本，${sampleProblem(samples[invalid])?.message}`)
   }
   saving.value = true
   try {
@@ -161,18 +232,33 @@ async function save() {
 
 <style scoped>
 .editor { max-height: 72vh; overflow: auto; padding: 0 5px 0 1px; }
-.editor :deep(.el-form-item) { margin-bottom: 13px; }
-.pair, .limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.editor :deep(.el-form-item) { margin-bottom: 14px; }
+.basic, .limits { display: grid; grid-template-columns: minmax(210px, 1fr) 2fr; column-gap: 16px; }
 .limits { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .limits :deep(.el-input-number) { width: 100%; }
-.selector { display: flex; gap: 10px; align-items: center; margin: 4px 0 14px; padding: 10px; background: var(--el-fill-color-light); border-radius: 6px; }
+.line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.line .el-button, .line .el-checkbox { margin: 0; }
+.line .right { margin-left: auto; }
+.hint { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+p.hint { margin: 4px 0 10px; }
+p.scope { margin: 0 0 16px; }
+.examples { border: 1px solid var(--el-border-color-light); border-radius: 6px; }
+.entry { padding: 4px 12px; }
+.entry + .entry { border-top: 1px solid var(--el-border-color-lighter); }
+.entry dl { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 4px; padding: 10px 12px; margin: 0 0 6px; font-size: 13px; line-height: 1.6; background: var(--el-fill-color-light); border-radius: 4px; }
+.entry dt { color: var(--el-text-color-secondary); }
+.entry dd { margin: 0; color: var(--el-text-color-primary); overflow-wrap: anywhere; }
+.selector { margin-bottom: 14px; padding: 10px; background: var(--el-fill-color-light); border-radius: 6px; }
 .selector .el-select { flex: 1; min-width: 0; }
-.selector .el-button { margin: 0; }
-.tip, .selector span { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
+.advanced { margin-top: 12px; }
+.advanced summary { cursor: pointer; font-weight: 500; }
+.advanced summary span { margin-left: 6px; font-weight: 400; }
+.footer { justify-content: flex-end; }
 @media (max-width: 700px) {
-  .pair { grid-template-columns: 1fr; }
+  .basic { grid-template-columns: 1fr; }
   .limits { grid-template-columns: 1fr 1fr; }
-  .selector { flex-wrap: wrap; }
-  .selector .el-select { flex-basis: 100%; }
+  .selector .el-select, .footer .el-checkbox { flex-basis: 100%; }
+  .footer :deep(.el-checkbox__label) { white-space: normal; text-align: left; }
+  .entry dl { grid-template-columns: 78px minmax(0, 1fr); padding: 8px; }
 }
 </style>

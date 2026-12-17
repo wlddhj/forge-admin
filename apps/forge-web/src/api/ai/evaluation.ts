@@ -1,7 +1,13 @@
 import { request } from '@/utils/request'
 import type { AgentTask } from './agentTask'
 
-export type Scenario = 'WORKFLOW' | 'CONTRACT'
+/** 后端业务 Agent 提供的场景标识和公开合成样本，排序与可用性均以接口为准。 */
+export interface ScenarioOption {
+  code: string
+  name: string
+  datasetName: string
+  samples: Sample[]
+}
 export type Factor = 'MODEL' | 'SKILL' | 'CONFIG'
 export type Side = 'BASE' | 'CANDIDATE'
 export type Verdict = 'ACCEPT' | 'REJECT'
@@ -20,7 +26,7 @@ export interface Sample {
 /** 每次保存生成不可变版本，比例为百分数，费用为元。 */
 export interface Dataset {
   name: string
-  scenario: Scenario
+  scenario: string
   limits: { minStructure: number; minBusiness: number; maxRejected: number; maxTokens: number; maxCost?: number | null }
   samples: Sample[]
 }
@@ -30,7 +36,8 @@ export interface SetRow {
   seriesKey: string
   revision: number
   name: string
-  scenario: Scenario
+  scenario: string
+  scenarioName: string
   sampleCount: number
   fingerprint: string
   createdAt: number
@@ -38,7 +45,7 @@ export interface SetRow {
 
 /** 目录不返回凭据或技能正文。 */
 export interface Options {
-  agents: { id: string; name: string; scenario: Scenario }[]
+  agents: { id: string; name: string; scenario: string }[]
   models: { id: string; name: string }[]
   skills: { ref: string; name: string }[]
 }
@@ -126,6 +133,9 @@ interface Page<T> { records: T[]; total: string }
 const root = '/ai/evaluation'
 const batches = root + '/batches'
 export const evaluationApi = {
+  /** 新建时读取当前可用场景。无需用户具备模型试跑权限，空目录时不回退至本地示例。 */
+  scenarios: (signal: AbortSignal) =>
+    request.get<ScenarioOption[]>(root + '/scenarios', { signal }).then(r => r.data),
   /** 目录和报告分别授权，轮询可中止。 */
   sets: (pageNum: number, pageSize: number, signal: AbortSignal) =>
     request.get<Page<SetRow>>(root + '/sets', { params: { pageNum, pageSize }, signal }).then(r => r.data),

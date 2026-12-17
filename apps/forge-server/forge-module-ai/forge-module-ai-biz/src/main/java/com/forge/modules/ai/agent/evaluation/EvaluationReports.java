@@ -4,7 +4,13 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.dto.agent.Evaluation;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.dto.agent.Evaluation.Batch;
+import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Plan;
+import com.forge.modules.ai.dto.agent.Evaluation.Point;
+import com.forge.modules.ai.dto.agent.Evaluation.Report;
+import com.forge.modules.ai.dto.agent.Evaluation.ResultRow;
+import com.forge.modules.ai.dto.agent.Evaluation.SetRow;
 import com.forge.modules.ai.entity.AiAgentTask;
 import com.forge.modules.ai.entity.AiEvaluationBatch;
 import com.forge.modules.ai.entity.AiEvaluationItem;
@@ -35,12 +41,13 @@ public class EvaluationReports {
     private final AiAgentTaskMapper tasks;
     private final EvaluationRules rules;
     private final ObjectMapper json;
+    private final EvaluationScenarios scenarios;
 
     /** 历史版本可以复测，按创建顺序倒排。 */
     public Evaluation.Page<SetRow> sets(int number, int size) {
         var page = sets.selectPage(page(number, size), catalog().orderByDesc(AiEvaluationSet::getId));
         return new Evaluation.Page<>(page.getRecords().stream().map(s -> new SetRow(s.getId(), s.getSeriesKey(),
-                s.getRevision(), s.getName(), s.getScenario(), s.getSampleCount(), s.getFingerprint(),
+                s.getRevision(), s.getName(), s.getScenario(), scenarios.name(s.getScenario()), s.getSampleCount(), s.getFingerprint(),
                 s.getCreateTime())).toList(), page.getTotal());
     }
 
@@ -84,7 +91,8 @@ public class EvaluationReports {
             var task = progress.get(row.getTaskId());
             boolean found = task != null && row.getCreateBy().equals(task.getUserId())
                     && row.getId().toString().equals(task.getSubjectKey());
-            return new Batch(row.getId(), set.getId(), set.getName(), set.getScenario(), set.getRevision(),
+            return new Batch(row.getId(), set.getId(), set.getName(), set.getScenario(),
+                    scenarios.name(set.getScenario()), set.getRevision(),
                     set.getSampleCount(), row.getAgentId(), row.getFactor(), row.getTaskId(),
                     found ? task.getStatus() : "ARCHIVED", found ? task.getCompletedCount() : 0,
                     row.getOriginId(), row.getPilotState(), row.getCreateTime());

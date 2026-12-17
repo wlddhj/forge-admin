@@ -168,7 +168,9 @@ for database in agent_fresh agent_upgrade; do
     sql "$database" -e "INSERT INTO ai_evaluation_set(tenant_id,series_key,revision,name,scenario,sample_count,content,fingerprint,create_by) VALUES (7,'test',1,'测试','WORKFLOW',1,'{}','abc',71)"
     sql "$database" < "$ai_migrations/V2026121709__ai_evaluation.sql"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_evaluation_set WHERE tenant_id=7 AND series_key='test'"
-    assert_sql "$database" 18 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type LIKE 'ai_evaluation_%' AND deleted=0"
+    # 业务场景由已部署 Agent 提供，安装脚本不再创建场景字典。
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_dict_type WHERE dict_type='ai_evaluation_scenario'"
+    assert_sql "$database" 16 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type LIKE 'ai_evaluation_%' AND deleted=0"
     assert_sql "$database" '7:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission LIKE 'ai:evaluation:%'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission LIKE 'ai:evaluation:%'"
     assert_sql "$database" 10 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_task_event_kind' AND deleted=0"

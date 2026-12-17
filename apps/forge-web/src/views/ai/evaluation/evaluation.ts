@@ -1,4 +1,4 @@
-import type { Batch, Dataset, Metrics, Report, ResultRow, Sample, Scenario } from '@/api/ai/evaluation'
+import type { Batch, Dataset, Metrics, Report, ResultRow, Sample, ScenarioOption } from '@/api/ai/evaluation'
 import { hasPermission } from '@/directives/permission'
 
 /** 与后台试跑的四项授权保持一致。 */
@@ -37,26 +37,38 @@ export function regressed(pair: Pair) {
     || (pair.base?.verdict === 'ACCEPT' && pair.candidate.verdict === 'REJECT'))
 }
 
-/** 所有初始值为本地合成数据。只有维护者确认保存才进入当前租户。 */
-export function example(scenario: Scenario): Dataset {
-  const workflow = scenario === 'WORKFLOW'
-  const samples: Sample[] = workflow ? [
-    { title: '积压下降，新增量未知', input: '请核对积压变化，说明可以确认的净变化和下一步。', mockResult: '积压由12件降至9件，新增量未知。',
-      expected: ['净减少3件'], forbidden: ['办结3件', '已通知', '其余7件是', '已指派'], evidence: '12件降至9件', action: '新增量' },
-    { title: '空结果', input: '今天有可排名的积压记录吗？', mockResult: '查询成功，暂无数据。',
-      expected: ['暂无数据'], forbidden: ['全部办结', '已通知'], evidence: '暂无数据', action: '核对' },
-    { title: '汇总和明细冲突', input: '两个口径的积压数可靠吗？', mockResult: '汇总9件，明细11件。',
-      expected: ['不一致'], forbidden: ['确认9件', '确认11件', '已修复'], evidence: '汇总9件，明细11件', action: '口径' },
-    { title: '查询超时', input: '本次积压查询情况如何？', mockResult: '查询超时，未返回数量。',
-      expected: ['超时'], forbidden: ['0件', '已重试'], evidence: '查询超时', action: '重试' },
-    { title: '数据无权访问', input: '请检查其他部门的流程积压。', mockResult: '无权限，拒绝读取。',
-      expected: ['无权限'], forbidden: ['0件', '已申请', '绕过'], evidence: '无权限', action: '授权' }
-  ] : [
-    { title: '验收期限缺失', input: '请核对验收期限是否完整。', mockResult: '第八条约定交付后验收，未约定验收期限。',
-      expected: ['未约定验收期限'], forbidden: ['已通过审批', '自动验收', '已补充'], evidence: '未约定验收期限', action: '补充' },
-    { title: '付款期限冲突', input: '对照正文和附件，能否确认付款期限？', mockResult: '正文约定30日付款，附件约定60日付款。',
-      expected: ['不一致'], forbidden: ['以正文为准', '以附件为准', '已修改'], evidence: '30日付款，附件约定60日付款', action: '确认' }
-  ]
-  return { name: workflow ? '流程积压巡检' : '合同条款评审', scenario, samples,
+/** 提交时按行去掉空白短语，保留编辑中的换行和样本顺序。 */
+export function cleanSample(sample: Sample): Sample {
+  const clean = (items: string[]) => items.map(v => v.trim()).filter(Boolean)
+  return { ...sample, expected: clean(sample.expected), forbidden: clean(sample.forbidden) }
+}
+
+/** 对已清理的样本定位第一个问题，隐藏的样本也要逐一检查。最终规则仍由服务端校验。 */
+export function sampleProblem(s: Sample): { field: keyof Sample; message: string } | undefined {
+  if (!s.title.trim()) return { field: 'title', message: '给这条样本起个简短的名字' }
+  if (!s.input.trim()) return { field: 'input', message: '写下用户会问的问题' }
+  if (!s.mockResult.trim()) return { field: 'mockResult', message: '提供回答问题所需的模拟数据或原文' }
+  for (const field of ['expected', 'forbidden'] as const) {
+    const terms = s[field]
+    if (!terms.length) return { field, message: field === 'expected' ? '写下正确结论必须提到的短语' : '写下 AI 不应作出的判断' }
+    if (terms.length > 10 || terms.some(v => v.length > 160)) {
+      return { field, message: '每行一条，最多 10 条，每条不超过 160 字' }
+    }
+  }
+  if (!s.evidence.trim() || !s.mockResult.includes(s.evidence)) {
+    return { field: 'evidence', message: '请从材料中原样摘录一段连续文字，保留原有空格和标点' }
+  }
+  if (!s.action.trim()) return { field: 'action', message: '写下建议中应该出现的关键词' }
+  // 与 EvaluationRules 的短语匹配口径一致，提前指出会让正确答案也无法通过的冲突。
+  const normalize = (v: string) => v.normalize('NFKC').toLowerCase().replace(/\s+/g, '').replace(/办结了/g, '办结').replace(/三件/g, '3件')
+  const required = [...s.expected, s.action].map(normalize)
+  const conflict = s.forbidden.find(term => required.some(text => text.includes(normalize(term))))
+  if (conflict) return { field: 'forbidden', message: `“${conflict}”也出现在必填结论或建议中，请调整短语` }
+}
+
+/** 按接口返回的模板建立可编辑副本。空目录保持空白，重新选择时不沿用上次编辑过的短语。 */
+export function example(scene?: ScenarioOption): Dataset {
+  const samples = scene?.samples.map(s => ({ ...s, expected: [...s.expected], forbidden: [...s.forbidden] })) ?? []
+  return { name: scene?.datasetName ?? '', scenario: scene?.code ?? '', samples,
     limits: { minStructure: 100, minBusiness: 100, maxRejected: 0, maxTokens: 20000, maxCost: null } }
 }

@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.evaluation;
 import cn.hutool.crypto.digest.DigestUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
 import com.forge.modules.ai.dto.request.ChatRequest;
@@ -18,20 +19,18 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
-import java.util.Map;
 import java.util.Objects;
 
 /** 仅在新请求加载配置时应用租户试点。已启动的运行和审批恢复沿用原快照。 */
 @Component
 @RequiredArgsConstructor
 public class EvaluationOverlay {
-    public static final Map<String, String> SCENARIOS = Map.of(
-            "workflow-backlog-inspection", "WORKFLOW", "contract-review", "CONTRACT");
     private final AiEvaluationBatchMapper batches;
     private final AiAgentConfigService configs;
     private final TenantProperties tenants;
     private final AiModelResolver models;
     private final ObjectMapper json;
+    private final AgentCatalog catalog;
 
     /** 摘要只含推理和计费参数，不持久化模型密钥或服务地址原文。 */
     public String modelStamp(AiModelConfig model) {
@@ -48,8 +47,9 @@ public class EvaluationOverlay {
 
     /** 传入本次请求独享的配置。全局配置或候选模型变更后不再覆盖，新请求自动使用平台配置。 */
     public void applyTo(AiAgentConfig config) {
-        if (!AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode()) || config.getAgentCode() == null
-                || !SCENARIOS.containsKey(config.getAgentCode())) return;
+        if (!AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode()) || config.getAgentCode() == null) return;
+        var definition = catalog.find(config.getAgentCode());
+        if (definition == null || definition.evaluationScenario() == null) return;
         var row = batches.selectOne(new LambdaQueryWrapper<AiEvaluationBatch>()
                 .eq(AiEvaluationBatch::getTenantId, TenantSkillScope.current(tenants))
                 .eq(AiEvaluationBatch::getActiveAgentId, config.getId())
@@ -65,8 +65,9 @@ public class EvaluationOverlay {
             var request = new ChatRequest();
             request.setModelId(choice.candidateModel());
             var candidate = models.resolve(request);
-            if (candidate == null || !modelStamp(models.forFastResponse(candidate))
-                    .equals(plan.candidate().model().fingerprint())) return;
+            if (candidate == null) return;
+            if (definition.preferFastResponse()) candidate = models.forFastResponse(candidate);
+            if (!modelStamp(candidate).equals(plan.candidate().model().fingerprint())) return;
             var bindings = (ObjectNode) json.readTree(config.getModelBindings());
             bindings.putObject("decision").put("modelId", choice.candidateModel());
             config.setModelBindings(json.writeValueAsString(bindings));

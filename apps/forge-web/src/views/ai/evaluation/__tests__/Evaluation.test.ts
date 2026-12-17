@@ -1,8 +1,8 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import type { Metrics, Report, ResultRow } from '@/api/ai/evaluation'
+import type { Metrics, Report, ResultRow, ScenarioOption } from '@/api/ai/evaluation'
 import { taskResultPath } from '@/composables/useTaskResult'
-import { canRun, example, pairs, ratio, regressed, tokenText } from '../evaluation'
+import { canRun, cleanSample, example, pairs, ratio, regressed, sampleProblem, tokenText } from '../evaluation'
 import AnswerComparison from '../components/AnswerComparison.vue'
 
 const permissions = new Set<string>()
@@ -13,23 +13,46 @@ function result(sampleNo: number, side: ResultRow['side'], outcome: ResultRow['o
     output: JSON.stringify({ summary: text, evidence: '积压由12件降至9件', next: '核实新增量' }) }
 }
 
+// 使用生产目录之外的场景编码，避免把任何固定场景数量带回前端。
+const scene: ScenarioOption = {
+  code: 'INVENTORY', name: '库存核对', datasetName: '库存抽查',
+  samples: Array.from({ length: 5 }, (_, i) => ({
+    title: '模拟盘点 ' + i, input: '目前有多少件？', mockResult: '当前库存 10 件',
+    expected: ['10 件'], forbidden: ['已经售罄'], evidence: '库存 10 件', action: '盘点'
+  }))
+}
+
 describe('AI 评测中心', () => {
-  it('两个场景的示例相互独立，全部证据出自模拟返回', () => {
-    const dataset = example('WORKFLOW')
-    expect(dataset.samples).toHaveLength(5)
-    expect(dataset.samples[0]?.forbidden).toContain('办结3件')
-    expect(dataset.samples[0]?.expected).toContain('净减少3件')
-    const contract = example('CONTRACT')
-    expect(contract.samples).toHaveLength(2)
-    for (const sample of [...dataset.samples, ...contract.samples]) expect(sample.mockResult).toContain(sample.evidence)
+  it('场景和示例随接口返回，修改副本不污染重选时的模板', () => {
+    const dataset = example(scene)
+    expect(dataset.scenario).toBe(scene.code)
+    expect(dataset.name).toBe(scene.datasetName)
+    dataset.samples[0]!.expected.push('修改')
+    dataset.samples[1]!.forbidden.pop()
     dataset.samples.pop()
-    expect(example('WORKFLOW').samples).toHaveLength(5)
+    expect(example(scene).samples).toEqual(scene.samples)
+    expect(scene.samples[0]!.expected).toEqual(['10 件'])
+    expect(scene.samples[1]!.forbidden).toEqual(['已经售罄'])
+    expect(example().samples).toEqual([])
+    expect(example().scenario).toBe('')
+  })
+
+  it('预校验指出原文不符、短语数量超限和关键词冲突，保留未提交的编辑内容', () => {
+    const s = example(scene).samples[0]!
+    s.expected = [' 10 件 ', ' ']
+    expect(cleanSample(s).expected).toEqual(['10 件'])
+    expect(s.expected).toHaveLength(2)
+    expect(sampleProblem(cleanSample(s))).toBeUndefined()
+    expect(sampleProblem({ ...s, evidence: '库存10件' })?.field).toBe('evidence')
+    expect(sampleProblem({ ...s, forbidden: Array(11).fill('短语') })?.field).toBe('forbidden')
+    expect(sampleProblem({ ...s, forbidden: ['１０件'] })?.field).toBe('forbidden')
+    expect(sampleProblem({ ...s, forbidden: ['盘点'] })?.message).toContain('盘点')
   })
 
   it('结果乱序和半途失败不会造成两侧错位，人工驳回也能定位退化', () => {
     const base = result(1, 'BASE', 'PASS', '净减少3件')
     const candidate = result(1, 'CANDIDATE', 'FACT', '办结3件')
-    const rows = pairs({ dataset: example('WORKFLOW'), items: [
+    const rows = pairs({ dataset: example(scene), items: [
       result(3, 'BASE', 'FAILED', ''), candidate, base
     ] } as Report)
     expect(rows).toHaveLength(5)

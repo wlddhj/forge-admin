@@ -21,7 +21,7 @@ public class AiEvaluationSet extends TenantBaseDO {
     private Integer revision;
     /** 评测集名称。 */
     private String name;
-    /** 场景，字典 ai_evaluation_scenario。 */
+    /** 业务 Agent 声明的稳定评测场景编码。 */
     private String scenario;
     /** 本版样本数量。 */
     private Integer sampleCount;

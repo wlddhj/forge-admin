@@ -1,6 +1,7 @@
 package com.forge.modules.ai.dto.agent;
 
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMin;
@@ -21,20 +22,13 @@ import java.util.List;
 public final class Evaluation {
     private Evaluation() {}
 
-    /** 预期事实和禁止结论按短语逐项检查。证据必须能在模拟结果中逐字找到。 */
-    public record Sample(@NotBlank @Size(max = 80) String title, @NotBlank @Size(max = 2000) String input,
-                         @NotBlank @Size(max = 4000) String mockResult,
-                         @NotNull @Size(min = 1, max = 10) List<@NotBlank @Size(max = 160) String> expected,
-                         @NotNull @Size(min = 1, max = 10) List<@NotBlank @Size(max = 160) String> forbidden,
-                         @NotBlank @Size(max = 240) String evidence, @NotBlank @Size(max = 160) String action) {}
-
     /** 百分比按 0 到 100 表示。单组总 token 上限必填，人民币估算上限可选，无法核算时禁止通过对应门槛。 */
     public record Limits(@Min(0) @Max(100) int minStructure, @Min(0) @Max(100) int minBusiness,
                          @Min(0) @Max(100) int maxRejected, @Min(1) @Max(10000000) int maxTokens,
                          @DecimalMin("0.000001") @Digits(integer = 8, fraction = 6) BigDecimal maxCost) {}
 
     /** 样本顺序也是修订内容，提交后只能另建版本。 */
-    public record Dataset(@NotBlank @Size(max = 80) String name, @NotNull @Pattern(regexp = "WORKFLOW|CONTRACT") String scenario,
+    public record Dataset(@NotBlank @Size(max = 80) String name, @NotBlank @Size(max = 24) String scenario,
                           @Valid @NotNull Limits limits, @NotNull @Size(min = 1, max = 20) List<@Valid @NotNull Sample> samples) {}
 
     /** previousId 为空时新建，否则必须指向原系列最新版本。 */
@@ -77,10 +71,12 @@ public final class Evaluation {
     public record Ticket(long batchId) {}
     public record Checkpoint(int saved) {}
 
-    /** 目录只提供摘要。 */
-    public record SetRow(long id, String seriesKey, int revision, String name, String scenario, int sampleCount,
+    /** 目录只提供摘要。scenario 是稳定标识，scenarioName 由后端从业务定义解析。 */
+    public record SetRow(long id, String seriesKey, int revision, String name, String scenario, String scenarioName,
+                         int sampleCount,
                          String fingerprint, LocalDateTime createdAt) {}
-    public record Batch(long id, long setId, String name, String scenario, int revision, int sampleCount, long agentId,
+    public record Batch(long id, long setId, String name, String scenario, String scenarioName, int revision,
+                        int sampleCount, long agentId,
                         String factor, long taskId, String state, int completed, Long originId,
                         String pilotState, LocalDateTime createdAt) {}
     public record Page<T>(List<T> records, long total) {}

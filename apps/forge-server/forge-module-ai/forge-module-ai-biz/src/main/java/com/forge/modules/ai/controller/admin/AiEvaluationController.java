@@ -4,7 +4,18 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.evaluation.EvaluationReports;
 import com.forge.modules.ai.agent.evaluation.EvaluationService;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.dto.agent.Evaluation.Batch;
+import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Options;
+import com.forge.modules.ai.dto.agent.Evaluation.Page;
+import com.forge.modules.ai.dto.agent.Evaluation.Pilot;
+import com.forge.modules.ai.dto.agent.Evaluation.Report;
+import com.forge.modules.ai.dto.agent.Evaluation.Review;
+import com.forge.modules.ai.dto.agent.Evaluation.Save;
+import com.forge.modules.ai.dto.agent.Evaluation.SetRow;
+import com.forge.modules.ai.dto.agent.Evaluation.Start;
+import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -18,6 +29,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /** 评测入口分离维护、运行、复核、查看、导出、发布权限，操作日志不复制样本或模型输出。 */
 @Tag(name = "AI 评测中心")
 @RestController
@@ -26,6 +39,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class AiEvaluationController {
     private final EvaluationService service;
     private final EvaluationReports reports;
+
+    /** 按当前部署和启用状态返回业务场景，供有权维护评测集的用户选用。 */
+    @Operation(summary = "查询可用评测场景和示例")
+    @GetMapping("/scenarios")
+    @PreAuthorize("hasAuthority('ai:evaluation:query') and hasAuthority('ai:evaluation:edit')")
+    public Result<List<EvaluationScenario>> scenarios() {
+        return Result.success(service.scenarios());
+    }
 
     /** 查看评测集版本目录。 */
     @Operation(summary = "查看评测集版本目录")

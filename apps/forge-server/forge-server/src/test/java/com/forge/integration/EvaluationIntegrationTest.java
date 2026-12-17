@@ -53,7 +53,18 @@ import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.task.AgentTaskService;
 import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.controller.admin.AiEvaluationController;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
+import com.forge.modules.ai.dto.agent.Evaluation.Choice;
+import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Limits;
+import com.forge.modules.ai.dto.agent.Evaluation.Pilot;
+import com.forge.modules.ai.dto.agent.Evaluation.Report;
+import com.forge.modules.ai.dto.agent.Evaluation.Review;
+import com.forge.modules.ai.dto.agent.Evaluation.Save;
+import com.forge.modules.ai.dto.agent.Evaluation.Start;
+import com.forge.modules.ai.dto.agent.Evaluation.Target;
+import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
 import com.forge.modules.ai.mapper.*;
 import com.forge.modules.ai.service.AiTenantSkillBindingService;
 import com.forge.modules.ai.service.AiUsageRecorder;
@@ -114,7 +125,7 @@ class EvaluationIntegrationTest {
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentTaskMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
-        for (var type : List.of(AiAgentConfigMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
+        for (var type : List.of(AiAgentConfigMapper.class, AiModelConfigMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
                 AiTenantSkillBindingMapper.class, AiTenantSkillVersionMapper.class, AiEvaluationSetMapper.class,
                 AiEvaluationBatchMapper.class, AiEvaluationItemMapper.class)) {
             session.getConfiguration().addMapper(type);
@@ -152,13 +163,14 @@ class EvaluationIntegrationTest {
         var batches = session.getMapper(AiEvaluationBatchMapper.class);
         var items = session.getMapper(AiEvaluationItemMapper.class);
         var taskMapper = session.getMapper(AiAgentTaskMapper.class);
-        overlay = new EvaluationOverlay(batches, configs, tenants, resolver, json);
+        var scenarios = new EvaluationScenarios(catalog, agents);
+        overlay = new EvaluationOverlay(batches, configs, tenants, resolver, json, catalog);
         capabilities = new AgentCapabilityService(configs, agents, models, resolver, catalog,
                 new ToolRegistry(List.of()), skills, tenants, new AgentProperties(), module, json, overlay);
         var store = managed(new EvaluationStore(tenants, sets, batches, items));
-        var planner = new EvaluationPlanner(capabilities, configs, models, resolver, tenantSkills, overlay, json);
+        var planner = new EvaluationPlanner(capabilities, scenarios, models, resolver, tenantSkills, overlay, json);
         var rules = new EvaluationRules(json);
-        var reports = managed(new EvaluationReports(store, sets, batches, items, taskMapper, rules, json));
+        var reports = managed(new EvaluationReports(store, sets, batches, items, taskMapper, rules, json, scenarios));
         var handler = new EvaluationTask(store, planner, rules, llm, mock(AiUsageRecorder.class), json);
         var actor = mock(AgentTaskActor.class);
         doAnswer(call -> { login(7, 2, ALL); return null; }).when(actor).restore(71L, 7L);
@@ -166,7 +178,7 @@ class EvaluationIntegrationTest {
         var bindings = managed(new AiTenantSkillBindingService(agents, null, null, session.getMapper(AiTenantSkillBindingMapper.class),
                 tenantSkills, tenants, json));
         var service = managed(new EvaluationService(store, reports, rules, planner, handler, tasks, sets, batches,
-                items, agents, bindings, new AiSharedConfigAccess(tenants), json));
+                items, agents, bindings, new AiSharedConfigAccess(tenants), json, scenarios));
         var proxy = new ProxyFactory(new AiEvaluationController(service, reports));
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
@@ -231,6 +243,39 @@ class EvaluationIntegrationTest {
         assertEquals(2, report.batch().completed());
         assertEquals(ticket, tasks.result(report.batch().taskId(), EvaluationTask.CODE));
         return report;
+    }
+
+    @Test
+    void scenariosComeFromRegisteredEnabledAgentsAndKeepHistoricalLabels() {
+        login(7, 1, "ai:evaluation:query");
+        assertThrows(AccessDeniedException.class, api::scenarios);
+        login(7, 1, "ai:evaluation:query", "ai:evaluation:edit");
+        var scenes = api.scenarios().getData();
+        assertEquals(List.of("WORKFLOW", "CONTRACT"), scenes.stream().map(EvaluationScenario::code).toList());
+        assertEquals(List.of(5, 2), scenes.stream().map(s -> s.samples().size()).toList());
+        assertThrows(AccessDeniedException.class, api::options);
+        assertFalse(json.writeValueAsString(scenes).contains("secret-test-marker"));
+        var limits = new Limits(100, 100, 0, 20000, null);
+        for (var scene : scenes) {
+            var data = new Dataset(scene.datasetName(), scene.code(), limits, scene.samples());
+            long id = api.save(new Save(null, data, true)).getData();
+            assertEquals(data, api.dataset(id).getData());
+        }
+        assertThrows(BusinessException.class, () -> api.save(new Save(null,
+                new Dataset("伪造", "UNKNOWN", limits, List.of(SAMPLE)), true)));
+        login(7, 2, ALL);
+        long id = save(null, "历史记录");
+        var report = run(api.start(new Start(id, businessId, CONFIG)).getData());
+        db.update("UPDATE ai_agent_config SET status=0 WHERE id=?", businessId);
+        assertEquals(List.of("CONTRACT"), api.scenarios().getData().stream().map(EvaluationScenario::code).toList());
+        assertEquals(List.of("CONTRACT"), api.options().getData().agents().stream().map(Target::scenario).toList());
+        assertThrows(BusinessException.class, () -> save(null, "未启用"));
+        assertThrows(BusinessException.class, () -> api.start(new Start(id, businessId, CONFIG)));
+        assertEquals("流程巡检", api.sets(1, 20).getData().records().getFirst().scenarioName());
+        assertEquals("流程巡检", api.report(report.batch().id()).getData().batch().scenarioName());
+        assertTrue(save(id, "保留旧版本的场景") > id);
+        db.update("UPDATE ai_agent_config SET status=0");
+        assertTrue(api.scenarios().getData().isEmpty());
     }
 
     @Test

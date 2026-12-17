@@ -5,9 +5,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
+import com.forge.modules.ai.api.agent.EvaluationScenario;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
 import com.forge.modules.ai.config.AiSharedConfigAccess;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.dto.agent.Evaluation.Options;
+import com.forge.modules.ai.dto.agent.Evaluation.Pilot;
+import com.forge.modules.ai.dto.agent.Evaluation.Plan;
+import com.forge.modules.ai.dto.agent.Evaluation.Review;
+import com.forge.modules.ai.dto.agent.Evaluation.Save;
+import com.forge.modules.ai.dto.agent.Evaluation.Start;
+import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiEvaluationBatch;
@@ -26,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 /** 管理评测版本、入队、人工复核和限定租户的试点。事务中不执行模型或业务工具。 */
@@ -45,6 +53,13 @@ public class EvaluationService {
     private final AiTenantSkillBindingService bindings;
     private final AiSharedConfigAccess shared;
     private final ObjectMapper json;
+    private final EvaluationScenarios scenarios;
+
+    /** 维护者无需模型试跑权限即可读取可新建的场景及公开示例。 */
+    public List<EvaluationScenario> scenarios() {
+        store.tenant();
+        return scenarios.available();
+    }
 
     /** 目录按当前租户和已授权的技能版本过滤。 */
     public Options options() {
@@ -67,6 +82,10 @@ public class EvaluationService {
         row.setFingerprint(DigestUtil.sha256Hex(row.getContent()));
         row.setSampleCount(data.samples().size());
         if (request.previousId() == null) {
+            // 新建拒绝伪造编码和提交前已失效的目标。已有版本仍可按原场景修订，不得换场景。
+            if (scenarios.available().stream().noneMatch(s -> s.code().equals(data.scenario()))) {
+                throw new BusinessException("该评测场景已不可用，请重新选择已启用的场景");
+            }
             row.setSeriesKey(UUID.randomUUID().toString());
             row.setRevision(1);
         } else {

@@ -117,6 +117,14 @@ private record PageArgument(int size) {
 2. 固定工作项的顺序，按项执行时复用 `SequentialAgentTask.run`。自定义阶段在外部调用前用 `Context.progress` 标记开始，验收通过后再用 `Context.save` 保存检查点。后台以发起人的当前权限执行，每次取用目标资源时继续做业务校验。
 3. 为外部调用设置超时并响应中断。变更快照结构时，使用 `checkpointVersion()` 和 `restoreCheckpoint(...)` 处理存量检查点。管理端复用 `AgentTaskList.vue` 查看进度、读取结果和重试。验收时覆盖重复提交、权限撤销和从最近检查点恢复。[AgentTaskDefinition](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/task/AgentTaskDefinition.java) · [长任务恢复机制](../modules/ai-module.md#28-接入后台长任务)
 
+### 3.4 接入评测中心
+
+业务 Agent 默认不参加对照评测。参照 [WorkflowBacklogAgent](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowBacklogAgent.java) 实现 `AgentDefinition.evaluationScenario()`，返回一个静态的 [EvaluationScenario](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/EvaluationScenario.java)。声明只包含业务场景和公开合成数据，不读取租户对象，不调用模型或工具。
+
+- 给出稳定的场景编码、名称、排序、建议的评测集名称及 1 至 20 条样本。编码以大写字母开头，只含大写字母、数字和下划线，最多 24 个字符。已有编码关系到存量版本及报告，不能随展示文案改变。多个 Agent 共享场景时须使用相同的声明。
+- 每条样本提供用户问题、模拟材料、预期事实、禁止说法、证据原文和建议关键词。证据须能在材料里逐字找到。规则和示例见[评测中心](../modules/ai-module.md#224-评测中心)。
+- 部署并启用业务 Agent 后，`GET /ai/evaluation/scenarios` 自动返回相应模板，无需为场景注册数据字典或维护前端分支。目录查询不运行 `prepare`。检查停用后新建和运行不可选，已有版本和报告仍能查询。
+
 ## 4. 新增通用对话 Agent 或编排图
 
 ### 4.1 配置对话 Agent 和编排图

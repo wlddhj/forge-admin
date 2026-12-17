@@ -6,12 +6,19 @@ import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.agent.evaluation.EvaluationRules;
+import com.forge.modules.ai.agent.evaluation.EvaluationScenarios;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Skill;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.dto.agent.Evaluation.Arm;
+import com.forge.modules.ai.dto.agent.Evaluation.Choice;
+import com.forge.modules.ai.dto.agent.Evaluation.Model;
+import com.forge.modules.ai.dto.agent.Evaluation.ModelOption;
+import com.forge.modules.ai.dto.agent.Evaluation.Options;
+import com.forge.modules.ai.dto.agent.Evaluation.Plan;
+import com.forge.modules.ai.dto.agent.Evaluation.SkillOption;
+import com.forge.modules.ai.dto.agent.Evaluation.Start;
 import com.forge.modules.ai.dto.request.ChatRequest;
-import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiEvaluationSet;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.enums.AiModelTypes;
@@ -29,7 +36,7 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class EvaluationPlanner {
     private final AgentCapabilityService capabilities;
-    private final AiAgentConfigService configs;
+    private final EvaluationScenarios scenarios;
     private final AiModelConfigMapper models;
     private final AiModelResolver resolver;
     private final TenantSkillCatalog skills;
@@ -49,15 +56,11 @@ public class EvaluationPlanner {
 
     /** 选择项按实际可用范围裁剪，技能选择仍须具备绑定权限。 */
     public Options options() {
-        var targets = configs.listAll().stream().filter(c -> Integer.valueOf(1).equals(c.getStatus())
-                && AiAgentConfig.MODE_BUSINESS.equals(c.getExecutionMode())
-                && EvaluationOverlay.SCENARIOS.containsKey(c.getAgentCode()))
-                .map(c -> new Target(c.getId(), c.getAgentName(), EvaluationOverlay.SCENARIOS.get(c.getAgentCode()))).toList();
         var available = models.selectList(new LambdaQueryWrapper<AiModelConfig>()
                 .select(AiModelConfig::getId, AiModelConfig::getModelName)
                 .eq(AiModelConfig::getStatus, 1).eq(AiModelConfig::getModelType, AiModelTypes.TEXT)
                 .orderByAsc(AiModelConfig::getId)).stream().map(m -> new ModelOption(m.getId(), m.getModelName())).toList();
-        return new Options(targets, available, canBind() ? skills.available().stream()
+        return new Options(scenarios.targets(), available, canBind() ? skills.available().stream()
                 .map(s -> new SkillOption(s.ref(), s.name())).toList() : List.of());
     }
 
@@ -71,7 +74,7 @@ public class EvaluationPlanner {
         var current = capabilities.resolve(start.agentId(), null, false);
         var view = current.view();
         if (!view.business() || current.definition() == null || view.globalOnly() || !view.enabled()
-                || !set.getScenario().equals(EvaluationOverlay.SCENARIOS.get(current.config().getAgentCode()))) {
+                || !scenarios.matches(current.config().getAgentCode(), set.getScenario())) {
             throw new BusinessException("请选择本场景已启用的业务 Agent");
         }
         if (!view.issues().isEmpty()) throw new BusinessException(view.issues().getFirst());

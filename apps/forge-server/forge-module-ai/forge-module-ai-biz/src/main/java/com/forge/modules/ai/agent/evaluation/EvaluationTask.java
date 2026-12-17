@@ -2,10 +2,15 @@ package com.forge.modules.ai.agent.evaluation;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
+import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
 import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.ai.client.LlmClient;
-import com.forge.modules.ai.dto.agent.Evaluation.*;
+import com.forge.modules.ai.dto.agent.Evaluation.Checkpoint;
+import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
+import com.forge.modules.ai.dto.agent.Evaluation.Model;
+import com.forge.modules.ai.dto.agent.Evaluation.Plan;
+import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiEvaluationItem;

@@ -5,6 +5,7 @@
       <template v-if="report">
         <div class="line">
           <strong>{{ report.batch.name }} v{{ report.batch.revision }}</strong>
+          <span>{{ report.batch.scenarioName || report.batch.scenario }}</span>
           <dict-value :dict-type="DICT_TYPE.AI_EVALUATION_FACTOR" :value="report.batch.factor" />
           <dict-value v-if="report.batch.state !== 'ARCHIVED'" :dict-type="DICT_TYPE.AI_TASK_STATE" :value="report.batch.state" />
           <dict-value :dict-type="DICT_TYPE.AI_EVALUATION_PILOT" :value="report.batch.pilotState" />

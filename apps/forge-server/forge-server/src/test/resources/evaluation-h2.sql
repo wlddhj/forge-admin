@@ -1,6 +1,6 @@
 -- 评测中心独立测试库结构。仅作用于测试数据源，无业务数据。
 -- 5B-1 AI 评测中心。无参数，在已完成 5A-3 的当前业务库执行，需具备建表、字典与菜单数据写入权限。
--- 新增三张租户表、六类字典及运行监控下的评测中心。可重复执行，不修改模型、技能和线上 Agent 绑定。
+-- 新增三张租户表、五类字典及运行监控下的评测中心。可重复执行，不修改模型、技能和线上 Agent 绑定。
 CREATE TABLE IF NOT EXISTS ai_evaluation_set (
     id BIGINT NOT NULL AUTO_INCREMENT,
     tenant_id BIGINT NOT NULL,

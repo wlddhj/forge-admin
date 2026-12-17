@@ -30,7 +30,7 @@
             </template>
           </vxe-column>
           <vxe-column field="scenario" title="场景" width="108">
-            <template #default="{ row }"><dict-value :dict-type="DICT_TYPE.AI_EVALUATION_SCENARIO" :value="row.scenario" /></template>
+            <template #default="{ row }">{{ row.scenarioName || row.scenario }}</template>
           </vxe-column>
           <vxe-column v-if="!reports" field="sampleCount" title="样本数" width="90" />
           <vxe-column v-if="!reports" field="fingerprint" title="版本指纹" min-width="134">
@@ -73,7 +73,7 @@
                 </template>
                 <dict-value :dict-type="DICT_TYPE.AI_EVALUATION_PILOT" :value="row.pilotState" />
               </div>
-              <dict-value v-else :dict-type="DICT_TYPE.AI_EVALUATION_SCENARIO" :value="row.scenario" />
+              <span v-else class="meta">{{ row.scenarioName || row.scenario }}</span>
             </template>
             <el-button v-if="reports" type="primary" link @click.stop="open(row.id)">查看报告</el-button>
             <template v-else>
