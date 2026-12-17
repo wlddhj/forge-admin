@@ -9,6 +9,7 @@ import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** 流程模块声明取证范围和结论格式；模型、预算、结果校验与运行记录由底座管理。 */
 @Slf4j
@@ -66,6 +68,14 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    @Override
+    public Application application() {
+        // 排查资格与实例访问权限分开判断。实例范围由批量诊断提交入口逐条复核。
+        if (!WorkflowPermissionSupport.canDiagnose()) return null;
+        return new Application("流程批量诊断", "选择多个流程实例，逐条核查审批进度或回调异常。",
+                Set.of("workflow:instance:list", "workflow:instance:query", "workflow:callback:query"));
+    }
 
     /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
     @Override public List<Phase> phases() { return List.of(DIAGNOSIS, PROGRESS); }

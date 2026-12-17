@@ -82,18 +82,19 @@
       </MobileBottomActions>
       <BotReportDialog v-if="ruleRow && configuring" v-model="configuring" :row="ruleRow" @success="getList" />
       <BotReportDrawer v-if="showReports && canViewReports" v-model="showReports" />
-      <BotFormDialog v-model="editing" :row="editRow" @success="reset" />
+      <BotFormDialog v-model="editing" :row="editRow" :initial-template="initialTemplate" @success="reset" />
       <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { botApi, type BotJob } from '@/api/ai/bot'
+import { botApi, type BotJob, type BotTemplate } from '@/api/ai/bot'
+import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import { useResponsive } from '@/composables/useResponsive'
@@ -129,6 +130,7 @@ const total = ref(0)
 const rows = ref<BotJob[]>([])
 const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<BotJob>(tableRef, isMobile)
 const editRow = ref<BotJob>()
+const initialTemplate = ref<BotTemplate>()
 const historyRow = ref<BotJob>()
 const editing = ref(false)
 const viewing = ref(false)
@@ -171,8 +173,9 @@ function reset() {
   resetState()
 }
 
-function edit(row?: BotJob) {
+function edit(row?: BotJob, template?: BotTemplate) {
   closeMobileActions()
+  initialTemplate.value = template
   editRow.value = row
   editing.value = true
 }
@@ -186,6 +189,7 @@ function openRule(row: BotJob) {
 // 同一页面切换操作租户时不能复用原岗位、人选、历史或迟到的列表响应。
 watch([() => store.tenantId, () => store.userInfo?.userId], () => {
   requestId++
+  initialTemplate.value = undefined
   editing.value = viewing.value = configuring.value = showReports.value = false
   rows.value = []
   total.value = 0
@@ -228,12 +232,39 @@ async function execute(row: BotJob, trial: boolean) {
   }
 }
 
+// 浏览器后退时隐藏应用中心打开的模板。缓存页面再次进入「我的巡检岗位」不能残留新建弹窗。
+onDeactivated(() => {
+  if (initialTemplate.value) {
+    editing.value = false
+    initialTemplate.value = undefined
+  }
+})
+
+// 目录只提供入口，模板必须在原岗位接口中仍可选。禁止自动保存、试跑或启用调度。
+const fromApplication = useApplicationEntry('/ai/bot', async (key, current) => {
+  await loadIfNeeded()
+  if (!current() || !allowed.value || editing.value) return false
+  await nextTick()
+  if (!ready.value || !current()) return false
+  query.keyword = query.state = ''
+  query.pageNum = 1
+  await getList()
+  if (!current()) return false
+  if (key === 'bot:mine') return true
+  if (!hasPermission('ai:bot:edit')) return false
+  const templates = await botApi.templates()
+  const selected = templates.find(t => 'template:' + t.code === key)
+  if (!current() || !selected || editing.value) return false
+  edit(undefined, selected)
+  return true
+})
+
 onMounted(async () => {
   await loadIfNeeded()
   ready.value = true
   await nextTick()
   if (tableRef.value && toolbarRef.value) tableRef.value.connect(toolbarRef.value)
-  await getList()
+  if (!fromApplication.value) await getList()
 })
 </script>
 

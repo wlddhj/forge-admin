@@ -38,6 +38,7 @@
 | 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
 | 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、按租户分发、引用查询、停用和紧急撤回 |
 | 租户与团队技能 | 租户发布私有版本，独立 Agent 可覆盖平台默认绑定，团队主管和每名专家分别选版 |
+| [应用中心](#221-应用中心) | 按租户和权限展示智能体、智能员工和业务应用，支持搜索、收藏及最近使用 |
 | 经验复用 | 本人验收成功运行并分享脱敏方法。独立审阅人可驳回或采纳为租户技能草稿 |
 | 长期记忆 | 本人确认个人偏好，获授权成员发布租户事实。支持触发词、有效期、纠错、删除、退出和使用记录 |
 | BOT 巡检 | 当前租户内本人负责的只读岗位，手动或定时检查流程积压，按日控制次数。支持汇报草稿、积压升级和审批后站内投递 |
@@ -488,14 +489,34 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 系统在本地识别成功步骤类型、已知工具编码和回答的表格、列表或标题结构，用固定的通用步骤生成方法。重复工具按第一次成功的顺序合并，失败步骤只提示有核验缺口，未知工具名称不输出。不会将对话、模型推理、工具参数、执行结果或记忆正文发给起草模型，也不会把它们放进候选。提取过程不调用模型，无法自动总结业务语义，适用条件和方法质量需人工核对。
 
+### 2.21 应用中心
+
+在「AI 管理 → 应用中心」按名称或用途搜索，按分类筛选。点击卡片右上角的星标可加入或移出「我的常用」，收藏按加入顺序排列。成功打开的应用会进入「最近使用」，最多显示六个不同的应用。两份列表按账号和操作租户独立保存，不影响首页菜单收藏。
+
+所有入口需要 `ai:application:query`，多租户部署下先选择具体租户。打开卡片不会调用模型、创建会话、发起审批或提交任务。
+
+| 应用 | 进入后的操作 | 额外条件 |
+| --- | --- | --- |
+| 单 Agent、智能体团队 | 打开智能对话并选中目标，首次发送时才创建会话。若已有未发送的内容，请先处理再切换 | `ai:chat:list`、`ai:chat:query`、`ai:chat:create`、`ai:agent:run`。单 Agent 另需 `ai:agent:query`，团队另需 `ai:team:query`。目标须启用且团队成员可用 |
+| 我的巡检岗位 | 打开本人岗位列表，查看记录或配置周期 | `ai:bot:query`。执行和汇报按[岗位权限](#216-bot-试点)校验 |
+| 流程积压巡检 | 打开已选中模板的新建表单，保存后岗位默认暂停 | `ai:bot:query`、`ai:bot:edit`、`workflow:instance:list`，岗位 Agent 已启用且工具获准使用 |
+| 合同 AI 评审 | 选择合同草稿，点击「AI 评审」查看记录，再按需发起评审 | `contract:contract:list`、`contract:contract:review`。分类树另需 `contract:category:list` |
+| 合同模板 AI 起草 | 打开起草表单，选择分类并输入需求 | `contract:template:list`、`contract:category:list`、`contract:template:create`、`contract:template:version` |
+| 流程批量诊断 | 勾选本页的流程实例，再点击「批量诊断」 | `workflow:instance:list`、`workflow:instance:query`、`workflow:callback:query` 和流程排查资格 |
+
+找不到应用时，先刷新目录，核对操作租户、角色、套餐、目标配置和模块是否已部署。应用停用或撤权后旧收藏不会授予访问权限。打开目标页时重新检查当前目录，目标失效会提示重新选择。原业务接口继续校验对象权限及状态。
+
+业务模块通过 `AgentDefinition.application()` 声明公开文案和所需权限，默认不登记。管理端在 `useApplicationEntry.ts` 将入口标识映射到固定的站内页面。新增入口时同时补齐映射、卡片动作和目标页校验。目录禁止返回提示词、凭据和业务正文。
+
 ---
 
 ## 3. 前端页面
 
-「AI 管理」下保留两个直接入口，其他页面按用途分组。目录随可见页面显示，原有链接和首页收藏继续使用原页面编号和路径。
+「AI 管理」下有三个直接入口，其他页面按用途分组。目录随可见页面显示，原有链接和首页收藏继续使用原页面编号和路径。
 
 | 分组 | 页面 | 路径 | 功能 |
 |------|------|------|------|
+| 直接入口 | 应用中心 | `views/ai/application` | 搜索有权使用的应用、维护个人收藏和查看最近使用 |
 | 直接入口 | 智能对话 | `views/ai/chat` | 发送消息、流式回答、折叠思考过程、模型切换、历史会话、Agent 或团队选择、执行时间线和长期记忆管理 |
 | 直接入口 | 人工待办 | `views/ai/agent/todo` | 按业务指定候选人办理写操作，或按权限办理通用工具审批 |
 | 智能体与自动化 | 智能体管理 | `views/ai/agent/config` | 查看生效能力、比较配置差异、只读试跑、编辑模型与预算、管理技能、绑定个人知识库、维护租户工具白名单、启停 Agent |
@@ -512,7 +533,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 历史会话在智能对话内管理，独立会话页面 `views/ai/conversation` 不占用菜单入口。
 
-前端接口定义见 `src/api/ai/` 下的 `chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`bot.ts`、`skill.ts`、`agentTeam.ts`、`usage.ts` 和 `sql-whitelist.ts`。
+前端接口定义见 `src/api/ai/` 下的 `application.ts`、`chat.ts`、`model.ts`、`document.ts`、`agent.ts`、`agentCapability.ts`、`bot.ts`、`skill.ts`、`agentTeam.ts`、`usage.ts` 和 `sql-whitelist.ts`。
 
 ---
 
@@ -692,6 +713,16 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | POST | `/ai/experience/{id}/reject` | 提交 `fingerprint` 和 `reason`，原因使用 `ai_experience_reason` 字典 |
 | POST | `/ai/experience/{id}/adopt` | 提交 `fingerprint` 和 `code`，创建私有工作稿并返回技能编号。并发处理冲突时刷新队列 |
 
+### 4.12 应用中心
+
+所有接口均需 `ai:application:query`，只操作登录人当前租户内的偏好。`key` 为目录返回的原始标识，失效或越权的标识统一返回 404。
+
+| 方法 | 路径 | 行为 |
+| --- | --- | --- |
+| GET | `/ai/application/list` | 返回可见入口 `entries`、有序收藏 `favorites` 和最近使用 `recent`。分类字典为 `ai_application_category` |
+| PUT | `/ai/application/favorite` | 传 `key` 和布尔值 `favorite`。重复收藏保留原顺序，取消收藏保留访问历史 |
+| POST | `/ai/application/visit` | 传 `key`。目标页成功进入后更新访问时间，不触发业务动作 |
+
 ---
 
 ## 5. 配置项
@@ -721,6 +752,7 @@ ai:
 | 表 | 说明 | 关键字段 |
 |----|------|---------|
 | `ai_model_config` | **唯一模型配置源** | `model_name`、`model_code`、`provider`、`api_endpoint`（base-url）、`api_key`、`max_tokens`、`temperature`、`context_window`、`input_price`/`output_price`、`is_default`、`status` |
+| `ai_application_preference` | 本人应用收藏与最近使用 | `tenant_id`、`user_id`、`app_key` 唯一，`favorite_time` 和 `visit_time` 独立。通用 SQL 目录禁止读取 |
 | `ai_chat_conversation` | 对话会话 | `conversation_id`（业务ID）、`user_id`、`model_id`、`title`、`summary`、`total_messages`、`total_tokens`、`total_cost`、`last_message_time` |
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
 | `ai_document` | 文档 | `attachment_id`（关联附件）、`file_name`、`content`（解析文本）、`summary`、`model_name`、`status`、`error_message` |
@@ -798,6 +830,8 @@ ai:
 **AI 菜单分组**　新库直接使用 `sql/init-ai.sql`。旧库在上述升级完成后备份菜单、角色菜单和套餐菜单，执行[菜单分组 SQL](../../sql/upgrade-20261217-ai-menu-groups.sql) 或等价的 `V2026121704__ai_menu_groups.sql`。升级仅根据已授权页面补齐角色和套餐的上级目录。已有用量统计保留原编号和授权，旧库缺少该页面时仅登记，按需分配 `ai:usage:query`。刷新服务端的 `menu` 缓存并重新登录，核对[页面分组](#3-前端页面)。仅有人工待办权限的账号应只看到人工待办。
 
 **普通对话添加个人偏好**　新库使用 `sql/init-ai.sql`。已有 4A 的旧库先备份，在更新后端前执行[普通对话来源升级 SQL](../../sql/upgrade-20261217-ai-memory-reply.sql) 或等价的 `V2026121705__ai_memory_reply.sql`。给 `ai_memory` 增加可空的 `source_reply_id`，已有条目保持原样。确认和修正操作在 `ai_memory_audit.reply_id` 记录普通回复编号，只有 `RECALL` 事件表示该轮使用了记忆。
+
+**5A-1 应用中心**　新库使用 `sql/init-ai.sql`。旧库备份后在部署前执行[应用中心增量脚本](../../sql/upgrade-20261217-ai-application.sql)或等价的 `V2026121706__ai_application.sql`。脚本登记应用分类、偏好表和 `/ai/application` 菜单。预留菜单编号 385 被占用时自动分配。默认仅授权内置平台角色。按需为租户套餐和角色配置「应用中心」及[各目标权限](#221-应用中心)，刷新菜单与字典缓存并重新登录。回退时撤销应用中心授权，保留个人偏好表，原业务入口可独立使用。
 
 `bash scripts/check-ai-mysql.sh` 使用隔离 MySQL 8.0 容器验证空库与旧库升级。已有本机 MySQL 可用 `--native` 启动临时实例。Jenkins 会运行同一脚本。
 

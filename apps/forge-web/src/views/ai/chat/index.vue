@@ -40,7 +40,7 @@
           <el-select v-if="!agentMode" v-model="selectedModelId" class="chat-target" aria-label="模型" placeholder="选择模型">
             <el-option v-for="model in modelList" :key="model.id" :label="model.modelName" :value="model.id" />
           </el-select>
-          <el-select v-else v-model="selectedAgentTarget" class="chat-target" aria-label="Agent 或团队" placeholder="选择 Agent / 团队">
+          <el-select v-else v-model="selectedAgentTarget" :disabled="fromApplication" class="chat-target" aria-label="Agent 或团队" placeholder="选择 Agent / 团队">
             <el-option-group label="单 Agent">
               <el-option v-for="agent in agentList" :key="agent.agentCode" :label="agent.agentName"
                 :value="'agent:' + agent.agentCode" />
@@ -198,6 +198,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { useResponsive } from '@/composables/useResponsive'
 import { useWebSocket } from '@/composables/useWebSocket'
+import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { hasPermission } from '@/directives/permission'
 import { getModelList, AI_MODEL_TYPE_TEXT } from '@/api/ai/model'
 import { createConversation, getConversationList, getConversationMessages, deleteConversation, updateConversationTitle, generateConversationTitle } from '@/api/ai/chat'
@@ -440,6 +441,13 @@ onUnmounted(() => {
 })
 
 onMounted(async () => {
+  if (!fromApplication.value) void loadTargets(true)
+  // 可单独获授权使用 Agent。未获模型管理查询权限时不请求普通模型列表。
+  if (!hasPermission('ai:model:query')) {
+    if (hasPermission('ai:chat:query')) void loadConversations()
+    else chatHistoryLoading.value = false
+    return
+  }
   try {
     modelList.value = (await getModelList(AI_MODEL_TYPE_TEXT)).filter(model => model.status === 1)
     const defaultModel = modelList.value.find(m => m.isDefault === 1) ?? modelList.value[0]
@@ -452,23 +460,24 @@ onMounted(async () => {
     // 请求错误由全局拦截器提示，保留可独立使用的 Agent 模式。
     chatHistoryLoading.value = false
   }
-  getAgentConfigs(1).then(list => {
-    agentList.value = list
-    if (list.length && !selectedAgentTarget.value) {
-      selectedAgentTarget.value = 'agent:' + list[0].agentCode
-    }
-  }).catch(() => { /* 无 Agent 权限时静默 */ })
-  getAgentTeams(1).then(teams => {
-    teamList.value = teams
-    if (!teams.length) return
-    if (!selectedAgentTarget.value) {
-      selectedAgentTarget.value = 'team:' + teams[0].teamCode
-    } else if (selectedAgentTarget.value.startsWith('team:')
-      && !teams.some(t => 'team:' + t.teamCode === selectedAgentTarget.value)) {
-      selectedAgentTarget.value = 'team:' + teams[0].teamCode
-    }
-  }).catch(() => { /* 无团队权限时静默 */ })
 })
+
+let targetRequest = 0
+/** 两种来源分别鉴权。应用中心进入时禁止默认选中首项，迟到的原页面请求也不得恢复默认值。 */
+async function loadTargets(selectDefault: boolean) {
+  const requestId = ++targetRequest
+  const [agents, teams] = await Promise.all([
+    hasPermission('ai:agent:query') ? getAgentConfigs(1).catch(() => []) : [],
+    hasPermission('ai:team:query') ? getAgentTeams(1).catch(() => []) : []
+  ])
+  if (requestId !== targetRequest) return
+  agentList.value = agents
+  teamList.value = teams
+  if (selectDefault && !selectedAgentTarget.value) {
+    if (agents.length) selectedAgentTarget.value = 'agent:' + agents[0].agentCode
+    else if (teams.length) selectedAgentTarget.value = 'team:' + teams[0].teamCode
+  }
+}
 
 const pickImages = () => imageInputRef.value?.click()
 
@@ -565,14 +574,18 @@ const pollRunResult = (reply: AgentSessionItem, runId: number) => {
 }
 
 /** Agent 会话列表 */
+let agentHistoryRequest = 0
 const loadAgentConversations = async () => {
+  if (!hasPermission('ai:agent:query')) return
+  const token = ++agentHistoryRequest
   agentHistoryLoading.value = true
   try {
-    agentConversations.value = await getAgentConversations()
+    const list = await getAgentConversations()
+    if (token === agentHistoryRequest) agentConversations.value = list
   } catch {
     // 忽略，不影响新对话
   } finally {
-    agentHistoryLoading.value = false
+    if (token === agentHistoryRequest) agentHistoryLoading.value = false
   }
 }
 
@@ -665,6 +678,44 @@ watch(agentMode, (enabled) => {
   }
   scrollToBottom()
 })
+
+let targetsReady: Promise<void>
+// 从应用中心进入新上下文。旧会话仍可从历史找回，直到手动发送才创建新会话。
+const fromApplication = useApplicationEntry('/ai/chat', async (key, current) => {
+  await targetsReady
+  if (!current() || !agentMode.value || selectedAgentTarget.value || currentAgentConversationId.value) return false
+  const agent = agentList.value.find(a => 'agent:' + a.id === key && a.status === 1 && a.executionMode !== 'BUSINESS')
+  const team = teamList.value.find(t => 'team:' + t.id === key && t.status === 1)
+  if (agent) selectedAgentTarget.value = 'agent:' + agent.agentCode
+  else if (team) selectedAgentTarget.value = 'team:' + team.teamCode
+  return !!selectedAgentTarget.value
+}, () => {
+  if (isStreaming.value || inputMessage.value || agentImages.value.length) {
+    ElMessage.warning('请先处理当前对话或未发送的内容，再从应用中心切换')
+    return false
+  }
+  selectedAgentTarget.value = ''
+  currentAgentConversationId.value = undefined
+  agentSessions.value = []
+  agentMode.value = hasPermission('ai:agent:run')
+  targetsReady = loadTargets(false)
+  return true
+})
+
+watch([() => userStore.tenantId, () => userStore.userInfo?.userId], () => {
+  targetRequest++
+  agentHistoryRequest++
+  agentList.value = []
+  teamList.value = []
+  agentConversations.value = []
+  agentHistoryLoading.value = false
+  selectedAgentTarget.value = ''
+  currentAgentConversationId.value = undefined
+  agentSessions.value = []
+  agentImages.value = []
+  inputMessage.value = ''
+  if (userStore.userInfo?.userId) void loadTargets(false)
+}, { flush: 'sync' })
 
 const handleAgentSend = async () => {
   const content = inputMessage.value.trim()

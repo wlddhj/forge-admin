@@ -2,9 +2,9 @@
   <div class="app-container">
     <div class="aside-tree-layout">
     <!-- 左侧分类树（点击筛选，选父含子孙） -->
-    <CategoryAsideTree v-model="queryParams.categoryId" @select="handleQuery" />
+    <CategoryAsideTree v-if="showCategories" v-model="queryParams.categoryId" @select="handleQuery" />
 
-    <div class="aside-main">
+    <div class="aside-main" :class="{ 'with-categories': showCategories }">
     <!-- 搜索栏 -->
     <el-card shadow="never" class="search-card">
       <el-form :model="queryParams" inline>
@@ -14,7 +14,7 @@
         <el-form-item label="合同编号">
           <el-input v-model="queryParams.contractNo" placeholder="如 CT-LD-20261116-0001" clearable />
         </el-form-item>
-        <el-form-item label="状态">
+        <el-form-item v-if="!reviewMode" label="状态">
           <el-select v-model="queryParams.status" placeholder="请选择" clearable style="width: 120px">
             <el-option
               v-for="item in statusOptions"
@@ -35,11 +35,15 @@
     <el-card shadow="never" class="table-card">
       <vxe-toolbar ref="toolbarRef" custom>
         <template #buttons>
-          <el-button v-permission="'contract:contract:create'" type="primary" @click="openForm(null)">
+          <template v-if="reviewMode">
+            <strong>选择待评审草稿</strong>
+            <el-button type="primary" link @click="exitReview">返回合同列表</el-button>
+          </template>
+          <el-button v-else-if="hasPermission('contract:contract:create')" type="primary" @click="openForm(null)">
             <el-icon><Plus /></el-icon>新建合同
           </el-button>
-          <el-button @click="router.push('/my/agent-todos')">我的 Agent 待办</el-button>
-          <el-button v-permission="'contract:contract:export'" @click="handleExport">
+          <el-button v-if="!reviewMode" @click="router.push('/my/agent-todos')">我的 Agent 待办</el-button>
+          <el-button v-if="!reviewMode && hasPermission('contract:contract:export')" @click="handleExport">
             <el-icon><Download /></el-icon>导出清单
           </el-button>
         </template>
@@ -61,9 +65,10 @@
         border="none"
         stripe
         show-overflow="tooltip"
+        show-header-overflow="tooltip"
       >
-        <vxe-column type="seq" title="序号" width="60" align="center" />
-        <vxe-column field="contractNo" title="合同编号" width="200">
+        <vxe-column v-if="!(reviewMode && isMobile)" type="seq" title="序号" width="60" align="center" />
+        <vxe-column v-if="!(reviewMode && isMobile)" field="contractNo" title="合同编号" width="200">
           <template #default="{ row }">{{ row.contractNo || '-' }}</template>
         </vxe-column>
         <vxe-column field="title" title="合同标题" min-width="180" />
@@ -86,32 +91,39 @@
         <vxe-column title="创建时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createTime) }}</template>
         </vxe-column>
-        <vxe-column title="操作" width="340" fixed="right">
+        <vxe-column title="操作" :width="reviewMode ? 130 : 340" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'contract:contract:list'" type="primary" link size="small"
+            <!-- 可切换的操作列由 Vue 管理节点，避免权限指令移除节点后无法更新缓存表格。 -->
+            <el-button v-if="hasPermission('contract:contract:list')" type="primary" link size="small"
               @click.stop="openDetail(row)">
               详情
             </el-button>
-            <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:update'"
-              type="primary" link size="small" @click.stop="openForm(row)">
-              {{ row.status === 0 ? '编辑' : '重新编辑' }}
+            <el-button v-if="reviewMode && row.status === 0 && hasPermission('contract:contract:review')"
+              type="primary" link size="small" @click.stop="review(row)">
+              AI 评审
             </el-button>
-            <el-button v-if="row.status === 0" v-permission="'contract:contract:update'"
-              type="primary" link size="small" :loading="generating.has(row.id)" @click.stop="proposeTitle(row)">
-              AI 标题建议
-            </el-button>
-            <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:submit'"
-              type="success" link size="small" @click.stop="submit(row)">
-              提交审批
-            </el-button>
-            <el-button v-permission="'contract:contract:print'"
-              type="warning" link size="small" @click.stop="printRow(row)">
-              打印
-            </el-button>
-            <el-button v-if="row.status === 0" v-permission="'contract:contract:delete'"
-              type="danger" link size="small" @click.stop="remove(row)">
-              删除
-            </el-button>
+            <template v-if="!reviewMode">
+              <el-button v-if="isEditableStatus(row.status) && hasPermission('contract:contract:update')"
+                type="primary" link size="small" @click.stop="openForm(row)">
+                {{ row.status === 0 ? '编辑' : '重新编辑' }}
+              </el-button>
+              <el-button v-if="row.status === 0 && hasPermission('contract:contract:update')"
+                type="primary" link size="small" :loading="generating.has(row.id)" @click.stop="proposeTitle(row)">
+                AI 标题建议
+              </el-button>
+              <el-button v-if="isEditableStatus(row.status) && hasPermission('contract:contract:submit')"
+                type="success" link size="small" @click.stop="submit(row)">
+                提交审批
+              </el-button>
+              <el-button v-if="hasPermission('contract:contract:print')"
+                type="warning" link size="small" @click.stop="printRow(row)">
+                打印
+              </el-button>
+              <el-button v-if="row.status === 0 && hasPermission('contract:contract:delete')"
+                type="danger" link size="small" @click.stop="remove(row)">
+                删除
+              </el-button>
+            </template>
           </template>
         </vxe-column>
       </vxe-table>
@@ -124,6 +136,8 @@
     <!-- 新建/编辑草稿 -->
     <ContractForm v-model="formVisible" :contract="editing" @success="getList" />
     <!-- 详情抽屉 -->
+    <ContractReviewDialog v-if="reviewVisible && reviewRow" v-model="reviewVisible"
+      :contract-id="reviewRow.id" :contract-title="reviewRow.title" :draft="reviewRow.status === 0" />
     <ContractDetail v-model="detailVisible" :contract-id="detailId" @updated="getList" />
     <!-- 列表行直接打印 -->
     <PrintDialog v-model="printVisible" :contract-id="printId" />
@@ -133,8 +147,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useApplicationEntry } from '@/composables/useApplicationEntry'
+import { hasPermission } from '@/directives/permission'
+import { useResponsive } from '@/composables/useResponsive'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -148,11 +165,13 @@ import { useDict } from '@/composables/useDict'
 import { isEditableStatus, type ContractItem } from '@/types/contract'
 import ContractForm from './components/ContractForm.vue'
 import ContractDetail from './components/ContractDetail.vue'
+import ContractReviewDialog from './components/ContractReviewDialog.vue'
 import PrintDialog from './components/PrintDialog.vue'
 
 defineOptions({ name: 'ContractContract' })
 
 const router = useRouter()
+const { isMobile } = useResponsive()
 const generating = reactive(new Set<string>())
 
 /** 用草稿现有主题生成建议，允许用户先补充项目或标的。取消输入时结束本次发起。 */
@@ -196,7 +215,7 @@ onMounted(() => {
   if (tableRef.value && toolbarRef.value) {
     tableRef.value.connect(toolbarRef.value)
   }
-  getList()
+  if (!fromApplication.value) getList()
 })
 
 // ========== 列表 ==========
@@ -231,7 +250,7 @@ const handleQuery = () => {
 const handleReset = () => {
   queryParams.title = undefined
   queryParams.contractNo = undefined
-  queryParams.status = undefined
+  queryParams.status = reviewMode.value ? 0 : undefined
   handleQuery()
 }
 
@@ -246,6 +265,37 @@ const printId = ref('')
 const openForm = (row: ContractItem | null) => {
   editing.value = row
   formVisible.value = true
+}
+
+const reviewMode = ref(false)
+// 分类树另需查询权限。手机选择合同草稿时优先展示标题和评审操作，不留左树占位。
+const showCategories = computed(() => hasPermission('contract:category:list') && !(reviewMode.value && isMobile.value))
+const reviewVisible = ref(false)
+const reviewRow = ref<ContractItem>()
+
+// 离开缓存页面时清除跨页面挂载的评审弹窗和已选对象。
+onDeactivated(() => {
+  reviewVisible.value = false
+  reviewRow.value = undefined
+})
+
+// 评审入口只展示草稿，用户选择合同后再打开现有评审记录，是否提交仍由本人确认。
+const fromApplication = useApplicationEntry('/contract/contract', async (_, current) => {
+  if (!hasPermission('contract:contract:review')) return false
+  reviewMode.value = true
+  Object.assign(queryParams, { status: 0, pageNum: 1, categoryId: undefined, contractNo: undefined, title: undefined })
+  await getList()
+  return current() && reviewMode.value
+})
+
+function exitReview() {
+  reviewMode.value = false
+  handleReset()
+}
+
+function review(row: ContractItem) {
+  reviewRow.value = row
+  reviewVisible.value = true
 }
 
 const openDetail = (row: ContractItem) => {
@@ -308,7 +358,7 @@ const handleExport = async () => {
     left: 0;
   }
 
-  .aside-main {
+  .aside-main.with-categories {
     margin-left: 232px; // 树宽 220 + 间距 12
   }
 }

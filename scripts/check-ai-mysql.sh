@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -56,7 +56,13 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
-DROP TABLE ai_experience;
+DROP TABLE ai_experience, ai_application_preference;
+DELETE FROM sys_dict_data WHERE dict_type='ai_application_category';
+DELETE FROM sys_dict_type WHERE dict_type='ai_application_category';
+DELETE FROM sys_role_menu WHERE menu_id=385;
+DELETE FROM sys_menu WHERE id=385;
+INSERT INTO sys_menu (id, menu_name, parent_id, route_path, menu_type, permission)
+VALUES (385, '自定义菜单', 0, '/custom-app', 1, 'custom:app');
 DROP TABLE ai_memory, ai_memory_audit, ai_memory_setting;
 DROP TABLE ai_agent_access, ai_bot_report_rule, ai_bot_report, ai_bot_execution, ai_bot, ai_agent_job_execution;
 DROP TABLE ai_tenant_skill_audit, ai_tenant_skill_version, ai_tenant_skill, ai_skill_grant, ai_tenant_skill_binding;
@@ -91,6 +97,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-application.sql "$ai_migrations/V2026121706__ai_application.sql"
 cmp sql/upgrade-20261217-ai-memory-reply.sql "$ai_migrations/V2026121705__ai_memory_reply.sql"
 cmp sql/upgrade-20261217-ai-menu-groups.sql "$ai_migrations/V2026121704__ai_menu_groups.sql"
 for pass in 1 2; do
@@ -101,7 +108,7 @@ for pass in 1 2; do
         sql/upgrade-20261216-agent-skills.sql sql/upgrade-20261216-skill-center.sql sql/upgrade-20261216-tenant-skills.sql \
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
         sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
-        sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql; do
+        sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -121,8 +128,14 @@ assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',complete
 
 # 按路径校验分组与顺序，兼容旧版自增编号。比较新库与旧库的页面及操作授权边界。
 for database in agent_fresh agent_upgrade; do
-    assert_sql "$database" '智能对话,人工待办,智能体与自动化,知识与技能,运行监控,平台设置' \
+    assert_sql "$database" '应用中心,智能对话,人工待办,智能体与自动化,知识与技能,运行监控,平台设置' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=300"
+    assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.route_path='/ai/application' AND m.permission='ai:application:query'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission='ai:application:query'"
+    assert_sql "$database" 3 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_application_category'"
+    sql "$database" -e "INSERT INTO ai_application_preference(tenant_id,user_id,app_key,favorite_time) VALUES(7,71,'agent:1',NOW()),(7,72,'agent:1',NULL),(8,71,'agent:1',NULL)"
+    sql "$database" < "$ai_migrations/V2026121706__ai_application.sql"
+    assert_sql "$database" '3:1' "SELECT CONCAT(COUNT(*),':',COUNT(favorite_time)) FROM ai_application_preference"
     assert_sql "$database" '智能体管理,智能体团队,定时任务,BOT 巡检' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
     assert_sql "$database" '310,357,350' "SELECT GROUP_CONCAT(id ORDER BY sort_order) FROM sys_menu WHERE parent_id=381"
@@ -131,7 +144,7 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE r.role_id=1 AND m.parent_id=300 AND m.menu_type=0 AND m.permission IS NULL"
 done
 assert_sql agent_upgrade '我的资料:0' "SELECT CONCAT(menu_name,':',visible) FROM sys_menu WHERE id=310"
-assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id=380'
+assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id IN (380,385)'
 assert_sql agent_upgrade '/ai/agent/config,/ai/automation' "SELECT GROUP_CONCAT(route_path ORDER BY route_path) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=9901"
 assert_sql agent_upgrade 336 'SELECT menu_id FROM sys_role_menu WHERE role_id=9902'
 assert_sql agent_upgrade '310,334,381,382' 'SELECT GROUP_CONCAT(menu_id ORDER BY menu_id) FROM sys_tenant_package_menu WHERE tenant_package_id=9901'

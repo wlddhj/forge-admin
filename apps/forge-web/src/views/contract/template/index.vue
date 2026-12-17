@@ -135,12 +135,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { hasAllPermissions } from '@/directives/permission'
+import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { formatDateTime } from '@/utils/dateFormat'
 import CategoryAsideTree from '@/views/contract/components/CategoryAsideTree.vue'
 import TablePagination from '@/components/TablePagination.vue'
@@ -168,7 +169,7 @@ onMounted(() => {
   if (tableRef.value && toolbarRef.value) {
     tableRef.value.connect(toolbarRef.value)
   }
-  getList()
+  if (!fromApplication.value) getList()
 })
 
 const paperLabel = (code: PaperSizeCode): string => {
@@ -219,6 +220,17 @@ const editingDraft = ref<EditableTemplateDraft | null>(null)
 const draftDialogVisible = ref(false)
 const canDraftTemplate = computed(() =>
   hasAllPermissions(['contract:category:list', 'contract:template:create', 'contract:template:version']))
+
+// 起草弹窗挂载到 body，缓存页退回应用中心时必须移除遮罩。
+onDeactivated(() => { draftDialogVisible.value = false })
+
+// 只展开初稿需求表单。分类、要求与是否调用模型均由用户在原弹窗内决定。
+const fromApplication = useApplicationEntry('/contract/template', async (_, current) => {
+  await getList()
+  if (!current() || !canDraftTemplate.value || editorVisible.value) return false
+  draftDialogVisible.value = true
+  return true
+})
 
 const openEditor = (row: TemplateItem) => {
   editingDraft.value = null

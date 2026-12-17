@@ -54,7 +54,8 @@ import { useUserStore } from '@/stores/user'
 
 // row 为空时新建，保存成功后通知列表刷新。禁止将展示字段或身份原样回传。
 const visible = defineModel<boolean>({ required: true })
-const props = defineProps<{ row?: BotJob }>()
+// 从应用卡片新建时使用本次已复核的唯一模板，不能自动换用列表首项。
+const props = defineProps<{ row?: BotJob; initialTemplate?: BotTemplate }>()
 const emit = defineEmits<{ success: [] }>()
 const user = useUserStore()
 const owner = computed(() => props.row?.ownerName || user.userInfo?.nickname || user.userInfo?.username || '当前用户')
@@ -87,7 +88,7 @@ watch([visible, () => props.row], async ([open, row]) => {
   }
   formRef.value?.clearValidate()
   try {
-    const data = await botApi.templates()
+    const data = !row && props.initialTemplate ? [props.initialTemplate] : await botApi.templates()
     if (current !== generation) return
     templates.value = data
     if (!row && data.length) {

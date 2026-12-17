@@ -74,6 +74,7 @@ export const DICT_TYPE = {
   AI_MEMORY_SCOPE: 'ai_memory_scope',
   AI_MEMORY_ACTION: 'ai_memory_action',
   /** 经验候选的审阅结果和受控驳回原因。 */
+  AI_APPLICATION_CATEGORY: 'ai_application_category',
   AI_EXPERIENCE_STATE: 'ai_experience_state',
   AI_EXPERIENCE_REASON: 'ai_experience_reason',
   AI_SKILL_STATE: 'ai_skill_state',

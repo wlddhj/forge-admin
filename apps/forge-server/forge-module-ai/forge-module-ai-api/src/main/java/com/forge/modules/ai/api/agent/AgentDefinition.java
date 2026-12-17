@@ -16,6 +16,17 @@ public interface AgentDefinition<I, R> {
     /** 稳定编码、业务边界与首次安装的默认配置。管理员配置只能在代码声明的范围内生效。 */
     Spec spec();
 
+    /** 业务模块按当前身份声明入口。默认不公开，声明只读元数据，不加载业务对象或执行 Agent。 */
+    default Application application() { return null; }
+
+    /** 目录专用文案和必须同时具备的菜单、操作权限。导航使用定义编码，不接受可配置 URL。 */
+    record Application(String name, String description, Set<String> permissions) {
+        public Application {
+            permissions = Set.copyOf(permissions);
+            if (permissions.isEmpty()) throw new IllegalArgumentException("应用必须声明访问权限");
+        }
+    }
+
     /** 最终答案的 JSON 类型。record 构造器可校验必填字段、长度和枚举等领域约束。 */
     Class<R> resultType();
 

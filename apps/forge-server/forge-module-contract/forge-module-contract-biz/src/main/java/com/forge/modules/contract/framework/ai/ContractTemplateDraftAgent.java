@@ -291,6 +291,13 @@ public class ContractTemplateDraftAgent implements AgentDefinition<ContractTempl
 
     @Override public Spec spec() { return SPEC; }
 
+    @Override
+    public Application application() {
+        return new Application("合同模板 AI 起草", "选择合同分类，描述业务需求，生成可编辑的模板初稿。",
+                Set.of("contract:template:list", "contract:category:list", "contract:template:create",
+                        "contract:template:version"));
+    }
+
     /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
     @Override public List<AgentDefinition.Phase> phases() { return List.of(PREVIEW, OUTLINE, CHAPTER); }
 

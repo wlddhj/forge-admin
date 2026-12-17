@@ -15,6 +15,7 @@ import org.springframework.stereotype.Component;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** 流程积压巡检岗位。工作流库提供事实，模型只选择核对方向，流程名和统计值始终从证据生成。 */
 @Component
@@ -44,6 +45,12 @@ public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Co
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    @Override
+    public Application application() {
+        return new Application("流程积压巡检", "创建个人巡检岗位，定期查看近七天的流程积压与核对建议。",
+                Set.of("ai:bot:query", "ai:bot:edit"));
+    }
     @Override public List<Phase> phases() { return List.of(INSPECT); }
     @Override public Class<Conclusion> resultType() { return Conclusion.class; }
     @Override public boolean preferFastResponse() { return true; }

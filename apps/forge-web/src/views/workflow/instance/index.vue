@@ -68,10 +68,14 @@
         @checkbox-range-end="updateDiagnosisSelection"
       >
         <vxe-column v-if="canDiagnose" type="checkbox" width="44" />
-        <vxe-column type="seq" title="序号" width="60" />
-        <vxe-column field="processNo" title="流程编号" width="160" />
+        <!-- 手机批量选择时先看到实例名称与勾选框，编号与名称一起展示。 -->
+        <vxe-column v-if="!isMobile" type="seq" title="序号" width="60" />
+        <vxe-column v-if="!isMobile" field="processNo" title="流程编号" width="160" />
         <vxe-column title="流程名称" min-width="160" show-overflow>
-          <template #default="{ row }">{{ row.instanceTitle || row.processDefinitionName }}</template>
+          <template #default="{ row }">
+            {{ row.instanceTitle || row.processDefinitionName }}
+            <small v-if="isMobile && row.processNo"> · {{ row.processNo }}</small>
+          </template>
         </vxe-column>
         <vxe-column field="startUserName" title="发起人" width="100" />
         <vxe-column field="currentActivityName" title="当前节点" width="120" />
@@ -113,7 +117,7 @@
             {{ row.endTime ? formatDateTime(row.endTime) : '-' }}
           </template>
         </vxe-column>
-        <vxe-column title="操作" width="150" fixed="right">
+        <vxe-column title="操作" :width="isMobile ? 115 : 150" fixed="right">
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click.stop="handleDetail(row)">详情</el-button>
             <el-button
@@ -168,6 +172,7 @@ import { useResponsive } from '@/composables/useResponsive'
 import BatchDiagnosisDialog from './components/BatchDiagnosisDialog.vue'
 import InstanceDetailDrawer from './components/InstanceDetailDrawer.vue'
 import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
+import { useApplicationEntry } from '@/composables/useApplicationEntry'
 
 const { isMobile } = useResponsive()
 
@@ -292,8 +297,16 @@ const handleCancel = async (row: ProcessInstance) => {
   }
 }
 
+// 从应用中心返回缓存页面时也清除上次勾选，只让用户选择当前有权查看的实例。
+const fromApplication = useApplicationEntry('/workflow/instance', async (_, current) => {
+  await getList()
+  if (!current() || !canDiagnose.value) return false
+  ElMessage.info('请勾选需要排查的流程实例，再点击「批量诊断」')
+  return true
+})
+
 onMounted(() => {
-  getList()
+  if (!fromApplication.value) getList()
 })
 </script>
 

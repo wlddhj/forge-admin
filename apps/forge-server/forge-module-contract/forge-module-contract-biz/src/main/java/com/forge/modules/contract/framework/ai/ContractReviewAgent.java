@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -63,6 +64,12 @@ public class ContractReviewAgent implements AgentDefinition<ContractReviewAgent.
     }
 
     @Override public Spec spec() { return SPEC; }
+
+    @Override
+    public Application application() {
+        return new Application("合同 AI 评审", "检查合同草稿中的条款风险、歧义与遗漏，逐项核对原文。",
+                Set.of("contract:contract:list", "contract:contract:review"));
+    }
 
     /** 与执行入口共用阶段定义，预览只读取时限、协议和输出上限。 */
     @Override public List<Phase> phases() { return List.of(SECTION, COMPACT_SECTION, WHOLE, COMPACT_WHOLE); }
