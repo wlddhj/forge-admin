@@ -1,5 +1,5 @@
 <template>
-  <el-drawer v-model="visible" title="权限诊断" :size="isMobile ? '100%' : 'min(740px, 94vw)'" destroy-on-close>
+  <el-drawer v-model="visible" title="权限诊断" :size="isMobile ? '100%' : 'min(880px, 94vw)'" destroy-on-close>
     <div v-loading="loading" class="diagnosis">
       <template v-if="data">
         <div class="heading">
@@ -26,36 +26,81 @@
             转为角色授权账号
           </el-button>
         </section>
-        <el-tabs v-model="tab">
+        <el-tabs v-model="tab" class="diagnosis-tabs">
           <el-tab-pane name="sources" label="权限来源">
             <div class="filters">
               <el-input v-model="keyword" placeholder="搜索权限码、菜单或角色" clearable />
               <el-checkbox v-model="restrictedOnly">只看未生效来源</el-checkbox>
             </div>
-            <p class="note">同一权限可由多个角色授予。权限码生效后，具体操作还须满足数据范围和业务条件。</p>
-            <el-empty v-if="!filtered.length" :image-size="70" :description="emptyText" />
-            <article v-for="source in pageRows" :key="source.roleId + '-' + source.menuId" class="item">
-              <div>
-                <strong>{{ source.menuName }}</strong>
-                <code>{{ source.permission }}</code>
-                <div class="note">{{ roleNames.get(String(source.roleId)) }} · 角色 #{{ source.roleId }}</div>
-              </div>
-              <span :class="source.reason ? 'restricted' : 'granted'">{{ source.reason || '已生效' }}</span>
-            </article>
-            <TablePagination v-if="filtered.length > 20" v-model:page-num="page" v-model:page-size="size" :total="filtered.length" />
+            <p class="note">同一权限可由多个角色授予。具体操作还须满足数据范围和业务条件。</p>
+            <!-- 仅挂载当前页签，避免隐藏表格按零宽度计算列宽。手机上合并相关字段，保留权限码和失败原因。 -->
+            <div v-if="tab === 'sources'" class="table-area">
+              <vxe-table id="userPermissionSourceTable" ref="sourceTable" :data="pageRows" height="100%"
+                :seq-config="{ seqMethod }" :empty-text="emptyText" :show-overflow="false"
+                :scroll-y="{ enabled: false }" show-header-overflow="tooltip" stripe border="none">
+                <vxe-column v-if="!isMobile" type="seq" title="序号" width="52" align="center" />
+                <vxe-column field="menuName" :title="isMobile ? '菜单 / 权限码' : '菜单名称'" :min-width="isMobile ? 134 : 96">
+                  <template #default="{ row: source }">
+                    {{ source.menuName }}
+                    <code v-if="isMobile">{{ source.permission }}</code>
+                  </template>
+                </vxe-column>
+                <vxe-column v-if="!isMobile" field="permission" title="权限码" min-width="184">
+                  <template #default="{ row: source }"><code>{{ source.permission }}</code></template>
+                </vxe-column>
+                <vxe-column field="roleName" title="授权角色" :min-width="isMobile ? 76 : 106">
+                  <template #default="{ row: source }">
+                    {{ source.roleName }} <span class="secondary">#{{ source.roleId }}</span>
+                    <code v-if="isMobile">{{ source.roleCode }}</code>
+                  </template>
+                </vxe-column>
+                <vxe-column v-if="!isMobile" field="roleCode" title="角色编码" min-width="104">
+                  <template #default="{ row: source }"><code>{{ source.roleCode }}</code></template>
+                </vxe-column>
+                <vxe-column field="reason" title="生效情况" :width="isMobile ? 96 : 136">
+                  <template #default="{ row: source }">
+                    <span class="result" :class="{ restricted: source.reason }">{{ source.reason || '已生效' }}</span>
+                  </template>
+                </vxe-column>
+              </vxe-table>
+            </div>
+            <TablePagination v-if="filtered.length > Math.min(size, 20)" v-model:page-num="page" v-model:page-size="size"
+              :total="filtered.length" />
           </el-tab-pane>
           <el-tab-pane name="roles" label="角色与范围">
             <p class="note">{{ scopeHint }}</p>
             <p v-if="data.departmentIds.length" class="departments">生效部门 ID · {{ data.departmentIds.join('、') }}</p>
-            <el-empty v-if="!data.roles.length" description="没有绑定角色" :image-size="70" />
-            <article v-for="role in data.roles" :key="role.id" class="item">
-              <div>
-                <strong>{{ role.name }} · #{{ role.id }}</strong>
-                <code>{{ role.code }}</code>
-              </div>
-              <dict-value v-if="role.active" :dict-type="DICT_TYPE.SYS_DATA_SCOPE" :value="role.scope" />
-              <span v-else class="restricted">角色已停用</span>
-            </article>
+            <div v-if="tab === 'roles'" class="table-area">
+              <vxe-table id="userPermissionRoleTable" :data="data.roles" height="100%" empty-text="没有绑定角色"
+                :row-config="{ keyField: 'id' }" :show-overflow="false" :scroll-y="{ enabled: false }"
+                show-header-overflow="tooltip" stripe border="none">
+                <vxe-column v-if="!isMobile" type="seq" title="序号" width="52" align="center" />
+                <vxe-column v-if="!isMobile" field="id" title="角色 ID" min-width="82" />
+                <vxe-column field="name" title="角色名称" :min-width="isMobile ? 102 : 120">
+                  <template #default="{ row: role }">
+                    {{ role.name }}
+                    <template v-if="isMobile">
+                      <span class="secondary"> #{{ role.id }}</span>
+                      <code>{{ role.code }}</code>
+                    </template>
+                  </template>
+                </vxe-column>
+                <vxe-column v-if="!isMobile" field="code" title="角色编码" min-width="152">
+                  <template #default="{ row: role }"><code>{{ role.code }}</code></template>
+                </vxe-column>
+                <vxe-column field="active" title="角色状态" :width="isMobile ? 78 : 100" align="center">
+                  <template #default="{ row: role }">
+                    <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="role.active ? 1 : 0" />
+                  </template>
+                </vxe-column>
+                <vxe-column field="scope" title="数据范围" :min-width="isMobile ? 120 : 168">
+                  <template #default="{ row: role }">
+                    <dict-value v-if="role.active" :dict-type="DICT_TYPE.SYS_DATA_SCOPE" :value="role.scope" />
+                    <span v-else class="secondary">—</span>
+                  </template>
+                </vxe-column>
+              </vxe-table>
+            </div>
           </el-tab-pane>
           <el-tab-pane v-if="canReadHistory" name="history" label="变更记录">
             <UserPermissionHistory v-if="tab === 'history'" :user-id="data.userId" />
@@ -72,10 +117,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import type { VxeTableInstance } from 'vxe-table'
 import { diagnoseUser, retireLegacyAdmin, type PermissionDiagnosis } from '@/api/system/permissionDiagnosis'
 import DictValue from '@/components/DictValue.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableSeq } from '@/composables/useTableSeq'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasAllPermissions, hasPermission } from '@/directives/permission'
 import { useUserStore } from '@/stores/user'
@@ -95,6 +142,8 @@ const keyword = ref('')
 const restrictedOnly = ref(false)
 const page = ref(1)
 const size = ref(20)
+const sourceTable = ref<VxeTableInstance>()
+const { seqMethod } = useTableSeq({ currentPage: page, pageSize: size })
 const loading = ref(false)
 const submitting = ref(false)
 let sequence = 0
@@ -121,21 +170,28 @@ const scopeHint = computed(() => {
   return '按有效角色的数据范围码值取最小值。自定义范围合并所有启用的自定义角色所选部门。'
 })
 
-const roleNames = computed(() => new Map(data.value?.roles.map(role => [String(role.id), role.name + ' · ' + role.code])))
+// 同一菜单可能被多个角色授予，按绑定逐条展示。服务端长整型可能序列化为字符串。
+const rolesById = computed(() => new Map(data.value?.roles.map(role => [String(role.id), role])))
 const filtered = computed(() => {
   const search = keyword.value.trim().toLowerCase()
-  return data.value?.sources.filter(row =>
-    (!restrictedOnly.value || row.reason) &&
-    [row.permission, row.menuName, roleNames.value.get(String(row.roleId))].join(' ').toLowerCase().includes(search)
-  ) ?? []
+  return data.value?.sources.filter(row => {
+    if (restrictedOnly.value && !row.reason) return false
+    if (!search) return true
+    const role = rolesById.value.get(String(row.roleId))
+    return [row.permission, row.menuName, role?.name, role?.code].join(' ').toLowerCase().includes(search)
+  }) ?? []
 })
-const pageRows = computed(() => filtered.value.slice((page.value - 1) * size.value, page.value * size.value))
+const pageRows = computed(() => filtered.value.slice((page.value - 1) * size.value, page.value * size.value).map(row => {
+  const role = rolesById.value.get(String(row.roleId))
+  return { ...row, roleName: role?.name || '—', roleCode: role?.code || '—' }
+}))
 const emptyText = computed(() => {
   if (!data.value?.sources.length) return '已绑定的角色没有关联菜单权限码'
   return restrictedOnly.value ? '未找到受限来源' : '没有匹配的来源，请核对角色是否已分配该菜单'
 })
 
 watch([keyword, restrictedOnly, size], () => { page.value = 1 })
+watch(pageRows, () => sourceTable.value?.scrollTo(0, 0), { flush: 'post' })
 watch(canReadHistory, allowed => {
   if (!allowed && tab.value === 'history') tab.value = 'sources'
 })
@@ -195,19 +251,31 @@ async function retire() {
 </script>
 
 <style scoped lang="scss">
-.diagnosis { min-height: 200px; font-size: 14px; overflow-wrap: anywhere; }
-.heading, .filters, .item { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.diagnosis { display: flex; flex-direction: column; height: 100%; font-size: 14px; overflow-wrap: anywhere; }
+.heading, .filters { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .heading { margin-bottom: 16px; font-size: 16px; }
-.note, code { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.note, .secondary { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
 .heading .note { display: block; margin-top: 4px; }
-.filters { flex-wrap: wrap; }
-.filters .el-input { flex: 1 1 200px; }
+.secondary { display: inline-block; max-width: 100%; }
+.filters { flex-wrap: wrap; row-gap: 4px; }
+.filters .el-input { flex: 1 1 180px; }
 .legacy, .el-alert { margin-top: 14px; }
 .legacy { padding: 12px 14px; background: var(--el-color-warning-light-9); border-radius: 6px; }
 .legacy p { margin: 6px 0; line-height: 1.6; }
-.item { border-bottom: 1px solid var(--el-border-color-lighter); padding: 12px 0; flex-wrap: wrap; }
-code { display: block; color: var(--el-text-color-regular); }
-.restricted { color: var(--el-color-warning-dark-2); }
-.granted { color: var(--el-color-success-dark-2); }
-.el-pagination { margin-top: 16px; overflow-x: auto; }
+/* 表格占用页签剩余空间，长列表滚动时仍能看到筛选条件、表头和分页。 */
+.diagnosis-tabs { margin-top: 6px; flex: 1; min-height: 310px; }
+.diagnosis-tabs :deep(.el-tabs__content) { flex: 1; min-height: 0; }
+.diagnosis-tabs :deep(.el-tab-pane) { display: flex; flex-direction: column; gap: 10px; height: 100%; }
+.diagnosis-tabs :deep(.table-area) { flex: 1; min-height: 144px; }
+.diagnosis-tabs :deep(.el-pagination) { flex-shrink: 0; overflow-x: auto; }
+.departments { max-height: 64px; overflow-y: auto; line-height: 1.5; }
+code { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--el-text-color-regular); }
+.result { display: inline-flex; align-items: center; gap: 6px; color: var(--el-color-success-dark-2); }
+.result::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.result.restricted { color: var(--el-color-warning-dark-2); }
+@media (max-width: 767px) {
+  code { display: block; font-size: 12px; color: var(--el-text-color-secondary); }
+  .diagnosis-tabs { --vxe-ui-table-cell-padding-left: 6px; --vxe-ui-table-cell-padding-right: 6px; }
+  .diagnosis-tabs :deep(.el-tag) { white-space: normal; height: auto; line-height: 1.5; padding-inline: 4px; text-wrap: balance; }
+}
 </style>

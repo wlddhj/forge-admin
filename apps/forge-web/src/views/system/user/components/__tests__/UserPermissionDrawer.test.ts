@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { VxeColumn, VxeTable } from 'vxe-table'
 import type { User } from '@/types/system'
 import UserPermissionDrawer from '../UserPermissionDrawer.vue'
 
@@ -32,13 +33,18 @@ function open() {
   return mount(UserPermissionDrawer, {
     props: { modelValue: true, row },
     global: {
+      components: { VxeTable, VxeColumn },
       directives: { loading: () => {} },
       stubs: {
         ElDrawer: slot, ElDescriptions: slot, ElDescriptionsItem: slot, ElAlert: true, ElTabPane: slot,
-        ElTabs: { template: '<div><button class="history" @click="$emit(\'update:modelValue\', \'history\')" /><slot /></div>' },
+        ElTabs: { template: `<div>
+          <button v-for="name in ['sources', 'roles', 'history']" :key="name" :class="name" @click="$emit('update:modelValue', name)" />
+          <slot />
+        </div>` },
         ElButton: { template: '<button><slot /></button>' }, ElEmpty: true, DictValue: true,
         ElInput: { template: '<input @input="$emit(\'update:modelValue\', $event.target.value)" />' },
-        ElCheckbox: slot, TablePagination: true
+        ElCheckbox: { template: '<input type="checkbox" @change="$emit(\'update:modelValue\', $event.target.checked)" />' },
+        TablePagination: true
       }
     }
   })
@@ -93,6 +99,32 @@ describe('用户权限诊断', () => {
     wrapper.unmount()
   })
 
+  it('权限来源逐行展示同码的不同角色，切换角色表后保留筛选条件', async () => {
+    api.diagnoseUser.mockResolvedValue({
+      ...result,
+      roles: [...result.roles, { id: 11, name: '访客', code: 'GUEST', active: false }],
+      sources: [result.sources[0], { ...result.sources[0], roleId: 11, reason: '角色已停用' }]
+    })
+    const wrapper = open()
+    await flushPromises()
+    expect(wrapper.findAll('.vxe-body--row')).toHaveLength(2)
+    expect(wrapper.text()).toContain('已生效')
+    await wrapper.get('input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.findAll('.vxe-body--row')).toHaveLength(1)
+    expect(wrapper.get('.vxe-body--row').text()).toContain('角色已停用')
+    await wrapper.get('button.roles').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('角色编码')
+    expect(wrapper.findAll('.vxe-body--row')).toHaveLength(2)
+    expect(wrapper.text()).toContain('GUEST')
+    await wrapper.get('button.sources').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.vxe-body--row')).toHaveLength(1)
+    expect(api.history).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('转换须明确确认，操作成功后重新诊断并刷新列表', async () => {
     const wrapper = open()
     await flushPromises()
@@ -120,13 +152,20 @@ describe('用户权限诊断', () => {
     expect(wrapper.find('.legacy button').exists()).toBe(false)
     await wrapper.get('button.history').trigger('click')
     expect(api.history).not.toHaveBeenCalled()
-    api.history.mockResolvedValue({ total: 1, list: [{
+    api.history.mockResolvedValue({ total: 2, list: [{
       id: 8, title: '授权变更[用户#12] 角色', operatorName: '操作人',
       requestParam: '{"移除角色ID":[5]}', jsonResult: '{"新增角色ID":[7],"其他":"不可见字段"}'
+    }, {
+      id: 7, title: '授权变更[用户#12] 账号', operatorName: '操作人',
+      requestParam: '{"账户类型":1,"部门ID":2}', jsonResult: '{"账户类型":0,"部门ID":3}'
     }] })
     store.userInfo.permissions.push('system:log:list', 'system:log:query')
     await flushPromises()
     expect(api.history).toHaveBeenCalledWith(expect.objectContaining({ title: '授权变更[用户#12]', businessType: 'GRANT' }))
+    const rows = wrapper.findAll('.vxe-body--row')
+    expect(rows).toHaveLength(2)
+    expect(rows[1].text()).toContain('历史管理员 → 角色授权账号')
+    expect(rows[1].text()).toContain('2 → 3')
     expect(wrapper.text()).toContain('#5 → #7')
     expect(wrapper.text()).not.toContain('不可见字段')
     wrapper.unmount()

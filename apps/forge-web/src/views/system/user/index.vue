@@ -108,7 +108,7 @@
     <!-- 数据表格 -->
     <el-card shadow="never" class="table-card">
       <!-- vxe-toolbar 工具栏（桌面端） -->
-      <vxe-toolbar v-if="!isMobile" ref="toolbarRef" custom>
+      <vxe-toolbar v-if="!isMobile" ref="toolbarRef" class="user-toolbar" custom>
         <template #buttons>
           <el-button v-permission="'system:user:import'" type="warning" @click="handleImport">
             <el-icon><Upload /></el-icon>
@@ -129,13 +129,31 @@
             <el-icon><Delete /></el-icon>
             批量删除
           </el-button>
+          <div class="single-user-actions" role="group" aria-label="单用户操作">
+            <el-button v-permission="'system:user:edit'" type="primary" plain
+              :disabled="!selectedUser" @click="selectedUser && handleEdit(selectedUser)">
+              编辑
+            </el-button>
+            <el-button v-if="canDiagnose" type="primary" plain
+              :disabled="!canDiagnoseUser(selectedUser)" @click="selectedUser && handleDiagnose(selectedUser)">
+              权限诊断
+            </el-button>
+            <el-button v-permission="'system:user:edit'" type="primary" plain
+              :disabled="!selectedUser" @click="selectedUser && handleImBinding(selectedUser)">
+              IM绑定
+            </el-button>
+            <el-button v-permission="'system:user:resetPwd'" type="warning" plain
+              :disabled="!selectedUser" @click="selectedUser && handleResetPwd(selectedUser)">
+              重置密码
+            </el-button>
+          </div>
         </template>
         <template #tools>
           <vxe-button circle icon="vxe-icon-repeat" style="margin-right: 10px" @click="handleReset"></vxe-button>
         </template>
       </vxe-toolbar>
 
-      <!-- vxe-table 表格 -->
+      <!-- 桌面端点击行和复选框共用勾选状态，移动端仍由当前行驱动底部操作栏。 -->
       <vxe-table
         id="sysUserTable"
         ref="tableRef"
@@ -144,8 +162,8 @@
         :height="tableHeight"
         :loading="loading"
         :seq-config="{seqMethod}"
-        :row-config="{ isCurrent: true, isHover: true }"
-        :checkbox-config="{ highlight: true, range: true }"
+        :row-config="{ isCurrent: isMobile, isHover: true }"
+        :checkbox-config="{ highlight: true, range: true, trigger: isMobile ? 'default' : 'row' }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
@@ -228,13 +246,9 @@
         </vxe-column>
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" :width="canDiagnose ? 368 : 290" fixed="right">
+        <vxe-column v-if="!isMobile" title="操作" width="124" fixed="right" align="center">
           <template #default="{ row }">
-            <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
             <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleAssignRoles(row)">分配角色</el-button>
-            <el-button v-if="canDiagnose && (row.accountType !== 2 || isPlatformAdmin(userStore.userInfo))" type="primary" link size="small" @click.stop="handleDiagnose(row)">权限诊断</el-button>
-            <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleImBinding(row)">IM绑定</el-button>
-            <el-button v-permission="'system:user:resetPwd'" type="warning" link size="small" @click.stop="handleResetPwd(row)">重置密码</el-button>
             <el-button v-if="row.locked" v-permission="'system:user:unlock'" type="warning" link size="small" @click.stop="handleUnlock(row)">解锁</el-button>
           </template>
         </vxe-column>
@@ -261,7 +275,7 @@
       <template #actions="{ item }">
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleAssignRoles(item)">分配角色</el-button>
-        <el-button v-if="canDiagnose && (item.accountType !== 2 || isPlatformAdmin(userStore.userInfo))" type="primary" size="small" @click.stop="handleDiagnose(item)">权限诊断</el-button>
+        <el-button v-if="canDiagnoseUser(item)" type="primary" size="small" @click.stop="handleDiagnose(item)">权限诊断</el-button>
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleImBinding(item)">IM绑定</el-button>
         <el-button v-permission="'system:user:resetPwd'" size="small" @click.stop="handleResetPwd(item)">重置密码</el-button>
         <el-button v-if="item.locked" v-permission="'system:user:unlock'" size="small" type="warning" @click.stop="handleUnlock(item)">解锁</el-button>
@@ -332,7 +346,7 @@
       :mode="assignMode"
       :user="assignTargetUser"
       :user-ids="selectedUserIds"
-      @success="handleAssignSuccess"
+      @success="getList"
       @closed="assignDrawerAlive = false"
     />
 
@@ -387,7 +401,7 @@ const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
 
 
 // 表格实例
-const tableRef = ref<VxeTableInstance | null>(null)
+const tableRef = ref<VxeTableInstance<User> | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 
 // 查询参数
@@ -482,11 +496,14 @@ const assignDrawerAlive = ref(false)
 const assignDrawerVisible = ref(false)
 const assignMode = ref<'single' | 'batch'>('single')
 const assignTargetUser = ref<User | null>(null)
-const selectedUserIds = ref<number[]>([])
+
+// 批量操作和单用户操作共用当前页勾选结果。列表刷新期间禁止对旧数据发起操作。
+const checkedUsers = ref<User[]>([])
+const selectedUserIds = computed(() => checkedUsers.value.map(user => user.id))
+const selectedUser = computed(() => !loading.value && checkedUsers.value.length === 1 ? checkedUsers.value[0] : null)
 
 const handleCheckboxChange = () => {
-  const records = tableRef.value?.getCheckboxRecords() || []
-  selectedUserIds.value = records.map(record => record.id)
+  checkedUsers.value = tableRef.value?.getCheckboxRecords() ?? []
 }
 
 const handleAssignRoles = (row: User) => {
@@ -499,9 +516,12 @@ const handleAssignRoles = (row: User) => {
 
 // 诊断要求管理身份和两个权限码同时生效，不能使用数组形式的“任一权限”指令。
 const canDiagnose = computed(() => isAdmin(userStore.userInfo) && hasAllPermissions(['system:user:query', 'system:user:diagnose']))
+// 桌面工具栏与移动端共用目标身份限制，只有平台管理员可以诊断平台管理员。
+const canDiagnoseUser = (row: User | null) => !!row && canDiagnose.value && (!isPlatformAdmin(row) || isPlatformAdmin(userStore.userInfo))
 const diagnosisVisible = ref(false)
 const diagnosisTarget = ref<User | null>(null)
 const handleDiagnose = (row: User) => {
+  if (!canDiagnoseUser(row)) return
   cancelSelection()
   diagnosisTarget.value = row
   diagnosisVisible.value = true
@@ -523,12 +543,6 @@ const handleBatchAssignRoles = () => {
   assignDrawerVisible.value = true
 }
 
-const handleAssignSuccess = () => {
-  tableRef.value?.clearCheckboxRow()
-  selectedUserIds.value = []
-  getList()
-}
-
 // 关联工具栏与表格
 onMounted(() => {
   if (tableRef.value && toolbarRef.value) {
@@ -539,12 +553,13 @@ onMounted(() => {
 // 获取列表
 const getList = async () => {
   loading.value = true
+  // 翻页、筛选和保存后重新查询时，同步清除勾选标记和工具栏操作对象。
+  tableRef.value?.clearCheckboxRow()
+  checkedUsers.value = []
   try {
     const res = await getUserList(queryParams)
     tableData.value = res.list
     total.value = res.total
-    // 数据重载后 vxe 勾选被清空（未配 reserve），同步清空本地勾选记录
-    selectedUserIds.value = []
   } finally {
     loading.value = false
   }
@@ -616,15 +631,13 @@ const handleBatchDelete = () => {
   }).then(async () => {
     await deleteUser(selectedUserIds.value)
     ElMessage.success('批量删除成功')
-    tableRef.value?.clearCheckboxRow()
-    selectedUserIds.value = []
     getList()
   })
 }
 
 // 重置密码
 const handleResetPwd = (row: User) => {
-  ElMessageBox.confirm('确定要重置该用户的密码吗？', '提示', {
+  ElMessageBox.confirm(`确定要重置用户【${row.username}】的密码吗？`, '提示', {
     type: 'warning'
   }).then(async () => {
     const res = await resetPassword(row.id)
@@ -649,7 +662,7 @@ const handleResetPwd = (row: User) => {
       `用户【${row.username}】密码已重置`,
       { dangerouslyUseHTMLString: false }
     ).catch(() => { /* 用户主动关闭 */ })
-  })
+  }, () => { /* 用户取消重置或关闭确认框 */ })
 }
 
 // 锁定标签悬浮提示：失败次数 + 预计自动解锁时间
@@ -772,6 +785,19 @@ onMounted(async () => {
 </script>
 
 <style scoped lang="scss">
+// 可用宽度不足时让单用户操作整组换行，保留右侧刷新和列设置。
+.user-toolbar {
+  gap: 6px;
+  :deep(.vxe-buttons--wrapper), .single-user-actions {
+    display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 8px 6px;
+  }
+  .el-button { margin-left: 0; padding-inline: 10px; }
+  :deep(.vxe-tools--wrapper) { flex-shrink: 0; }
+}
+
 // 小屏的管理操作可超过一行，保持每个按钮和名称完整可点。
 .user-actions :deep(.actions) {
   flex-wrap: wrap;

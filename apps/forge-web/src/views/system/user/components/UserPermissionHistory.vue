@@ -1,27 +1,44 @@
 <template>
   <section v-loading="loading" class="history">
-    <p class="note">这里只显示直接变更。角色定义和菜单变更可在操作日志中按「授权变更[角色#编号]」查找。</p>
-    <el-empty v-if="!loading && !rows.length" :description="failed ? '变更记录加载失败' : '暂无授权变更记录'" />
-    <article v-for="row in rows" :key="row.id">
-      <div class="heading">
-        <strong>{{ row.title.split('] ')[1] || '授权变更' }} · {{ row.operatorName || ('用户 #' + row.operatorId) }}</strong>
-        <time>{{ formatDateTime(row.operateTime) }}</time>
-      </div>
-      <div v-for="change in changes(row)" :key="change.label" class="change">
-        <span>{{ change.label }}</span>
-        <template v-if="change.label === '启用状态'">
-          <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="change.before" /> →
-          <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="change.after" />
-        </template>
-        <template v-else>{{ change.before }} → {{ change.after }}</template>
-      </div>
-    </article>
+    <p class="note">仅显示用户的直接变更。角色定义和菜单变更可在操作日志中按「授权变更[角色#编号]」查找。</p>
+    <div class="table-area">
+      <vxe-table id="userPermissionHistoryTable" ref="historyTable" :data="historyRows" height="100%"
+        :seq-config="{ seqMethod }" :row-config="{ keyField: 'id' }" :show-overflow="false"
+        :scroll-y="{ enabled: false }" show-header-overflow="tooltip" stripe border="none"
+        :empty-text="failed ? '变更记录加载失败' : '暂无授权变更记录'">
+        <vxe-column v-if="!isMobile" type="seq" title="序号" width="52" align="center" />
+        <vxe-column field="operateTime" :title="isMobile ? '时间 / 操作人' : '变更时间'" :width="isMobile ? 114 : 156">
+          <template #default="{ row }">
+            <time>{{ formatDateTime(row.operateTime) }}</time>
+            <div v-if="isMobile">{{ row.operator }}</div>
+          </template>
+        </vxe-column>
+        <vxe-column v-if="!isMobile" field="operator" title="操作人" min-width="96" />
+        <vxe-column v-if="!isMobile" field="subject" title="变更类型" width="86" />
+        <vxe-column :title="isMobile ? '变更明细' : '变更明细（变更前 → 变更后）'" :min-width="isMobile ? 180 : 280">
+          <template #default="{ row }">
+            <strong v-if="isMobile">{{ row.subject }}</strong>
+            <div v-for="change in row.details" :key="change.label" class="change">
+              <span class="field">{{ change.label }}</span>
+              <span v-if="change.label === '启用状态'">
+                <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="change.before" /> →
+                <dict-value :dict-type="DICT_TYPE.SYS_NORMAL_DISABLE" :value="change.after" />
+              </span>
+              <span v-else>{{ change.before }} → {{ change.after }}</span>
+            </div>
+          </template>
+        </vxe-column>
+      </vxe-table>
+    </div>
     <TablePagination v-if="total > 20" v-model:page-num="page" v-model:page-size="size" :total="total" @change="load" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { VxeTableInstance } from 'vxe-table'
+import { useResponsive } from '@/composables/useResponsive'
+import { useTableSeq } from '@/composables/useTableSeq'
 import { getOperationLogList } from '@/api/system'
 import type { OperationLog } from '@/types/system'
 import DictValue from '@/components/DictValue.vue'
@@ -34,6 +51,9 @@ const props = defineProps<{ userId: number }>()
 const rows = ref<OperationLog[]>([])
 const page = ref(1)
 const size = ref(20)
+const { isMobile } = useResponsive()
+const historyTable = ref<VxeTableInstance>()
+const { seqMethod } = useTableSeq({ currentPage: page, pageSize: size })
 const total = ref(0)
 const loading = ref(false)
 const failed = ref(false)
@@ -66,6 +86,15 @@ function changes(row: OperationLog) {
   }
 }
 
+// 一次操作可能同时修改多个字段，明细留在同一行，序号与服务端按操作分页的口径一致。
+const historyRows = computed(() => rows.value.map(row => ({
+  id: row.id,
+  operateTime: row.operateTime,
+  operator: row.operatorName || ('用户 #' + row.operatorId),
+  subject: row.title.split('] ')[1] || '授权变更',
+  details: changes(row)
+})))
+
 async function load() {
   const current = ++sequence
   loading.value = true
@@ -78,6 +107,7 @@ async function load() {
     if (current !== sequence) return
     rows.value = result.list
     total.value = result.total
+    historyTable.value?.scrollTo(0, 0)
   } catch {
     if (current === sequence) failed.value = true
   } finally {
@@ -93,11 +123,11 @@ watch(() => props.userId, () => {
 </script>
 
 <style scoped lang="scss">
-.history { min-height: 120px; font-size: 14px; }
-.note, time { color: var(--el-text-color-secondary); font-size: 13px; }
-article { padding: 14px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
-.heading, .change { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.heading { justify-content: space-between; }
-.change { margin-top: 8px; }
-.change > span:first-child { min-width: 90px; color: var(--el-text-color-secondary); }
+.history { display: flex; flex-direction: column; height: 100%; gap: 10px; min-height: 0; }
+time { word-break: normal; font-variant-numeric: tabular-nums; }
+.note, .field { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.change { display: flex; align-items: baseline; gap: 0 10px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.change + .change { margin-top: 4px; }
+.field { min-width: 82px; }
+.change > span:last-child { flex: 1 1 160px; }
 </style>
