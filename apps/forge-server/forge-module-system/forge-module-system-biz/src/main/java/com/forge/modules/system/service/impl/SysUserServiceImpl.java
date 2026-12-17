@@ -7,18 +7,31 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import com.forge.framework.mybatis.annotation.DataPermission;
-import com.forge.framework.plugin.menu.PluginMenuFilter;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.response.ResultCode;
 import com.forge.common.utils.CryptoUtils;
 import com.forge.common.utils.UserContext;
+import com.forge.framework.mybatis.annotation.DataPermission;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.system.auth.dto.FirstLoginChangePasswordRequest;
+import com.forge.modules.system.auth.properties.PasswordPolicyProperties;
+import com.forge.modules.system.auth.service.LoginAttemptService;
 import com.forge.modules.system.auth.util.PasswordValidator;
-import com.forge.modules.system.dto.user.*;
+import com.forge.modules.system.dto.user.UserAvatarRequest;
+import com.forge.modules.system.dto.user.UserExport;
+import com.forge.modules.system.dto.user.UserImportDTO;
+import com.forge.modules.system.dto.user.UserImportResultDTO;
+import com.forge.modules.system.dto.user.UserPasswordRequest;
+import com.forge.modules.system.dto.user.UserProfileRequest;
+import com.forge.modules.system.dto.user.UserQueryRequest;
+import com.forge.modules.system.dto.user.UserRequest;
+import com.forge.modules.system.dto.user.UserResponse;
+import com.forge.modules.system.dto.user.UserRoleAssignRequest;
+import com.forge.modules.system.dto.user.UserSimpleResponse;
 import com.forge.modules.system.entity.SysDept;
 import com.forge.modules.system.entity.SysRole;
 import com.forge.modules.system.entity.SysUser;
+import com.forge.modules.system.entity.SysUserPasswordHistory;
 import com.forge.modules.system.entity.SysUserPosition;
 import com.forge.modules.system.entity.SysUserRole;
 import com.forge.modules.system.mapper.SysRoleDeptMapper;
@@ -26,24 +39,26 @@ import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserPositionMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
 import com.forge.modules.system.service.AdminAccess;
+import com.forge.modules.system.service.PermissionAudit;
+import com.forge.modules.system.service.PermissionMenuPolicy;
 import com.forge.modules.system.service.SysDeptService;
 import com.forge.modules.system.service.SysRoleService;
+import com.forge.modules.system.service.SysUserPasswordHistoryService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -62,17 +77,16 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     private final PasswordEncoder passwordEncoder;
     private final SysDeptService sysDeptService;
     private final SysRoleService sysRoleService;
-    private final com.forge.modules.system.service.SysMenuService sysMenuService;
     private final SysRoleDeptMapper sysRoleDeptMapper;
-    private final com.forge.modules.system.auth.util.PasswordValidator passwordValidator;
-    private final com.forge.modules.system.auth.properties.PasswordPolicyProperties passwordPolicyProperties;
-    private final com.forge.modules.system.service.SysUserPasswordHistoryService passwordHistoryService;
+    private final PasswordValidator passwordValidator;
+    private final PasswordPolicyProperties passwordPolicyProperties;
+    private final SysUserPasswordHistoryService passwordHistoryService;
     private final CryptoUtils cryptoUtils;
-    /** 插件菜单过滤（无插件模块装配时为 empty，权限码不过滤，行为与底座无插件一致） */
-    private final Optional<PluginMenuFilter> pluginMenuFilter;
-    private final com.forge.modules.system.auth.service.LoginAttemptService loginAttemptService;
+    private final PermissionMenuPolicy menuPolicy;
+    private final LoginAttemptService loginAttemptService;
     private final UserAuthCacheService userAuthCacheService;
     private final AdminAccess adminAccess;
+    private final PermissionAudit audit;
 
     @Override
     @DataPermission(enable = false) // 禁用数据权限，避免循环依赖
@@ -128,7 +142,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                 request.getPhone(),
                 emailHash,
                 request.getStatus(),
-                request.getDeptId()
+                request.getDeptId(), request.getLegacyOnly()
         );
 
         Page<UserResponse> responsePage = new Page<>();
@@ -144,10 +158,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Override
     public UserResponse getUserDetail(Long id) {
-        SysUser user = getById(id);
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(id, false);
         UserResponse response = convertToResponse(user);
         // 查询角色ID列表
         List<Long> roleIds = sysUserMapper.selectRoleIdsByUserId(id);
@@ -165,6 +176,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         long tenantId = adminAccess.tenant();
         int type = adminAccess.accountType(null, request.getAccountType());
         adminAccess.checkGrants(request.getRoleIds());
+        if (request.getDeptId() != null) adminAccess.checkDepartments(List.of(request.getDeptId()));
+        adminAccess.checkPositions(request.getPositionIds());
         if (getByUsername(tenantId, request.getUsername()) != null) {
             throw new BusinessException(ResultCode.USER_EXISTS);
         }
@@ -182,6 +195,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         // 保存用户角色关联
         log.debug("新增用户角色关联 - 用户ID: {}, 角色IDs: {}", user.getId(), request.getRoleIds());
         saveUserRoles(user.getId(), request.getRoleIds());
+        audit.accountChange(user.getId(), Map.of(), PermissionAudit.account(user));
+        audit.membership(user.getId(), List.of(), request.getRoleIds());
         // 保存用户岗位关联
         saveUserPositions(user.getId(), request.getPositionIds());
     }
@@ -189,16 +204,19 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateUser(UserRequest request) {
-        SysUser user = getById(request.getId());
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(request.getId(), true);
         // 记录原用户名：改名时需同时失效新旧两把缓存 key
         String oldUsername = user.getUsername();
+        var before = PermissionAudit.account(user);
 
         adminAccess.checkUsers(List.of(user));
         int type = adminAccess.accountType(user.getAccountType(), request.getAccountType());
         adminAccess.checkGrants(request.getRoleIds());
+
+        if (request.getDeptId() != null && !request.getDeptId().equals(user.getDeptId())) {
+            adminAccess.checkDepartments(List.of(request.getDeptId()));
+        }
+        adminAccess.checkPositions(request.getPositionIds());
 
         // 检查用户名是否重复（同一租户下不能重复）
         if (!user.getUsername().equals(request.getUsername())) {
@@ -207,7 +225,10 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             }
         }
 
-        BeanUtil.copyProperties(request, user, "id", "password", "roleIds", "positionIds", "accountType");
+        // MP 默认不写 null，审计快照应与实际保留的部门和状态一致。
+        BeanUtil.copyProperties(request, user, "id", "password", "roleIds", "positionIds", "accountType", "deptId", "status");
+        if (request.getDeptId() != null) user.setDeptId(request.getDeptId());
+        if (request.getStatus() != null) user.setStatus(request.getStatus());
         user.setAccountType(type);
         if (StrUtil.isNotBlank(request.getPassword())) {
             user.setPassword(passwordEncoder.encode(request.getPassword()));
@@ -216,12 +237,15 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         fillSearchSuffixes(user);
         updateById(user);
 
-        // 更新用户角色关联
-        sysUserRoleMapper.deleteByUserId(user.getId());
-        saveUserRoles(user.getId(), request.getRoleIds());
+        audit.accountChange(user.getId(), before, PermissionAudit.account(user));
+        replaceRoles(user.getId(), request.getRoleIds());
         userAuthCacheService.evictUserMenu(user.getId());
-        // 更新用户岗位关联
-        sysUserPositionMapper.deleteByUserId(user.getId());
+        // 详情只返回可见岗位，不能删除未回显的其他部门绑定。
+        var visible = sysUserPositionMapper.selectPositionIdsByUserId(user.getId());
+        if (!visible.isEmpty()) {
+            sysUserPositionMapper.delete(new LambdaQueryWrapper<SysUserPosition>()
+                    .eq(SysUserPosition::getUserId, user.getId()).in(SysUserPosition::getPositionId, visible));
+        }
         saveUserPositions(user.getId(), request.getPositionIds());
         // 失效认证缓存（提交后生效）：昵称/部门等 UserContext 字段变更 + 角色绑定变更
         userAuthCacheService.evictUser(user.getTenantId(), oldUsername);
@@ -231,45 +255,37 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteUser(Long id) {
-        SysUser user = getById(id);
-        if (user == null) throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        adminAccess.checkUsers(List.of(user));
-        removeById(id);
-        sysUserRoleMapper.deleteByUserId(id);
-        sysUserPositionMapper.deleteByUserId(id);
-        userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
+        deleteUsers(List.of(id));
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteUsers(List<Long> ids) {
-        List<SysUser> users = listByIds(ids);
-        if (users.size() != ids.stream().distinct().count()) throw new BusinessException(ResultCode.USER_NOT_FOUND);
+        var users = adminAccess.managedUsers(ids, true);
         adminAccess.checkUsers(users);
         removeByIds(ids);
-        ids.forEach(id -> {
-            sysUserRoleMapper.deleteByUserId(id);
-            sysUserPositionMapper.deleteByUserId(id);
-        });
-        users.forEach(user -> userAuthCacheService.evictUser(user.getTenantId(), user.getUsername()));
+        for (SysUser user : users) {
+            audit.accountChange(user.getId(), PermissionAudit.account(user), Map.of());
+            replaceRoles(user.getId(), List.of());
+            sysUserPositionMapper.deleteByUserId(user.getId());
+            userAuthCacheService.evictUserMenu(user.getId());
+            userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
+        }
     }
 
     @Override
     public List<Long> getUserRoleIds(Long userId) {
+        adminAccess.managedUser(userId, false);
         return sysUserMapper.selectRoleIdsByUserId(userId);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void assignUserRoles(Long userId, List<Long> roleIds) {
-        SysUser user = getById(userId);
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(userId, true);
         adminAccess.checkUsers(List.of(user));
         adminAccess.checkGrants(roleIds);
-        sysUserRoleMapper.deleteByUserId(userId);
-        saveUserRoles(userId, roleIds);
+        replaceRoles(userId, roleIds);
         userAuthCacheService.evictUserMenu(userId);
         userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
     }
@@ -277,15 +293,11 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void batchAssignUserRoles(UserRoleAssignRequest request) {
-        List<SysUser> users = listByIds(request.getUserIds());
-        if (users.size() != request.getUserIds().size()) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        var users = adminAccess.managedUsers(request.getUserIds(), true);
         adminAccess.checkUsers(users);
         adminAccess.checkGrants(request.getRoleIds());
         for (SysUser user : users) {
-            sysUserRoleMapper.deleteByUserId(user.getId());
-            saveUserRoles(user.getId(), request.getRoleIds());
+            replaceRoles(user.getId(), request.getRoleIds());
             userAuthCacheService.evictUserMenu(user.getId());
         }
         users.forEach(user -> userAuthCacheService.evictUser(user.getTenantId(), user.getUsername()));
@@ -294,13 +306,12 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateStatus(Long id, Integer status) {
-        SysUser user = getById(id);
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(id, true);
         adminAccess.checkUsers(List.of(user));
+        var before = PermissionAudit.account(user);
         user.setStatus(status);
         updateById(user);
+        audit.accountChange(id, before, PermissionAudit.account(user));
         // 禁用/启用立即生效：失效认证缓存，下一次请求重载后禁用用户不再通过认证
         userAuthCacheService.evictUser(user.getTenantId(), user.getUsername());
     }
@@ -308,15 +319,12 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String resetPassword(Long id) {
-        SysUser user = getById(id);
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(id, true);
         adminAccess.checkUsers(List.of(user));
         // 生成符合复杂度的随机密码，强制下次登录修改
         String randomPassword = cryptoUtils.generateRandomPassword(passwordPolicyProperties.getRandomPasswordLength());
         String encodedPassword = passwordEncoder.encode(randomPassword);
-        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        LocalDateTime now = LocalDateTime.now();
         // 仅更新密码相关字段，避免覆盖并发修改，并绕过 phone/email 字段 EncryptTypeHandler 重加密
         update(new LambdaUpdateWrapper<SysUser>()
                 .eq(SysUser::getId, id)
@@ -326,18 +334,15 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                 .set(SysUser::getPasswordErrorCount, 0)
                 .set(SysUser::getLockTime, null));
         // 重置后清除历史，避免新密码被旧历史拦截
-        passwordHistoryService.remove(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.forge.modules.system.entity.SysUserPasswordHistory>()
-                .eq(com.forge.modules.system.entity.SysUserPasswordHistory::getUserId, id));
+        passwordHistoryService.remove(new LambdaQueryWrapper<SysUserPasswordHistory>()
+                .eq(SysUserPasswordHistory::getUserId, id));
         return randomPassword;
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void unlock(Long id) {
-        SysUser user = getById(id);
-        if (user == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        SysUser user = adminAccess.managedUser(id, true);
         adminAccess.checkUsers(List.of(user));
         // 清除数据库锁定状态
         user.setPasswordErrorCount(0);
@@ -382,26 +387,10 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             // 用户不存在：无角色即无权限码，与按 userId 查询的空结果语义一致
             return new ArrayList<>();
         }
-        List<Long> menuIds = getPackageMenuFilter(user);
-        if (menuIds != null && menuIds.isEmpty()) {
-            return new ArrayList<>();
-        }
-        // 插件启停过滤：未启用插件的权限点收敛（超管同样过滤，02 设计假设）
-        List<Long> excludeMenuIds = pluginMenuFilter
-                .map(filter -> filter.getExcludedPluginMenuIds(user.getTenantId()))
-                .orElse(List.of());
-        return sysUserMapper.selectPermissionCodesByUserId(user.getId(), menuIds, excludeMenuIds);
-    }
-
-    /**
-     * 权限码的租户套餐过滤条件：平台超管返回 null（不过滤）；
-     * 普通用户返回套餐允许菜单 ID，套餐未配置时返回空列表（权限码收敛为空）。
-     */
-    private List<Long> getPackageMenuFilter(SysUser user) {
-        if (user == null || UserContext.isPlatformAccount(user.getAccountType())) {
-            return null;
-        }
-        return new ArrayList<>(sysMenuService.getPackageAllowedMenuIds(user.getTenantId()));
+        var boundary = menuPolicy.resolve(user);
+        if (boundary.empty()) return List.of();
+        return sysUserMapper.selectPermissionCodesByUserId(user.getId(),
+                boundary.allowed() == null ? null : List.copyOf(boundary.allowed()), List.copyOf(boundary.excluded()));
     }
 
     private SysUser tenantIgnoringGetUser(Long userId) {
@@ -463,6 +452,14 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             response.setLockRemainSeconds(loginAttemptService.getRemainingLockSeconds(user.getUsername()));
         }
         return response;
+    }
+
+    /** 在目标用户已锁定的事务内覆盖角色，空集合表示撤回，审计忽略仅排序发生变化的提交。 */
+    private void replaceRoles(Long userId, List<Long> roleIds) {
+        var before = sysUserMapper.selectRoleIdsByUserId(userId);
+        sysUserRoleMapper.deleteByUserId(userId);
+        saveUserRoles(userId, roleIds);
+        audit.membership(userId, before, roleIds);
     }
 
     private void saveUserRoles(Long userId, List<Long> roleIds) {
@@ -551,7 +548,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         // 5. 编码并持久化新密码
         String newHash = passwordEncoder.encode(request.getNewPassword());
         user.setPassword(newHash);
-        user.setPasswordUpdateTime(java.time.LocalDateTime.now());
+        user.setPasswordUpdateTime(LocalDateTime.now());
         user.setFirstLogin(0);
         updateById(user);
         // 6. 保存到历史表
@@ -560,7 +557,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void firstLoginChangePassword(Long tenantId, com.forge.modules.system.auth.dto.FirstLoginChangePasswordRequest request) {
+    public void firstLoginChangePassword(Long tenantId, FirstLoginChangePasswordRequest request) {
         // 仅 firstLogin=1 的用户允许调用此接口，避免被普通用户滥用
         SysUser user = getByUsername(tenantId, request.getUsername());
         if (user == null) {
@@ -590,7 +587,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         // 5. 编码并持久化新密码
         String newHash = passwordEncoder.encode(request.getNewPassword());
         user.setPassword(newHash);
-        user.setPasswordUpdateTime(java.time.LocalDateTime.now());
+        user.setPasswordUpdateTime(LocalDateTime.now());
         user.setFirstLogin(0);
         updateById(user);
         // 6. 保存到历史表
@@ -620,7 +617,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                 request.getPhone(),
                 emailHash,
                 request.getStatus(),
-                request.getDeptId()
+                request.getDeptId(), request.getLegacyOnly()
         );
 
         return users.stream().map(user -> {
@@ -664,6 +661,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                     continue;
                 }
 
+                if (importUser.getDeptId() != null) adminAccess.checkDepartments(List.of(importUser.getDeptId()));
+
                 // 判断用户名是否已存在（同一租户下不能重复）
                 SysUser existUser = sysUserMapper.selectByUsernameSimple(tenantId, importUser.getUsername());
 
@@ -674,32 +673,43 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                     user.setAccountType(0);
                     String defaultPassword = cryptoUtils.generateRandomPassword(passwordPolicyProperties.getRandomPasswordLength());
                     user.setPassword(passwordEncoder.encode(defaultPassword));
-                    user.setPasswordUpdateTime(java.time.LocalDateTime.now());
+                    user.setPasswordUpdateTime(LocalDateTime.now());
                     user.setFirstLogin(1);
                     if (user.getStatus() == null) {
                         user.setStatus(1);
                     }
                     save(user);
+                    audit.accountChange(user.getId(), Map.of(), PermissionAudit.account(user));
                     result.getCreateUsernames().add(importUser.getUsername());
                 } else if (updateSupport) {
                     // 更新已有用户
+                    // 用户名查重用于新增判定。覆盖前仍须通过列表范围和管理员身份校验。
+                    existUser = adminAccess.managedUser(existUser.getId(), true);
                     adminAccess.checkUsers(List.of(existUser));
-                    BeanUtil.copyProperties(importUser, existUser, "id", "password", "accountType");
+                    var before = PermissionAudit.account(existUser);
+                    BeanUtil.copyProperties(importUser, existUser, "id", "password", "accountType", "deptId", "status");
+                    if (importUser.getDeptId() != null) existUser.setDeptId(importUser.getDeptId());
+                    if (importUser.getStatus() != null) existUser.setStatus(importUser.getStatus());
                     updateById(existUser);
+                    audit.accountChange(existUser.getId(), before, PermissionAudit.account(existUser));
                     userAuthCacheService.evictUser(existUser.getTenantId(), existUser.getUsername());
                     result.getUpdateUsernames().add(importUser.getUsername());
                 } else {
                     result.getFailureUsernames().put(importUser.getUsername(), "用户名已存在");
                 }
-            } catch (Exception e) {
-                result.getFailureUsernames().put(importUser.getUsername(), e.getMessage());
+            } catch (BusinessException e) {
+                // 范围和身份校验在写入前完成，可逐行反馈。保存或审计失败必须向外抛出并回滚整个事务。
+                if (!Integer.valueOf(403).equals(e.getCode()) && !Integer.valueOf(404).equals(e.getCode())) throw e;
+                result.getFailureUsernames().put(importUser.getUsername(), "用户或部门不在可管理范围内");
             }
         }
 
         return result;
     }
 
+    /** 工作流选人只暴露当前数据范围内的启用用户。引擎自身的候选人解析仍使用独立归属规则。 */
     @Override
+    @DataPermission
     public List<UserSimpleResponse> getAllUsersSimple() {
         return lambdaQuery().eq(SysUser::getStatus, 1)
                 .select(SysUser::getId, SysUser::getNickname)

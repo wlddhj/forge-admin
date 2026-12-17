@@ -18,6 +18,10 @@ import java.util.List;
 @Mapper
 public interface SysPositionMapper extends BaseMapper<SysPosition> {
 
+    /** 限于当前用户可见岗位，非空 ID 集合写入校验时加行锁。 */
+    @DataPermission
+    List<SysPosition> selectManagedPositions(@Param("ids") List<Long> ids, @Param("lockRows") boolean lockRows);
+
     /**
      * 分页查询岗位列表（带数据权限过滤）
      *

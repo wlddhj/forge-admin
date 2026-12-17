@@ -1,15 +1,21 @@
 package com.forge.modules.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.forge.common.enumeration.DataScope;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.permission.DeptDataPermissionRule;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.system.entity.SysDept;
 import com.forge.modules.system.entity.SysRole;
 import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.entity.SysUserRole;
+import com.forge.modules.system.mapper.SysDeptMapper;
+import com.forge.modules.system.mapper.SysPositionMapper;
 import com.forge.modules.system.mapper.SysRoleMapper;
+import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -29,6 +35,58 @@ public class AdminAccess {
     private final TenantProperties tenants;
     private final SysRoleMapper roles;
     private final SysUserRoleMapper assignments;
+    private final SysUserMapper users;
+    private final SysDeptMapper departments;
+    private final SysPositionMapper positions;
+
+    /** 提交岗位绑定时重新查询可见岗位，防止借用户编辑写入超出下拉框范围的 ID。 */
+    public void checkPositions(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        var targets = ids.stream().distinct().toList();
+        if (targets.stream().anyMatch(Objects::isNull)
+                || positions.selectManagedPositions(targets, true).size() != targets.size()) {
+            throw new BusinessException(404, "岗位不存在");
+        }
+    }
+
+    /** 目标部门必须在当前租户。非全部范围不能把账号、岗位或自定义授权转入范围外部门。 */
+    public void checkDepartments(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        tenant();
+        var actor = UserContext.get();
+        var targets = ids.stream().distinct().toList();
+        if (actor.getMaxDataScope() == null || targets.stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(404, "部门不存在");
+        }
+        if (!actor.hasAllDataScope()) {
+            // 仅本人允许沿用自己的部门，但不能通过编辑账号改变本人的部门范围。
+            boolean allowed = actor.getMaxDataScope() == DataScope.SELF
+                    ? targets.stream().allMatch(id -> id.equals(actor.getDeptId()))
+                    : DeptDataPermissionRule.visibleDepartments(actor).containsAll(targets);
+            if (!allowed) throw new BusinessException(404, "部门不存在");
+        }
+        if (departments.selectCount(new LambdaQueryWrapper<SysDept>().in(SysDept::getId, targets)) != targets.size()) {
+            throw new BusinessException(404, "部门不存在");
+        }
+    }
+
+    /** 详情和写操作共用列表权限。写操作必须在事务中读取并锁住账号，再处理关联。 */
+    public SysUser managedUser(Long id, boolean lockRows) {
+        if (id == null) throw new BusinessException(404, "用户不存在");
+        return managedUsers(List.of(id), lockRows).getFirst();
+    }
+
+    /** 对越界、已删除及缺失目标统一返回不存在。整批命中才允许后续写入。 */
+    public List<SysUser> managedUsers(List<Long> ids, boolean lockRows) {
+        tenant();
+        if (ids == null || ids.isEmpty() || ids.stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(404, "用户不存在");
+        }
+        var targets = ids.stream().distinct().toList();
+        var result = users.selectManagedUsers(targets, lockRows);
+        if (result.size() != targets.size()) throw new BusinessException(404, "用户不存在");
+        return result;
+    }
 
     /** 进入跨租户的管理操作前检查平台身份。不得以菜单权限或 SUPER_ADMIN 角色代替。 */
     public static void requirePlatform() {
@@ -58,6 +116,8 @@ public class AdminAccess {
         int current = existing == null ? 0 : existing;
         if (requested == null || requested == current) return current;
         requirePlatform();
+        // 历史账号须经单独诊断和确认，不能用普通编辑请求绕过有效角色复核。
+        if (current == 1) throw new BusinessException(409, "请先在权限诊断中转换历史管理员");
         if (requested != 0 && !UserContext.isPlatformAccount(requested)) {
             throw new BusinessException(400, "不支持的账户类型");
         }

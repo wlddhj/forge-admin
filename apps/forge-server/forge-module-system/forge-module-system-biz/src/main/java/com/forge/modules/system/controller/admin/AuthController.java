@@ -50,6 +50,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -328,31 +329,20 @@ public class AuthController {
             return Result.failed("未登录");
         }
 
-        // 平台超管切换租户时，UserContext.tenantId(JWT) 与 TenantContextHolder.tenantId(header) 可能不同
-        // 用 setIgnore 跳过 MP 自动注入，selectByUsernameSimple 自带 tenant_id 条件按 UserContext.tenantId 查
-        Long userTenantId = UserContext.get().getTenantId();
-        boolean prevIgnore = TenantContextHolder.isIgnore();
-        TenantContextHolder.setIgnore(true);
-        SysUser user;
-        try {
-            user = sysUserService.getByUsername(userTenantId, username);
-        } finally {
-            TenantContextHolder.setIgnore(prevIgnore);
-        }
-        if (user == null) {
-            return Result.failed("用户不存在");
-        }
+        return inLoginTenant(() -> currentUserInfo(username));
+    }
 
-        // 获取角色和权限（同样需要 setIgnore，因为这些查询按 user.tenantId 而非 header.tenantId）
-        List<String> roles;
-        List<String> permissions;
-        try {
-            TenantContextHolder.setIgnore(true);
-            roles = sysUserService.getUserRoleCodes(user.getId());
-            permissions = sysUserService.getUserPermissionCodes(user.getId());
-        } finally {
-            TenantContextHolder.setIgnore(prevIgnore);
+    /** 身份、角色绑定与套餐按账号归属租户查询，查询菜单时同样适用。 */
+    private Result<UserInfoResponse> currentUserInfo(String username) {
+        Long userTenantId = TenantContextHolder.getRequiredTenantId();
+        SysUser user = sysUserService.getByUsername(userTenantId, username);
+        if (user == null || !Objects.equals(user.getId(), UserContext.getCurrentUserId())
+                || !Integer.valueOf(1).equals(user.getStatus())) {
+            userAuthCacheService.evictUser(userTenantId, username);
+            return Result.failed("账号不可用，请重新登录");
         }
+        List<String> roles = sysUserService.getUserRoleCodes(user.getId());
+        List<String> permissions = sysUserService.getUserPermissionCodes(user);
 
         // SQL 调整可能只改变管理身份而保持权限码不变。按账号归属租户失效，不用平台切换后的租户。
         var current = UserContext.get();
@@ -401,6 +391,7 @@ public class AuthController {
         return Result.success(response);
     }
 
+    /** 平台切换业务租户后，仍从账号所属租户加载角色菜单，避免清缓存后菜单消失。 */
     @Operation(summary = "获取当前用户菜单")
     @GetMapping("/menus")
     public Result<List<MenuTreeResponse>> getUserMenus() {
@@ -408,7 +399,26 @@ public class AuthController {
         if (userId == null) {
             return Result.failed("未登录");
         }
-        return Result.success(sysMenuService.getUserMenuTree(userId));
+        return inLoginTenant(() -> Result.success(sysMenuService.getUserMenuTree(userId)));
+    }
+
+    /** 登录态查询不关闭租户插件。结束后还原业务租户和忽略开关，包括异常分支。 */
+    private <T> T inLoginTenant(Supplier<T> query) {
+        Long tenantId = UserContext.get().getTenantId();
+        if (tenantId == null || tenantId <= 0) {
+            if (!Boolean.FALSE.equals(tenantProperties.getEnable())) throw new BusinessException(ResultCode.FORBIDDEN);
+            tenantId = 1L;
+        }
+        Long previous = TenantContextHolder.getTenantId();
+        boolean ignored = TenantContextHolder.isIgnore();
+        try {
+            TenantContextHolder.setTenantId(tenantId);
+            TenantContextHolder.setIgnore(false);
+            return query.get();
+        } finally {
+            TenantContextHolder.setTenantId(previous);
+            TenantContextHolder.setIgnore(ignored);
+        }
     }
 
     @Operation(summary = "退出登录")

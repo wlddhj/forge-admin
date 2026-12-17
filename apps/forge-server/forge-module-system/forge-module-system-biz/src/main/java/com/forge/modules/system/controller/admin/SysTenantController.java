@@ -65,11 +65,11 @@ public class SysTenantController {
         return Result.success(tenantService.getTenantDetail(id));
     }
 
-    /** 新增租户（自动生成租户管理员账号）。 */
+    /** 新增租户并返回一次性初始密码。日志禁止记录携带密码的请求与响应。 */
     @Operation(summary = "新增租户（自动生成租户管理员账号）")
     @PostMapping
     @PreAuthorize("hasAuthority('system:tenant:add')")
-    @OperationLog(title = "租户管理", businessType = OperationLog.BusinessType.INSERT)
+    @OperationLog(title = "租户管理", businessType = OperationLog.BusinessType.INSERT, isSaveRequestData = false, isSaveResponseData = false)
     @RepeatSubmit
     public Result<TenantResponse> add(@Valid @RequestBody TenantRequest request) {
         AdminAccess.requirePlatform();
@@ -86,7 +86,7 @@ public class SysTenantController {
     @Operation(summary = "更新租户")
     @PutMapping
     @PreAuthorize("hasAuthority('system:tenant:update')")
-    @OperationLog(title = "租户管理", businessType = OperationLog.BusinessType.UPDATE)
+    @OperationLog(title = "租户管理", businessType = OperationLog.BusinessType.UPDATE, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> edit(@Valid @RequestBody TenantRequest request) {
         AdminAccess.requirePlatform();

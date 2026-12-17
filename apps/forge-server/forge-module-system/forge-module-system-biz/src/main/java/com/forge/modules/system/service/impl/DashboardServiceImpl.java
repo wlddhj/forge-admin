@@ -1,13 +1,22 @@
 package com.forge.modules.system.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.forge.framework.mybatis.annotation.DataPermission;
 import com.forge.modules.system.dto.DashboardStats;
 import com.forge.modules.system.entity.SysUser;
-import com.forge.modules.system.mapper.*;
+import com.forge.modules.system.mapper.SysConfigMapper;
+import com.forge.modules.system.mapper.SysDeptMapper;
+import com.forge.modules.system.mapper.SysDictTypeMapper;
+import com.forge.modules.system.mapper.SysMenuMapper;
+import com.forge.modules.system.mapper.SysOperationLogMapper;
+import com.forge.modules.system.mapper.SysPositionMapper;
+import com.forge.modules.system.mapper.SysRoleMapper;
+import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.service.DashboardService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+/** 首页数量统计，用户和岗位受当前数据范围约束。 */
 @Service
 @RequiredArgsConstructor
 public class DashboardServiceImpl implements DashboardService {
@@ -21,7 +30,9 @@ public class DashboardServiceImpl implements DashboardService {
     private final SysConfigMapper sysConfigMapper;
     private final SysOperationLogMapper sysOperationLogMapper;
 
+    /** 用户与岗位总数和管理列表执行同一数据规则，其他指标保持各表原有租户边界。 */
     @Override
+    @DataPermission
     public DashboardStats getStats() {
         DashboardStats stats = new DashboardStats();
 

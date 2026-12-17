@@ -1,6 +1,7 @@
 package com.forge.modules.system.controller.admin;
 
 import com.forge.common.response.Result;
+import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.system.auth.dto.CorpBindingRequest;
 import com.forge.modules.system.auth.dto.CorpBindingResponse;
 import com.forge.modules.system.auth.service.SocialAuthService;
@@ -32,6 +33,7 @@ public class SysUserCorpBindingController {
 
     private final SocialAuthService socialAuthService;
 
+    /** 仅查询操作者能够管理的用户绑定。 */
     @Operation(summary = "查询企业IM绑定")
     @GetMapping
     @PreAuthorize("hasAuthority('system:user:edit')")
@@ -39,7 +41,9 @@ public class SysUserCorpBindingController {
         return Result.success(socialAuthService.getCorpBinding(userId));
     }
 
+    /** 覆盖可管理用户的通知映射，日志仅记录目标和操作结果。 */
     @Operation(summary = "全量态保存企业IM绑定（空字段=解绑）")
+    @OperationLog(title = "企业IM绑定", businessType = OperationLog.BusinessType.UPDATE, isSaveRequestData = false)
     @PutMapping
     @PreAuthorize("hasAuthority('system:user:edit')")
     public Result<Void> save(@PathVariable Long userId, @Valid @RequestBody CorpBindingRequest request) {

@@ -27,8 +27,10 @@ export interface User {
   roleNames: string[]
 }
 
-// 用户查询参数
+/** 用户分页和导出共用的筛选条件。 */
 export interface UserQuery {
+  /** 仅查询历史管理员（账户类型 1）。 */
+  legacyOnly?: boolean
   pageNum: number
   pageSize: number
   username?: string

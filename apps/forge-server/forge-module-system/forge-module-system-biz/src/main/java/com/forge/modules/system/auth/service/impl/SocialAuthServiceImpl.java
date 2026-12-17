@@ -20,6 +20,7 @@ import com.forge.modules.system.auth.service.SocialAuthService;
 import com.forge.modules.system.dto.online.LoginUserSession;
 import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.service.LoginUserSessionService;
+import com.forge.modules.system.service.AdminAccess;
 import com.forge.modules.system.service.SysLoginLogService;
 import com.forge.modules.system.service.SysUserService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -60,6 +61,7 @@ public class SocialAuthServiceImpl implements SocialAuthService {
     private final SysLoginLogService sysLoginLogService;
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
+    private final AdminAccess adminAccess;
 
     @Override
     public String getAuthorizeUrl(String source) {
@@ -226,6 +228,8 @@ public class SocialAuthServiceImpl implements SocialAuthService {
 
     @Override
     public CorpBindingResponse getCorpBinding(Long userId) {
+        // 外部通知目标与账号一起受数据范围和管理员层级保护。
+        adminAccess.checkUsers(List.of(adminAccess.managedUser(userId, false)));
         List<SysSocialUser> bindings = socialUserMapper.selectList(
                 new LambdaQueryWrapper<SysSocialUser>()
                         .eq(SysSocialUser::getUserId, userId)
@@ -253,9 +257,7 @@ public class SocialAuthServiceImpl implements SocialAuthService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void saveCorpBinding(Long userId, CorpBindingRequest request) {
-        if (sysUserService.getById(userId) == null) {
-            throw new BusinessException(ResultCode.USER_NOT_FOUND);
-        }
+        adminAccess.checkUsers(List.of(adminAccess.managedUser(userId, true)));
         upsertCorpBinding(userId, "wework", request.getWeworkUserid());
         upsertCorpBinding(userId, "dingtalk_corp", request.getDingtalkUserid());
     }

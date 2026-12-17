@@ -55,18 +55,23 @@ public class DeptDataPermissionRule implements DataPermissionRule {
                     : ownPositions(table, alias, user.getUserId(), tenant);
         }
 
-        List<Long> departments = switch (user.getMaxDataScope()) {
+        var departments = visibleDepartments(user);
+        if (departments.isEmpty()) return MyBatisUtils.buildNoPermissionExpression();
+        return MyBatisUtils.buildInExpression(table, alias, "dept_id", departments.toArray(Long[]::new));
+    }
+
+    /** SQL 规则和权限诊断复用同一部门展开逻辑。全部和本人范围不依赖部门列表。 */
+    public static List<Long> visibleDepartments(UserContext user) {
+        return switch (user.getMaxDataScope()) {
             case CUSTOM -> customDepartments(user);
             case DEPT -> user.getDeptId() == null ? List.of() : List.of(user.getDeptId());
             case DEPT_AND_CHILD -> DeptDataScopeUtils.getChildDeptIds(user.getDeptId());
             default -> List.of();
         };
-        if (departments.isEmpty()) return MyBatisUtils.buildNoPermissionExpression();
-        return MyBatisUtils.buildInExpression(table, alias, "dept_id", departments.toArray(Long[]::new));
     }
 
     /** 多个启用的自定义角色合并所选部门。空配置不能回退为本部门或全部。 */
-    private List<Long> customDepartments(UserContext user) {
+    private static List<Long> customDepartments(UserContext user) {
         if (user.getRoles() == null) return List.of();
         return user.getRoles().stream()
                 .filter(role -> role != null && role.getDataScope() == DataScope.CUSTOM && role.getDeptIds() != null)

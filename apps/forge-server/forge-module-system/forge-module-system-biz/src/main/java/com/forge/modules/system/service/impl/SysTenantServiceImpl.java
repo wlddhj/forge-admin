@@ -21,6 +21,7 @@ import com.forge.modules.system.mapper.SysTenantMapper;
 import com.forge.modules.system.mapper.SysTenantPackageMapper;
 import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
+import com.forge.modules.system.service.PermissionAudit;
 import com.forge.modules.system.service.SysTenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -59,6 +60,7 @@ public class SysTenantServiceImpl extends ServiceImpl<SysTenantMapper, SysTenant
     private final PasswordEncoder passwordEncoder;
     private final CacheManager cacheManager;
     private final ApplicationEventPublisher eventPublisher;
+    private final PermissionAudit audit;
 
     @Override
     public Long getIdByCode(String code) {
@@ -177,6 +179,8 @@ public class SysTenantServiceImpl extends ServiceImpl<SysTenantMapper, SysTenant
             userRole.setRoleId(roleId);
             sysUserRoleMapper.insert(userRole);
         }
+
+        audit.initialAdmin(admin, roleId);
 
         // 6. 返回响应（含明文密码，仅创建时返回一次）
         TenantResponse response = new TenantResponse();

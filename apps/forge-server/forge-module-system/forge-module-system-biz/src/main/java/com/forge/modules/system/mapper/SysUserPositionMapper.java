@@ -1,6 +1,7 @@
 package com.forge.modules.system.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.forge.framework.mybatis.annotation.DataPermission;
 import com.forge.modules.system.entity.SysUserPosition;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -26,12 +27,14 @@ public interface SysUserPositionMapper extends BaseMapper<SysUserPosition> {
     int batchInsert(@Param("list") List<SysUserPosition> list);
 
     /**
-     * 根据用户ID查询岗位ID列表
+     * 用户管理回显，只返回当前操作者可见的岗位 ID。
      */
+    @DataPermission
     List<Long> selectPositionIdsByUserId(@Param("userId") Long userId);
 
     /**
-     * 根据用户ID查询岗位名称列表
+     * 用户列表与详情的岗位名使用岗位列表数据范围。
      */
+    @DataPermission
     List<String> selectPositionNamesByUserId(@Param("userId") Long userId);
 }

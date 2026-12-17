@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.framework.mybatis.annotation.DataPermission;
+import com.forge.modules.system.dto.user.PermissionSource;
 import com.forge.modules.system.entity.SysUser;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -45,6 +46,9 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
                                                @Param("menuIds") List<Long> menuIds,
                                                @Param("excludeMenuIds") List<Long> excludeMenuIds);
 
+    /** 列出用户绑定的全部未删除角色和菜单对应的权限来源，停用项仅用于解释，禁止据此授权。 */
+    List<PermissionSource> selectPermissionSources(@Param("userId") Long userId);
+
     /**
      * 按用户 ID 查询已绑定的角色 ID，包含停用角色，仅用于管理回显或加载后筛选
      */
@@ -64,6 +68,7 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
      * @param phone 手机号（模糊查询）
      * @param status 状态
      * @param deptId 部门ID
+     * @param legacyOnly 为 true 时只查询历史类型 1
      * @return 用户分页列表
      */
     @DataPermission(userAlias = "u", deptAlias = "d")
@@ -74,7 +79,8 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
             @Param("phone") String phone,
             @Param("email") String email,
             @Param("status") Integer status,
-            @Param("deptId") Long deptId
+            @Param("deptId") Long deptId,
+            @Param("legacyOnly") Boolean legacyOnly
     );
 
     /**
@@ -86,6 +92,7 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
      * @param email 邮箱（模糊查询）
      * @param status 状态
      * @param deptId 部门ID
+     * @param legacyOnly 为 true 时只查询历史类型 1
      * @return 用户列表
      */
     @DataPermission(userAlias = "u", deptAlias = "d")
@@ -95,8 +102,13 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
             @Param("phone") String phone,
             @Param("email") String email,
             @Param("status") Integer status,
-            @Param("deptId") Long deptId
+            @Param("deptId") Long deptId,
+            @Param("legacyOnly") Boolean legacyOnly
     );
+
+    /** 按列表的可见范围读取非空 ID 集合。管理写入在事务中加锁，认证及个人中心不走此入口。 */
+    @DataPermission
+    List<SysUser> selectManagedUsers(@Param("ids") List<Long> ids, @Param("lockRows") boolean lockRows);
 
     /**
      * 根据角色ID集合查询用户ID集合

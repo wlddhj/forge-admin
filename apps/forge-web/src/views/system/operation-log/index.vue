@@ -53,7 +53,7 @@
         <span class="title">操作日志</span>
         <div class="actions">
           <MobileSearchButton :badge-count="activeConditionsCount" @click="searchDrawerVisible = true" />
-          <el-button type="danger" @click="handleClear">清空</el-button>
+          <el-button v-permission="'system:log:delete'" type="danger" @click="handleClear">清空</el-button>
         </div>
       </div>
     </el-card>
@@ -107,11 +107,11 @@
       <!-- vxe-toolbar 工具栏（桌面端） -->
       <vxe-toolbar v-if="!isMobile" ref="toolbarRef" custom>
         <template #buttons>
-          <el-button type="success" @click="handleExport">
+          <el-button v-permission="'system:log:export'" type="success" @click="handleExport">
             <el-icon><Download /></el-icon>
             导出
           </el-button>
-          <el-button type="danger" @click="handleClear">
+          <el-button v-permission="'system:log:delete'" type="danger" @click="handleClear">
             <el-icon><Delete /></el-icon>
             清空日志
           </el-button>
@@ -188,7 +188,7 @@
         <vxe-column v-if="!isMobile" field="costTime" title="耗时(ms)" width="85" />
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" width="70" fixed="right">
+        <vxe-column v-if="!isMobile && canViewDetail" title="操作" width="70" fixed="right">
           <template #default="{ row }">
             <el-button type="primary" link size="small" @click.stop="handleView(row)">详情</el-button>
           </template>
@@ -205,6 +205,7 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="canViewDetail"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.title"
@@ -252,7 +253,7 @@
 
         <!-- 请求参数 -->
         <div class="detail-section">
-          <div class="section-title">请求参数</div>
+          <div class="section-title">{{ isGrantChange ? '变更前 / 移除项' : '请求参数' }}</div>
           <div class="code-block">
             <pre>{{ formatJson(currentLog.requestParam) || '(无)' }}</pre>
           </div>
@@ -260,7 +261,7 @@
 
         <!-- 响应结果 -->
         <div class="detail-section">
-          <div class="section-title">响应结果</div>
+          <div class="section-title">{{ isGrantChange ? '变更后 / 新增项' : '响应结果' }}</div>
           <div class="code-block">
             <pre>{{ formatJson(currentLog.jsonResult) || '(无)' }}</pre>
           </div>
@@ -289,6 +290,7 @@ import { useResponsive } from '@/composables/useResponsive'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
+import { hasPermission } from '@/directives/permission'
 import { DICT_TYPE } from '@/constants/dict'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
@@ -354,8 +356,12 @@ watch(dateRange, (val) => {
   }
 })
 
+// 与后端区分列表摘要和日志详情的权限保持一致。
+const canViewDetail = computed(() => hasPermission('system:log:query'))
 const detailVisible = ref(false)
 const currentLog = ref<OperationLog | null>(null)
+// 同事务的授权差异日志只保存前后快照，普通请求日志沿用原字段含义。
+const isGrantChange = computed(() => currentLog.value?.businessType === 'GRANT' && currentLog.value.title?.startsWith('授权变更['))
 
 // 关联工具栏与表格
 onMounted(() => {

@@ -14,6 +14,14 @@
         SELECT user_id FROM sys_user_role WHERE role_id = #{roleId}
     </select>
 
+    <!-- 必须关联用户表才能应用部门和本人范围。不可见的成员不参与本次覆盖。 -->
+    <select id="selectVisibleMemberIds" resultType="java.lang.Long">
+        SELECT u.id FROM sys_user u INNER JOIN sys_user_role ur ON u.id = ur.user_id
+        WHERE u.deleted = 0 AND ur.role_id = #{roleId}
+        <!-- 锁定查询不排序，避免 SQL 解析器将 FOR UPDATE 输出在 ORDER BY 之前。 -->
+        <if test="lockRows">FOR UPDATE</if>
+    </select>
+
     <insert id="batchInsert">
         INSERT INTO sys_user_role (user_id, role_id) VALUES
         <foreach collection="list" item="item" separator=",">

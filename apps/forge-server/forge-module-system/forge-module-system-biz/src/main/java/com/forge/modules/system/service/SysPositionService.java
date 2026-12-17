@@ -18,12 +18,12 @@ public interface SysPositionService {
     Page<PositionResponse> pagePositions(PositionQueryRequest request);
 
     /**
-     * 获取所有岗位
+     * 获取数据范围内的启用岗位
      */
     List<PositionResponse> getAllPositions();
 
     /**
-     * 获取岗位详情
+     * 获取可见岗位详情，越界和不存在均返回 404
      */
     PositionResponse getPositionDetail(Long id);
 
@@ -38,7 +38,7 @@ public interface SysPositionService {
     void updatePosition(PositionRequest request);
 
     /**
-     * 删除岗位
+     * 删除可见岗位，批次包含不可见记录时整体拒绝
      */
     void deletePositions(List<Long> ids);
 

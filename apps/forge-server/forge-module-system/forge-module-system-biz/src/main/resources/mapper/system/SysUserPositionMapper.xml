@@ -14,7 +14,9 @@
     </insert>
 
     <select id="selectPositionIdsByUserId" resultType="java.lang.Long">
-        SELECT position_id FROM sys_user_position WHERE user_id = #{userId}
+        SELECT p.id FROM sys_position p
+        INNER JOIN sys_user_position up ON p.id = up.position_id
+        WHERE up.user_id = #{userId} AND p.deleted = 0
     </select>
 
     <select id="selectPositionNamesByUserId" resultType="java.lang.String">

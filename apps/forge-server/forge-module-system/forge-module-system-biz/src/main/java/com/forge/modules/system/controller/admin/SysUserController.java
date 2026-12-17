@@ -7,6 +7,7 @@ import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
 import com.forge.framework.web.utils.ExcelUtils;
 import com.forge.modules.system.dto.user.*;
+import com.forge.modules.system.service.PermissionDiagnosisService;
 import com.forge.modules.system.service.SysUserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -32,6 +33,27 @@ import java.util.List;
 public class SysUserController {
 
     private final SysUserService sysUserService;
+    private final PermissionDiagnosisService diagnosis;
+
+    /** 指定用户的实时权限和来源。诊断正文不进入通用请求日志。 */
+    @Operation(summary = "诊断用户权限")
+    @GetMapping("/{id}/permission-diagnosis")
+    @PreAuthorize("hasAuthority('system:user:query') and hasAuthority('system:user:diagnose')")
+    @OperationLog(title = "用户权限诊断", isSaveRequestData = false, isSaveResponseData = false)
+    public Result<PermissionDiagnosisResponse> diagnose(@PathVariable Long id) {
+        return Result.success(diagnosis.diagnose(id));
+    }
+
+    /** 单账号退出历史兼容模式，预期角色与当前不符时要求重新核对。 */
+    @Operation(summary = "将历史管理员转换为角色授权账号")
+    @PutMapping("/{id}/retire-legacy")
+    @PreAuthorize("hasAuthority('system:user:query') and hasAuthority('system:user:diagnose') and hasAuthority('system:user:edit')")
+    @OperationLog(title = "历史管理员转换", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
+    @RepeatSubmit
+    public Result<Void> retireLegacy(@PathVariable Long id, @RequestParam boolean expectedTenantAdminRole) {
+        diagnosis.retireLegacy(id, expectedTenantAdminRole);
+        return Result.success();
+    }
 
     @Operation(summary = "分页查询用户")
     @GetMapping("/list")
@@ -54,7 +76,7 @@ public class SysUserController {
     @Operation(summary = "新增用户")
     @PostMapping
     @PreAuthorize("hasAuthority('system:user:add')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.INSERT)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.INSERT, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> add(@Valid @RequestBody UserRequest request) {
         sysUserService.addUser(request);
@@ -64,7 +86,7 @@ public class SysUserController {
     @Operation(summary = "更新用户")
     @PutMapping
     @PreAuthorize("hasAuthority('system:user:edit')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.UPDATE)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.UPDATE, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> edit(@Valid @RequestBody UserRequest request) {
         sysUserService.updateUser(request);
@@ -117,7 +139,8 @@ public class SysUserController {
     @Operation(summary = "导入用户")
     @PostMapping("/import")
     @PreAuthorize("hasAuthority('system:user:import')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.IMPORT)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.IMPORT,
+            isSaveRequestData = false, isSaveResponseData = false)
     @RepeatSubmit(interval = 10)
     public Result<UserImportResultDTO> importExcel(
             @RequestParam("file") MultipartFile file,
@@ -140,7 +163,7 @@ public class SysUserController {
     @Operation(summary = "重置密码（返回随机密码，仅本次展示）")
     @PutMapping("/{id}/reset-password")
     @PreAuthorize("hasAuthority('system:user:resetPwd')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.UPDATE)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.UPDATE, isSaveResponseData = false)
     @RepeatSubmit
     public Result<String> resetPassword(@PathVariable Long id) {
         String randomPassword = sysUserService.resetPassword(id);
@@ -157,12 +180,14 @@ public class SysUserController {
         return Result.success();
     }
 
-    @Operation(summary = "获取所有用户简单列表")
+    /** 选人控件使用，仅返回数据范围内启用用户的 ID 和昵称。 */
+    @Operation(summary = "获取可见用户简单列表")
     @GetMapping("/simple-list")
     public Result<List<UserSimpleResponse>> simpleList() {
         return Result.success(sysUserService.getAllUsersSimple());
     }
 
+    /** 角色回显和详情使用同一用户范围。 */
     @Operation(summary = "获取用户角色ID列表")
     @GetMapping("/{id}/roles")
     @PreAuthorize("hasAuthority('system:user:query')")
@@ -173,7 +198,7 @@ public class SysUserController {
     @Operation(summary = "分配用户角色（覆盖式）")
     @PutMapping("/{id}/roles")
     @PreAuthorize("hasAuthority('system:user:edit')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.GRANT)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> assignRoles(@PathVariable Long id, @RequestBody List<Long> roleIds) {
         sysUserService.assignUserRoles(id, roleIds);
@@ -183,7 +208,7 @@ public class SysUserController {
     @Operation(summary = "批量分配用户角色（覆盖式）")
     @PutMapping("/batch-assign-roles")
     @PreAuthorize("hasAuthority('system:user:edit')")
-    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.GRANT)
+    @OperationLog(title = "用户管理", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> batchAssignRoles(@Valid @RequestBody UserRoleAssignRequest request) {
         sysUserService.batchAssignUserRoles(request);
@@ -202,7 +227,7 @@ public class SysUserController {
 
     @Operation(summary = "修改密码")
     @PutMapping("/password")
-    @OperationLog(title = "个人中心", businessType = OperationLog.BusinessType.UPDATE)
+    @OperationLog(title = "个人中心", businessType = OperationLog.BusinessType.UPDATE, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> updatePassword(@Valid @RequestBody com.forge.modules.system.dto.user.UserPasswordRequest request) {
         sysUserService.updatePassword(request);

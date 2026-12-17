@@ -2,7 +2,6 @@ package com.forge.modules.system.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.forge.common.exception.BusinessException;
@@ -11,14 +10,15 @@ import com.forge.modules.system.dto.position.PositionQueryRequest;
 import com.forge.modules.system.dto.position.PositionRequest;
 import com.forge.modules.system.dto.position.PositionResponse;
 import com.forge.modules.system.entity.SysPosition;
-import com.forge.modules.system.mapper.SysDeptMapper;
 import com.forge.modules.system.mapper.SysPositionMapper;
+import com.forge.modules.system.service.AdminAccess;
 import com.forge.modules.system.service.SysPositionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -29,7 +29,7 @@ import java.util.stream.Collectors;
 public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPosition> implements SysPositionService {
 
     private final SysPositionMapper sysPositionMapper;
-    private final SysDeptMapper sysDeptMapper;
+    private final AdminAccess adminAccess;
 
     @Override
     public Page<PositionResponse> pagePositions(PositionQueryRequest request) {
@@ -71,21 +71,19 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
 
     @Override
     public PositionResponse getPositionDetail(Long id) {
-        SysPosition position = getById(id);
-        if (position == null) {
-            throw new BusinessException(ResultCode.DATA_NOT_FOUND);
-        }
+        SysPosition position = managedPositions(List.of(id), false).getFirst();
         return convertToResponse(position);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void addPosition(PositionRequest request) {
+        adminAccess.tenant();
         // 检查岗位编码是否存在
         if (lambdaQuery().eq(SysPosition::getPositionCode, request.getPositionCode()).exists()) {
             throw new BusinessException(ResultCode.DATA_EXISTS.getCode(), "岗位编码已存在");
         }
-        checkDeptExists(request.getDeptId());
+        if (request.getDeptId() != null) adminAccess.checkDepartments(List.of(request.getDeptId()));
 
         SysPosition position = new SysPosition();
         BeanUtil.copyProperties(request, position);
@@ -95,10 +93,8 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updatePosition(PositionRequest request) {
-        SysPosition position = getById(request.getId());
-        if (position == null) {
-            throw new BusinessException(ResultCode.DATA_NOT_FOUND);
-        }
+        if (request.getId() == null) throw new BusinessException(404, "岗位不存在");
+        SysPosition position = managedPositions(List.of(request.getId()), true).getFirst();
 
         // 检查岗位编码是否重复
         if (!position.getPositionCode().equals(request.getPositionCode())) {
@@ -106,7 +102,9 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
                 throw new BusinessException(ResultCode.DATA_EXISTS.getCode(), "岗位编码已存在");
             }
         }
-        checkDeptExists(request.getDeptId());
+        if (request.getDeptId() != null && !request.getDeptId().equals(position.getDeptId())) {
+            adminAccess.checkDepartments(List.of(request.getDeptId()));
+        }
 
         BeanUtil.copyProperties(request, position);
         updateById(position);
@@ -115,26 +113,27 @@ public class SysPositionServiceImpl extends ServiceImpl<SysPositionMapper, SysPo
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deletePositions(List<Long> ids) {
+        managedPositions(ids, true);
         removeByIds(ids);
     }
 
-    @Override
-    public void updateStatus(Long id, Integer status) {
-        SysPosition position = getById(id);
-        if (position == null) {
-            throw new BusinessException(ResultCode.DATA_NOT_FOUND);
+    /** 非空批次必须全部可见。写入时加锁，防止校验后被移动至其他部门。 */
+    private List<SysPosition> managedPositions(List<Long> ids, boolean lockRows) {
+        if (ids == null || ids.isEmpty() || ids.stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(404, "岗位不存在");
         }
-        position.setStatus(status);
-        updateById(position);
+        var targets = ids.stream().distinct().toList();
+        var result = sysPositionMapper.selectManagedPositions(targets, lockRows);
+        if (result.size() != targets.size()) throw new BusinessException(404, "岗位不存在");
+        return result;
     }
 
-    /**
-     * 所属部门选填。查询经 MP 租户拦截器按当前租户过滤，他租户的部门 ID 同样查不到
-     */
-    private void checkDeptExists(Long deptId) {
-        if (deptId != null && sysDeptMapper.selectById(deptId) == null) {
-            throw new BusinessException("所属部门不存在或不属于当前租户");
-        }
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateStatus(Long id, Integer status) {
+        SysPosition position = managedPositions(List.of(id), true).getFirst();
+        position.setStatus(status);
+        updateById(position);
     }
 
     private PositionResponse convertToResponse(SysPosition position) {

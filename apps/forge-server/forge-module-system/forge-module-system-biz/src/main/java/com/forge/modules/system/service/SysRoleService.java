@@ -68,12 +68,12 @@ public interface SysRoleService extends IService<SysRole> {
     void assignMenus(Long roleId, List<Long> menuIds);
 
     /**
-     * 获取角色已关联的用户ID列表
+     * 获取本操作租户内、符合当前用户数据范围的已关联用户 ID
      */
     List<Long> getUserIdsByRoleId(Long roleId);
 
     /**
-     * 覆盖当前操作租户内的角色成员，空列表表示清空。写入前校验角色及新增、移除的成员。
+     * 只覆盖当前可见范围内的角色成员。空列表仅移除可见成员，越界 ID 整批拒绝。
      */
     void assignUsers(Long roleId, List<Long> userIds);
 

@@ -32,6 +32,17 @@
         </if>
     </select>
 
+    <!-- 与权限码查询使用相同的成员关系。保留停用项，套餐和插件限制由服务端逐来源说明。 -->
+    <select id="selectPermissionSources" resultType="com.forge.modules.system.dto.user.PermissionSource">
+        SELECT r.id AS role_id, m.id AS menu_id, m.menu_name, m.permission, m.status AS menu_status
+        FROM sys_user_role ur
+        INNER JOIN sys_role r ON r.id = ur.role_id AND r.deleted = 0
+        INNER JOIN sys_role_menu rm ON rm.role_id = r.id
+        INNER JOIN sys_menu m ON m.id = rm.menu_id AND m.deleted = 0
+        WHERE ur.user_id = #{userId} AND m.permission IS NOT NULL AND m.permission != ''
+        ORDER BY m.permission, m.id, r.id
+    </select>
+
     <!-- 编辑绑定时保留停用角色 ID。认证加载实体后另行过滤，不能用该列表直接授权。 -->
     <select id="selectRoleIdsByUserId" resultType="java.lang.Long">
         SELECT role_id FROM sys_user_role WHERE user_id = #{userId}
@@ -103,6 +114,7 @@
         LEFT JOIN sys_dept d ON u.dept_id = d.id
         <where>
             AND u.deleted = 0
+            <if test="legacyOnly == true">AND u.account_type = 1</if>
             <if test="username != null and username != ''">
                 AND u.username LIKE CONCAT('%', #{username}, '%')
             </if>
@@ -136,6 +148,7 @@
         LEFT JOIN sys_dept d ON u.dept_id = d.id
         <where>
             AND u.deleted = 0
+            <if test="legacyOnly == true">AND u.account_type = 1</if>
             <if test="username != null and username != ''">
                 AND u.username LIKE CONCAT('%', #{username}, '%')
             </if>
@@ -159,6 +172,19 @@
             </if>
         </where>
         ORDER BY u.create_time DESC
+    </select>
+
+    <!-- 管理详情和写入前校验与分页复用数据权限规则，不读取密码、令牌或后缀散列。 -->
+    <select id="selectManagedUsers" resultMap="SysUserWithEncryptMap">
+        SELECT u.id, u.username, u.nickname, u.phone, u.email, u.avatar,
+               u.dept_id, u.position_id, u.tenant_id, u.account_type, u.status,
+               u.last_login_time, u.last_login_ip, u.password_error_count, u.lock_time,
+               u.create_time, u.update_time
+        FROM sys_user u
+        WHERE u.deleted = 0 AND u.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <!-- 锁定查询不排序，避免 SQL 解析器将 FOR UPDATE 输出在 ORDER BY 之前。 -->
+        <if test="lockRows">FOR UPDATE</if>
     </select>
 
     <select id="selectUserIdsByRoleIds" resultType="java.lang.Long">

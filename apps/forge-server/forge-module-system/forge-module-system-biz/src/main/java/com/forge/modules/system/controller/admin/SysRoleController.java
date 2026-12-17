@@ -107,24 +107,26 @@ public class SysRoleController {
     @Operation(summary = "分配菜单权限")
     @PutMapping("/{id}/menus")
     @PreAuthorize("hasAuthority('system:role:edit')")
-    @OperationLog(title = "角色管理", businessType = OperationLog.BusinessType.GRANT)
+    @OperationLog(title = "角色管理", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> assignMenus(@PathVariable Long id, @RequestBody List<Long> menuIds) {
         sysRoleService.assignMenus(id, menuIds);
         return Result.success();
     }
 
-    @Operation(summary = "获取角色用户ID列表")
+    /** 只回显当前业务租户中对操作者可见的角色成员。 */
+    @Operation(summary = "获取可见的角色成员ID列表")
     @GetMapping("/{id}/user-ids")
     @PreAuthorize("hasAuthority('system:role:query')")
     public Result<List<Long>> getRoleUserIds(@PathVariable Long id) {
         return Result.success(sysRoleService.getUserIdsByRoleId(id));
     }
 
-    @Operation(summary = "分配用户（覆盖式）")
+    /** 覆盖可见成员集合，未返回的其他成员保持原授权。 */
+    @Operation(summary = "分配用户（覆盖当前可见范围）")
     @PutMapping("/{id}/users")
     @PreAuthorize("hasAuthority('system:role:edit')")
-    @OperationLog(title = "角色管理", businessType = OperationLog.BusinessType.GRANT)
+    @OperationLog(title = "角色管理", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
     @RepeatSubmit
     public Result<Void> assignUsers(@PathVariable Long id, @RequestBody List<Long> userIds) {
         sysRoleService.assignUsers(id, userIds);

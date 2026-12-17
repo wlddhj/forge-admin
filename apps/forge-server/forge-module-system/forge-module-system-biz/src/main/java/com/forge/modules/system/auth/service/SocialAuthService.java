@@ -66,7 +66,7 @@ public interface SocialAuthService {
     List<SocialUserResponse> listBindings(Long userId);
 
     /**
-     * 查询用户的企业 IM userid 绑定（企业微信/钉钉）
+     * 查询当前可管理用户的企业 IM userid 绑定（企业微信/钉钉）
      *
      * @param userId 系统用户ID
      * @return 绑定视图（未绑定字段为 null）
@@ -74,7 +74,7 @@ public interface SocialAuthService {
     CorpBindingResponse getCorpBinding(Long userId);
 
     /**
-     * 全量态保存企业 IM userid 绑定：非空 upsert、空（且原已绑定）删
+     * 校验可管理范围后全量保存企业 IM userid 绑定。非空时新增或更新，空值则解绑。
      *
      * @param userId  系统用户ID
      * @param request weworkUserid / dingtalkUserid

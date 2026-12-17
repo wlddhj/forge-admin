@@ -26,7 +26,7 @@ public interface SysUserService extends IService<SysUser> {
     Page<UserResponse> pageUsers(UserQueryRequest request);
 
     /**
-     * 获取用户详情
+     * 获取当前管理范围内的用户详情，越界与不存在均返回 404
      */
     UserResponse getUserDetail(Long id);
 
@@ -137,13 +137,11 @@ public interface SysUserService extends IService<SysUser> {
      */
     UserImportResultDTO importUsers(List<UserImportDTO> importUsers, boolean updateSupport);
 
-    /**
-     * 获取所有用户简单列表（下拉选择用）
-     */
+    /** 按用户列表数据范围返回启用用户的 ID 和昵称，供选人控件使用。 */
     List<UserSimpleResponse> getAllUsersSimple();
 
     /**
-     * 获取用户角色ID列表（分配角色回显用）
+     * 获取管理范围内的用户角色 ID 列表（分配角色回显用）
      */
     List<Long> getUserRoleIds(Long userId);
 

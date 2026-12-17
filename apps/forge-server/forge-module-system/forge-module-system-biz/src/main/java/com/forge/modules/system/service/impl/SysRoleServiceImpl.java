@@ -15,14 +15,14 @@ import com.forge.modules.system.dto.role.RoleResponse;
 import com.forge.modules.system.entity.SysRole;
 import com.forge.modules.system.entity.SysRoleDept;
 import com.forge.modules.system.entity.SysRoleMenu;
-import com.forge.modules.system.entity.SysUser;
 import com.forge.modules.system.entity.SysUserRole;
 import com.forge.modules.system.mapper.SysRoleDeptMapper;
 import com.forge.modules.system.mapper.SysRoleMapper;
 import com.forge.modules.system.mapper.SysRoleMenuMapper;
-import com.forge.modules.system.mapper.SysUserMapper;
 import com.forge.modules.system.mapper.SysUserRoleMapper;
 import com.forge.modules.system.service.AdminAccess;
+import com.forge.modules.system.service.PermissionAudit;
+import com.forge.modules.system.service.SysMenuService;
 import com.forge.modules.system.service.SysRoleService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +31,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -48,8 +51,8 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     private final SysRoleMenuMapper sysRoleMenuMapper;
     private final SysUserRoleMapper sysUserRoleMapper;
     private final SysRoleDeptMapper sysRoleDeptMapper;
-    private final SysUserMapper sysUserMapper;
-    private final com.forge.modules.system.service.SysMenuService sysMenuService;
+    private final PermissionAudit audit;
+    private final SysMenuService sysMenuService;
     private final UserAuthCacheService userAuthCacheService;
     private final AdminAccess adminAccess;
 
@@ -112,15 +115,14 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if ("2".equals(request.getDataScope()) && request.getDeptIds() != null && !request.getDeptIds().isEmpty()) {
             saveRoleDepts(role.getId(), request.getDeptIds());
         }
+        audit.roleChange(role.getId(), Map.of(), snapshot(role));
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateRole(RoleRequest request) {
-        SysRole role = getById(request.getId());
-        if (role == null) {
-            throw new BusinessException("角色不存在");
-        }
+        SysRole role = lockRole(request.getId());
+        var before = snapshot(role);
 
         // 定义和角色菜单跨租户共享。修改前同时校验原编码和拟写入的编码。
         AdminAccess.checkDefinition(role.getRoleCode());
@@ -128,8 +130,8 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         // 固定角色只能修改部分字段
         if (role.getIsFixed() != null && role.getIsFixed() == 1) {
             // 固定角色只能修改：数据权限、状态、描述
-            role.setDataScope(request.getDataScope());
-            role.setStatus(request.getStatus());
+            if (request.getDataScope() != null) role.setDataScope(request.getDataScope());
+            if (request.getStatus() != null) role.setStatus(request.getStatus());
             role.setDescription(request.getDescription());
         } else {
             // 非固定角色可以修改所有字段
@@ -139,7 +141,9 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
                     throw new BusinessException(ResultCode.ROLE_EXISTS);
                 }
             }
-            BeanUtil.copyProperties(request, role);
+            BeanUtil.copyProperties(request, role, "dataScope", "status");
+            if (request.getDataScope() != null) role.setDataScope(request.getDataScope());
+            if (request.getStatus() != null) role.setStatus(request.getStatus());
         }
 
         updateById(role);
@@ -149,6 +153,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if ("2".equals(request.getDataScope()) && request.getDeptIds() != null && !request.getDeptIds().isEmpty()) {
             saveRoleDepts(role.getId(), request.getDeptIds());
         }
+        audit.roleChange(role.getId(), before, snapshot(role));
         // 角色（数据权限）变更影响所有持有该角色的用户，全量失效认证缓存（提交后生效）
         userAuthCacheService.evictAll();
     }
@@ -156,31 +161,32 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteRole(Long id) {
-        checkRoleDefinition(id);
-        removeById(id);
-        sysRoleMenuMapper.deleteByRoleId(id);
-        userAuthCacheService.evictAll();
+        deleteRoles(List.of(id));
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void deleteRoles(List<Long> ids) {
-        ids.forEach(this::checkRoleDefinition);
-        removeByIds(ids);
-        ids.forEach(sysRoleMenuMapper::deleteByRoleId);
+        for (Long id : ids.stream().distinct().sorted().toList()) {
+            var role = lockRole(id);
+            AdminAccess.checkDefinition(role.getRoleCode());
+            audit.roleChange(id, snapshot(role), Map.of());
+            audit.menus(id, getRoleMenuIds(id), List.of());
+            removeById(id);
+            sysRoleMenuMapper.deleteByRoleId(id);
+        }
         userAuthCacheService.evictAll();
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateStatus(Long id, Integer status) {
-        SysRole role = getById(id);
-        if (role == null) {
-            throw new BusinessException("角色不存在");
-        }
+        SysRole role = lockRole(id);
         AdminAccess.checkDefinition(role.getRoleCode());
+        var before = snapshot(role);
         role.setStatus(status);
         updateById(role);
+        audit.roleChange(id, before, snapshot(role));
         // 角色启停影响权限码与数据权限，全量失效（提交后生效）
         userAuthCacheService.evictAll();
     }
@@ -196,7 +202,8 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     @Transactional(rollbackFor = Exception.class)
     @CacheEvict(value = "menu", allEntries = true)
     public void assignMenus(Long roleId, List<Long> menuIds) {
-        checkRoleDefinition(roleId);
+        AdminAccess.checkDefinition(lockRole(roleId).getRoleCode());
+        var before = getRoleMenuIds(roleId);
         // 非平台超管只能保存租户套餐边界内的菜单，越界部分静默剔除（allowed 含祖先目录，不影响正常父目录勾选）
         UserContext userContext = UserContext.get();
         if (userContext == null || !userContext.isPlatformAdmin()) {
@@ -226,53 +233,65 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
                     .collect(Collectors.toList());
             sysRoleMenuMapper.batchInsert(roleMenus);
         }
+        audit.menus(roleId, before, menuIds);
         // 菜单授权变更影响权限码，全量失效（提交后生效）
         userAuthCacheService.evictAll();
     }
 
     @Override
     public List<Long> getUserIdsByRoleId(Long roleId) {
-        return sysUserRoleMapper.selectUserIdsByRoleId(roleId);
+        adminAccess.tenant();
+        return sysUserRoleMapper.selectVisibleMemberIds(roleId, false);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void assignUsers(Long roleId, List<Long> userIds) {
+        // 同角色的覆盖操作串行执行。锁住可见成员，防止依据过期的成员快照误撤权。
+        lockRole(roleId);
         adminAccess.checkGrants(List.of(roleId));
-        List<Long> distinctUserIds = userIds == null ? List.of() : userIds.stream().distinct().toList();
-        if (!distinctUserIds.isEmpty()) {
-            List<SysUser> users = sysUserMapper.selectByIds(distinctUserIds);
-            if (users.size() != distinctUserIds.size()) {
-                throw new BusinessException(ResultCode.USER_NOT_FOUND);
-            }
-            adminAccess.checkUsers(users);
+        if (userIds == null || userIds.stream().anyMatch(Objects::isNull)) {
+            throw new BusinessException(400, "无效的成员列表");
         }
-        // 空集也会撤销成员。覆盖写入前把即将移除的用户纳入同样的保护范围。
-        Set<Long> retained = Set.copyOf(distinctUserIds);
-        var removed = sysUserRoleMapper.selectUserIdsByRoleId(roleId).stream()
-                .filter(id -> !retained.contains(id)).toList();
-        if (!removed.isEmpty()) adminAccess.checkUsers(sysUserMapper.selectByIds(removed));
+        var previous = new HashSet<>(sysUserRoleMapper.selectVisibleMemberIds(roleId, true));
+        var requested = new HashSet<>(userIds);
+        var added = requested.stream().filter(id -> !previous.contains(id)).sorted().toList();
+        var removed = previous.stream().filter(id -> !requested.contains(id)).sorted().toList();
+        if (added.isEmpty() && removed.isEmpty()) return;
+        var changed = new ArrayList<>(added);
+        changed.addAll(removed);
+        adminAccess.checkUsers(adminAccess.managedUsers(changed, true));
 
-        // 覆盖式重写关联（空集=清空该角色全部用户）
-        sysUserRoleMapper.deleteByRoleId(roleId);
-        if (!distinctUserIds.isEmpty()) {
-            List<SysUserRole> userRoles = distinctUserIds.stream().map(userId -> {
-                SysUserRole userRole = new SysUserRole();
-                userRole.setUserId(userId);
-                userRole.setRoleId(roleId);
-                return userRole;
-            }).collect(Collectors.toList());
-            sysUserRoleMapper.batchInsert(userRoles);
+        // 仅删除实际取消勾选的可见成员。其他部门和租户的绑定不能被空列表清除。
+        if (!removed.isEmpty()) {
+            sysUserRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>()
+                    .eq(SysUserRole::getRoleId, roleId).in(SysUserRole::getUserId, removed));
+            removed.forEach(id -> audit.membership(id, List.of(roleId), List.of()));
         }
-        // 覆盖式重写会移除旧持有者的角色绑定（无法穷举旧持有者），全量失效（提交后生效）
+        if (!added.isEmpty()) {
+            sysUserRoleMapper.batchInsert(added.stream().map(id -> {
+                var member = new SysUserRole();
+                member.setUserId(id);
+                member.setRoleId(roleId);
+                return member;
+            }).toList());
+            added.forEach(id -> audit.membership(id, List.of(), List.of(roleId)));
+        }
         userAuthCacheService.evictAll();
     }
 
-    /** 写共享配置前读取真实角色，不能信任客户端提供的编码。 */
-    private void checkRoleDefinition(Long roleId) {
-        SysRole role = getById(roleId);
+    /** 修改共享定义和授权前读取真实角色并加锁，不信任客户端提供的编码。 */
+    private SysRole lockRole(Long roleId) {
+        adminAccess.tenant();
+        var role = sysRoleMapper.selectOne(new LambdaQueryWrapper<SysRole>()
+                .eq(SysRole::getId, roleId).last("FOR UPDATE"));
         if (role == null) throw new BusinessException("角色不存在");
-        AdminAccess.checkDefinition(role.getRoleCode());
+        return role;
+    }
+
+    private Map<String, Object> snapshot(SysRole role) {
+        return PermissionAudit.definition(role, "2".equals(role.getDataScope())
+                ? sysRoleDeptMapper.selectDeptIdsByRoleId(role.getId()) : List.of());
     }
 
     private RoleResponse convertToResponse(SysRole role) {
@@ -292,6 +311,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
      * @param deptIds 部门ID列表
      */
     private void saveRoleDepts(Long roleId, List<Long> deptIds) {
+        adminAccess.checkDepartments(deptIds);
         List<SysRoleDept> roleDepts = deptIds.stream()
                 .map(deptId -> {
                     SysRoleDept roleDept = new SysRoleDept();

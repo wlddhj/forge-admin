@@ -39,6 +39,9 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="canDiagnose">
+          <el-checkbox v-model="queryParams.legacyOnly">仅历史管理员</el-checkbox>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="handleQuery">
             <el-icon><Search /></el-icon>
@@ -96,6 +99,9 @@
             />
           </el-select>
         </el-form-item>
+        <el-form-item v-if="canDiagnose">
+          <el-checkbox v-model="queryParams.legacyOnly">仅历史管理员</el-checkbox>
+        </el-form-item>
       </template>
     </MobileSearchDrawer>
 
@@ -148,6 +154,7 @@
         @current-change="handleCurrentChange"
         @checkbox-change="handleCheckboxChange"
         @checkbox-all="handleCheckboxChange"
+        @checkbox-range-end="handleCheckboxChange"
       >
         <!-- 勾选列（桌面端） -->
         <vxe-column v-if="!isMobile" type="checkbox" width="40" />
@@ -221,10 +228,11 @@
         </vxe-column>
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" width="290" fixed="right">
+        <vxe-column v-if="!isMobile" title="操作" :width="canDiagnose ? 368 : 290" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
             <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleAssignRoles(row)">分配角色</el-button>
+            <el-button v-if="canDiagnose && (row.accountType !== 2 || isPlatformAdmin(userStore.userInfo))" type="primary" link size="small" @click.stop="handleDiagnose(row)">权限诊断</el-button>
             <el-button v-permission="'system:user:edit'" type="primary" link size="small" @click.stop="handleImBinding(row)">IM绑定</el-button>
             <el-button v-permission="'system:user:resetPwd'" type="warning" link size="small" @click.stop="handleResetPwd(row)">重置密码</el-button>
             <el-button v-if="row.locked" v-permission="'system:user:unlock'" type="warning" link size="small" @click.stop="handleUnlock(row)">解锁</el-button>
@@ -244,6 +252,7 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      class="user-actions"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.nickname || selectedRow?.username"
@@ -252,6 +261,7 @@
       <template #actions="{ item }">
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleAssignRoles(item)">分配角色</el-button>
+        <el-button v-if="canDiagnose && (item.accountType !== 2 || isPlatformAdmin(userStore.userInfo))" type="primary" size="small" @click.stop="handleDiagnose(item)">权限诊断</el-button>
         <el-button v-permission="'system:user:edit'" size="small" type="primary" @click.stop="handleImBinding(item)">IM绑定</el-button>
         <el-button v-permission="'system:user:resetPwd'" size="small" @click.stop="handleResetPwd(item)">重置密码</el-button>
         <el-button v-if="item.locked" v-permission="'system:user:unlock'" size="small" type="warning" @click.stop="handleUnlock(item)">解锁</el-button>
@@ -326,6 +336,8 @@
       @closed="assignDrawerAlive = false"
     />
 
+    <UserPermissionDrawer v-model="diagnosisVisible" :row="diagnosisTarget" @success="getList" />
+
     <!-- 企业IM绑定弹窗（审批消息推送企微/钉钉的用户映射） -->
     <UserImBindingDialog
       v-model="imBindingVisible"
@@ -352,7 +364,9 @@ import { getDeptTree } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
 import { useUserStore } from '@/stores/user'
-import { canAssignRole } from '@/utils/adminIdentity'
+import { canAssignRole, isAdmin, isPlatformAdmin } from '@/utils/adminIdentity'
+import { hasAllPermissions } from '@/directives/permission'
+import UserPermissionDrawer from './components/UserPermissionDrawer.vue'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 const { tableHeight } = useTableHeight()
@@ -409,6 +423,7 @@ const activeConditionsCount = computed(() => {
   if (queryParams.phone) count++
   if (queryParams.status !== undefined) count++
   if (queryParams.deptId !== undefined) count++
+  if (queryParams.legacyOnly) count++
   return count
 })
 
@@ -482,6 +497,16 @@ const handleAssignRoles = (row: User) => {
   assignDrawerVisible.value = true
 }
 
+// 诊断要求管理身份和两个权限码同时生效，不能使用数组形式的“任一权限”指令。
+const canDiagnose = computed(() => isAdmin(userStore.userInfo) && hasAllPermissions(['system:user:query', 'system:user:diagnose']))
+const diagnosisVisible = ref(false)
+const diagnosisTarget = ref<User | null>(null)
+const handleDiagnose = (row: User) => {
+  cancelSelection()
+  diagnosisTarget.value = row
+  diagnosisVisible.value = true
+}
+
 const imBindingVisible = ref(false)
 const imBindingUser = ref<User | null>(null)
 
@@ -537,6 +562,7 @@ const handleReset = () => {
   queryParams.nickname = ''
   queryParams.phone = ''
   queryParams.status = undefined
+  queryParams.legacyOnly = false
   queryParams.deptId = undefined
   // 桌面端部门树高亮还原到「全部」
   deptTreeRef.value?.setCurrentKey(0)
@@ -746,6 +772,12 @@ onMounted(async () => {
 </script>
 
 <style scoped lang="scss">
+// 小屏的管理操作可超过一行，保持每个按钮和名称完整可点。
+.user-actions :deep(.actions) {
+  flex-wrap: wrap;
+  .el-button { flex: 1 0 76px; margin-left: 0; }
+}
+
 // 左树右表布局（本页覆盖全局 .aside-tree-* 样式）：树卡片绝对定位拉伸至布局高度，
 // 布局高度完全由右侧主列（表格）决定，树不参与容器高度计算——
 // 否则左树高于主列时 useTableHeight 的实测校正被树钉住（delta 恒定），表格高度失准。

@@ -7,6 +7,7 @@
     @closed="emit('closed')"
   >
     <div ref="containerRef" style="height: 100%; display: flex; flex-direction: column;">
+      <el-alert class="assign-user-alert" title="仅调整当前数据范围内的成员。其他成员的授权保持不变。" type="info" :closable="false" />
       <el-form inline class="assign-user-search" @submit.prevent>
         <el-form-item label="用户名">
           <el-input v-model="queryParams.username" placeholder="请输入用户名" clearable style="width: 130px" @keyup.enter="handleSearch" />
@@ -102,7 +103,7 @@ const submitLoading = ref(false)
 const userList = ref<User[]>([])
 const total = ref(0)
 const deptTree = ref<DeptTree[]>([])
-// 待提交的全量用户ID集（含从未翻页到的既有分配用户），不依赖表格内部选择态
+// 待提交的可见成员 ID 集（含从未翻页到的既有分配用户），不依赖表格内部选择态
 const selectedIdSet = ref<Set<number>>(new Set())
 
 const queryParams = ref({

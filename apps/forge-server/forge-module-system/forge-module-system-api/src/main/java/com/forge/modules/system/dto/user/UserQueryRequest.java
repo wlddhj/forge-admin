@@ -19,6 +19,9 @@ public class UserQueryRequest {
     private Integer status;
     private Long deptId;
 
+    /** 仅筛选存量类型 1 账号。列表和导出共用，空值与 false 不过滤。 */
+    private Boolean legacyOnly;
+
     /** 数据权限SQL片段（由切面自动填充） */
     private String dataScope;
 }

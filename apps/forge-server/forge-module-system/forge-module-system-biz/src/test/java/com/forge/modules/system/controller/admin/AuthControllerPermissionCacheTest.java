@@ -3,6 +3,7 @@ package com.forge.modules.system.controller.admin;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.system.entity.SysUser;
+import com.forge.modules.system.service.SysMenuService;
 import com.forge.modules.system.service.SysUserService;
 import com.forge.modules.system.service.UserAuthCacheService;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +20,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -27,6 +31,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class AuthControllerPermissionCacheTest {
 
+    @Mock
+    private SysMenuService menus;
     @Mock
     private SysUserService users;
     @Mock
@@ -39,6 +45,7 @@ class AuthControllerPermissionCacheTest {
         UserContext userContext = new UserContext();
         userContext.setTenantId(1L);
         userContext.setUsername("admin");
+        userContext.setUserId(10L);
         UserContext.set(userContext);
         TenantContextHolder.setTenantId(2L);
 
@@ -46,8 +53,9 @@ class AuthControllerPermissionCacheTest {
         user.setId(10L);
         user.setUsername("admin");
         user.setTenantId(1L);
+        user.setStatus(1);
         when(users.getByUsername(1L, "admin")).thenReturn(user);
-        when(users.getUserPermissionCodes(10L)).thenReturn(List.of("system:dept:list", "system:dept:import"));
+        when(users.getUserPermissionCodes(user)).thenReturn(List.of("system:dept:list", "system:dept:import"));
     }
 
     @AfterEach
@@ -84,6 +92,26 @@ class AuthControllerPermissionCacheTest {
 
         verify(cache).evictUser(1L, "admin");
         verify(cache).evictUserMenu(10L);
+    }
+
+    @Test
+    void menusAndIdentityUseHomeTenantAndRestoreContextEvenAfterFailure() {
+        UserContext.get().setAccountType(2);
+        TenantContextHolder.setIgnore(true);
+        when(menus.getUserMenuTree(10L)).thenAnswer(call -> {
+            assertEquals(1L, TenantContextHolder.getTenantId());
+            assertFalse(TenantContextHolder.isIgnore());
+            throw new IllegalStateException("模拟读取菜单失败");
+        });
+        when(users.getUserRoleCodes(10L)).thenAnswer(call -> {
+            assertEquals(1L, TenantContextHolder.getTenantId());
+            assertFalse(TenantContextHolder.isIgnore());
+            return List.of();
+        });
+        controller.getUserInfo();
+        assertThrows(IllegalStateException.class, controller::getUserMenus);
+        assertEquals(2L, TenantContextHolder.getTenantId());
+        assertTrue(TenantContextHolder.isIgnore());
     }
 
     private static void setCachedAuthorities(String... codes) {

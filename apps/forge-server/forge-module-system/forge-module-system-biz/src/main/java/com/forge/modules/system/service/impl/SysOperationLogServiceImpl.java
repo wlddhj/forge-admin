@@ -3,6 +3,7 @@ package com.forge.modules.system.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.modules.system.dto.log.OperationLogExport;
 import com.forge.modules.system.dto.log.OperationLogQueryRequest;
 import com.forge.modules.system.dto.log.OperationLogResponse;
@@ -30,11 +31,21 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
     private final SysOperationLogMapper sysOperationLogMapper;
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+    /** 列表权限仅可读摘要。授权差异、原始请求、响应和错误信息须同时具备详情权限。 */
     @Override
     public Page<OperationLogResponse> pageLogs(OperationLogQueryRequest request) {
         Page<SysOperationLog> page = new Page<>(request.getPageNum(), request.getPageSize());
         LambdaQueryWrapper<SysOperationLog> wrapper = new LambdaQueryWrapper<>();
 
+        var authentication = SecurityHelper.getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated() || authentication.getAuthorities().stream()
+                .noneMatch(grant -> "system:log:query".equals(grant.getAuthority()))) {
+            // 只投影列表展示字段，避免新增详情字段后被默认返回。
+            wrapper.select(SysOperationLog::getId, SysOperationLog::getTitle, SysOperationLog::getBusinessType,
+                    SysOperationLog::getRequestMethod, SysOperationLog::getOperatorId, SysOperationLog::getOperatorName,
+                    SysOperationLog::getDeptName, SysOperationLog::getOperateIp, SysOperationLog::getOperateLocation,
+                    SysOperationLog::getStatus, SysOperationLog::getOperateTime, SysOperationLog::getCostTime);
+        }
         if (StringUtils.hasText(request.getTitle())) {
             wrapper.like(SysOperationLog::getTitle, request.getTitle());
         }
@@ -53,7 +64,8 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
         if (StringUtils.hasText(request.getEndTime())) {
             wrapper.le(SysOperationLog::getOperateTime, LocalDateTime.parse(request.getEndTime(), DATE_TIME_FORMATTER));
         }
-        wrapper.orderByDesc(SysOperationLog::getOperateTime);
+        // 一次授权可能在同一秒产生多条差异记录，主键作为次序以保证翻页稳定。
+        wrapper.orderByDesc(SysOperationLog::getOperateTime, SysOperationLog::getId);
 
         Page<SysOperationLog> result = sysOperationLogMapper.selectPage(page, wrapper);
 
@@ -97,7 +109,8 @@ public class SysOperationLogServiceImpl extends ServiceImpl<SysOperationLogMappe
         if (StringUtils.hasText(request.getEndTime())) {
             wrapper.le(SysOperationLog::getOperateTime, LocalDateTime.parse(request.getEndTime(), DATE_TIME_FORMATTER));
         }
-        wrapper.orderByDesc(SysOperationLog::getOperateTime);
+        // 一次授权可能在同一秒产生多条差异记录，主键作为次序以保证翻页稳定。
+        wrapper.orderByDesc(SysOperationLog::getOperateTime, SysOperationLog::getId);
 
         return list(wrapper).stream().map(log -> {
             OperationLogExport export = new OperationLogExport();
