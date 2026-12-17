@@ -77,6 +77,7 @@ export const DICT_TYPE = {
   AI_APPLICATION_CATEGORY: 'ai_application_category',
   AI_TASK_SOURCE: 'ai_task_source',
   AI_TASK_STATE: 'ai_task_state',
+  AI_TASK_EVENT_KIND: 'ai_task_event_kind',
   AI_EXPERIENCE_STATE: 'ai_experience_state',
   AI_EXPERIENCE_REASON: 'ai_experience_reason',
   AI_SKILL_STATE: 'ai_skill_state',

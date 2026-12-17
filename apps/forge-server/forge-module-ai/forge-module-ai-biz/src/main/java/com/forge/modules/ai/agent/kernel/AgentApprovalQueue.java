@@ -88,10 +88,14 @@ public class AgentApprovalQueue {
 
         /** 给正在执行且尚未失效的工作续租，过期令牌不得复活。 */
         public void heartbeat() {
-            withTenant(tenantId(), () -> resumes.update(null, new LambdaUpdateWrapper<AiAgentApprovalResume>()
-                    .eq(AiAgentApprovalResume::getTodoId, todoId()).eq(AiAgentApprovalResume::getTenantId, tenantId())
-                    .eq(AiAgentApprovalResume::getLeaseToken, job.getLeaseToken()).apply("lease_expire_time > CURRENT_TIMESTAMP")
-                    .set(AiAgentApprovalResume::getLeaseExpireTime, nextLease())));
+            withTenant(tenantId(), () -> tx.execute(status -> {
+                int changed = resumes.update(null, new LambdaUpdateWrapper<AiAgentApprovalResume>()
+                        .eq(AiAgentApprovalResume::getTodoId, todoId()).eq(AiAgentApprovalResume::getTenantId, tenantId())
+                        .eq(AiAgentApprovalResume::getLeaseToken, job.getLeaseToken()).apply("lease_expire_time > CURRENT_TIMESTAMP")
+                        .set(AiAgentApprovalResume::getLeaseExpireTime, nextLease()));
+                if (changed == 1) resumes.markHeartbeat(runId(), tenantId());
+                return null;
+            }));
         }
 
         /** 校验执行权后在同一短事务内写检查点或工具凭据。 */

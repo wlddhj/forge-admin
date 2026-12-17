@@ -15,7 +15,13 @@ import java.util.List;
 @Mapper
 public interface TaskCenterMapper {
     /** 只读取本人任务去重后的业务范围供定义复核，不提取业务输入。 */
-    List<BusinessScope> scopes(@Param("reader") Reader reader, @Param("q") Query query);
+    List<BusinessScope> scopes(@Param("reader") Reader reader, @Param("q") Query query, @Param("focus") Long id);
+
+    /** 详情只允许在指定来源中定位一条可见记录。 */
+    Row locate(@Param("access") Access access, @Param("q") Query query, @Param("focus") long id);
+
+    /** 返回当前本人有权办理的待办，不包含审批内容和候选人名单。 */
+    Long pendingTodo(@Param("access") Access access, @Param("run") long runId);
 
     /** 与分页共享可见记录和筛选条件。 */
     Counts counts(@Param("access") Access access, @Param("q") Query query);

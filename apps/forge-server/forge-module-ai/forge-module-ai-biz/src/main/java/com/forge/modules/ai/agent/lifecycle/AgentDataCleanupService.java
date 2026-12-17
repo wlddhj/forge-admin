@@ -50,15 +50,18 @@ public class AgentDataCleanupService {
                         + batchLoop(cleanupMapper::selectOrphanCheckpointIds, cleanupMapper::deleteCheckpointByIds)));
         result.setTaskDeleted(cleanupTable("task", "ai.agent.retention.task-days", 30, cutoff ->
                 batchLoop(() -> cleanupMapper.selectExpiredTaskIds(cutoff), ids -> cleanupMapper.deleteExpiredTaskByIds(ids, cutoff))));
+        result.setTaskEventDeleted(cleanupTable("task-event", "ai.agent.retention.task-days", 30, cutoff ->
+                batchLoop(() -> cleanupMapper.selectExpiredTaskEventIds(cutoff), cleanupMapper::deleteTaskEventByIds)));
         result.setConversationDeleted(cleanupTable("conversation", "ai.chat.retention.conversation-days", 90, cutoff ->
                 batchLoop(() -> cleanupMapper.selectExpiredConversationIds(cutoff), cleanupMapper::deleteConversationByIds)));
         result.setMessageDeleted(cleanupTable("message", "ai.chat.retention.message-days", 90, cutoff ->
                 batchLoop(() -> cleanupMapper.selectExpiredMessageIds(cutoff), cleanupMapper::deleteMessageByIds)
                         + batchLoop(cleanupMapper::selectOrphanMessageIds, cleanupMapper::deleteMessageByIds)));
         result.setDurationMs(System.currentTimeMillis() - start);
-        log.info("Agent 运行与对话数据清理完成: run={}, step={}, todo={}, checkpoint={}, task={}, conversation={}, message={}, 耗时={}ms",
+        log.info("Agent 运行与对话数据清理完成: run={}, step={}, todo={}, checkpoint={}, task={}, taskEvent={}, conversation={}, message={}, 耗时={}ms",
                 result.getRunDeleted(), result.getStepDeleted(), result.getTodoDeleted(),
-                result.getCheckpointDeleted(), result.getTaskDeleted(), result.getConversationDeleted(), result.getMessageDeleted(),
+                result.getCheckpointDeleted(), result.getTaskDeleted(), result.getTaskEventDeleted(),
+                result.getConversationDeleted(), result.getMessageDeleted(),
                 result.getDurationMs());
         return result;
     }

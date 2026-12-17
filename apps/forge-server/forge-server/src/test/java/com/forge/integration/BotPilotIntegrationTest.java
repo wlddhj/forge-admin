@@ -61,6 +61,7 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         assertEquals("USED", result.budgetState());
         assertEquals(1, job().occupied());
         assertEquals(1, api.history(id, 1, 20).getData().getTotal());
+        assertTrue(access.canUse(id));
         var draft = api.draft(id, result.id()).getData();
         assertTrue(draft.contains("采购审批") && draft.contains("1 件") && !draft.contains("乙租户"));
         var run = runs.selectById(result.runId());
@@ -71,6 +72,7 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_todo", Integer.class));
         assertEquals(REQUESTER, UserContext.getCurrentUserId());
         when(users.getById(REQUESTER)).thenReturn(null);
+        assertFalse(access.canUse(id));
         assertThrows(BusinessException.class, () -> api.draft(id, result.id()));
     }
 

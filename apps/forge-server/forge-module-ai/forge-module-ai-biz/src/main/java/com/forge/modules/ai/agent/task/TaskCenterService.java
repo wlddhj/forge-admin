@@ -36,25 +36,30 @@ public class TaskCenterService {
         if (query.getStartDate() != null && query.getEndDate() != null && query.getStartDate().isAfter(query.getEndDate())) {
             throw new BusinessException(400, "开始日期不能晚于结束日期");
         }
-        var reader = jobs.reader();
-        var auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || !auth.isAuthenticated()) throw new BusinessException(403, "请先登录");
-        var codes = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
-        if (!codes.contains("ai:task-center:query")) throw new BusinessException(403, "无权访问任务中心");
-        var access = new Access(reader, codes.contains("ai:agent:query"), codes.contains("ai:bot:query"),
-                codes.contains("ai:agent:approve") || codes.contains("ai:agent:reject"),
-                codes.contains("ai:bot:query") && codes.contains("ai:bot:approve"),
-                visibleScopes(reader, query, codes));
+        var access = access(query, null);
         var counts = mapper.counts(access, query);
         long total = counts.total(query.getView());
         long offset = (query.getPageNum() - 1L) * query.getPageSize();
         return new Page(offset >= total ? List.of() : mapper.rows(access, query, offset), counts, total);
     }
 
+    /** 详情和推送逐次复用列表的授权规则，只核对目标记录的业务范围。 */
+    Access access(Query query, Long id) {
+        var reader = jobs.reader();
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) throw new BusinessException(403, "请先登录");
+        var codes = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
+        if (!codes.contains("ai:task-center:query")) throw new BusinessException(403, "无权访问任务中心");
+        return new Access(reader, codes.contains("ai:agent:query"), codes.contains("ai:bot:query"),
+                codes.contains("ai:agent:approve") || codes.contains("ai:agent:reject"),
+                codes.contains("ai:bot:query") && codes.contains("ai:bot:approve"),
+                codes, visibleScopes(reader, query, codes, id));
+    }
+
     /** 恢复原任务定义的权限和对象校验。未知类型、已删除资源及损坏的范围都不参与计数。 */
-    private Map<String, Set<String>> visibleScopes(Reader reader, Query query, Set<String> codes) {
+    private Map<String, Set<String>> visibleScopes(Reader reader, Query query, Set<String> codes, Long id) {
         if ((query.getSource() != null && query.getSource() != Source.TASK) || definitions.isEmpty()) return Map.of();
-        var candidates = mapper.scopes(reader, query);
+        var candidates = mapper.scopes(reader, query, id);
         var valid = new HashMap<String, Set<String>>();
         for (var definition : definitions) {
             var group = new HashSet<String>();

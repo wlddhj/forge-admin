@@ -1,7 +1,9 @@
 <template>
   <div class="stage">
-    <div v-if="row.stage" :title="row.stage" class="message">{{ row.stage }}</div>
-    <div v-else-if="!row.windowTime && ratio == null">{{ stateLabel(row.state) }}</div>
+    <div v-if="row.stage || ratio == null" :title="row.stage || undefined" class="message">
+      <el-icon v-if="row.state === 'RUNNING' && ratio == null" class="is-loading" aria-label="执行中"><Loading /></el-icon>
+      {{ row.stage || stateLabel(row.state) }}
+    </div>
     <div v-if="row.windowTime" class="window">
       {{ row.source === 'BOT' ? '岗位' : '任务' }} #{{ row.targetId }} · {{ formatDateTime(row.windowTime, true) }}
       · {{ triggerLabel }} · 尝试 #{{ row.attemptNo }}
@@ -15,6 +17,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { Loading } from '@element-plus/icons-vue'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
 import type { TaskRow } from '@/api/ai/taskCenter'
@@ -33,6 +36,8 @@ const ratio = computed(() => progress(props.row))
 <style scoped>
 .stage { font-size: 13px; overflow-wrap: anywhere; white-space: normal; line-height: 1.5; }
 .message { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.message .is-loading { color: var(--el-color-primary); vertical-align: -2px; }
+@media (prefers-reduced-motion: reduce) { .message .is-loading { animation: none; } }
 .window, .progress { font-size: 12px; color: var(--el-text-color-secondary); }
 .progress { display: flex; gap: 10px; align-items: center; }
 .el-progress { flex: 1; max-width: 150px; }

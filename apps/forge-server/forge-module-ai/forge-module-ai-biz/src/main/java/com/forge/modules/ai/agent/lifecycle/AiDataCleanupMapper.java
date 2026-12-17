@@ -38,6 +38,12 @@ public interface AiDataCleanupMapper {
     /** 选取超过保留期的终态长任务，运行中及等待执行的任务始终保留。 */
     List<Long> selectExpiredTaskIds(@Param("cutoff") LocalDateTime cutoff);
 
+    /** 按发生时间分批选择超过任务保留期的可重放事件。 */
+    List<Long> selectExpiredTaskEventIds(@Param("cutoff") LocalDateTime cutoff);
+
+    /** 按只追加的事件序号清理已过期的时间线。 */
+    int deleteTaskEventByIds(@Param("ids") List<Long> ids);
+
     // ---------- 对话数据（ai_chat_conversation / ai_chat_message，物理删，会话 deleted 列一并无视） ----------
 
     List<Long> selectExpiredConversationIds(@Param("cutoff") LocalDateTime cutoff);

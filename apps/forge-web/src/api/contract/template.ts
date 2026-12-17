@@ -18,7 +18,7 @@ export interface TemplateDraftTask {
   templateId?: string | null
   categoryId: string
   name: string
-  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
   completedChapters: number
   chapterCount: number
   message: string

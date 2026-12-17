@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.TaskDetailMapper">
+    <!-- 恢复执行由独立的队列续租，普通 update_time、模型步骤和审批时间都不能代替心跳。 -->
+    <sql id="runAnchor">
+        r.id AS run_id, r.status AS run_state,
+        r.heartbeat_time AS heartbeat_at,
+        CASE WHEN r.status = 'RUNNING' THEN r.current_step END AS current_step
+    </sql>
+    <select id="anchor" resultType="com.forge.modules.ai.dto.agent.TaskDetail$Anchor">
+        <choose>
+            <when test="row.source == 'TASK'">
+                SELECT a.status, NULL AS run_id, NULL AS run_state, a.heartbeat_time, NULL AS current_step, NULL AS revision
+                FROM ai_agent_task a
+                WHERE a.tenant_id = #{reader.tenantId} AND a.id = #{row.recordId}
+                  AND a.user_id = #{reader.userId} AND a.deleted = 0
+            </when>
+            <when test="row.source == 'JOB'">
+                SELECT e.state, <include refid="runAnchor"/>, NULL AS revision
+                FROM ai_agent_job_execution e
+                LEFT JOIN ai_agent_run r ON <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.jobRun"/>
+                WHERE e.tenant_id = #{reader.tenantId} AND e.id = #{row.recordId} AND e.deleted = 0
+            </when>
+            <when test="row.source == 'BOT'">
+                SELECT e.state, <include refid="runAnchor"/>, b.revision
+                FROM ai_bot_execution e
+                JOIN ai_bot b ON b.id = e.bot_id AND b.tenant_id = e.tenant_id AND b.owner_id = e.owner_id AND b.deleted = 0
+                LEFT JOIN ai_agent_run r ON r.id = e.run_id AND r.tenant_id = e.tenant_id AND r.deleted = 0
+                  AND r.user_id = e.owner_id AND r.trigger_type = 'BUSINESS'
+                WHERE e.tenant_id = #{reader.tenantId} AND e.id = #{row.recordId}
+                  AND e.owner_id = #{reader.userId} AND e.deleted = 0
+            </when>
+            <when test="row.source == 'TODO'">
+                SELECT t.status, <include refid="runAnchor"/>, NULL AS revision
+                FROM ai_agent_todo t
+                JOIN ai_agent_run r ON r.id = t.run_id AND r.tenant_id = t.tenant_id AND r.deleted = 0
+                WHERE t.tenant_id = #{reader.tenantId} AND t.id = #{row.recordId} AND t.deleted = 0
+            </when>
+            <otherwise>
+                SELECT r.status, <include refid="runAnchor"/>, NULL AS revision
+                FROM ai_agent_run r
+                WHERE r.tenant_id = #{reader.tenantId} AND r.id = #{row.recordId}
+                  AND r.user_id = #{reader.userId} AND r.deleted = 0
+            </otherwise>
+        </choose>
+    </select>
+
+    <select id="attempts" resultType="com.forge.modules.ai.dto.agent.TaskDetail$Attempt">
+        <choose>
+            <when test="row.source == 'JOB'">
+                SELECT e.id, e.attempt_no, <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.effectiveState"/> AS state,
+                       e.create_time, <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.effectiveFinish"/> AS finish_time
+                FROM ai_agent_job_execution e
+                LEFT JOIN ai_agent_run r ON <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.jobRun"/>
+                WHERE e.job_id = #{row.targetId}
+            </when>
+            <otherwise>
+                SELECT e.id, e.attempt_no, e.state, e.create_time, e.finish_time
+                FROM ai_bot_execution e
+                WHERE e.bot_id = #{row.targetId} AND e.owner_id = #{reader.userId}
+            </otherwise>
+        </choose>
+        AND e.tenant_id = #{reader.tenantId} AND e.deleted = 0 AND e.window_time = #{row.windowTime}
+        ORDER BY e.attempt_no
+    </select>
+
+    <select id="children" resultType="java.lang.Long">
+        SELECT r.id FROM ai_agent_run r
+        WHERE r.tenant_id = #{reader.tenantId} AND r.user_id = #{reader.userId} AND r.deleted = 0
+          AND (r.parent_task_id = #{row.recordId} OR (r.parent_task_id IS NULL AND r.id = #{row.runId}))
+        ORDER BY r.id
+    </select>
+
+    <!-- 关联运行的编号不返回给客户端。审批移交只补状态，运行步骤仅向有明细权的用户开放。
+         长任务全面以持久化检查点为准，单个子运行或取消后的迟到步骤不能替代父任务进度。 -->
+    <select id="events" resultType="com.forge.modules.ai.dto.agent.TaskDetail$Event">
+        SELECT h.id, h.event_kind, h.state, h.completed_count, h.total_count, h.stage, h.event_time
+        FROM ai_task_event h
+        WHERE h.tenant_id = #{reader.tenantId} AND (
+            <choose>
+                <when test="row.source == 'AGENT' or row.source == 'TEAM'">
+                    (h.source_type = 'RUN' AND h.source_id = #{row.recordId})
+                    OR (h.source_type = 'TODO' AND h.run_id = #{anchor.runId})
+                </when>
+                <otherwise>
+                    (h.source_type = #{row.source} AND h.source_id = #{row.recordId})
+                    <if test="row.source == 'TODO'">
+                        OR (h.source_type = 'RUN' AND h.source_id = #{anchor.runId}
+                            AND h.event_kind IN ('STATE','RESUME') AND h.event_time &gt;= #{row.createdAt})
+                    </if>
+                    <if test="row.source == 'JOB' and anchor.originalState == 'WAITING_APPROVAL' and anchor.runId != null">
+                        OR (h.source_type = 'TODO' AND h.run_id = #{anchor.runId})
+                        OR (h.source_type = 'RUN' AND h.source_id = #{anchor.runId}
+                            AND h.event_kind IN ('STATE','RESUME') AND h.state != 'WAITING_APPROVAL')
+                    </if>
+                    <if test="(row.source == 'JOB' or row.source == 'BOT') and row.runId != null and row.state != 'CANCELLED'">
+                        OR (h.source_type = 'RUN' AND h.source_id = #{row.runId} AND h.event_kind = 'STEP')
+                    </if>
+                </otherwise>
+            </choose>
+        )
+        ORDER BY h.id DESC LIMIT #{limit}
+    </select>
+</mapper>

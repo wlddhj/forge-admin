@@ -46,7 +46,7 @@ public final class TaskCenter {
 
     /** 只由服务端构造，业务范围先按类型去重再复核。 */
     public record Access(Reader reader, boolean runs, boolean bots, boolean legacyApproval,
-                         boolean reportApproval, Map<String, Set<String>> scopes) {}
+                         boolean reportApproval, Set<String> permissions, Map<String, Set<String>> scopes) {}
 
     /** 各视图在同一组条件下的总数。视图可重叠，待办不能计入任务总数。 */
     public record Counts(long mine, long pending, long running, long failed, long completed, long scheduled) {

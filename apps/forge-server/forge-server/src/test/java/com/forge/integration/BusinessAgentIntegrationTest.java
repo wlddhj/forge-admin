@@ -153,6 +153,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1006,7 +1007,7 @@ public class BusinessAgentIntegrationTest {
                 tasks.heartbeat();
                 assertEquals(1L, jdbc.queryForObject("""
                         SELECT COUNT(*) FROM ai_agent_task WHERE id = ? AND step_in_flight = 1
-                          AND lease_expire_time > TIMESTAMPADD(SECOND, 45, CURRENT_TIMESTAMP)
+                          AND heartbeat_time IS NOT NULL AND lease_expire_time > TIMESTAMPADD(SECOND, 45, CURRENT_TIMESTAMP)
                         """, Long.class, submitted.id()));
                 tasks.dispatch();
                 assertTrue(pendingDraftWork.isEmpty());
@@ -1026,6 +1027,50 @@ public class BusinessAgentIntegrationTest {
         }
         verify(llm).chatForDecision(any(), any(), any(), any(), any(Duration.class));
         assertEquals("FAILED", templates.listLongDraftTasks(CATEGORY).getData().getFirst().status());
+    }
+
+    /** 真实模型调用被阻塞期间由本人取消。迟到结果不得恢复租约、保存新章节或覆盖取消终态。 */
+    @Test
+    void cancelChecksOwnerAndScopeAndFencesInFlightResult() throws Exception {
+        loginDraftOwner();
+        var request = new TemplateDtos.AiLongDraftRequest(CATEGORY, "取消测试", 4);
+        var id = templates.submitLongDraft(request).getData().id();
+        login(OWNER, TENANT, "contract:template:create", "contract:template:version");
+        assertEquals(404, assertThrows(BusinessException.class, () -> sharedTasks.cancel(id)).getCode());
+        login(REQUESTER, TENANT);
+        assertEquals(403, assertThrows(BusinessException.class, () -> sharedTasks.cancel(id)).getCode());
+        loginDraftOwner();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return response(Map.of("name", "采购合同", "fields", List.of(), "sections", List.of("标的", "交付", "价款", "违约").stream()
+                    .map(title -> Map.of("heading", title, "paragraphs", List.of("规划" + title))).toList()));
+        });
+        tasks.dispatch();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var attempt = executor.submit(pendingDraftWork.remove());
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                assertNotNull(jdbc.queryForObject("SELECT current_step FROM ai_agent_run WHERE parent_task_id=?", String.class, id));
+                assertEquals("CANCELLED", sharedTasks.cancel(id).getData().status());
+                assertEquals("CANCELLED", sharedTasks.cancel(id).getData().status());
+            } finally {
+                release.countDown();
+            }
+            attempt.get(10, TimeUnit.SECONDS);
+        }
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM ai_agent_task WHERE id=? AND status='CANCELLED'
+                  AND lease_token IS NULL AND active_key IS NULL AND result_json IS NULL AND completed_count=0
+                """, Integer.class, id));
+        assertThrows(BusinessException.class, () -> sharedTasks.retry(id));
+        var next = templates.submitLongDraft(request).getData().id();
+        assertNotEquals(id, next);
+        assertEquals("CANCELLED", sharedTasks.cancel(next).getData().status());
+        tasks.dispatch();
+        assertTrue(pendingDraftWork.isEmpty());
     }
 
     /** 即使租约有效，独立超时补扫也能停止卡住的章节，并围栏迟到结果。 */
@@ -1073,6 +1118,21 @@ public class BusinessAgentIntegrationTest {
         assertEquals("QUEUED", retry.status());
         assertEquals(1, retry.completed());
         assertNull(jdbc.queryForObject("SELECT deadline_time FROM ai_agent_task WHERE id = ?", Timestamp.class, submitted.id()));
+    }
+
+    @Test
+    void retentionDropsExpiredEventsAndCancelledTasksOnly() {
+        var id = templates.submitLongDraft(new TemplateDtos.AiLongDraftRequest(CATEGORY, "采购合同", 4)).getData().id();
+        sharedTasks.cancel(id);
+        var cutoff = LocalDateTime.now().minusDays(30);
+        jdbc.update("UPDATE ai_agent_task SET update_time = ? WHERE id = ?", cutoff.minusDays(1), id);
+        jdbc.update("""
+                INSERT INTO ai_task_event(tenant_id,source_type,source_id,event_kind,event_time)
+                VALUES (?,'TASK',?,'SUBMIT',?), (?,'TASK',?,'STATE',CURRENT_TIMESTAMP)
+                """, TENANT, id, cutoff.minusDays(1), TENANT, id);
+        assertEquals(1, cleanup.deleteTaskEventByIds(cleanup.selectExpiredTaskEventIds(cutoff)));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_task_event", Integer.class));
+        assertEquals(1, cleanup.deleteExpiredTaskByIds(cleanup.selectExpiredTaskIds(cutoff), cutoff));
     }
 
     /** 清理和用户重试并发时，已返回队列的任务仍保留原检查点。 */

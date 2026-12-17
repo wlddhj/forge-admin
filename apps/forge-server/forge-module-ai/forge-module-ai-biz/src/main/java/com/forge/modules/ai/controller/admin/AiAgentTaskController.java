@@ -50,6 +50,14 @@ public class AiAgentTaskController {
         return Result.success(tasks.retry(id, null, null));
     }
 
+    /** 由任务定义复核业务权限并原子撤销当前执行权。 */
+    @Operation(summary = "取消 Agent 后台任务")
+    @OperationLog(title = "取消 Agent 后台任务", businessType = OperationLog.BusinessType.UPDATE, isSaveResponseData = false)
+    @PostMapping("/{id}/cancel")
+    public Result<AgentTaskRuntime.View> cancel(@PathVariable Long id) {
+        return Result.success(tasks.cancel(id));
+    }
+
     /** 读取本人任务的最终业务结果，禁止缓存。 */
     @Operation(summary = "查看 Agent 后台任务结果")
     @GetMapping("/{id}/result")

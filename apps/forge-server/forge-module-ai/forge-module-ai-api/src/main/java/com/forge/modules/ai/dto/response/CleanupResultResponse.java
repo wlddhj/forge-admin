@@ -19,6 +19,9 @@ public class CleanupResultResponse {
     /** 本次已清理的过期终态后台任务数。 */
     private long taskDeleted;
 
+    /** 按任务保留期单独清理的历史事件数。 */
+    private long taskEventDeleted;
+
     private long conversationDeleted;
 
     private long messageDeleted;

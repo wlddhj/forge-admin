@@ -402,11 +402,16 @@ public class AgentGraphRunner {
             if (business == null && lease == null) {
                 saver.flush(config);
             }
-            try {
-                stepRecorder.flush();
-            } catch (RuntimeException e) {
-                log.error("运行步骤落库失败 runId={}", run.getId(), e);
-            }
+            flushSteps(stepRecorder, run.getId());
+        }
+    }
+
+    /** 在写入终态前提交缓冲步骤，避免订阅已结束才出现此前的步骤。观测写入失败不改变业务结论。 */
+    private void flushSteps(StepRecorder recorder, long runId) {
+        try {
+            recorder.flush();
+        } catch (RuntimeException e) {
+            log.error("运行步骤落库失败 runId={}", runId, e);
         }
     }
 
@@ -425,6 +430,7 @@ public class AgentGraphRunner {
         // 团队按成员分别收窄，禁止把任何专家的文档共享给其他专家。
         var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller) : candidates;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
+            lifecycle.step(caller.tenantId(), run.getId(), event, lease);
             logStep(run.getId(), event, activeTools);
             if (business == null) {
                 sseEmitter.accept(event);
@@ -551,6 +557,7 @@ public class AgentGraphRunner {
         }
 
         ctx.remainingBudget();
+        flushSteps(stepRecorder, run.getId());
         if (business != null) {
             if (reachedEnd && business.complete != null && (finalAnswer == null || finalAnswer.isBlank())) {
                 run.setFailureCode(AgentFailureCode.INVALID_FORMAT.name());
@@ -662,9 +669,11 @@ public class AgentGraphRunner {
 
     private AiAgentRun writeResumedRun(AiAgentRun run, String status) {
         run.setStatus(status);
-        run.setEndTime(LocalDateTime.now());
+        // 多轮审批再次挂起时尚未结束，保留空结束时间直到真正收尾。
+        run.setEndTime(AiAgentRun.STATUS_WAITING_APPROVAL.equals(status) ? null : LocalDateTime.now());
         int updated = runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>().eq(AiAgentRun::getId, run.getId())
                 .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).set(AiAgentRun::getStatus, status)
+                .setSql("current_step = NULL")
                 .set(AiAgentRun::getLastNode, run.getLastNode()).set(AiAgentRun::getFinalAnswer, run.getFinalAnswer())
                 .set(AiAgentRun::getEndTime, run.getEndTime()));
         if (updated != 1) throw new AgentApprovalQueue.LeaseLost();

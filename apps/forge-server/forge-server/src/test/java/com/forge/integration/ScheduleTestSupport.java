@@ -136,6 +136,7 @@ abstract class ScheduleTestSupport {
     AiAgentRunMapper runs;
     AiAgentTodoMapper todos;
     BotQueue queue;
+    BotAccess access;
     BotService service;
     ScheduleDispatcher worker;
     AiBotController api;
@@ -206,7 +207,7 @@ abstract class ScheduleTestSupport {
         // 模拟应用启动时的统一目录注册，通用助手和业务工具的编码及安全范围不可冲突。
         var directory = new AgentToolCatalogService(tools, catalog, mock(AiAgentConfigService.class), json);
         assertEquals("bot_workflow_backlog", directory.candidates(configs.selectList(null).getFirst()).getFirst().code());
-        var access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers);
+        access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers);
         runner = graph(configs, session.getMapper(AiAgentRunStepMapper.class), tools);
         var runtime = new AgentRuntimeImpl(configs, runner,
                 tenants, json, catalog, null);

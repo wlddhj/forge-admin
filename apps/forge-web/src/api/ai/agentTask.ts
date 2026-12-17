@@ -14,7 +14,7 @@ export interface AgentTask {
   scope: string
   subject: string
   title: string
-  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
   completed: number
   total: number
   message: string
@@ -30,6 +30,10 @@ export const agentTaskApi = {
   /** 从任务中心按业务类型定位一条记录，服务端重新校验本人及对象权限。 */
   get: (id: string, type: string, signal?: AbortSignal) =>
     request.get<AgentTask>(`/ai/agent/task/${id}`, { params: { type }, signal }).then(res => res.data),
+
+  /** 取消本人任务，原执行器之后返回的结果不会写回。 */
+  cancel: (id: string) =>
+    request.post<AgentTask>(`/ai/agent/task/${id}/cancel`).then(res => res.data),
 
   /** 重试原任务并保留已完成的工作项。 */
   retry: (id: string) =>

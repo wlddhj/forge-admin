@@ -9,8 +9,15 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.job.JobAccess;
+import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.agent.task.TaskDetailStream;
+import com.forge.modules.system.api.tenant.TenantApi;
 import com.forge.modules.ai.agent.task.TaskCenterService;
+import com.forge.modules.ai.agent.task.TaskDetailService;
+import com.forge.modules.ai.dto.agent.TaskDetail.Snapshot;
+import com.forge.modules.ai.mapper.TaskDetailMapper;
 import com.forge.modules.ai.controller.admin.TaskCenterController;
 import com.forge.modules.ai.dto.agent.TaskCenter.*;
 import com.forge.modules.ai.mapper.TaskCenterMapper;
@@ -35,6 +42,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.LocalDate;
@@ -43,6 +51,10 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 
 /** 真实租户拦截器、业务范围检查、审批候选与数据库分页。测试仅写独立的合成数据。 */
 class TaskCenterIntegrationTest {
@@ -52,6 +64,8 @@ class TaskCenterIntegrationTest {
     private static final String[] ALL = {ACCESS, RUN, BOT, "contract:contract:list", "contract:contract:review"};
     private JdbcTemplate db;
     private TaskCenterController api;
+    private final BotAccess bots = mock(BotAccess.class);
+    private final AgentTaskActor actor = mock(AgentTaskActor.class);
 
     @BeforeEach
     void setup() throws Exception {
@@ -70,7 +84,8 @@ class TaskCenterIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentJobExecutionMapper.xml"),
-                new ClassPathResource("mapper/ai/TaskCenterMapper.xml"));
+                new ClassPathResource("mapper/ai/TaskCenterMapper.xml"),
+                new ClassPathResource("mapper/ai/TaskDetailMapper.xml"));
         SqlSession session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(CtContractMapper.class);
         session.getConfiguration().addMapper(CtTemplateMapper.class);
@@ -80,9 +95,13 @@ class TaskCenterIntegrationTest {
         var workflow = new WorkflowBatchDiagnosisTask(null, null, tenants);
         var contracts = new ContractReviewSource(session.getMapper(CtContractMapper.class), null, null, null, tenants);
         var definition = new ContractReviewTaskDefinition(contracts, null, null);
-        var service = new TaskCenterService(new JobAccess(null, null, tenants, null, null),
+        var jobs = new JobAccess(null, null, tenants, null, null);
+        var service = new TaskCenterService(jobs,
                 session.getMapper(TaskCenterMapper.class), List.of(definition, draft, workflow));
-        var controller = new ProxyFactory(new TaskCenterController(service));
+        var detail = new TaskDetailService(service, session.getMapper(TaskCenterMapper.class),
+                session.getMapper(TaskDetailMapper.class), bots);
+        var stream = new TaskDetailStream(jobs, tenants, mock(TenantApi.class), actor, detail);
+        var controller = new ProxyFactory(new TaskCenterController(service, detail, stream));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (TaskCenterController) controller.getProxy();
         login(7, 71, ALL);
@@ -109,6 +128,12 @@ class TaskCenterIntegrationTest {
         var q = new Query();
         q.setView(view);
         return api.list(q).getData();
+    }
+
+    private Snapshot detail(Source source, long id, String cursor) {
+        var response = api.detail(source, id, cursor);
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        return response.getBody().getData();
     }
 
     private void schedule() {
@@ -145,6 +170,12 @@ class TaskCenterIntegrationTest {
         assertEquals(List.of("BOT:1","JOB:2","JOB:1"), all.records().stream().map(r -> r.source()+":"+r.recordId()).toList());
         var text = new ObjectMapper().writeValueAsString(all);
         assertFalse(text.contains("私有草稿") || text.contains("敏感输出") || text.contains("真实结果"));
+        var job = detail(Source.JOB, 2, "");
+        assertEquals(2, job.attempts().size());
+        assertEquals(List.of(102L), job.runIds());
+        assertTrue(detail(Source.JOB, 1, "").runIds().isEmpty());
+        assertEquals(List.of(103L), detail(Source.BOT, 1, "").runIds());
+        assertFalse(detail(Source.BOT, 1, "").actions().draft());
         var retry = all.records().get(1);
         assertEquals(2, retry.attemptNo());
         assertEquals(all.records().getLast().windowTime(), retry.windowTime());
@@ -180,6 +211,10 @@ class TaskCenterIntegrationTest {
         assertEquals(new Counts(2,0,0,1,1,0), page(View.MINE).counts());
         assertEquals(2L, page(View.COMPLETED).records().getFirst().runId());
         assertEquals(3L, page(View.FAILED).records().getFirst().runId());
+        assertEquals(List.of(1L, 2L), detail(Source.TASK, 1, "").runIds());
+        assertTrue(detail(Source.TASK, 2, "").actions().retry());
+        assertThrows(BusinessException.class, () -> detail(Source.TASK, 3, ""));
+        assertThrows(BusinessException.class, () -> detail(Source.TASK, 4, ""));
         login(7, 71, ACCESS, RUN);
         assertEquals(0, page(View.MINE).total());
         login(7, 71, ACCESS, "contract:contract:list", "contract:contract:review");
@@ -204,6 +239,8 @@ class TaskCenterIntegrationTest {
         assertEquals(new Counts(0,1,0,0,0,0), todo.counts());
         assertEquals("候选", todo.records().getFirst().title());
         assertNull(todo.records().getFirst().runId());
+        assertEquals(1L, detail(Source.TODO, 1, "").actions().todoId());
+        assertThrows(BusinessException.class, () -> detail(Source.TODO, 2, ""));
         login(7, 71, ACCESS, "ai:agent:reject", BOT, "ai:bot:approve");
         assertEquals(3, page(View.PENDING).total());
         db.update("UPDATE ai_agent_todo SET status='APPROVED' WHERE id=1");
@@ -280,10 +317,128 @@ class TaskCenterIntegrationTest {
         assertEquals(0, page(View.SCHEDULED).total());
     }
 
+    /** 按序补读，不信任客户端游标。跨表事务迟提交、窗口过期和撤权分别覆盖。 */
+    @Test
+    void replaysOnlyVisibleEventsAndReplacesExpiredOrChangedHistory() {
+        db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,status,heartbeat_time,current_step) VALUES(25,7,71,'RUNNING',NOW(),'模型调用')");
+        db.update("DELETE FROM ai_task_event");
+        db.update("""
+                INSERT INTO ai_task_event(id,tenant_id,source_type,source_id,event_kind,stage) VALUES
+                (10,7,'RUN',25,'SUBMIT',NULL),(20,8,'RUN',25,'STEP','其他租户'),
+                (30,7,'JOB',25,'STATE','同号异源'),(40,7,'RUN',25,'STEP','模型调用')
+                """);
+        var first = detail(Source.AGENT, 25, "");
+        assertEquals("模型调用", first.currentStep());
+        assertNotNull(first.heartbeatAt());
+        assertEquals(List.of("10","40"), first.events().stream().map(e -> e.sequence()).toList());
+        assertTrue(detail(Source.AGENT, 25, first.cursor()).events().isEmpty());
+        db.update("INSERT INTO ai_task_event(id,tenant_id,source_type,source_id,event_kind) VALUES(50,7,'RUN',25,'STEP')");
+        var delta = detail(Source.AGENT, 25, first.cursor());
+        assertFalse(delta.reset());
+        assertEquals("50", delta.events().getFirst().sequence());
+        db.update("INSERT INTO ai_task_event(id,tenant_id,source_type,source_id,event_kind) VALUES(35,7,'RUN',25,'STEP')");
+        var changed = detail(Source.AGENT, 25, delta.cursor());
+        assertTrue(changed.reset());
+        assertEquals(4, changed.events().size());
+        for (int i = 0; i < 101; i++) {
+            db.update("INSERT INTO ai_task_event(id,tenant_id,source_type,source_id,event_kind) VALUES(?,7,'RUN',25,'STEP')", 100 + i);
+        }
+        var reset = detail(Source.AGENT, 25, changed.cursor());
+        assertTrue(reset.reset() && reset.truncated());
+        assertEquals(100, reset.events().size());
+        assertEquals("101", reset.events().getFirst().sequence());
+        assertTrue(detail(Source.AGENT, 25, "无效游标").reset());
+        assertThrows(BusinessException.class, () -> detail(Source.TEAM, 25, ""));
+        login(7, 71, ACCESS);
+        assertThrows(BusinessException.class, () -> detail(Source.AGENT, 25, reset.cursor()));
+        login(8, 71, ALL);
+        assertThrows(BusinessException.class, () -> detail(Source.AGENT, 25, reset.cursor()));
+    }
+
+    @Test
+    void followsApprovalWithoutLeakingRunOrOfferingRetryAfterHandoff() {
+        schedule();
+        login(7, 71, ACCESS, RUN, "ai:agent:job:run", "ai:agent:approve");
+        db.update("INSERT INTO ai_agent_todo(id,tenant_id,run_id,status,title) VALUES (9,7,102,'PENDING','原待办')");
+        assertEquals(9L, detail(Source.JOB, 2, "").actions().todoId());
+        assertFalse(detail(Source.JOB, 1, "").actions().retry());
+        db.update("UPDATE ai_agent_todo SET status='APPROVED' WHERE id=9");
+        db.update("UPDATE ai_agent_run SET status='RUNNING',current_step='模型调用' WHERE id=102");
+        db.update("DELETE FROM ai_task_event");
+        db.update("""
+                INSERT INTO ai_task_event(tenant_id,source_type,source_id,run_id,event_kind,stage,state) VALUES
+                (7,'JOB',2,102,'SUBMIT',NULL,'QUEUED'),(7,'TODO',9,102,'APPROVED',NULL,NULL),
+                (7,'RUN',102,102,'RESUME',NULL,'RUNNING'),(7,'RUN',102,102,'STEP','仅运行可见',NULL)
+                """);
+        var continued = detail(Source.JOB, 2, "");
+        assertEquals(4, continued.events().size());
+        assertFalse(continued.actions().cancel());
+        var handled = detail(Source.TODO, 9, "");
+        assertNull(handled.actions().todoId());
+        assertEquals("RUNNING", handled.row().state());
+        assertTrue(handled.runIds().isEmpty());
+        login(7, 72, ACCESS, RUN, "ai:agent:job:run");
+        var summary = detail(Source.JOB, 2, continued.cursor());
+        assertTrue(summary.reset());
+        assertNull(summary.currentStep());
+        assertNull(summary.row().runId());
+        assertEquals(List.of("SUBMIT", "APPROVED","RESUME"), summary.events().stream().map(e -> e.kind()).toList());
+        db.update("UPDATE ai_agent_run SET status='FAILED',end_time=NOW() WHERE id=102");
+        var finished = detail(Source.JOB, 2, summary.cursor());
+        assertNotNull(finished.row().finishedAt());
+        assertFalse(finished.actions().retry());
+        assertFalse(finished.actions().cancel());
+        assertEquals("FAILED", finished.row().state());
+    }
+
+    @Test
+    void onlyOffersSourceActionsForAnAuthorizedCurrentAttempt() {
+        schedule();
+        db.update("UPDATE ai_bot_execution SET state='FAILED' WHERE id=1");
+        login(7, 71, ACCESS, BOT, "ai:bot:run");
+        assertFalse(detail(Source.BOT, 1, "").actions().retry());
+        login(7, 71, ACCESS, BOT, "ai:bot:run", "ai:agent:run");
+        assertFalse(detail(Source.BOT, 1, "").actions().retry());
+        when(bots.canUse(11L)).thenReturn(true);
+        var retry = detail(Source.BOT, 1, "").actions();
+        assertTrue(retry.retry());
+        assertEquals(1, retry.revision());
+        db.update("UPDATE ai_bot_execution SET state='QUEUED' WHERE id=1");
+        assertTrue(detail(Source.BOT, 1, "").actions().cancel());
+        login(7, 72, ACCESS, BOT, "ai:bot:run");
+        assertThrows(BusinessException.class, () -> detail(Source.BOT, 1, ""));
+    }
+
+    /** 实际通过 Spring MVC 写 SSE，首帧后撤销运行权限，下一次只能返回撤权通知。 */
+    @Test
+    void streamRechecksTheCurrentIdentityAndStopsOnRevocation() throws Exception {
+        schedule();
+        doAnswer(call -> {
+            login(7, 71, ALL);
+            return null;
+        }).doAnswer(call -> {
+            login(7, 71, ACCESS);
+            return null;
+        }).when(actor).restore(71L, 7L, ACCESS);
+        var mvc = MockMvcBuilders.standaloneSetup(api).build();
+        var pending = mvc.perform(post("/ai/task-center/JOB/2/stream").accept("text/event-stream"))
+                .andExpect(request().asyncStarted()).andReturn();
+        pending.getAsyncResult(8000);
+        var response = mvc.perform(asyncDispatch(pending)).andReturn().getResponse();
+        assertEquals("no-store", response.getHeader("Cache-Control"));
+        var frames = response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(frames.contains("WAITING_APPROVAL") && frames.contains("data:{\"revoked\":true}"), frames);
+        assertFalse(frames.contains("敏感输出") || frames.contains("真实结果"));
+        assertEquals(1, frames.lines().filter(line -> line.startsWith("id:")).count());
+        verify(actor, times(2)).restore(71L, 7L, ACCESS);
+    }
+
     @Test
     void requiresEntryPermissionAndConcreteTenant() {
         login(7,71,RUN);
         assertThrows(AccessDeniedException.class, () -> page(View.MINE));
+        assertThrows(AccessDeniedException.class, () -> api.detail(Source.JOB, 1, ""));
+        assertThrows(AccessDeniedException.class, () -> api.stream(Source.JOB, 1, "", null));
         login(7,71,ALL);
         TenantContextHolder.setIgnore(true);
         assertThrows(BusinessException.class, () -> page(View.MINE));

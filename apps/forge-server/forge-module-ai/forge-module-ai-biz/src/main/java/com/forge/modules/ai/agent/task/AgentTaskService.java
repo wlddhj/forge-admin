@@ -44,6 +44,7 @@ public class AgentTaskService implements AgentTaskRuntime {
     private static final String QUEUED = "QUEUED";
     private static final String RUNNING = "RUNNING";
     private static final String FAILED = "FAILED";
+    private static final String CANCELLED = "CANCELLED";
     private static final String SUCCEEDED = "SUCCEEDED";
     private static final int LEASE_SECONDS = 90;
     private static final String WITHIN_DEADLINES = "deadline_time > CURRENT_TIMESTAMP"
@@ -162,6 +163,7 @@ public class AgentTaskService implements AgentTaskRuntime {
                     .set(AiAgentTask::getCompletedCount, completed).set(AiAgentTask::getMessage, message)
                     .set(AiAgentTask::getStepInFlight, false).set(AiAgentTask::getDeadlineTime, null)
                     .set(AiAgentTask::getStepDeadlineTime, null)
+                    .setSql("heartbeat_time = NULL")
                     .set(AiAgentTask::getActiveKey, activeGroup(definition, task)).set(AiAgentTask::getRunId, null));
             if (updated != 1) throw new BusinessException(409, "任务状态已更新，请刷新后重试");
         } catch (DuplicateKeyException duplicate) {
@@ -171,6 +173,26 @@ public class AgentTaskService implements AgentTaskRuntime {
         task.setCompletedCount(completed);
         task.setMessage(message);
         task.setRunId(null);
+        return view(task);
+    }
+
+    /** 与领取、保存检查点和终态写入竞争同一行。撤销租约后，已发出的调用也无法再保存结果。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public View cancel(Long id) {
+        var task = requireOwnedTask(id, null, null, true);
+        requireAccess(definition(task.getTaskType()), task.getScopeKey());
+        if (CANCELLED.equals(task.getStatus())) return view(task);
+        int updated = tasks.update(null, new LambdaUpdateWrapper<AiAgentTask>()
+                .eq(AiAgentTask::getId, id).eq(AiAgentTask::getTenantId, task.getTenantId())
+                .in(AiAgentTask::getStatus, QUEUED, RUNNING)
+                .set(AiAgentTask::getStatus, CANCELLED).set(AiAgentTask::getMessage, "已取消")
+                .set(AiAgentTask::getActiveKey, null).set(AiAgentTask::getLeaseToken, null)
+                .set(AiAgentTask::getLeaseExpireTime, null).set(AiAgentTask::getDeadlineTime, null)
+                .set(AiAgentTask::getStepInFlight, false).set(AiAgentTask::getStepDeadlineTime, null));
+        if (updated != 1) throw new BusinessException(409, "只有排队或执行中的任务可以取消");
+        task.setStatus(CANCELLED);
+        task.setMessage("已取消");
         return view(task);
     }
 
@@ -211,7 +233,8 @@ public class AgentTaskService implements AgentTaskRuntime {
         active.forEach((token, task) -> {
             try {
                 boolean owned = AgentApprovalQueue.withTenant(task.tenantId(), () -> {
-                    if (tasks.update(null, leased(task.id(), task.tenantId(), token).setSql(renewLease())) == 1) return true;
+                    if (tasks.update(null, leased(task.id(), task.tenantId(), token)
+                            .setSql("heartbeat_time = CURRENT_TIMESTAMP").setSql(renewLease())) == 1) return true;
                     // 部分驱动只返回改动行数。复核令牌，避免同一秒续租被误判为失效。
                     return tasks.exists(new LambdaQueryWrapper<AiAgentTask>().eq(AiAgentTask::getId, task.id())
                             .eq(AiAgentTask::getTenantId, task.tenantId()).eq(AiAgentTask::getStatus, RUNNING)
@@ -279,6 +302,7 @@ public class AgentTaskService implements AgentTaskRuntime {
                         .apply("(deadline_time IS NULL OR deadline_time > CURRENT_TIMESTAMP)")))
                 .set(AiAgentTask::getStatus, RUNNING).set(AiAgentTask::getLeaseToken, token)
                 .set(AiAgentTask::getStepInFlight, false).set(AiAgentTask::getStepDeadlineTime, null)
+                .setSql("heartbeat_time = NULL")
                 .setSql("deadline_time = COALESCE(deadline_time, TIMESTAMPADD(SECOND, {0}, CURRENT_TIMESTAMP))", timeout)
                 .setSql(renewLease());
         return tasks.update(null, update) == 1;

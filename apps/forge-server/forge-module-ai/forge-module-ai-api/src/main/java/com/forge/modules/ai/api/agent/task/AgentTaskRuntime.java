@@ -17,6 +17,9 @@ public interface AgentTaskRuntime {
     /** 将本人的失败任务排入原队列，可附预期任务类型和范围供兼容接口校验。 */
     View retry(Long id, String expectedType, String expectedScope);
 
+    /** 取消本人仍有权访问的排队或执行中任务，重复取消返回原终态。 */
+    View cancel(Long id);
+
     /** 读取本人的完整结果。预期类型为空表示使用任务的已注册类型。 */
     Object result(Long id, String expectedType);
 

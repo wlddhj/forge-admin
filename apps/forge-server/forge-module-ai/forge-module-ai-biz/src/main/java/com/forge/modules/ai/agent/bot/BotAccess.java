@@ -83,6 +83,15 @@ public class BotAccess {
         return bot;
     }
 
+    /** 详情显示草稿和重试入口前复用原岗位的模板、业务工具和配置检查，执行时仍须再次鉴权。 */
+    public boolean canUse(long botId) {
+        try {
+            return asOwner(owned(botId, false), false, template -> true);
+        } catch (BusinessException denied) {
+            return false;
+        }
+    }
+
     /** 以最新身份运行，定时任务还必须保留启停权限。撤权后的历史草稿同样禁止读取。 */
     public <T> T asOwner(AiBot bot, boolean scheduled, Function<BotTemplate<?>, T> action) {
         long tenant = bot.getTenantId();

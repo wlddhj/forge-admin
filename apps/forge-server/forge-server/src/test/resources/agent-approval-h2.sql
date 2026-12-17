@@ -440,3 +440,14 @@ CREATE TABLE IF NOT EXISTS `ai_agent_task` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_agent_task_active` (`tenant_id`, `user_id`, `task_type`, `scope_key`, `active_key`)
 );
+
+-- 任务中心的 H2 兼容结构。测试显式写入历史，触发器的事务语义另由 MySQL 脚本验证。
+ALTER TABLE ai_agent_task ADD COLUMN heartbeat_time DATETIME;
+ALTER TABLE ai_agent_run ADD COLUMN heartbeat_time DATETIME;
+ALTER TABLE ai_agent_run ADD COLUMN current_step VARCHAR(80);
+CREATE TABLE ai_task_event (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY, tenant_id BIGINT NOT NULL,
+    source_type VARCHAR(12) NOT NULL, source_id BIGINT NOT NULL, run_id BIGINT,
+    event_kind VARCHAR(24) NOT NULL, state VARCHAR(24), completed_count INT, total_count INT,
+    stage VARCHAR(255), event_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+);

@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper">
+    <update id="markHeartbeat">
+        UPDATE ai_agent_run SET heartbeat_time = CURRENT_TIMESTAMP
+        WHERE id = #{run} AND tenant_id = #{tenant} AND status = 'RUNNING' AND deleted = 0
+    </update>
     <select id="findRunnable" resultType="com.forge.modules.ai.entity.AiAgentApprovalResume">
         SELECT todo_id, tenant_id FROM ai_agent_approval_resume
         WHERE status = 'QUEUED' OR (status = 'RUNNING' AND lease_expire_time &lt;= CURRENT_TIMESTAMP)

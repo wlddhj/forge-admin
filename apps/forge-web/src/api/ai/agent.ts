@@ -238,6 +238,8 @@ export interface CleanupResult {
   checkpointDeleted: number
   /** 已清理的过期后台任务数。 */
   taskDeleted: number
+  /** 超过任务保留期的时间线事件。 */
+  taskEventDeleted: number
   conversationDeleted: number
   messageDeleted: number
   durationMs: number

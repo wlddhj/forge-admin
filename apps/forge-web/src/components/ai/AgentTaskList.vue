@@ -88,6 +88,7 @@ const statusDisplay = {
   QUEUED: { label: '排队中', tone: 'info' },
   RUNNING: { label: '运行中', tone: 'primary' },
   SUCCEEDED: { label: '已完成', tone: 'success' },
+  CANCELLED: { label: '已取消', tone: 'info' },
   FAILED: { label: '失败', tone: 'danger' }
 } as const
 

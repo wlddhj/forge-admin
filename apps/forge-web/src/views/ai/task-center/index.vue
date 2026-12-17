@@ -67,8 +67,8 @@
               <template #default="{ row }">{{ elapsed(row, asOf) }}</template>
             </vxe-column>
           </template>
-          <vxe-column :title="isMobile ? '任务与进度' : '结果'" :fixed="isMobile ? undefined : 'right'"
-            :width="isMobile ? undefined : 180" :show-overflow="false">
+          <vxe-column :title="isMobile ? '任务与进度' : '详情与结果'" :fixed="isMobile ? undefined : 'right'"
+            :width="isMobile ? undefined : 206" :show-overflow="false">
             <template #default="{ row }">
               <div v-if="isMobile" class="mobile-row">
                 <div class="mobile-head">
@@ -79,7 +79,10 @@
                 <TaskStage :row="row" />
                 <div class="meta">{{ formatDateTime(row.createdAt, true) }} 提交 · {{ elapsed(row, asOf) }}</div>
               </div>
-              <TaskActions :row="row" @draft="openDraft" @run="openRun" />
+              <div class="entry">
+                <el-button link type="primary" @click.stop="openDetail(row)">详情</el-button>
+                <TaskActions :row="row" @draft="openDraft" @run="openRun" />
+              </div>
             </template>
           </vxe-column>
           <template #empty>
@@ -91,6 +94,8 @@
         </vxe-table>
         <TablePagination v-model:page-num="pageNum" v-model:page-size="pageSize" :total="total" @change="getList" />
       </el-card>
+      <TaskDetailDrawer v-if="selected && showing" v-model="showing" :row="selected"
+        @change="getList" @revoked="clearLinkedViews" @draft="openDraft" @run="openRun" />
       <BotDraftDialog v-if="draft && viewing" v-model="viewing" :row="draft" />
       <RunDetailDrawer v-if="active" :key="context" ref="drawer" />
     </template>
@@ -114,6 +119,7 @@ import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/dateFormat'
 import RunDetailDrawer from '../agent/run/components/RunDetailDrawer.vue'
 import TaskActions from './components/TaskActions.vue'
+import TaskDetailDrawer from './components/TaskDetailDrawer.vue'
 import TaskStage from './components/TaskStage.vue'
 import BotDraftDialog from './components/BotDraftDialog.vue'
 import { actor, elapsed, views } from './presentation'
@@ -144,6 +150,8 @@ const loading = ref(false)
 const failed = ref(false)
 const active = ref(true)
 const drawer = ref<InstanceType<typeof RunDetailDrawer>>()
+const selected = ref<TaskRow>()
+const showing = ref(false)
 const draft = ref<TaskRow>()
 const viewing = ref(false)
 const context = ref(0)
@@ -157,6 +165,10 @@ function badge(id: TaskView) {
   return counts.value?.[id.toLowerCase() as keyof TaskCenterPage['counts']] ?? '—'
 }
 
+function openDetail(row: TaskRow) {
+  selected.value = row
+  showing.value = true
+}
 function openDraft(row: TaskRow) {
   draft.value = row
   viewing.value = true
@@ -222,11 +234,16 @@ function reset() {
 }
 
 // 清理缓存页和已打开的正文，避免上个身份的内容在新租户请求返回之前短暂可见。
-function clear() {
-  pending?.abort()
+function clearLinkedViews() {
   context.value++
   viewing.value = false
   draft.value = undefined
+}
+function clear() {
+  pending?.abort()
+  clearLinkedViews()
+  showing.value = false
+  selected.value = undefined
   rows.value = []
   total.value = 0
   counts.value = undefined
@@ -297,6 +314,8 @@ onDeactivated(leave)
 .title { padding-top: 4px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hint, .meta { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.65; }
 .title + .meta { padding-bottom: 4px; }
+.entry { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.entry > .el-button { font-size: 13px; }
 .mobile-row {
   overflow-wrap: anywhere;
   white-space: normal;

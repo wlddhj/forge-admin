@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心及事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -52,6 +52,19 @@ done
 # 用旧字段、旧合同任务和卡在执行中的已批准待办构造升级入口。
 sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
 sql agent_upgrade <<'SQL'
+DROP TRIGGER IF EXISTS ai_task_event_task_insert;
+DROP TRIGGER IF EXISTS ai_task_event_task_update;
+DROP TRIGGER IF EXISTS ai_task_event_job_insert;
+DROP TRIGGER IF EXISTS ai_task_event_job_update;
+DROP TRIGGER IF EXISTS ai_task_event_bot_insert;
+DROP TRIGGER IF EXISTS ai_task_event_bot_update;
+DROP TRIGGER IF EXISTS ai_task_event_run_insert;
+DROP TRIGGER IF EXISTS ai_task_event_run_update;
+DROP TRIGGER IF EXISTS ai_task_event_step_insert;
+DROP TRIGGER IF EXISTS ai_task_event_todo_insert;
+DROP TRIGGER IF EXISTS ai_task_event_todo_update;
+DROP TABLE ai_task_event;
+ALTER TABLE ai_agent_run DROP COLUMN heartbeat_time, DROP COLUMN current_step;
 DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
@@ -100,6 +113,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-task-detail.sql "$ai_migrations/V2026121708__ai_task_detail.sql"
 cmp sql/upgrade-20261217-ai-task-center.sql "$ai_migrations/V2026121707__ai_task_center.sql"
 cmp sql/upgrade-20261217-ai-application.sql "$ai_migrations/V2026121706__ai_application.sql"
 cmp sql/upgrade-20261217-ai-memory-reply.sql "$ai_migrations/V2026121705__ai_memory_reply.sql"
@@ -113,7 +127,7 @@ for pass in 1 2; do
         sql/upgrade-20261216-agent-capabilities.sql sql/upgrade-20261216-agent-knowledge.sql sql/upgrade-20261216-bot-pilot.sql sql/upgrade-20261216-schedule-execution.sql \
         sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
-        sql/upgrade-20261217-ai-task-center.sql; do
+        sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -142,6 +156,36 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission='ai:task-center:query'"
     assert_sql "$database" 14 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_task_source','ai_task_state')"
     sql "$database" -e "INSERT INTO ai_agent_run(id,user_id,tenant_id,parent_task_id) VALUES(8801,71,7,1001)"
+    # 验证重新部署保留事件、事务回滚不留痕、心跳及迟到的条件更新不制造进度。
+    sql "$database" < "$ai_migrations/V2026121708__ai_task_detail.sql"
+    assert_sql "$database" 10 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_task_event_kind' AND deleted=0"
+    assert_sql "$database" 11 "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME LIKE 'ai_task_event_%'"
+    sql "$database" <<'SQL'
+START TRANSACTION;
+UPDATE ai_agent_run SET status='FAILED' WHERE id=8801;
+ROLLBACK;
+UPDATE ai_agent_run SET heartbeat_time=NOW(),current_step='模型调用' WHERE id=8801;
+INSERT INTO ai_agent_task (id,tenant_id,user_id,task_type,scope_key,subject_key,title,total_count,input_json)
+VALUES (8801,7,71,'test','test','test','合成任务',3,'{}');
+UPDATE ai_agent_task SET status='RUNNING',message='开始' WHERE id=8801;
+UPDATE ai_agent_task SET heartbeat_time=NOW() WHERE id=8801;
+UPDATE ai_agent_task SET completed_count=1 WHERE id=8801;
+UPDATE ai_agent_task SET status='FAILED' WHERE id=8801;
+UPDATE ai_agent_task SET status='QUEUED' WHERE id=8801;
+UPDATE ai_agent_task SET status='CANCELLED' WHERE id=8801;
+INSERT INTO ai_agent_todo (id,run_id,title,tenant_id) VALUES (8801,8801,'确认',7);
+UPDATE ai_agent_todo SET status='APPROVED',handle_comment='意见不可进入时间线' WHERE id=8801;
+UPDATE ai_agent_run SET status='WAITING_APPROVAL' WHERE id=8801;
+UPDATE ai_agent_run SET status='RUNNING' WHERE id=8801;
+UPDATE ai_agent_run SET status='CANCELLED' WHERE id=8801;
+UPDATE ai_agent_run SET status='SUCCEEDED' WHERE id=8801 AND status='RUNNING';
+SQL
+    assert_sql "$database" 'SUBMIT,STATE,PROGRESS,STATE,RETRY,STATE' \
+        "SELECT GROUP_CONCAT(event_kind ORDER BY id) FROM ai_task_event WHERE tenant_id=7 AND source_type='TASK' AND source_id=8801"
+    assert_sql "$database" 'PENDING,APPROVED' \
+        "SELECT GROUP_CONCAT(event_kind ORDER BY id) FROM ai_task_event WHERE tenant_id=7 AND source_type='TODO' AND source_id=8801 AND stage IS NULL"
+    assert_sql "$database" 'SUBMIT:RUNNING,STATE:WAITING_APPROVAL,RESUME:RUNNING,STATE:CANCELLED' \
+        "SELECT GROUP_CONCAT(CONCAT(event_kind,':',state) ORDER BY id) FROM ai_task_event WHERE tenant_id=7 AND source_type='RUN' AND source_id=8801"
     sql "$database" < "$ai_migrations/V2026121707__ai_task_center.sql"
     assert_sql "$database" 1001 "SELECT parent_task_id FROM ai_agent_run WHERE id=8801"
     sql "$database" -e "INSERT INTO ai_application_preference(tenant_id,user_id,app_key,favorite_time) VALUES(7,71,'agent:1',NOW()),(7,72,'agent:1',NULL),(8,71,'agent:1',NULL)"

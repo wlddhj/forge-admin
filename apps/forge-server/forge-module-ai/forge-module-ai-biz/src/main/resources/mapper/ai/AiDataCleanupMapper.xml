@@ -56,7 +56,7 @@
     </select>
 
     <sql id="expiredTaskPredicate">
-        status IN ('SUCCEEDED','FAILED') AND update_time &lt; #{cutoff}
+        status IN ('SUCCEEDED','FAILED','CANCELLED') AND update_time &lt; #{cutoff}
     </sql>
 
     <select id="selectExpiredTaskIds" resultType="java.lang.Long">
@@ -64,6 +64,18 @@
         ORDER BY id
         <include refid="batchLimit"/>
     </select>
+
+    <!-- 状态历史仅供展示和补读，清理超期事件不能删除业务检查点或队列记录。 -->
+    <select id="selectExpiredTaskEventIds" resultType="java.lang.Long">
+        SELECT id FROM ai_task_event WHERE event_time &lt; #{cutoff}
+        ORDER BY event_time, id
+        <include refid="batchLimit"/>
+    </select>
+
+    <delete id="deleteTaskEventByIds">
+        DELETE FROM ai_task_event WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </delete>
 
     <!-- 对话数据（ai_chat_conversation / ai_chat_message）：物理删，会话 deleted 列一并无视 -->
 

@@ -3,11 +3,14 @@ package com.forge.modules.ai.agent.kernel;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -15,8 +18,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 
 /** 首次图运行的存活检测、状态收尾与首次审批待办的事务边界。 */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class AgentRunLifecycle {
@@ -42,6 +47,31 @@ public class AgentRunLifecycle {
 
     void stopped(AiAgentRun run) {
         live.remove(run.getId());
+    }
+
+    /** 图节点可能在另一线程启动。只写固定类别和数字序号，审批恢复还需校验租约，绝不记录模型、工具名或参数。 */
+    void step(Long tenant, long runId, AgentEvents.AgentEvent event, AgentApprovalQueue.Lease lease) {
+        boolean tool = event.type() == AgentEvents.Type.TOOL_CALL;
+        if (!tool && event.type() != AgentEvents.Type.STEP_START) return;
+        String kind = tool ? "工具调用" : switch (String.valueOf(event.node())) {
+            case "multimodal" -> "多模态处理";
+            case "supervisor" -> "调度决策";
+            case "expert_pool", "expert_decide" -> "专家协作";
+            case "summary" -> "总结回答";
+            default -> "模型调用";
+        };
+        String stage = event.payload() != null && event.payload().get("seq") instanceof Number seq
+                ? "第 " + seq.intValue() + " 步 · " + kind : kind;
+        Supplier<Integer> save = () -> runs.update(null, new LambdaUpdateWrapper<AiAgentRun>()
+                .eq(AiAgentRun::getId, runId).eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING)
+                .setSql("current_step = {0}", stage));
+        try {
+            if (lease == null) AgentApprovalQueue.withTenant(tenant, save);
+            else lease.guard(save);
+        } catch (DataAccessException failure) {
+            // 瞬时观测失败不能改变模型的执行结论。最终步骤仍由 StepRecorder 写入。
+            log.warn("记录运行步骤进度失败 runId={}", runId);
+        }
     }
 
     /** 先推进运行状态再插入待办，插入失败时状态一并回滚。通知由调用者在提交后发送。 */
@@ -73,7 +103,7 @@ public class AgentRunLifecycle {
         return runs.update(null, new LambdaUpdateWrapper<AiAgentRun>().eq(AiAgentRun::getId, run.getId())
                 .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).set(AiAgentRun::getStatus, status)
                 .set(AiAgentRun::getErrorMsg, error).set(AiAgentRun::getFailureCode, run.getFailureCode())
-                .set(AiAgentRun::getLastNode, run.getLastNode())
+                .set(AiAgentRun::getLastNode, run.getLastNode()).setSql("current_step = NULL")
                 .set(AiAgentRun::getFinalAnswer, run.getFinalAnswer())
                 .set(AiAgentRun::getEndTime, AiAgentRun.STATUS_WAITING_APPROVAL.equals(status) ? null : LocalDateTime.now()));
     }
@@ -83,7 +113,7 @@ public class AgentRunLifecycle {
     public void heartbeat() {
         live.forEach((id, identity) -> AgentApprovalQueue.withTenant(identity.tenantId(), () ->
                 runs.update(null, new LambdaUpdateWrapper<AiAgentRun>().eq(AiAgentRun::getId, id)
-                        .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).setSql("update_time = CURRENT_TIMESTAMP"))));
+                        .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING).setSql("update_time = CURRENT_TIMESTAMP, heartbeat_time = CURRENT_TIMESTAMP"))));
     }
 
     /** 结束长时间没有所属执行者或恢复队列的运行。过期检查和更新同时在数据库中重验。 */

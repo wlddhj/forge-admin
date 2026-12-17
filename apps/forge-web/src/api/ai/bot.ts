@@ -70,7 +70,7 @@ export const botApi = {
   draft: (id: BotId, execution: BotId) =>
     request.get<string>(events(id) + '/' + execution + '/draft').then(res => res.data),
   /** 用当前配置在原失败窗口下新增一次尝试。 */
-  retry: (row: BotJob, execution: BotId) =>
+  retry: (row: Pick<BotJob, 'id' | 'revision'>, execution: BotId) =>
     request.post<BotId>(events(row.id) + '/' + execution + '/retry', { revision: row.revision }).then(res => res.data),
   /** 取消排队或在途草稿，不撤销已发生的模型用量。 */
   cancel: (id: BotId, execution: BotId) => request.post<void>(events(id) + '/' + execution + '/cancel')

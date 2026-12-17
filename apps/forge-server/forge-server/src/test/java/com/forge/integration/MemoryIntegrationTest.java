@@ -161,7 +161,7 @@ class MemoryIntegrationTest {
     void sqlDirectoryCannotExposePrivateTablesEvenWhenPreviouslyWhitelisted() {
         var mapper = mock(AiSqlWhitelistMapper.class);
         var service = new AiSqlWhitelistServiceImpl(mock(AiSharedConfigAccess.class), mapper);
-        var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "app.`AI_EXPERIENCE`", "ai_application_preference",
+        var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "app.`AI_EXPERIENCE`", "ai_application_preference", "ai_task_event",
                 "business_report")
                 .stream().map(name -> {
                     var row = new AiSqlWhitelist();

@@ -527,6 +527,7 @@ class AgentApprovalRecoveryIntegrationTest {
         worker().recover();
         var next = runs.selectById(waiting.getId());
         assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, next.getStatus(), next.getErrorMsg());
+        assertNull(next.getEndTime());
         assertEquals(1, toolCalls.get());
         transaction.executeWithoutResult(ignored -> inbox.handleTodo(pending(waiting.getId()).getId(), false, "不批准第二轮"));
         worker().recover();
@@ -548,6 +549,10 @@ class AgentApprovalRecoveryIntegrationTest {
         var second = queue.claim(todo.getId(), TENANT);
         assertNotNull(second);
         first.heartbeat();
+        var heartbeatSql = "SELECT COUNT(*) FROM ai_agent_run WHERE id=? AND heartbeat_time IS NOT NULL";
+        assertEquals(0, jdbc.queryForObject(heartbeatSql, Integer.class, waiting.getId()));
+        second.heartbeat();
+        assertEquals(1, jdbc.queryForObject(heartbeatSql, Integer.class, waiting.getId()));
         assertThrows(AgentApprovalQueue.LeaseLost.class, () -> first.guard(() -> "不应执行"));
         assertEquals("接手成功", second.guard(() -> "接手成功"));
     }
