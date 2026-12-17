@@ -46,7 +46,7 @@
         </vxe-column>
         <vxe-column title="操作" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click="handleDetail(row)">步骤明细</el-button>
+            <el-button type="primary" link size="small" @click.stop="handleDetail(row)">步骤明细</el-button>
           </template>
         </vxe-column>
       </vxe-table>

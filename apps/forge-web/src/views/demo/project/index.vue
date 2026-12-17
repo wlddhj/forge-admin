@@ -76,14 +76,14 @@
             <el-button
               v-if="row.processInstanceId"
               v-permission="'demo:project:query'"
-              type="primary" link size="small" @click="viewProcess(row)"
+              type="primary" link size="small" @click.stop="viewProcess(row)"
             >
 查看流程
 </el-button>
             <el-button
               v-if="row.cancelable"
               v-permission="'demo:project:edit'"
-              type="danger" link size="small" @click="handleCancel(row)"
+              type="danger" link size="small" @click.stop="handleCancel(row)"
             >
 撤销
 </el-button>

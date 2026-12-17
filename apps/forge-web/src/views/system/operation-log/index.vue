@@ -205,11 +205,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
-      v-if="canViewDetail"
+      v-if="isMobile && canViewDetail"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.title"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="primary" @click.stop="handleView(item)">查看详情</el-button>
@@ -287,6 +287,7 @@ import { getOperationLogList, getOperationLog, clearOperationLogs, exportOperati
 import type { OperationLog } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -307,6 +308,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<OperationLog>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<OperationLog[]>([])
@@ -314,7 +316,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<OperationLog | null>(null)
 
 const queryParams = reactive({
   title: '',
@@ -393,6 +394,7 @@ const formatJson = (str: string | undefined) => {
 }
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getOperationLogList(queryParams)
@@ -428,7 +430,7 @@ const handleResetFromDrawer = () => {
 }
 
 const handleView = async (row: OperationLog) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     const res = await getOperationLog(row.id)
     currentLog.value = res
@@ -448,24 +450,8 @@ const handleClear = async () => {
     await ElMessageBox.confirm('确定要清空所有日志吗？此操作不可恢复！', '警告', { type: 'warning' })
     await clearOperationLogs()
     ElMessage.success('清空成功')
-    cancelSelection()
     getList()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: OperationLog | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 onMounted(() => getList())

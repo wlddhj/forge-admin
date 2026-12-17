@@ -153,10 +153,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.noticeTitle"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -236,6 +237,7 @@ import { Plus } from '@element-plus/icons-vue'
 import { getNoticeList, getNotice, addNotice, updateNotice, deleteNotice } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -255,6 +257,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<Notice>(tableRef, isMobile)
 
 interface Notice {
   id: number
@@ -273,7 +276,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Notice | null>(null)
 
 const queryParams = reactive({
   noticeTitle: '',
@@ -322,6 +324,7 @@ const detailVisible = ref(false)
 const detailData = ref<Notice>({} as Notice)
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getNoticeList(queryParams)
@@ -352,7 +355,7 @@ const handleResetFromDrawer = () => {
 }
 
 const handleAdd = () => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = false
   dialogTitle.value = '新增公告'
   Object.assign(formData, { id: undefined, noticeTitle: '', noticeType: 1, noticeContent: '', status: 1, remark: '', attachmentIds: [] })
@@ -360,7 +363,7 @@ const handleAdd = () => {
 }
 
 const handleEdit = async (row: Notice) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true
   dialogTitle.value = '编辑公告'
   Object.assign(formData, row, { attachmentIds: [] })
@@ -396,24 +399,8 @@ const handleDelete = async (row: Notice) => {
     await ElMessageBox.confirm(`确定删除公告 "${row.noticeTitle}"?`, '警告', { type: 'warning' })
     await deleteNotice([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Notice | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 // 关联工具栏与表格

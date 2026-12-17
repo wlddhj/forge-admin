@@ -57,6 +57,7 @@
         :loading="loading"
         :seq-config="{ seqMethod }"
         :row-config="{ isCurrent: true, isHover: true }"
+        :checkbox-config="{ highlight: false, range: true }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
@@ -64,6 +65,7 @@
         show-header-overflow="tooltip"
         @checkbox-change="updateDiagnosisSelection"
         @checkbox-all="updateDiagnosisSelection"
+        @checkbox-range-end="updateDiagnosisSelection"
       >
         <vxe-column v-if="canDiagnose" type="checkbox" width="44" />
         <vxe-column type="seq" title="序号" width="60" />
@@ -173,7 +175,7 @@ const { isMobile } = useResponsive()
 const { tableHeight } = useTableHeight()
 
 // 表格实例
-const tableRef = ref<VxeTableInstance | null>(null)
+const tableRef = ref<VxeTableInstance<ProcessInstance> | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const canDiagnose = useInstanceDiagnosisAccess()
 const selectedInstanceIds = ref<string[]>([])
@@ -217,11 +219,13 @@ onMounted(() => {
 
 // 获取列表数据
 const getList = async () => {
+  // 批量诊断只接受当前页勾选的实例，切换查询时立即停用旧选择。
+  tableRef.value?.clearCurrentRow()
+  tableRef.value?.clearCheckboxRow()
+  selectedInstanceIds.value = []
   loading.value = true
   try {
     const res = await processInstanceApi.page(queryParams)
-    await tableRef.value?.clearCheckboxRow()
-    selectedInstanceIds.value = []
     tableData.value = res.list
     total.value = res.total
   } finally {

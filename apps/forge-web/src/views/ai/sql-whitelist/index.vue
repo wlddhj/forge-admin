@@ -40,8 +40,8 @@
         <vxe-column field="updateTime" title="更新时间" width="170" />
         <vxe-column title="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'ai:sql-whitelist:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'ai:sql-whitelist:remove'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'ai:sql-whitelist:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'ai:sql-whitelist:remove'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

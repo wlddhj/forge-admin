@@ -30,7 +30,7 @@
           <el-button type="primary" @click="handleSearch">查询</el-button>
         </el-form-item>
         <el-form-item>
-          <span style="color: #909399; font-size: 12px;">已选 {{ selectedIdSet.size }} 个用户</span>
+          <span style="color: #909399; font-size: 12px;">已选 {{ memberIds.size }} 个用户</span>
         </el-form-item>
       </el-form>
       <vxe-table
@@ -39,13 +39,15 @@
         :data="userList"
         :height="tableHeight"
         :loading="loading"
-        :row-config="{ keyField: 'id', isHover: true }"
+        :row-config="{ keyField: 'id', isCurrent: true, isHover: true }"
+        :checkbox-config="{ highlight: false, range: true }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
         show-overflow="tooltip"
         @checkbox-change="handleCheckboxChange"
-        @checkbox-all="handleCheckboxAll"
+        @checkbox-all="handleCheckboxChange"
+        @checkbox-range-end="handleCheckboxChange"
       >
         <vxe-column type="checkbox" width="44" align="center" />
         <vxe-column type="seq" title="序号" width="50" align="center" />
@@ -63,7 +65,7 @@
     <template #footer>
       <div style="display: flex; gap: 12px">
         <el-button @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button type="primary" :loading="submitLoading" :disabled="!role" @click="handleConfirm">确定</el-button>
+        <el-button type="primary" :loading="submitLoading" :disabled="!canSubmit" @click="handleConfirm">确定</el-button>
       </div>
     </template>
   </el-drawer>
@@ -72,6 +74,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import type { VxeTableInstance } from 'vxe-table'
 import { getUserList, getDeptTree, getRoleUserIds, assignRoleUsers } from '@/api/system'
 import type { User, Role, DeptTree } from '@/types/system'
 import { useResponsive } from '@/composables/useResponsive'
@@ -97,14 +100,17 @@ const { tableHeight, updateHeight } = useDrawerTableHeight({
   extraOffset: 25,
 })
 
-const tableRef = ref<{ clearCheckboxRow: () => void; setCheckboxRow: (rows: User | User[], checked: boolean) => void } | null>(null)
+const tableRef = ref<VxeTableInstance<User> | null>(null)
 const loading = ref(false)
 const submitLoading = ref(false)
 const userList = ref<User[]>([])
 const total = ref(0)
 const deptTree = ref<DeptTree[]>([])
-// 待提交的可见成员 ID 集（含从未翻页到的既有分配用户），不依赖表格内部选择态
-const selectedIdSet = ref<Set<number>>(new Set())
+// 保留未访问页面的既有成员。用字符串键比对 Long 类型 ID，提交时保留接口返回的原值。
+const memberIds = ref(new Map<string, User['id']>())
+// 读取既有成员失败时禁止提交，避免把初始化失败当成用户主动取消全部勾选。
+const membersLoaded = ref(false)
+const canSubmit = computed(() => !!props.role && membersLoaded.value && !loading.value)
 
 const queryParams = ref({
   pageNum: 1,
@@ -126,7 +132,8 @@ onMounted(() => {
 
 const handleOpen = async () => {
   queryParams.value = { pageNum: 1, pageSize: 10, username: '', nickname: '', deptId: undefined }
-  selectedIdSet.value = new Set()
+  membersLoaded.value = false
+  memberIds.value.clear()
   loading.value = true
   try {
     const [tree, roleUserIds] = await Promise.all([
@@ -134,9 +141,8 @@ const handleOpen = async () => {
       props.role ? getRoleUserIds(props.role.id) : Promise.resolve<number[]>([])
     ])
     deptTree.value = (tree as DeptTree[]) || []
-    // 后端 LongSerializer 把所有 Long 序列化为字符串，Set 边界统一 Number() 归一，
-    // 否则取消勾选 delete(数字) 删不掉初始化的字符串 id
-    selectedIdSet.value = new Set((roleUserIds || []).map(Number))
+    for (const id of roleUserIds ?? []) memberIds.value.set(String(id), id)
+    membersLoaded.value = true
     await getUserData()
     updateHeight()
   } finally {
@@ -146,16 +152,17 @@ const handleOpen = async () => {
 
 const getUserData = async () => {
   loading.value = true
+  tableRef.value?.clearCurrentRow()
   try {
     const res = await getUserList(queryParams.value)
     userList.value = res.list
     total.value = res.total
-    // 数据到位后按已选集回显当前页勾选状态（user.id 运行时为字符串，同样归一）
+    // 成员集合包含筛选结果之外的用户，表格只回显本页。
     await nextTick()
-    tableRef.value?.clearCheckboxRow()
-    const checkedRows = userList.value.filter(user => selectedIdSet.value.has(Number(user.id)))
+    await tableRef.value?.clearCheckboxRow()
+    const checkedRows = userList.value.filter(user => memberIds.value.has(String(user.id)))
     if (checkedRows.length) {
-      tableRef.value?.setCheckboxRow(checkedRows, true)
+      await tableRef.value?.setCheckboxRow(checkedRows, true)
     }
   } finally {
     loading.value = false
@@ -167,33 +174,18 @@ const handleSearch = () => {
   getUserData()
 }
 
-// 单行勾选/取消（vxe checkbox-change：{ row, checked }）：增量维护已选集
-const handleCheckboxChange = ({ row, checked }: { row: User; checked: boolean }) => {
-  const rowId = Number(row.id)
-  if (checked) {
-    selectedIdSet.value.add(rowId)
-  } else {
-    selectedIdSet.value.delete(rowId)
-  }
-}
-
-// 当前页全选/全不选（vxe checkbox-all：{ checked }）
-const handleCheckboxAll = ({ checked }: { checked: boolean }) => {
-  userList.value.forEach(user => {
-    const rowId = Number(user.id)
-    if (checked) {
-      selectedIdSet.value.add(rowId)
-    } else {
-      selectedIdSet.value.delete(rowId)
-    }
-  })
+// 单行勾选、全选和拖选都用当前页的最终勾选结果替换本页成员，保留其他页的分配。
+const handleCheckboxChange = () => {
+  if (!tableRef.value || loading.value) return
+  for (const user of userList.value) memberIds.value.delete(String(user.id))
+  for (const user of tableRef.value.getCheckboxRecords()) memberIds.value.set(String(user.id), user.id)
 }
 
 const handleConfirm = async () => {
-  if (!props.role) return
+  if (!props.role || !canSubmit.value) return
   submitLoading.value = true
   try {
-    await assignRoleUsers(props.role.id, [...selectedIdSet.value])
+    await assignRoleUsers(props.role.id, [...memberIds.value.values()])
     ElMessage.success('分配成功')
     emit('update:modelValue', false)
     emit('success')

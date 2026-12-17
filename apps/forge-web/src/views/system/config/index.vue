@@ -125,10 +125,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.configName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:config:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -182,6 +183,7 @@ import { getConfigList, getConfigGroups, addConfig, updateConfig, deleteConfig }
 import type { Config, ConfigRequest } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -199,6 +201,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<Config>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<Config[]>([])
@@ -206,7 +209,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Config | null>(null)
 
 const queryParams = reactive({ configName: '', configKey: '', configGroup: '', pageNum: 1, pageSize: 20 })
 
@@ -253,6 +255,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getConfigList(queryParams)
@@ -277,9 +280,9 @@ const handleResetFromDrawer = () => {
   handleReset()
 }
 
-const handleAdd = () => { cancelSelection(); isEdit.value = false; dialogTitle.value = '新增配置'; Object.assign(formData, { id: undefined, configName: '', configKey: '', configValue: '', configType: 'text', configGroup: 'system', remark: '' }); dialogVisible.value = true }
+const handleAdd = () => { closeMobileActions(); isEdit.value = false; dialogTitle.value = '新增配置'; Object.assign(formData, { id: undefined, configName: '', configKey: '', configValue: '', configType: 'text', configGroup: 'system', remark: '' }); dialogVisible.value = true }
 const handleEdit = (row: Config) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true; dialogTitle.value = '编辑配置'; Object.assign(formData, row); dialogVisible.value = true
 }
 const handleSubmit = async () => {
@@ -306,25 +309,9 @@ const handleDelete = async (row: Config) => {
     await ElMessageBox.confirm(`确定删除配置 "${row.configName}"?`, '警告', { type: 'warning' })
     await deleteConfig([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
     loadGroups()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Config | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 onMounted(() => { getList(); loadGroups() })

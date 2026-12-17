@@ -34,7 +34,7 @@
         <vxe-table id="aiSkillTable" ref="tableRef" :data="rows" :loading="loading" :height="tableHeight"
           :custom-config="{ mode: 'modal' }" :row-config="{ isCurrent: true, isHover: true }"
           :column-config="{ resizable: true }" border="none" stripe show-overflow="tooltip" show-header-overflow="tooltip"
-          @current-change="currentChange">
+          @current-change="handleCurrentChange">
           <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
           <vxe-column field="name" title="技能名称" min-width="160">
             <template #default="{ row }">
@@ -56,13 +56,14 @@
           </vxe-column>
           <vxe-column v-if="!isMobile" title="操作" width="118" fixed="right">
             <template #default="{ row }">
-              <el-button type="primary" link @click="open(row.id)">查看与管理</el-button>
+              <el-button type="primary" link @click.stop="open(row.id)">查看与管理</el-button>
             </template>
           </vxe-column>
         </vxe-table>
         <TablePagination v-model:page-num="query.pageNum" v-model:page-size="query.pageSize" :total="total" @change="getList" />
       </el-card>
-      <MobileBottomActions :show="!!selected" :item="selected" :item-title="selected?.name" @cancel="cancelSelection">
+      <MobileBottomActions v-if="isMobile" :show="!!selectedRow" :item="selectedRow" :item-title="selectedRow?.name"
+        @cancel="clearCurrentRow">
         <template #actions="{ item }">
           <el-button type="primary" size="small" @click="open(item.id)">查看与管理</el-button>
         </template>
@@ -82,6 +83,7 @@ import type { SkillId, SkillRow } from '@/api/ai/skill'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useTenantConfig } from '@/composables/useTenantConfig'
@@ -116,7 +118,7 @@ const toolbarRef = ref<VxeToolbarInstance>()
 const loading = ref(false)
 const total = ref(0)
 const rows = ref<SkillRow[]>([])
-const selected = ref<SkillRow>()
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<SkillRow>(tableRef, isMobile)
 const creating = ref(false)
 const useAi = ref(false)
 // v-permission 数组按任一匹配，调用模型需要同时满足本入口的三项权限。
@@ -125,19 +127,10 @@ const showDetail = ref(false)
 const skillId = ref<SkillId>()
 let requestId = 0
 
-function cancelSelection() {
-  selected.value = undefined
-  tableRef.value?.clearCurrentRow()
-}
-
-function currentChange({ row }: { row: SkillRow }) {
-  if (isMobile.value) selected.value = row
-}
-
 async function getList() {
   if (!ready.value || !allowed.value) return
   const current = ++requestId
-  cancelSelection()
+  clearCurrentRow()
   loading.value = true
   try {
     const result = await skillApi.page({ ...query })
@@ -161,7 +154,7 @@ function reset() {
 }
 
 function open(id: SkillId) {
-  cancelSelection()
+  closeMobileActions()
   skillId.value = id
   showDetail.value = true
 }

@@ -121,10 +121,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.name"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'workflow:form:edit'" size="small" type="primary" @click.stop="handleDesign(item.id)">编辑</el-button>
@@ -176,6 +177,7 @@ import type { WfForm } from '@/api/workflow/form'
 import { formatDateTime } from '@/utils/dateFormat'
 import { decodeFields } from '@/utils/formCreate'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
@@ -191,6 +193,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<WfForm>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<WfForm[]>([])
@@ -198,7 +201,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<WfForm | null>(null)
 
 const queryParams = reactive({
   name: '',
@@ -236,6 +238,7 @@ onMounted(() => {
 
 /** 获取表单列表 */
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await formApi.page(queryParams)
@@ -270,7 +273,7 @@ const handleResetFromDrawer = () => {
 
 /** 跳转表单设计器 */
 const handleDesign = (id?: number) => {
-  cancelSelection()
+  closeMobileActions()
   if (id) {
     router.push(`/workflow/form/editor?id=${id}`)
   } else {
@@ -280,7 +283,7 @@ const handleDesign = (id?: number) => {
 
 /** 预览表单 */
 const handlePreview = async (row: WfForm) => {
-  cancelSelection()
+  closeMobileActions()
   previewData.value = row
   previewRule.value = decodeFields(row.fields)
   if (row.conf) {
@@ -298,7 +301,7 @@ const handlePreview = async (row: WfForm) => {
 
 /** 删除表单 */
 const handleDelete = async (row: WfForm) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定删除表单 "${row.name}"？`, '警告', { type: 'warning' })
     await formApi.delete([row.id])
@@ -306,21 +309,6 @@ const handleDelete = async (row: WfForm) => {
     getList()
   } catch (e) {
     // 用户取消
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: WfForm | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

@@ -156,10 +156,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.positionName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:position:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -180,6 +181,7 @@ import { getPositionList, deletePosition, getDeptTree } from '@/api/system'
 import type { DeptTree, Position } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -199,6 +201,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<Position>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<Position[]>([])
@@ -209,7 +212,6 @@ const deptTree = ref<DeptTree[]>([])
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Position | null>(null)
 
 const queryParams = reactive({
   positionName: '',
@@ -245,6 +247,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getPositionList(queryParams)
@@ -280,7 +283,7 @@ const handleResetFromDrawer = () => {
 
 const handleAdd = () => { currentRow.value = null; dialogVisible.value = true }
 const handleEdit = (row: Position) => {
-  cancelSelection()
+  closeMobileActions()
   currentRow.value = row
   dialogVisible.value = true
 }
@@ -289,24 +292,8 @@ const handleDelete = async (row: Position) => {
     await ElMessageBox.confirm(`确定删除岗位 "${row.positionName}"?`, '警告', { type: 'warning' })
     await deletePosition([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (e) { }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Position | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 onMounted(() => {

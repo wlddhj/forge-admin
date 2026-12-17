@@ -189,10 +189,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.name"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button
@@ -316,6 +317,7 @@ import { useUserStore } from '@/stores/user'
 import { renderTitle } from '@/utils/titleRule'
 import type { User } from '@/types/system'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
@@ -330,6 +332,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<ProcessDefinition>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<ProcessDefinition[]>([])
@@ -337,7 +340,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<ProcessDefinition | null>(null)
 
 // 分类列表
 const categoryList = ref<WfCategory[]>([])
@@ -401,6 +403,7 @@ const getCategoryList = async () => {
 
 /** 获取流程定义列表 */
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await processDefinitionApi.page(queryParams)
@@ -439,7 +442,7 @@ const handleResetFromDrawer = () => {
 
 /** 挂起 */
 const handleSuspend = async (row: ProcessDefinition) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定挂起流程 "${row.name}"？挂起后该流程将无法发起新实例`, '警告', { type: 'warning' })
     await processDefinitionApi.suspend(row.id)
@@ -452,7 +455,7 @@ const handleSuspend = async (row: ProcessDefinition) => {
 
 /** 激活 */
 const handleActivate = async (row: ProcessDefinition) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定激活流程 "${row.name}"？`, '提示', { type: 'info' })
     await processDefinitionApi.activate(row.id)
@@ -465,7 +468,7 @@ const handleActivate = async (row: ProcessDefinition) => {
 
 /** 删除 */
 const handleDelete = async (row: ProcessDefinition) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定删除流程 "${row.name}"？删除后不可恢复`, '警告', { type: 'warning' })
     await processDefinitionApi.delete(row.id)
@@ -473,21 +476,6 @@ const handleDelete = async (row: ProcessDefinition) => {
     getList()
   } catch (e) {
     // 用户取消
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: ProcessDefinition | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

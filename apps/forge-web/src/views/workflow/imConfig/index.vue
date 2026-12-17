@@ -96,8 +96,8 @@
         </vxe-column>
         <vxe-column title="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'workflow:im:config:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'workflow:im:config:delete'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'workflow:im:config:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'workflow:im:config:delete'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

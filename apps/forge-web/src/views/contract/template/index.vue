@@ -84,33 +84,33 @@
         <vxe-column title="操作" width="300" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'contract:template:version'" type="primary" link size="small"
-              @click="openEditor(row)">
+              @click.stop="openEditor(row)">
               编辑内容
             </el-button>
             <el-button v-permission="'contract:template:version'" type="primary" link size="small"
-              @click="openVersions(row)">
+              @click.stop="openVersions(row)">
               版本历史
             </el-button>
             <el-button v-permission="'contract:template:update'" type="primary" link size="small"
-              @click="formRef?.open(row)">
+              @click.stop="formRef?.open(row)">
               修改
             </el-button>
             <el-button
               v-if="row.status === 1"
               v-permission="'contract:template:status'" type="warning" link size="small"
-              @click="changeStatus(row, 2)"
+              @click.stop="changeStatus(row, 2)"
             >
               停用
             </el-button>
             <el-button
               v-else-if="row.currentVersionNo"
               v-permission="'contract:template:status'" type="success" link size="small"
-              @click="changeStatus(row, 1)"
+              @click.stop="changeStatus(row, 1)"
             >
               启用
             </el-button>
             <el-button v-permission="'contract:template:delete'" type="danger" link size="small"
-              @click="remove(row)">
+              @click.stop="remove(row)">
               删除
             </el-button>
           </template>

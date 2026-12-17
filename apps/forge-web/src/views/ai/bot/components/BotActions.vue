@@ -1,22 +1,22 @@
 <template>
-  <el-button type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'" @click="emit('history')">
+  <el-button type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'" @click.stop="emit('history')">
     {{ mobile ? '记录' : '记录与草稿' }}
   </el-button>
   <el-button v-if="!active && hasPermission('ai:bot:edit') && hasPermission('ai:bot:toggle') && hasPermission('ai:bot:report')"
-    :link="!mobile" :size="mobile ? 'small' : 'default'" :disabled="busy" @click="emit('rule')">
+    :link="!mobile" :size="mobile ? 'small' : 'default'" :disabled="busy" @click.stop="emit('rule')">
     {{ mobile ? '规则' : '汇报规则' }}
   </el-button>
   <el-button v-if="canRun" type="primary" :link="!mobile" :size="mobile ? 'small' : 'default'"
-    :disabled="busy || row.occupied >= row.dailyLimit" @click="emit('trial')">
+    :disabled="busy || row.occupied >= row.dailyLimit" @click.stop="emit('trial')">
     试跑
   </el-button>
   <el-button v-if="hasPermission('ai:bot:toggle') && (active || canRun)" :link="!mobile"
     :type="active ? 'warning' : 'success'" :size="mobile ? 'small' : 'default'"
-    :disabled="busy" @click="emit('toggle')">
+    :disabled="busy" @click.stop="emit('toggle')">
     {{ active ? '暂停' : '启用' }}
   </el-button>
   <el-button v-if="!active && hasPermission('ai:bot:edit')" :link="!mobile" :size="mobile ? 'small' : 'default'"
-    :disabled="busy" @click="emit('edit')">
+    :disabled="busy" @click.stop="emit('edit')">
     编辑
   </el-button>
 </template>

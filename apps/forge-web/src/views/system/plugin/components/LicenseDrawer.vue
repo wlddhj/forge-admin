@@ -82,7 +82,7 @@
               v-permission="'plugin:license:revoke'"
               link
               type="danger"
-              @click="handleRevoke(row)"
+              @click.stop="handleRevoke(row)"
             >
               撤销
             </el-button>

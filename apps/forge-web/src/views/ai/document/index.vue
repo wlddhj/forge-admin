@@ -56,13 +56,10 @@
         :height="tableHeight"
         :loading="loading"
         :row-config="{ isCurrent: true, isHover: true }"
-        :checkbox-config="{ highlight: true }"
         border="none"
         stripe
         show-overflow="tooltip"
-        @checkbox-change="handleCheckboxChange"
       >
-        <vxe-column type="checkbox" width="50" />
         <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
         <vxe-column field="fileName" title="文件名" min-width="200" />
         <vxe-column field="fileType" title="类型" width="80">
@@ -90,9 +87,9 @@
         </vxe-column>
         <vxe-column title="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click="handleDetail(row)">详情</el-button>
-            <el-button type="success" link size="small" :disabled="row.status !== 1" @click="handleSummary(row)">摘要</el-button>
-            <el-button type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button type="primary" link size="small" @click.stop="handleDetail(row)">详情</el-button>
+            <el-button type="success" link size="small" :disabled="row.status !== 1" @click.stop="handleSummary(row)">摘要</el-button>
+            <el-button type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -158,7 +155,6 @@ const { seqMethod } = useTableSeq({ currentPage: pageNumRef, pageSize: pageSizeR
 const loading = ref(false)
 const tableData = ref<DocumentResponse[]>([])
 const total = ref(0)
-const selectedIds = ref<number[]>([])
 
 const detailDialogVisible = ref(false)
 const detailTab = ref('content')
@@ -172,6 +168,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  tableRef.value?.clearCurrentRow()
   loading.value = true
   try {
     const res = await getDocumentList(queryParams)
@@ -242,11 +239,6 @@ const handleDelete = (row: DocumentResponse) => {
     ElMessage.success('删除成功')
     getList()
   })
-}
-
-const handleCheckboxChange = () => {
-  const records = tableRef.value?.getCheckboxRecords() || []
-  selectedIds.value = records.map((r: DocumentResponse) => r.id)
 }
 
 const formatFileSize = (size: number) => {

@@ -156,10 +156,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.roleName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:role:edit'" size="small" type="primary" :disabled="!canEditRole(userStore.userInfo, item.roleCode)" @click.stop="handleEdit(item)">编辑</el-button>
@@ -271,6 +272,7 @@ import type { Role, RoleRequest, DeptTree } from '@/types/system'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useUserStore } from '@/stores/user'
 import { canAssignRole, canEditRole } from '@/utils/adminIdentity'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -294,6 +296,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<Role>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<Role[]>([])
@@ -301,7 +304,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Role | null>(null)
 
 const queryParams = reactive({
   roleName: '',
@@ -369,6 +371,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getRoleList(queryParams)
@@ -426,7 +429,7 @@ const handleAdd = () => {
 }
 
 const handleEdit = (row: Role) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true
   dialogTitle.value = '编辑角色'
   Object.assign(formData, {
@@ -487,7 +490,7 @@ const handleDialogClose = () => {
 }
 
 const handleAssignMenus = async (row: Role) => {
-  cancelSelection()
+  closeMobileActions()
   currentRoleId.value = row.id
   menuDialogVisible.value = true
   try {
@@ -498,7 +501,7 @@ const handleAssignMenus = async (row: Role) => {
 }
 
 const handleAssignUsers = (row: Role) => {
-  cancelSelection()
+  closeMobileActions()
   assignTargetRole.value = row
   assignUsersDrawerAlive.value = true
   assignUsersDrawerVisible.value = true
@@ -520,27 +523,11 @@ const handleDelete = async (row: Role) => {
     await ElMessageBox.confirm(`确定要删除角色 "${row.roleName}" 吗？`, '警告', { type: 'warning' })
     await deleteRole([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('删除失败')
     }
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Role | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

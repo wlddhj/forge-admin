@@ -51,14 +51,14 @@
         </vxe-column>
         <vxe-column title="操作" width="380" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'screen:screen:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button type="success" link size="small" @click="handlePreview(row)">预览</el-button>
-            <el-button v-if="row.status === 1" link size="small" @click="handleRender(row)">渲染</el-button>
-            <el-button v-if="row.status === 1" link size="small" @click="handleCopyLink(row)">使用链接</el-button>
-            <el-button link size="small" @click="openAccessDialog(row)">授权</el-button>
-            <el-button v-permission="'screen:screen:copy'" link size="small" @click="handleCopy(row)">复制</el-button>
-            <el-button v-if="row.status !== 1" v-permission="'screen:screen:publish'" link size="small" type="warning" @click="handlePublish(row)">发布</el-button>
-            <el-button v-if="row.status !== 1" v-permission="'screen:screen:remove'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'screen:screen:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button type="success" link size="small" @click.stop="handlePreview(row)">预览</el-button>
+            <el-button v-if="row.status === 1" link size="small" @click.stop="handleRender(row)">渲染</el-button>
+            <el-button v-if="row.status === 1" link size="small" @click.stop="handleCopyLink(row)">使用链接</el-button>
+            <el-button link size="small" @click.stop="openAccessDialog(row)">授权</el-button>
+            <el-button v-permission="'screen:screen:copy'" link size="small" @click.stop="handleCopy(row)">复制</el-button>
+            <el-button v-if="row.status !== 1" v-permission="'screen:screen:publish'" link size="small" type="warning" @click.stop="handlePublish(row)">发布</el-button>
+            <el-button v-if="row.status !== 1" v-permission="'screen:screen:remove'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

@@ -20,25 +20,25 @@
 
       <!-- spec-guard-disable-r4: Agent 运行参数配置为小数据量全量加载,无需分页 -->
       <vxe-table id="agentConfigTable" ref="tableRef" :data="tableData" :height="tableHeight" :loading="loading"
-        :row-config="{ isHover: true, isCurrent: isMobile }" stripe show-overflow="tooltip" @current-change="currentChange">
+        :row-config="{ isHover: true, isCurrent: true }" stripe show-overflow="tooltip" @current-change="handleCurrentChange">
         <vxe-column type="seq" title="序号" width="60" />
         <vxe-column field="agentName" title="Agent 名称" min-width="160" />
         <vxe-column v-if="!isMobile" title="能力与工具" :width="canUseAccess ? 262 : 150">
           <template #default="{ row }">
             <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:query'"
-              type="primary" link size="small" @click="openCapabilities(row)">
+              type="primary" link size="small" @click.stop="openCapabilities(row)">
               查看能力
             </el-button>
             <el-button v-permission="'ai:agent:query'" type="primary" link size="small"
-              @click="toolDirectory?.open(row.id)">
+              @click.stop="toolDirectory?.open(row.id)">
               工具
             </el-button>
             <el-button v-if="canBindKnowledge(row)" type="primary" link size="small"
-              @click="openAccess(row, 'knowledge')">
+              @click.stop="openAccess(row, 'knowledge')">
 知识库
 </el-button>
             <el-button v-if="canBindTools" type="primary" link size="small"
-              @click="openAccess(row, 'tools')">
+              @click.stop="openAccess(row, 'tools')">
 白名单
 </el-button>
           </template>
@@ -55,7 +55,7 @@
         <vxe-column v-if="!isMobile && canBindTenant" title="当前租户" width="106" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.graphKey === 'conversational-assistant'" link type="primary" size="small"
-              @click="openSkills(row, true)">
+              @click.stop="openSkills(row, true)">
               租户技能
             </el-button>
           </template>
@@ -63,12 +63,12 @@
         <!-- 多租户部署下，共享配置由平台管理员维护。 -->
         <vxe-column v-if="!isMobile && canEditGlobalConfig" title="全局操作" width="186" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'ai:agent:config'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
             <el-button v-if="row.graphKey === 'conversational-assistant'" v-permission="'ai:agent:config'"
-              type="primary" link size="small" @click="openSkills(row)">
+              type="primary" link size="small" @click.stop="openSkills(row)">
               {{ row.skillCount ? `技能 (${row.skillCount})` : '技能' }}
             </el-button>
-            <el-button v-permission="'ai:agent:config'" :type="row.status === 1 ? 'danger' : 'success'" link size="small" @click="handleToggle(row)">
+            <el-button v-permission="'ai:agent:config'" :type="row.status === 1 ? 'danger' : 'success'" link size="small" @click.stop="handleToggle(row)">
               {{ row.status === 1 ? '禁用' : '启用' }}
             </el-button>
           </template>
@@ -77,8 +77,8 @@
     </el-card>
 
     <!-- 窄屏用选中行操作，避免固定列遮住 Agent 名称与能力入口。 -->
-    <MobileBottomActions :show="isMobile && !!selected" :item="selected" :item-title="selected?.agentName"
-      @cancel="cancelSelection">
+    <MobileBottomActions v-if="isMobile" :show="!!selectedRow" :item="selectedRow" :item-title="selectedRow?.agentName"
+        @cancel="clearCurrentRow">
       <template #actions="{ item }">
         <el-button v-if="item.graphKey === 'conversational-assistant'" v-permission="'ai:agent:query'"
           size="small" type="primary" @click="openCapabilities(item)">
@@ -119,6 +119,7 @@ import { getAgentConfigs, agentApi } from '@/api/ai/agent'
 import type { AgentConfig } from '@/api/ai/agent'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { hasPermission } from '@/directives/permission'
 import { useTenantConfig } from '@/composables/useTenantConfig'
@@ -180,17 +181,9 @@ onMounted(() => {
 })
 
 const { isMobile } = useResponsive()
-const selected = ref<AgentConfig>()
-function currentChange({ row }: { row: AgentConfig }) {
-  if (isMobile.value) selected.value = row
-}
-function cancelSelection() {
-  selected.value = undefined
-  tableRef.value?.clearCurrentRow()
-}
-
+const { selectedRow, handleCurrentChange, clearCurrentRow } = useTableCurrentRow<AgentConfig>(tableRef, isMobile)
 const getList = async () => {
-  cancelSelection()
+  clearCurrentRow()
   loading.value = true
   try {
     tableData.value = await getAgentConfigs()

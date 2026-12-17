@@ -29,13 +29,13 @@
         </vxe-column>
         <vxe-column title="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'contract:template:version'" type="primary" link size="small" @click="viewContent(row)">
+            <el-button v-permission="'contract:template:version'" type="primary" link size="small" @click.stop="viewContent(row)">
               查看
             </el-button>
             <el-button
               v-if="row.id !== currentVersionId"
               v-permission="'contract:template:version'"
-              type="warning" link size="small" @click="setCurrent(row)"
+              type="warning" link size="small" @click.stop="setCurrent(row)"
             >
               设为当前
             </el-button>

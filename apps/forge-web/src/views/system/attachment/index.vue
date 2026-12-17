@@ -128,9 +128,9 @@
         <!-- 桌面端操作列 -->
         <vxe-column v-if="!isMobile" title="操作" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="isImage(row.fileExtension)" type="primary" link @click="handlePreview(row)">预览</el-button>
-            <el-button type="primary" link @click="handleDownload(row)">下载</el-button>
-            <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+            <el-button v-if="isImage(row.fileExtension)" type="primary" link @click.stop="handlePreview(row)">预览</el-button>
+            <el-button type="primary" link @click.stop="handleDownload(row)">下载</el-button>
+            <el-button type="danger" link @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -145,10 +145,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.originalName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-if="isImage(item.fileExtension)" size="small" type="primary" @click.stop="handlePreview(item)">预览</el-button>
@@ -175,6 +176,7 @@ import type { Attachment } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { FILE_MAX_SIZE_MB } from '@/constants/upload'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
@@ -189,6 +191,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow } = useTableCurrentRow<Attachment>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<Attachment[]>([])
@@ -196,7 +199,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Attachment | null>(null)
 
 const queryParams = reactive({
   fileName: '',
@@ -246,6 +248,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getAttachmentList(queryParams)
@@ -324,24 +327,8 @@ const handleDelete = async (row: Attachment) => {
     await ElMessageBox.confirm(`确定删除文件 "${row.originalName}"?`, '警告', { type: 'warning' })
     await deleteAttachment([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Attachment | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 const formatFileSize = (bytes: number): string => {

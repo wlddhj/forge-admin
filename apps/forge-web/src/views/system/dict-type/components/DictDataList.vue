@@ -55,7 +55,7 @@
     <vxe-toolbar v-if="!isMobile" ref="toolbarRef" custom>
       <template #buttons>
         <el-button type="primary" @click="handleAddRow">新增数据</el-button>
-        <el-button type="danger" :disabled="!hasCheckedRows" @click="handleDeleteRows">删除勾选</el-button>
+        <el-button type="danger" :disabled="!checkedRows.length || loading" @click="handleDeleteRows">删除勾选</el-button>
         <el-button type="success" :disabled="!hasChanges" :loading="loading" @click="handleBatchSave">保存修改</el-button>
       </template>
       <template #tools>
@@ -80,10 +80,13 @@
       :row-config="{ isCurrent: true, isHover: true }"
       :column-config="{ resizable: true }"
       :keyboard-config="{}"
-      :checkbox-config="{ reserve: true }"
+      :checkbox-config="{ highlight: false, range: true }"
       :mouse-config="{}"
       :edit-config="{}"
       :edit-rules="validRules"
+      @checkbox-change="handleCheckboxChange"
+      @checkbox-all="handleCheckboxChange"
+      @checkbox-range-end="handleCheckboxChange"
       @edit-closed="onEditClosed"
     >
       <!-- 勾选列 -->
@@ -245,7 +248,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch, onMounted, computed } from 'vue'
+import { reactive, ref, shallowRef, watch, onMounted, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
@@ -330,7 +333,7 @@ const { tableHeight } = useDrawerTableHeight({
   excludeSelectors: ['.search-form', '.vxe-toolbar', '.mobile-search-actions'],
 })
 
-const tableRef = ref<VxeTableInstance | null>(null)
+const tableRef = ref<VxeTableInstance<DictData> | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 
 const loading = ref(false)
@@ -353,10 +356,11 @@ const activeConditionsCount = computed(() => {
   return count
 })
 
-const hasCheckedRows = computed(() => {
-  if (!tableRef.value) return false
-  return tableRef.value.getCheckboxRecords().length > 0
-})
+// 新增行尚无业务 ID。勾选时记录行对象，避免批量删除误删其他未保存的行。
+const checkedRows = shallowRef<DictData[]>([])
+const handleCheckboxChange = () => {
+  checkedRows.value = tableRef.value?.getCheckboxRecords() ?? []
+}
 
 const hasChanges = computed(() => dirty.value)
 
@@ -374,6 +378,9 @@ onMounted(() => {
 
 const getList = async () => {
   if (!queryParams.dictType) return
+  tableRef.value?.clearCurrentRow()
+  tableRef.value?.clearCheckboxRow()
+  checkedRows.value = []
   loading.value = true
   try {
     const res = await getDictDataList({ ...queryParams, pageNum: 1, pageSize: 9999 })
@@ -455,16 +462,15 @@ const handleMobileAddSubmit = async () => {
 }
 
 const handleDeleteRows = async () => {
-  if (!tableRef.value) return
-  const checkedRows = tableRef.value.getCheckboxRecords()
-  if (checkedRows.length === 0) return
-
-  try {
-    await ElMessageBox.confirm(`确定删除选中的 ${checkedRows.length} 条数据?`, '警告', { type: 'warning' })
-    tableRef.value.removeCheckboxRow()
-    tableData.value = tableData.value.filter(item => !checkedRows.includes(item))
-    dirty.value = true
-  } catch {}
+  const rows = new Set(checkedRows.value)
+  if (!rows.size || loading.value) return
+  const confirmed = await ElMessageBox.confirm(`确定删除勾选的 ${rows.size} 条数据？`, '警告', { type: 'warning' })
+    .then(() => true, () => false)
+  if (!confirmed) return
+  tableRef.value?.clearCheckboxRow()
+  checkedRows.value = []
+  tableData.value = tableData.value.filter(item => !rows.has(item))
+  dirty.value = true
 }
 
 const handleDeleteRow = async (row: DictData) => {

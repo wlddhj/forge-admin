@@ -89,27 +89,27 @@
         <vxe-column title="操作" width="340" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'contract:contract:list'" type="primary" link size="small"
-              @click="openDetail(row)">
+              @click.stop="openDetail(row)">
               详情
             </el-button>
             <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:update'"
-              type="primary" link size="small" @click="openForm(row)">
+              type="primary" link size="small" @click.stop="openForm(row)">
               {{ row.status === 0 ? '编辑' : '重新编辑' }}
             </el-button>
             <el-button v-if="row.status === 0" v-permission="'contract:contract:update'"
-              type="primary" link size="small" :loading="generating.has(row.id)" @click="proposeTitle(row)">
+              type="primary" link size="small" :loading="generating.has(row.id)" @click.stop="proposeTitle(row)">
               AI 标题建议
             </el-button>
             <el-button v-if="isEditableStatus(row.status)" v-permission="'contract:contract:submit'"
-              type="success" link size="small" @click="submit(row)">
+              type="success" link size="small" @click.stop="submit(row)">
               提交审批
             </el-button>
             <el-button v-permission="'contract:contract:print'"
-              type="warning" link size="small" @click="printRow(row)">
+              type="warning" link size="small" @click.stop="printRow(row)">
               打印
             </el-button>
             <el-button v-if="row.status === 0" v-permission="'contract:contract:delete'"
-              type="danger" link size="small" @click="remove(row)">
+              type="danger" link size="small" @click.stop="remove(row)">
               删除
             </el-button>
           </template>

@@ -33,7 +33,7 @@
         <vxe-table id="aiBotTable" ref="tableRef" :data="rows" :loading="loading" :height="tableHeight"
           :custom-config="{ mode: 'modal' }" :row-config="{ isCurrent: true, isHover: true }"
           :column-config="{ resizable: true }" border="none" stripe show-overflow="tooltip" show-header-overflow="tooltip"
-          @current-change="currentChange">
+          @current-change="handleCurrentChange">
           <vxe-column type="seq" title="序号" width="52" :seq-method="seqMethod" />
           <vxe-column field="botName" title="岗位名称" min-width="145">
             <template #default="{ row }">
@@ -73,7 +73,8 @@
         </vxe-table>
         <TablePagination v-model:page-num="query.pageNum" v-model:page-size="query.pageSize" :total="total" @change="getList" />
       </el-card>
-      <MobileBottomActions :show="!!selected" :item="selected" :item-title="selected?.botName" @cancel="unselect">
+      <MobileBottomActions v-if="isMobile" :show="!!selectedRow" :item="selectedRow" :item-title="selectedRow?.botName"
+        @cancel="clearCurrentRow">
         <template #actions="{ item }">
           <BotActions :row="item" mobile :busy="busy" @history="history(item)" @trial="execute(item, true)"
             @toggle="execute(item, false)" @edit="edit(item)" @rule="openRule(item)" />
@@ -96,6 +97,7 @@ import { botApi, type BotJob } from '@/api/ai/bot'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useTenantConfig } from '@/composables/useTenantConfig'
@@ -125,7 +127,7 @@ const loading = ref(false)
 const busy = ref(false)
 const total = ref(0)
 const rows = ref<BotJob[]>([])
-const selected = ref<BotJob>()
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<BotJob>(tableRef, isMobile)
 const editRow = ref<BotJob>()
 const historyRow = ref<BotJob>()
 const editing = ref(false)
@@ -136,22 +138,10 @@ const configuring = ref(false)
 const canViewReports = computed(() => hasPermission('ai:bot:report') || hasPermission('ai:bot:receive'))
 let requestId = 0
 
-function unselect() {
-  selected.value = undefined
-  tableRef.value?.clearCurrentRow()
-}
-
-// 切换桌面行操作与手机底栏时清除旧高亮，否则再次点同一行不会触发 current-change。
-watch(isMobile, unselect)
-
-function currentChange({ row }: { row: BotJob }) {
-  if (isMobile.value) selected.value = row
-}
-
 async function getList() {
   if (!allowed.value || !ready.value) return
   const token = ++requestId
-  unselect()
+  clearCurrentRow()
   loading.value = true
   try {
     const data = await botApi.list({ ...query })
@@ -182,13 +172,13 @@ function reset() {
 }
 
 function edit(row?: BotJob) {
-  unselect()
+  closeMobileActions()
   editRow.value = row
   editing.value = true
 }
 
 function openRule(row: BotJob) {
-  unselect()
+  closeMobileActions()
   ruleRow.value = row
   configuring.value = true
 }
@@ -199,12 +189,12 @@ watch([() => store.tenantId, () => store.userInfo?.userId], () => {
   editing.value = viewing.value = configuring.value = showReports.value = false
   rows.value = []
   total.value = 0
-  unselect()
+  clearCurrentRow()
   if (ready.value) reset()
 })
 
 function history(row: BotJob) {
-  unselect()
+  closeMobileActions()
   historyRow.value = row
   viewing.value = true
 }

@@ -63,9 +63,9 @@
         </vxe-column>
         <vxe-column title="操作" width="200" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'system:oauth2-client:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'system:oauth2-client:edit'" type="warning" link size="small" @click="handleResetSecret(row)">重置密钥</el-button>
-            <el-button v-permission="'system:oauth2-client:delete'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'system:oauth2-client:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'system:oauth2-client:edit'" type="warning" link size="small" @click.stop="handleResetSecret(row)">重置密钥</el-button>
+            <el-button v-permission="'system:oauth2-client:delete'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

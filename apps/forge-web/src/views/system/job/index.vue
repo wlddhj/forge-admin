@@ -110,7 +110,7 @@
         <!-- 状态 -->
         <vxe-column title="状态" width="80">
           <template #default="{ row }">
-            <el-switch v-model="row.status" :active-value="1" :inactive-value="0" @change="handleStatusChange(row)" />
+            <el-switch v-model="row.status" :active-value="1" :inactive-value="0" @click.stop @change="handleStatusChange(row)" />
           </template>
         </vxe-column>
 
@@ -181,10 +181,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.jobName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-if="item.status === 1" size="small" type="warning" @click.stop="handlePause(item)">暂停</el-button>
@@ -331,6 +332,7 @@ import { Plus } from '@element-plus/icons-vue'
 import { getJobList, addJob, updateJob, deleteJob, changeJobStatus, runJobOnce } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
@@ -350,6 +352,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<Job>(tableRef, isMobile)
 
 interface Job {
   id: number
@@ -380,7 +383,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<Job | null>(null)
 
 // Cron 表达式生成器
 const cronDialogVisible = ref(false)
@@ -441,6 +443,7 @@ const formRules: FormRules = {
 }
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getJobList(queryParams)
@@ -480,7 +483,7 @@ const handleAdd = () => {
 }
 
 const handleEdit = (row: Job) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true
   dialogTitle.value = '编辑任务'
   Object.assign(formData, row)
@@ -553,7 +556,6 @@ const handleDelete = async (row: Job) => {
     await ElMessageBox.confirm(`确定删除任务 "${row.jobName}"?`, '警告', { type: 'warning' })
     await deleteJob([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (e) {}
 }
@@ -562,7 +564,6 @@ const handlePause = async (row: Job) => {
   try {
     await changeJobStatus(row.id, 0)
     ElMessage.success('暂停成功')
-    cancelSelection()
     getList()
   } catch {
     ElMessage.error('暂停失败')
@@ -573,7 +574,6 @@ const handleResume = async (row: Job) => {
   try {
     await changeJobStatus(row.id, 1)
     ElMessage.success('恢复成功')
-    cancelSelection()
     getList()
   } catch {
     ElMessage.error('恢复失败')
@@ -595,21 +595,6 @@ const setCron = (cronExpr: string) => {
 const applyCronExpression = () => {
   formData.cronExpression = generatedCron.value
   cronDialogVisible.value = false
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: Job | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 // 关联工具栏与表格

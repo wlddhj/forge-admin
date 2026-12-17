@@ -73,15 +73,15 @@
         <vxe-column title="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'contract:category:create'" type="primary" link size="small"
-              @click="openForm(row, 'child')">
+              @click.stop="openForm(row, 'child')">
               加子级
             </el-button>
             <el-button v-permission="'contract:category:update'" type="primary" link size="small"
-              @click="openForm(row, 'edit')">
+              @click.stop="openForm(row, 'edit')">
               修改
             </el-button>
             <el-button v-permission="'contract:category:delete'" type="danger" link size="small"
-              @click="remove(row)">
+              @click.stop="remove(row)">
               删除
             </el-button>
           </template>
@@ -133,7 +133,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -163,6 +163,7 @@ const queryParams = reactive({ status: undefined as number | undefined })
 const filterName = ref('')
 
 const loadList = async () => {
+  tableRef.value?.clearCurrentRow()
   loading.value = true
   try {
     flatData.value = await categoryApi.list(queryParams.status)
@@ -188,6 +189,9 @@ const filteredTree = computed<CategoryNode[]>(() => {
   }
   return flatData.value.filter(n => keep.has(n.id))
 })
+
+// 名称筛选只在本地执行，也需要清除上次高亮的分类。
+watch(filterName, () => tableRef.value?.clearCurrentRow())
 
 const handleQuery = () => loadList()
 

@@ -101,7 +101,7 @@
         <vxe-column title="默认" width="100" align="center">
           <template #default="{ row }">
             <el-tag v-if="row.isDefault === 1" type="success">默认</el-tag>
-            <el-link v-else type="primary" @click="handleSetDefault(row)">设为默认</el-link>
+            <el-link v-else type="primary" @click.stop="handleSetDefault(row)">设为默认</el-link>
           </template>
         </vxe-column>
 
@@ -112,6 +112,7 @@
               v-model="row.status"
               :active-value="1"
               :inactive-value="0"
+              @click.stop
               @change="handleStatusChange(row)"
             />
           </template>
@@ -123,13 +124,13 @@
         <!-- 操作列 -->
         <vxe-column title="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="['system:file-config:edit']" link type="primary" @click="handleEdit(row)">
+            <el-button v-permission="['system:file-config:edit']" link type="primary" @click.stop="handleEdit(row)">
               编辑
             </el-button>
-            <el-button link type="primary" @click="handleTest(row)">
+            <el-button link type="primary" @click.stop="handleTest(row)">
               测试
             </el-button>
-            <el-button v-permission="['system:file-config:delete']" link type="danger" @click="handleDelete(row)">
+            <el-button v-permission="['system:file-config:delete']" link type="danger" @click.stop="handleDelete(row)">
               删除
             </el-button>
           </template>

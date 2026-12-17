@@ -157,10 +157,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.name"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="primary" @click.stop="handleDesign(item)">设计</el-button>
@@ -327,6 +328,7 @@ import { getAllUsersSimple, getAllRoles, getDeptTree, getAllPositions } from '@/
 import type { WfCategory } from '@/types/workflow'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
@@ -342,6 +344,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<WfModel>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<WfModel[]>([])
@@ -349,7 +352,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<WfModel | null>(null)
 
 const queryParams = reactive({
   name: '',
@@ -456,6 +458,7 @@ onMounted(() => {
 
 /** 获取模型列表 */
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await modelApi.page(queryParams)
@@ -493,7 +496,7 @@ const handleResetFromDrawer = () => {
 
 /** 打开模型设计抽屉 */
 const handleDesign = (row: WfModel) => {
-  cancelSelection()
+  closeMobileActions()
   designModelId.value = row.id
   designDrawerVisible.value = true
 }
@@ -514,7 +517,7 @@ const findCategoryByCode = (nodes: WfCategory[], code: string): WfCategory | und
 }
 
 const handleAdd = () => {
-  cancelSelection()
+  closeMobileActions()
   isEditDialog.value = false
   formData.id = undefined
   formData.name = ''
@@ -536,7 +539,7 @@ const handleAdd = () => {
 
 /** 编辑模型 */
 const handleEdit = (row: WfModel) => {
-  cancelSelection()
+  closeMobileActions()
   isEditDialog.value = true
   formData.id = row.id
   formData.name = row.name
@@ -633,7 +636,7 @@ const handleSubmit = async () => {
 
 /** 部署模型 */
 const handleDeploy = async (row: WfModel) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定部署模型 "${row.name}"（版本 ${row.version}）？`, '部署确认', { type: 'info' })
     await modelApi.deploy(row.id)
@@ -646,7 +649,7 @@ const handleDeploy = async (row: WfModel) => {
 
 /** 删除模型 */
 const handleDelete = async (row: WfModel) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定删除模型 "${row.name}"？`, '警告', { type: 'warning' })
     await modelApi.delete(row.id)
@@ -654,21 +657,6 @@ const handleDelete = async (row: WfModel) => {
     getList()
   } catch (e) {
     // 用户取消
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: WfModel | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

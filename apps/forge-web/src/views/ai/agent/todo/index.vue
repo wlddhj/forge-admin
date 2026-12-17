@@ -52,16 +52,16 @@
               <p class="todo-content">{{ row.content }}</p>
               <span>待办 #{{ row.id }} · 运行 #{{ row.runId }}</span>
             </div>
-            <el-button type="primary" link size="small" @click="handleDetail(row)">详情</el-button>
+            <el-button type="primary" link size="small" @click.stop="handleDetail(row)">详情</el-button>
             <template v-if="row.status === 'PENDING'">
               <template v-if="row.approverIds && (!row.botReport || canReview)">
                 <!-- BOT 的候选人即使有通用审批权也须持有专属权限。 -->
-                <el-button type="success" link size="small" @click="handle(row, true)">通过</el-button>
-                <el-button type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
+                <el-button type="success" link size="small" @click.stop="handle(row, true)">通过</el-button>
+                <el-button type="danger" link size="small" @click.stop="handle(row, false)">驳回</el-button>
               </template>
               <template v-else-if="!row.botReport">
-                <el-button v-permission="'ai:agent:approve'" type="success" link size="small" @click="handle(row, true)">通过</el-button>
-                <el-button v-permission="'ai:agent:reject'" type="danger" link size="small" @click="handle(row, false)">驳回</el-button>
+                <el-button v-permission="'ai:agent:approve'" type="success" link size="small" @click.stop="handle(row, true)">通过</el-button>
+                <el-button v-permission="'ai:agent:reject'" type="danger" link size="small" @click.stop="handle(row, false)">驳回</el-button>
               </template>
             </template>
           </template>

@@ -52,6 +52,7 @@
               :active-value="1"
               :inactive-value="0"
               :disabled="!canToggle"
+              @click.stop
               @change="handleToggle(row)"
             />
           </template>

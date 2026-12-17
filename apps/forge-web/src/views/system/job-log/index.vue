@@ -128,7 +128,7 @@
         <!-- 操作列 -->
         <vxe-column title="操作" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link @click="handleViewDetail(row)">详情</el-button>
+            <el-button type="primary" link @click.stop="handleViewDetail(row)">详情</el-button>
           </template>
         </vxe-column>
       </vxe-table>

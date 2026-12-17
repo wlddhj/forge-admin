@@ -145,10 +145,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.deptName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -171,6 +172,7 @@ import { getDeptList, deleteDept } from '@/api/system'
 import type { DeptTree } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
@@ -191,6 +193,7 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<DeptTree>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<DeptTree[]>([])
@@ -198,7 +201,6 @@ const allExpanded = ref(true)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<DeptTree | null>(null)
 
 const queryParams = reactive({
   deptName: '',
@@ -227,6 +229,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getDeptList(queryParams)
@@ -277,14 +280,14 @@ const handleAdd = () => {
 }
 
 const handleAddChild = (row: DeptTree) => {
-  cancelSelection()
+  closeMobileActions()
   editingRow.value = undefined
   parentId.value = row.id
   formVisible.value = true
 }
 
 const handleEdit = (row: DeptTree) => {
-  cancelSelection()
+  closeMobileActions()
   editingRow.value = row
   parentId.value = undefined
   formVisible.value = true
@@ -299,25 +302,9 @@ const handleDelete = async (row: DeptTree) => {
     await ElMessageBox.confirm(`确定要删除部门 "${row.deptName}" 吗？`, '警告', { type: 'warning' })
     await deleteDept(row.id!)
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (error) {
     if (error !== 'cancel') ElMessage.error('删除失败')
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: DeptTree | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

@@ -37,7 +37,7 @@
         <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
         <vxe-column field="jobName" title="任务名称" min-width="145">
           <template #default="{ row }">
-            <el-button type="primary" link @click="history(row)">{{ row.jobName }}</el-button>
+            <el-button type="primary" link @click.stop="history(row)">{{ row.jobName }}</el-button>
           </template>
         </vxe-column>
         <vxe-column field="agentCode" title="执行目标" min-width="145">
@@ -53,7 +53,7 @@
         <vxe-column field="lastRunId" title="最近运行" width="110">
           <template #default="{ row }">
             <el-button v-if="row.lastRunId && row.lastRunReadable" type="primary" link size="small"
-              @click="runDrawer?.open(row.lastRunId)">
+              @click.stop="runDrawer?.open(row.lastRunId)">
               #{{ row.lastRunId }} 结果
             </el-button>
             <span v-else-if="row.lastRunId" title="仅可查看执行摘要">#{{ row.lastRunId }}</span>
@@ -65,13 +65,13 @@
         </vxe-column>
         <vxe-column title="操作" width="246" :fixed="isMobile ? null : 'right'">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click="history(row)">记录</el-button>
-            <el-button v-permission="'ai:agent:job:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'ai:agent:job:run'" type="success" link size="small" :loading="runningId === row.id" @click="handleRun(row)">执行</el-button>
-            <el-button v-permission="'ai:agent:job:config'" :type="row.status === 1 ? 'warning' : 'success'" link size="small" @click="handleToggle(row)">
+            <el-button type="primary" link size="small" @click.stop="history(row)">记录</el-button>
+            <el-button v-permission="'ai:agent:job:config'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'ai:agent:job:run'" type="success" link size="small" :loading="runningId === row.id" @click.stop="handleRun(row)">执行</el-button>
+            <el-button v-permission="'ai:agent:job:config'" :type="row.status === 1 ? 'warning' : 'success'" link size="small" @click.stop="handleToggle(row)">
               {{ row.status === 1 ? '停止' : '启用' }}
             </el-button>
-            <el-button v-permission="'ai:agent:job:config'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'ai:agent:job:config'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

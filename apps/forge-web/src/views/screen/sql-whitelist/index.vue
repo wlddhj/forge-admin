@@ -43,8 +43,8 @@
         <vxe-column field="remark" title="备注" min-width="160" />
         <vxe-column title="操作" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'screen:sql-whitelist:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'screen:sql-whitelist:remove'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'screen:sql-whitelist:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'screen:sql-whitelist:remove'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

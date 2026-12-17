@@ -57,7 +57,7 @@
               type="primary"
               link
               size="small"
-              @click="handleResend(row)"
+              @click.stop="handleResend(row)"
             >
 重发
 </el-button>

@@ -81,7 +81,7 @@
         </vxe-column>
         <vxe-column title="操作" width="70" fixed="right">
           <template #default="{ rowIndex }">
-            <el-button type="danger" link size="small" @click="removeMember(rowIndex)">删除</el-button>
+            <el-button type="danger" link size="small" @click.stop="removeMember(rowIndex)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

@@ -36,9 +36,9 @@
         </vxe-column>
         <vxe-column title="操作" :width="canBind ? 216 : 130" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="canBind" type="primary" link size="small" @click="openSkills(row)">角色技能</el-button>
-            <el-button v-permission="'ai:team:edit'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'ai:team:remove'" type="danger" link size="small" @click="handleDelete(row)">删除</el-button>
+            <el-button v-if="canBind" type="primary" link size="small" @click.stop="openSkills(row)">角色技能</el-button>
+            <el-button v-permission="'ai:team:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'ai:team:remove'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

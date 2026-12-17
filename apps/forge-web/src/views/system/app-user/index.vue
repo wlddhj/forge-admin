@@ -87,7 +87,6 @@
         :height="tableHeight"
         :loading="loading"
         :row-config="{ isCurrent: true, isHover: true }"
-        :checkbox-config="{ highlight: true, range: true }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
@@ -172,10 +171,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.nickname"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:app-user:detail'" size="small" type="primary" @click.stop="handleDetail(item)">详情</el-button>
@@ -258,6 +258,7 @@ import { uploadAvatarFile } from '@/api/system'
 import { IMAGE_MAX_SIZE_MB } from '@/constants/upload'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
@@ -277,6 +278,7 @@ const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow } = useTableCurrentRow<AppUserEntity>(tableRef, isMobile)
 
 // 查询参数
 const queryParams = reactive<AppUserQuery>({
@@ -295,7 +297,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<AppUserEntity | null>(null)
 
 // 详情抽屉
 const detailDrawerVisible = ref(false)
@@ -325,6 +326,7 @@ onMounted(() => {
 
 // 获取列表
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getAppUserList(queryParams)
@@ -424,7 +426,6 @@ const handleStatus = (row: AppUserEntity) => {
   }).then(async () => {
     await updateAppUserStatus(row.id, newStatus)
     ElMessage.success(`${actionText}成功`)
-    cancelSelection()
     getList()
   })
 }
@@ -436,24 +437,8 @@ const handleDelete = (row: AppUserEntity) => {
   }).then(async () => {
     await deleteAppUser(row.id)
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   })
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: AppUserEntity | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 // 初始化

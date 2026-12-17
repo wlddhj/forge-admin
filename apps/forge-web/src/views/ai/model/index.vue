@@ -90,11 +90,11 @@
         </vxe-column>
         <vxe-column title="操作" width="270" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'ai:model:switch'" type="warning" link size="small" :disabled="row.isDefault === 1 || row.status !== 1 || row.modelType !== AI_MODEL_TYPE_TEXT" @click="handleSetDefault(row)">设为默认</el-button>
-            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click="handleChangeStatus(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
-            <el-button v-permission="'ai:model:config'" type="success" link size="small" @click="handleRefresh(row)">探测</el-button>
-            <el-button v-permission="'ai:model:delete'" type="danger" link size="small" :disabled="row.isDefault === 1" @click="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'ai:model:switch'" type="warning" link size="small" :disabled="row.isDefault === 1 || row.status !== 1 || row.modelType !== AI_MODEL_TYPE_TEXT" @click.stop="handleSetDefault(row)">设为默认</el-button>
+            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click.stop="handleChangeStatus(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
+            <el-button v-permission="'ai:model:config'" type="success" link size="small" @click.stop="handleRefresh(row)">探测</el-button>
+            <el-button v-permission="'ai:model:delete'" type="danger" link size="small" :disabled="row.isDefault === 1" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>

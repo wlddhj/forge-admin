@@ -22,13 +22,14 @@
     <el-card shadow="never" class="table-card">
       <vxe-toolbar ref="toolbarRef" custom>
         <template #buttons>
-          <el-button v-permission="'ai:conversation:delete'" type="danger" :disabled="selectedIds.length === 0" @click="handleBatchDelete">
+          <el-button v-if="canDelete" type="danger" :disabled="!checkedIds.length || loading" @click="handleBatchDelete">
             <el-icon><Delete /></el-icon>
-            批量删除
+            批量删除{{ checkedIds.length ? `（${checkedIds.length}）` : '' }}
           </el-button>
+          <el-button v-if="canDelete && checkedIds.length" link @click="clearCheckedRows">清空勾选</el-button>
         </template>
         <template #tools>
-          <vxe-button circle icon="vxe-icon-repeat" @click="getList"></vxe-button>
+          <vxe-button circle icon="vxe-icon-repeat" @click="getList()"></vxe-button>
         </template>
       </vxe-toolbar>
 
@@ -38,14 +39,16 @@
         :data="tableData"
         :height="tableHeight"
         :loading="loading"
-        :row-config="{ isCurrent: true, isHover: true }"
-        :checkbox-config="{ reserve: true }"
+        :row-config="{ keyField: 'id', isCurrent: true, isHover: true }"
+        :checkbox-config="{ reserve: true, highlight: false, range: true }"
         border="none"
         stripe
         show-overflow="tooltip"
         @checkbox-change="handleCheckboxChange"
+        @checkbox-all="handleCheckboxChange"
+        @checkbox-range-end="handleCheckboxChange"
       >
-        <vxe-column type="checkbox" width="50" />
+        <vxe-column v-if="canDelete" type="checkbox" width="50" />
         <vxe-column type="seq" title="序号" width="60" :seq-method="seqMethod" />
         <vxe-column field="title" title="对话标题" min-width="200" />
         <vxe-column field="modelName" title="模型" width="150" />
@@ -74,10 +77,10 @@
         </vxe-column>
         <vxe-column title="操作" width="180" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'ai:conversation:detail'" type="primary" link size="small" @click="handleDetail(row)">
+            <el-button v-permission="'ai:conversation:detail'" type="primary" link size="small" @click.stop="handleDetail(row)">
               查看消息
             </el-button>
-            <el-button v-permission="'ai:conversation:delete'" type="danger" link size="small" @click="handleDelete(row)">
+            <el-button v-if="canDelete" type="danger" link size="small" @click.stop="handleDelete(row)">
               删除
             </el-button>
           </template>
@@ -86,7 +89,7 @@
 
       <TablePagination v-model:page-num="queryParams.pageNum"
         v-model:page-size="queryParams.pageSize" :total="total"
-        @change="getList" />
+        @change="getList(true)" />
     </el-card>
 
     <!-- 消息详情抽屉 -->
@@ -110,8 +113,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
+import { hasPermission } from '@/directives/permission'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { formatDateTime } from '@/utils/dateFormat'
@@ -134,12 +139,13 @@ const { seqMethod } = useTableSeq({
   pageSize: computed(() => queryParams.value.pageSize)
 })
 
-const tableRef = ref()
-const toolbarRef = ref()
+const tableRef = ref<VxeTableInstance<ConversationResponse>>()
+const toolbarRef = ref<VxeToolbarInstance>()
 const loading = ref(false)
 const tableData = ref<ConversationResponse[]>([])
 const total = ref(0)
-const selectedIds = ref<number[]>([])
+const canDelete = computed(() => hasPermission('ai:conversation:delete'))
+const checkedIds = ref<number[]>([])
 const modelList = ref<ModelConfigResponse[]>([])
 
 const detailVisible = ref(false)
@@ -151,7 +157,10 @@ onMounted(async () => {
   getList()
 })
 
-const getList = async () => {
+// 只有同一查询下翻页才保留跨页勾选，重新搜索、刷新或删除后清空全部勾选。
+const getList = async (keepChecked = false) => {
+  tableRef.value?.clearCurrentRow()
+  if (!keepChecked) clearCheckedRows()
   loading.value = true
   try {
     const result = await getConversationList(queryParams.value)
@@ -173,9 +182,21 @@ const handleReset = () => {
 }
 
 const handleCheckboxChange = () => {
-  const records = tableRef.value?.getCheckboxRecords() || []
-  selectedIds.value = records.map((r: ConversationResponse) => r.id)
+  const table = tableRef.value
+  if (!table) return
+  // 当前页和其他页分开存储，批量操作必须使用两者的并集。
+  const records = [...table.getCheckboxRecords(), ...table.getCheckboxReserveRecords()]
+  checkedIds.value = [...new Set(records.map(row => row.id))]
 }
+
+const clearCheckedRows = () => {
+  tableRef.value?.clearCheckboxRow()
+  tableRef.value?.clearCheckboxReserve()
+  checkedIds.value = []
+}
+
+// 修改条件后直接翻页也会发起新查询，不能沿用前一次筛选的删除对象。
+watch([() => queryParams.value.title, () => queryParams.value.modelId, canDelete], clearCheckedRows)
 
 const handleDetail = async (row: ConversationResponse) => {
   messageList.value = await getConversationMessages(row.id)
@@ -190,16 +211,21 @@ const handleDelete = (row: ConversationResponse) => {
   })
 }
 
-const handleBatchDelete = () => {
-  ElMessageBox.confirm(`确定要删除选中的 ${selectedIds.value.length} 个对话吗？删除后将无法恢复。`, '提示', { type: 'warning' }).then(async () => {
-    for (const id of selectedIds.value) {
-      await deleteConversation(id)
-    }
+const handleBatchDelete = async () => {
+  const ids = [...checkedIds.value]
+  if (!canDelete.value || !ids.length || loading.value) return
+  const confirmed = await ElMessageBox.confirm(
+    `确定要删除所有页中勾选的 ${ids.length} 个对话吗？删除后将无法恢复。`, '提示', { type: 'warning' }
+  ).then(() => true, () => false)
+  if (!confirmed || !canDelete.value) return
+  loading.value = true
+  try {
+    for (const id of ids) await deleteConversation(id)
     ElMessage.success('批量删除成功')
-    tableRef.value?.clearCheckboxRow()
-    selectedIds.value = []
-    getList()
-  })
+  } finally {
+    // 逐条删除可能只成功一部分，重新查询以免再次提交已删除的对话。
+    await getList()
+  }
 }
 </script>
 

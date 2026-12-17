@@ -117,6 +117,7 @@
               :active-value="1"
               :inactive-value="0"
               :disabled="!hasPermission('system:tenant:update')"
+              @click.stop
               @change="handleStatusChange(row)"
             />
           </template>
@@ -135,7 +136,7 @@
               link
               type="primary"
               size="small"
-              @click="handleEdit(row)"
+              @click.stop="handleEdit(row)"
             >
               编辑
             </el-button>
@@ -144,7 +145,7 @@
               link
               type="danger"
               size="small"
-              @click="handleDelete(row)"
+              @click.stop="handleDelete(row)"
             >
               删除
             </el-button>

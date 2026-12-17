@@ -87,13 +87,11 @@
         :loading="loading"
         :seq-config="{seqMethod}"
         :row-config="{ isCurrent: true, isHover: true }"
-        :checkbox-config="{ highlight: true, range: true }"
         :column-config="{ resizable: true }"
         border="none"
         stripe
         show-overflow="tooltip"
         show-header-overflow="tooltip"
-        @current-change="handleCurrentChange"
       >
         <!-- 序号列（桌面端） -->
         <vxe-column v-if="!isMobile" type="seq" title="序号" width="60" />
@@ -184,7 +182,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<LoginLog | null>(null)
 
 const queryParams = reactive({
   username: '',
@@ -216,6 +213,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  tableRef.value?.clearCurrentRow()
   loading.value = true
   try {
     const res = await getLoginLogList(queryParams)
@@ -263,13 +261,6 @@ const handleClear = async () => {
     ElMessage.success('清空成功')
     getList()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: LoginLog | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
 }
 
 onMounted(() => getList())

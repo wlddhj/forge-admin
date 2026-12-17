@@ -169,10 +169,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.menuName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -304,6 +305,7 @@ import { getMenuList, getMenuTree, addMenu, updateMenu, deleteMenu, refreshMenuC
 import { Refresh, QuestionFilled } from '@element-plus/icons-vue'
 import type { MenuTree, MenuRequest } from '@/types/system'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
@@ -323,6 +325,7 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<MenuTree>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<MenuTree[]>([])
@@ -331,7 +334,6 @@ const buttonsExpanded = ref(false)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<MenuTree | null>(null)
 
 const queryParams = reactive({
   menuName: '',
@@ -403,6 +405,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getMenuList(queryParams)
@@ -524,7 +527,7 @@ const handleAdd = () => {
 }
 
 const handleAddChild = (row: MenuTree) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = false
   dialogTitle.value = '新增子菜单'
   Object.assign(formData, {
@@ -536,7 +539,7 @@ const handleAddChild = (row: MenuTree) => {
 }
 
 const handleEdit = (row: MenuTree) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true
   dialogTitle.value = '编辑菜单'
   Object.assign(formData, {
@@ -591,7 +594,6 @@ const handleDelete = async (row: MenuTree) => {
     await ElMessageBox.confirm(`确定要删除菜单 "${row.menuName}" 吗？`, '警告', { type: 'warning' })
     await deleteMenu(row.id!)
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
     getMenuTreeData()
   } catch (error) {
@@ -607,21 +609,6 @@ const getMenuTypeColor = (type: number) => {
 const getMenuTypeText = (type: number) => {
   const map: Record<number, string> = { 0: '目录', 1: '菜单', 2: '按钮' }
   return map[type] || '未知'
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: MenuTree | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 onMounted(() => {

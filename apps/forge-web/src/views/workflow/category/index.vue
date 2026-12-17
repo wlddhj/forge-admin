@@ -128,10 +128,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.categoryName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'workflow:category:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -191,6 +192,7 @@ import { categoryApi } from '@/api/workflow/category'
 import type { WfCategory, CategoryRequest } from '@/types/workflow'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
@@ -204,6 +206,7 @@ const { tableHeight } = useTableHeight({ hasPagination: false })
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<WfCategory>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<WfCategory[]>([])
@@ -211,7 +214,6 @@ const allExpanded = ref(true)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<WfCategory | null>(null)
 
 const queryParams = reactive({
   categoryName: '',
@@ -273,6 +275,7 @@ onMounted(() => {
 
 /** 获取分类列表（平铺，树形由 vxe-table transform 组装） */
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await categoryApi.list(queryParams)
@@ -328,7 +331,7 @@ const handleResetFromDrawer = () => {
 }
 
 const handleAdd = () => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = false
   dialogTitle.value = '新增分类'
   Object.assign(formData, { id: undefined, parentId: undefined, categoryName: '', sortOrder: 0, status: 1, remark: '' })
@@ -338,7 +341,7 @@ const handleAdd = () => {
 }
 
 const handleAddChild = (row: WfCategory) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = false
   dialogTitle.value = '新增子分类'
   Object.assign(formData, { id: undefined, parentId: row.id, categoryName: '', sortOrder: 0, status: 1, remark: '' })
@@ -348,7 +351,7 @@ const handleAddChild = (row: WfCategory) => {
 }
 
 const handleEdit = (row: WfCategory) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true
   dialogTitle.value = '编辑分类'
   Object.assign(formData, {
@@ -386,7 +389,7 @@ const handleSubmit = async () => {
 const handleDialogClose = () => formRef.value?.resetFields()
 
 const handleDelete = async (row: WfCategory) => {
-  cancelSelection()
+  closeMobileActions()
   try {
     await ElMessageBox.confirm(`确定删除分类 "${row.categoryName}"？`, '警告', { type: 'warning' })
     await categoryApi.delete([row.id])
@@ -394,21 +397,6 @@ const handleDelete = async (row: WfCategory) => {
     getList()
   } catch (e) {
     // 用户取消
-  }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: WfCategory | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
   }
 }
 

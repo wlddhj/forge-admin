@@ -145,10 +145,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.dictName"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button v-permission="'system:dict:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
@@ -198,6 +199,7 @@ import { getDictTypeList, addDictType, updateDictType, deleteDictType, refreshDi
 import type { DictType } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict, reloadDictCache } from '@/composables/useDict'
@@ -216,6 +218,7 @@ const { tableHeight } = useTableHeight()
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<DictType>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<DictType[]>([])
@@ -223,7 +226,6 @@ const total = ref(0)
 
 // 移动端状态
 const searchDrawerVisible = ref(false)
-const selectedRow = ref<DictType | null>(null)
 
 const queryParams = reactive({ dictName: '', dictType: '', status: undefined as number | undefined, pageNum: 1, pageSize: 20 })
 
@@ -263,6 +265,7 @@ onMounted(() => {
 })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getDictTypeList(queryParams)
@@ -287,13 +290,13 @@ const handleResetFromDrawer = () => {
   handleReset()
 }
 
-const handleAdd = () => { cancelSelection(); isEdit.value = false; dialogTitle.value = '新增字典'; Object.assign(formData, { id: undefined, dictName: '', dictType: '', status: 1, remark: '' }); dialogVisible.value = true }
+const handleAdd = () => { closeMobileActions(); isEdit.value = false; dialogTitle.value = '新增字典'; Object.assign(formData, { id: undefined, dictName: '', dictType: '', status: 1, remark: '' }); dialogVisible.value = true }
 const handleEdit = (row: DictType) => {
-  cancelSelection()
+  closeMobileActions()
   isEdit.value = true; dialogTitle.value = '编辑字典'; Object.assign(formData, row); dialogVisible.value = true
 }
 const handleViewData = (row: DictType) => {
-  cancelSelection()
+  closeMobileActions()
   currentDictType.value = row.dictType; dataDrawerVisible.value = true
 }
 const handleSubmit = async () => {
@@ -319,7 +322,6 @@ const handleDelete = async (row: DictType) => {
     await ElMessageBox.confirm(`确定删除字典 "${row.dictName}"?`, '警告', { type: 'warning' })
     await deleteDictType([row.id])
     ElMessage.success('删除成功')
-    cancelSelection()
     getList()
   } catch (e) { }
 }
@@ -331,21 +333,6 @@ const handleRefreshCache = async () => {
     reloadDictCache()
     ElMessage.success('刷新缓存成功')
   } catch (e) { }
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: DictType | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 onMounted(() => getList())

@@ -92,10 +92,11 @@
 
     <!-- 移动端底部操作栏 -->
     <MobileBottomActions
+      v-if="isMobile"
       :show="!!selectedRow"
       :item="selectedRow"
       :item-title="selectedRow?.username"
-      @cancel="cancelSelection"
+      @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
         <el-button size="small" type="danger" @click.stop="handleForceLogout(item)">强制下线</el-button>
@@ -112,6 +113,7 @@ import { Refresh } from '@element-plus/icons-vue'
 import { getOnlineUsers, forceLogout, type OnlineUser } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
+import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
@@ -124,12 +126,12 @@ const { tableHeight } = useTableHeight({hasPagination:false})
 // 表格实例
 const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
+const { selectedRow, handleCurrentChange, clearCurrentRow } = useTableCurrentRow<OnlineUser>(tableRef, isMobile)
 
 const loading = ref(false)
 const tableData = ref<OnlineUser[]>([])
 
 // 移动端状态
-const selectedRow = ref<OnlineUser | null>(null)
 
 // 序号计算（虽然不分页，但保持一致性）
 const pageNumRef = computed(() => 1)
@@ -137,6 +139,7 @@ const pageSizeRef = computed(() => tableData.value.length)
 const { seqMethod } = useTableSeq({ currentPage: pageNumRef, pageSize: pageSizeRef })
 
 const getList = async () => {
+  clearCurrentRow()
   loading.value = true
   try {
     const res = await getOnlineUsers()
@@ -161,24 +164,8 @@ const handleForceLogout = async (row: OnlineUser) => {
     await ElMessageBox.confirm(`确定要强制用户 "${row.username}" 下线吗？`, '警告', { type: 'warning' })
     await forceLogout(row.tokenId)
     ElMessage.success('操作成功')
-    cancelSelection()
     getList()
   } catch (e) {}
-}
-
-// 当前行变化（移动端选中）
-const handleCurrentChange = ({ row }: { row: OnlineUser | null }) => {
-  if (isMobile.value) {
-    selectedRow.value = row
-  }
-}
-
-// 取消选择
-const cancelSelection = () => {
-  selectedRow.value = null
-  if (tableRef.value) {
-    tableRef.value.clearCurrentRow()
-  }
 }
 
 // 关联工具栏与表格
