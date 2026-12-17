@@ -1,5 +1,6 @@
 package com.forge.modules.contract.framework.ai;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
@@ -31,12 +32,23 @@ public class ContractReviewSource {
     private final CtCategoryMapper categories;
     private final TenantProperties tenants;
 
-    /** 调用方先校验合同列表和评审权限，资源读取仍须有有效租户。 */
-    CtContract requireVisible(Long id) {
+    private void requireTenant() {
         if (TenantContextHolder.isIgnore()
                 || Boolean.TRUE.equals(tenants.getEnable()) && TenantContextHolder.getTenantId() == null) {
             throw new BusinessException(403, "请在有效租户内查看合同评审");
         }
+    }
+
+    /** 与单份评审报告读取使用同一租户、数据权限及逻辑删除条件，只读取合同编号。 */
+    List<Long> visibleIds(List<Long> ids) {
+        requireTenant();
+        return contracts.selectList(new LambdaQueryWrapper<CtContract>().select(CtContract::getId)
+                .in(CtContract::getId, ids)).stream().map(CtContract::getId).toList();
+    }
+
+    /** 调用方先校验合同列表和评审权限，资源读取仍须有有效租户。 */
+    CtContract requireVisible(Long id) {
+        requireTenant();
         var contract = contracts.selectById(id);
         if (contract == null) throw new BusinessException(404, "合同不存在");
         return contract;

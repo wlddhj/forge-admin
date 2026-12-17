@@ -441,6 +441,11 @@ public class BusinessAgentIntegrationTest {
         var completed = tasks.list(submitted.type(), submitted.scope(), null).getFirst();
         assertEquals("SUCCEEDED", completed.status());
         assertEquals(3, completed.completed());
+        // 原尝试、单步重试及恢复后的所有运行均归入同一任务，成功后仍能去重。
+        assertEquals(5, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run WHERE parent_task_id = ?",
+                Integer.class, submitted.id()));
+        assertEquals(completed, sharedTasks.get(submitted.id(), completed.type()).getData());
+        assertThrows(BusinessException.class, () -> sharedTasks.get(submitted.id(), "workflow-batch-diagnosis"));
         var view = reviewController.report(contractId, submitted.id()).getBody().getData();
         assertFalse(view.stale());
         assertEquals("采购", view.report().reviewProfile());
@@ -1387,6 +1392,8 @@ public class BusinessAgentIntegrationTest {
         assertThrows(BusinessException.class, () -> inbox.handleTodo(todo.getId(), true, ""));
         login(OWNER, TENANT);
         assertEquals(1L, inbox.pageTodos("PENDING", 1, 10, true).get("total"));
+        assertEquals(1L, inbox.pageTodos("PENDING", 1, 10, false, todo.getId()).get("total"));
+        assertEquals(0L, inbox.pageTodos("PENDING", 1, 10, false, todo.getId() + 1).get("total"));
         approve(todo);
         assertThrows(BusinessException.class, () -> inbox.handleTodo(todo.getId(), true, ""));
         assertEquals("READY", operations.selectById(todo.getRunId()).getStatus());

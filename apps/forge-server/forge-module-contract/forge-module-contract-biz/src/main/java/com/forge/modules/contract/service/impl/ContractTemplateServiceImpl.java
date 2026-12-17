@@ -181,6 +181,14 @@ public class ContractTemplateServiceImpl implements ContractTemplateService {
         templateMapper.updateById(upd);
     }
 
+    /** 与 requireTemplate 共用模板表的租户、数据权限和逻辑删除条件。 */
+    @Override
+    public java.util.List<Long> visibleTemplateIds(java.util.List<Long> ids) {
+        if (ids.isEmpty()) return java.util.List.of();
+        return templateMapper.selectList(new LambdaQueryWrapper<CtTemplate>().select(CtTemplate::getId)
+                .in(CtTemplate::getId, ids)).stream().map(CtTemplate::getId).toList();
+    }
+
     @Override
     public TemplateDtos.TemplateResponse getTemplate(Long id) {
         TemplateDtos.TemplateResponse resp = TemplateDtos.TemplateResponse.from(requireTemplate(id));

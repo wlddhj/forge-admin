@@ -128,14 +128,19 @@ public class AgentTaskService implements AgentTaskRuntime {
     public List<View> list(String type, String scope, String subject) {
         var owner = owner();
         requireAccess(definition(type), scope);
-        // 列表只返回进度与标识，长结果及检查点按需读取。
-        var query = owned(owner).eq(AiAgentTask::getTaskType, type).eq(AiAgentTask::getScopeKey, key(scope))
+        var query = summaries(owner).eq(AiAgentTask::getTaskType, type).eq(AiAgentTask::getScopeKey, key(scope))
                 .eq(subject != null, AiAgentTask::getSubjectKey, subject)
-                .select(AiAgentTask::getId, AiAgentTask::getTaskType, AiAgentTask::getScopeKey, AiAgentTask::getSubjectKey,
-                        AiAgentTask::getTitle, AiAgentTask::getStatus, AiAgentTask::getCompletedCount, AiAgentTask::getTotalCount,
-                        AiAgentTask::getMessage, AiAgentTask::getRunId, AiAgentTask::getCreateTime)
                 .orderByDesc(AiAgentTask::getActiveKey).orderByDesc(AiAgentTask::getId).last("LIMIT 20");
         return tasks.selectList(query).stream().map(AgentTaskService::view).toList();
+    }
+
+    /** 从任务中心返回业务页时重新核验来源、归属及对象权限，不读取任务输入和结果正文。 */
+    @Override
+    public View get(Long id, String expectedType) {
+        var task = tasks.selectOne(summaries(owner()).eq(AiAgentTask::getId, id).eq(AiAgentTask::getTaskType, key(expectedType)));
+        if (task == null) throw new BusinessException(404, "任务不存在");
+        requireAccess(definition(task.getTaskType()), task.getScopeKey());
+        return view(task);
     }
 
     @Override
@@ -284,7 +289,7 @@ public class AgentTaskService implements AgentTaskRuntime {
             actor.restore(task.getUserId(), task.getTenantId());
             var handler = definition(task.getTaskType());
             requireAccess(handler, task.getScopeKey());
-            var result = executeTyped(handler, task, token);
+            var result = TaskRunLink.execute(task, () -> executeTyped(handler, task, token));
             finish(task, token, SUCCEEDED, "已完成，可以查看结果", null, json.writeValueAsString(Objects.requireNonNull(result)));
         } catch (CancellationException | DataAccessException recoverable) {
             throw recoverable;
@@ -406,6 +411,13 @@ public class AgentTaskService implements AgentTaskRuntime {
     private static LambdaQueryWrapper<AiAgentTask> owned(Owner owner) {
         return new LambdaQueryWrapper<AiAgentTask>().eq(AiAgentTask::getTenantId, owner.tenantId())
                 .eq(AiAgentTask::getUserId, owner.userId());
+    }
+
+    /** 近期列表和精确定位均只返回进度与标识，长结果、输入和检查点不在此查询。 */
+    private static LambdaQueryWrapper<AiAgentTask> summaries(Owner owner) {
+        return owned(owner).select(AiAgentTask::getId, AiAgentTask::getTaskType, AiAgentTask::getScopeKey, AiAgentTask::getSubjectKey,
+                AiAgentTask::getTitle, AiAgentTask::getStatus, AiAgentTask::getCompletedCount, AiAgentTask::getTotalCount,
+                AiAgentTask::getMessage, AiAgentTask::getRunId, AiAgentTask::getCreateTime);
     }
 
     private static View view(AiAgentTask task) {

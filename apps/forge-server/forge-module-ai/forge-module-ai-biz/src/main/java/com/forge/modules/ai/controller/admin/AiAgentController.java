@@ -149,14 +149,16 @@ public class AiAgentController {
 
     // ========== 人工待办 ==========
 
+    /** todoId 可从任务中心定位原待办，只能缩小当前用户有权查看的范围。 */
     @Operation(summary = "待办分页")
     @GetMapping("/todo/list")
     @PreAuthorize("isAuthenticated()")
     public Result<Map<String, Object>> pageTodos(@RequestParam(required = false) String status,
                                                  @RequestParam(defaultValue = "1") int pageNum,
                                                  @RequestParam(defaultValue = "10") int pageSize,
-                                                 @RequestParam(defaultValue = "false") boolean assignedOnly) {
-        return Result.success(agentRunService.pageTodos(status, pageNum, pageSize, assignedOnly));
+                                                 @RequestParam(defaultValue = "false") boolean assignedOnly,
+                                                 @RequestParam(required = false) Long todoId) {
+        return Result.success(agentRunService.pageTodos(status, pageNum, pageSize, assignedOnly, todoId));
     }
 
     @Operation(summary = "待办审批通过")

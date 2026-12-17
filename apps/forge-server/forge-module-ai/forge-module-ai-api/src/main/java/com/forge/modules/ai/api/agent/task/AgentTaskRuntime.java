@@ -11,6 +11,9 @@ public interface AgentTaskRuntime {
     /** 在业务授权的范围内查看本人的近期任务，可按对象键筛选。 */
     List<View> list(String type, String scope, String subject);
 
+    /** 精确定位业务页传入的本人任务，旧记录不受近期任务条数限制。 */
+    View get(Long id, String expectedType);
+
     /** 将本人的失败任务排入原队列，可附预期任务类型和范围供兼容接口校验。 */
     View retry(Long id, String expectedType, String expectedScope);
 

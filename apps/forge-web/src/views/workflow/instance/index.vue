@@ -154,6 +154,8 @@
 
     <!-- 流程详情抽屉 -->
     <InstanceDetailDrawer v-model="detailDrawerVisible" :instance-id="detailInstanceId" />
+    <BatchDiagnosisDialog v-if="canDiagnose && taskDiagnosis && reportVisible" v-model="reportVisible"
+      :instance-ids="[]" :initial-report="taskDiagnosis.data" />
     <BatchDiagnosisDialog v-if="canDiagnose" v-model="batchDiagnosisVisible" :instance-ids="batchInstanceIds" />
   </div>
 </template>
@@ -173,6 +175,9 @@ import BatchDiagnosisDialog from './components/BatchDiagnosisDialog.vue'
 import InstanceDetailDrawer from './components/InstanceDetailDrawer.vue'
 import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
+import { useTaskResult } from '@/composables/useTaskResult'
+import { agentTaskApi } from '@/api/ai/agentTask'
+import type { BatchDiagnosisReport } from '@/api/workflow/process-instance'
 
 const { isMobile } = useResponsive()
 
@@ -296,6 +301,10 @@ const handleCancel = async (row: ProcessInstance) => {
     }
   }
 }
+
+// 直接回到指定批次的原始报告，不重新发起诊断。
+const { result: taskDiagnosis, visible: reportVisible } = useTaskResult('workflow-batch-diagnosis',
+  (task, signal) => agentTaskApi.result<BatchDiagnosisReport>(task.id, signal))
 
 // 从应用中心返回缓存页面时也清除上次勾选，只让用户选择当前有权查看的实例。
 const fromApplication = useApplicationEntry('/workflow/instance', async (_, current) => {

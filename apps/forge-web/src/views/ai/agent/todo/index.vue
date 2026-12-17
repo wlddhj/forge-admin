@@ -2,6 +2,9 @@
   <div class="app-container">
     <el-card shadow="never" class="search-card">
       <el-form :model="queryParams" inline @submit.prevent>
+        <el-form-item v-if="focusId">
+          <el-tag closable @close="clearFocus">待办 #{{ focusId }}</el-tag>
+        </el-form-item>
         <el-form-item label="状态">
           <el-select v-model="queryParams.status" placeholder="全部状态" clearable style="width: 160px">
             <el-option v-for="item in statusOptions" :key="item.dictValue" :label="item.dictLabel" :value="item.dictValue" />
@@ -76,6 +79,7 @@
 </template>
 
 <script setup lang="ts">
+import { useRouter } from 'vue-router'
 import TodoDetailDialog from './components/TodoDetailDialog.vue'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
@@ -93,7 +97,12 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 
 defineOptions({ name: 'AiAgentTodo' })
-const props = defineProps<{ assignedOnly?: boolean }>()
+const props = defineProps<{ assignedOnly?: boolean; focusId?: string }>()
+const router = useRouter()
+/** 离开精确定位后恢复本人指派范围，不能把通用审批列表带入个人待办。 */
+function clearFocus() {
+  void router.replace({ path: '/my/agent-todos' })
+}
 const store = useUserStore()
 const { isMobile } = useResponsive()
 const canReview = computed(() => hasPermission('ai:bot:approve') && hasPermission('ai:bot:query'))
@@ -122,7 +131,11 @@ const getList = async () => {
   const token = ++pending
   loading.value = true
   try {
-    const result = await getAgentTodos({ assignedOnly: props.assignedOnly, status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize })
+    // 指定编号仍须命中原候选人或通用审批权限。精确定位也允许已办理的记录回显最新状态。
+    const result = await getAgentTodos({
+      assignedOnly: props.focusId ? false : props.assignedOnly, todoId: props.focusId,
+      status: queryParams.status || undefined, pageNum: queryParams.pageNum, pageSize: queryParams.pageSize
+    })
     if (token !== pending) return
     tableData.value = result.records
     total.value = Number(result.total)
@@ -153,6 +166,7 @@ function endScope() {
 // 已打开的正文也受当前流程权限约束，撤权后关闭弹窗并让迟到响应失效。
 watch([() => store.tenantId, () => store.userInfo?.userId, canReview, () => hasPermission('workflow:instance:list')],
   () => { endScope(); handleQuery() })
+watch(() => props.focusId, () => { endScope(); handleReset() })
 onBeforeUnmount(endScope)
 
 // 普通待办沿用原摘要。BOT 通过前必须重新取回本次冻结的正文，失权时仍能明确驳回。

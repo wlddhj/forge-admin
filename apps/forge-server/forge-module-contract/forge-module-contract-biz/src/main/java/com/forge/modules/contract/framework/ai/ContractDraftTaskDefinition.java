@@ -35,6 +35,12 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     public Set<String> permissions(String scope) {
         if (NEW_SCOPE.equals(scope)) return Set.of("contract:template:create", "contract:template:version");
         if (!scope.matches("template:[1-9][0-9]{0,18}")) throw new BusinessException(404, "合同起草范围不存在");
+        // 过滤超过长整型范围的历史编号，避免批量授权时影响其他记录。
+        try {
+            templateId(scope);
+        } catch (NumberFormatException malformed) {
+            throw new BusinessException(404, "合同起草范围不存在");
+        }
         return Set.of("contract:template:version");
     }
 
@@ -42,6 +48,16 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     public void authorize(String scope) {
         Long id = templateId(scope);
         if (id != null) templates.getTemplate(id);
+    }
+
+    /** 新建范围只依赖创建与版本权限，编辑已有模板还须复核模板是否可见。 */
+    @Override
+    public Set<String> visibleScopes(Set<String> scopes) {
+        var visible = new java.util.HashSet<String>();
+        if (scopes.contains(NEW_SCOPE)) visible.add(NEW_SCOPE);
+        var ids = scopes.stream().filter(s -> !NEW_SCOPE.equals(s)).map(ContractDraftTaskDefinition::templateId).toList();
+        templates.visibleTemplateIds(ids).forEach(id -> visible.add(scope(id)));
+        return visible;
     }
 
     @Override

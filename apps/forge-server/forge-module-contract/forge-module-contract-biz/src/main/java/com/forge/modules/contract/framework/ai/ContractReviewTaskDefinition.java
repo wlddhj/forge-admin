@@ -62,6 +62,14 @@ public class ContractReviewTaskDefinition implements AgentTaskDefinition<Contrac
         contracts.requireVisible(contractId(scope));
     }
 
+    /** 批量复核本人评审过的合同，不读取合同正文。 */
+    @Override
+    public Set<String> visibleScopes(Set<String> scopes) {
+        if (scopes.isEmpty()) return Set.of();
+        var ids = scopes.stream().map(ContractReviewTaskDefinition::contractId).toList();
+        return contracts.visibleIds(ids).stream().map(id -> SCOPE_PREFIX + id).collect(java.util.stream.Collectors.toSet());
+    }
+
     @Override public String activeGroup(String scope, String subject) { return "draft"; }
 
     /** 只接受同租户已保存草稿；合同名称不写进任务列表，报告按正文和规则指纹区分。 */

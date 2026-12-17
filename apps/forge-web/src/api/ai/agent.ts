@@ -216,7 +216,8 @@ export const agentApi = {
   getRun: (id: number | string) =>
     request.get<AgentRun>(`/ai/agent/run/${id}`),
 
-  pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
+  /** 可按待办编号定位，原候选人和通用审批权限仍由服务端检查。 */
+  pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean; todoId?: string }) =>
     request.get<{ records: AgentTodo[]; total: number }>('/ai/agent/todo/list', { params }),
 
   approveTodo: (id: number, comment?: string) =>
@@ -259,7 +260,7 @@ export const getAgentConversations = () => agentApi.listConversations().then(res
 export const getAgentSteps = (runId: number | string) => agentApi.getSteps(runId).then(res => res.data)
 /** 读取运行详情，路由中的 ID 保持字符串。 */
 export const getAgentRun = (id: number | string) => agentApi.getRun(id).then(res => res.data)
-export const getAgentTodos = (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean }) =>
+export const getAgentTodos = (params: Parameters<typeof agentApi.pageTodos>[0]) =>
   agentApi.pageTodos(params).then(res => res.data)
 
 /** Agent 对话 SSE：onEvent 收到解析后的事件帧（agentCode 与 teamCode 二选一） */

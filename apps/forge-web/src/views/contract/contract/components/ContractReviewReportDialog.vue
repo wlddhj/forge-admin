@@ -4,7 +4,7 @@
     body-class="contract-review-report-body" :show-close="false" @closed="emit('closed')">
     <template #header>
       <div class="report-header">
-        <el-button class="report-back" :icon="ArrowLeft" @click="visible = false">返回评审记录</el-button>
+        <el-button class="report-back" :icon="ArrowLeft" @click="visible = false">{{ fromCenter ? '关闭报告' : '返回评审记录' }}</el-button>
         <div class="report-title">
           <h2>合同评审报告</h2>
           <p>{{ contractTitle }}<span> · {{ formatDateTime(createdAt) }} 发起</span></p>
@@ -34,6 +34,8 @@ const props = defineProps<{
   contractTitle: string
   taskId: string
   createdAt: number
+  /** 任务中心直达报告时，下层为业务列表。 */
+  fromCenter?: boolean
 }>()
 const visible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ closed: [] }>()

@@ -36,6 +36,10 @@ public class AiAgentRun extends TenantBaseDO {
 
     private Long conversationId;
 
+    /** 所属业务长任务。仅供内部聚合，不通过运行接口泄露上层任务编号。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private Long parentTaskId;
+
     private Long userId;
 
     private String triggerType;

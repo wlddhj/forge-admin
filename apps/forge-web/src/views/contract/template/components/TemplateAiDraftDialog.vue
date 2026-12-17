@@ -14,7 +14,7 @@
     <template v-if="preview">
       <!-- 正文由服务端用固定标签和转义文本生成，保留变量芯片和签署表格。 -->
       <div class="draft-preview" v-html="preview.contentHtml" />
-      <p class="draft-preview-hint">应用会替换编辑区内的正文和变量。编辑完成后请手动保存。</p>
+      <p v-if="!readonlyPreview" class="draft-preview-hint">应用会替换编辑区内的正文和变量。编辑完成后请手动保存。</p>
     </template>
     <AgentTaskList v-else-if="tab === 'tasks' && visible" :query="taskQuery" unit="章" heading="起草记录"
       empty-description="暂无分章任务" result-label="预览初稿" :load-result="loadTaskResult" @result="showTaskPreview" />
@@ -61,12 +61,12 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="visible = false">{{ tab === 'tasks' ? '关闭' : '取消' }}</el-button>
-      <template v-if="preview">
+      <el-button @click="visible = false">{{ readonlyPreview || tab === 'tasks' ? '关闭' : '取消' }}</el-button>
+      <template v-if="preview && !readonlyPreview">
         <el-button @click="preview = null">{{ tab === 'tasks' ? '返回任务' : '返回修改需求' }}</el-button>
         <el-button type="primary" @click="applyPreview">应用到编辑器</el-button>
       </template>
-      <el-button v-else-if="tab === 'form'" type="primary" :loading="generating" :disabled="loadingCategories" @click="generate">
+      <el-button v-else-if="!readonlyPreview && tab === 'form'" type="primary" :loading="generating" :disabled="loadingCategories" @click="generate">
         {{ form.mode === 'long' ? '提交后台任务' : '生成初稿' }}
       </el-button>
     </template>
@@ -86,6 +86,8 @@ defineOptions({ name: 'TemplateAiDraftDialog' })
 
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{
+  /** 从任务中心查看指定初稿时不加载分类、不允许应用到编辑器。 */
+  readonlyPreview?: TemplateDraftPreview
   /** 编辑器内沿用当前模板分类。已保存模板通过 ID 定位，未保存草稿使用其已有分类。 */
   editorTarget?: Pick<TemplateItem, 'id' | 'name' | 'categoryName'> | Pick<EditableTemplateDraft, 'categoryId' | 'name'>
 }>()
@@ -129,6 +131,10 @@ const selectableTree = (nodes: CategoryNode[]): CategoryNode[] => nodes.map(node
 watch(visible, async (open) => {
   const session = ++opening
   if (!open) return
+  if (props.readonlyPreview) {
+    preview.value = props.readonlyPreview
+    return
+  }
   const target = props.editorTarget
   Object.assign(form, { categoryId: target && 'categoryId' in target ? target.categoryId : '', requirements: '', mode: 'quick', chapterCount: 6 })
   preview.value = null

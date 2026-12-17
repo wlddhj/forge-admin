@@ -155,8 +155,9 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     }
 
     @Override
-    public Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly) {
-        Page<AiAgentTodo> page = todoMapper.selectPage(new Page<>(pageNum, pageSize), todoFilter(status, assignedOnly));
+    public Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly, Long todoId) {
+        var filter = todoFilter(status, assignedOnly).eq(todoId != null, AiAgentTodo::getId, todoId);
+        Page<AiAgentTodo> page = todoMapper.selectPage(new Page<>(pageNum, pageSize), filter);
         // 只投影候选人已获授权的业务运行状态。审批通过与业务成功可发生在不同时间。
         var assigned = page.getRecords().stream().filter(todo -> todo.getApproverIds() != null).toList();
         if (!assigned.isEmpty()) {

@@ -1,3 +1,5 @@
+import type { RouteLocationNormalized } from 'vue-router'
+
 /**
  * 路由配置工具类
  * 提供路由相关常量和辅助方法
@@ -90,7 +92,9 @@ export const CONSTANT_ROUTES = [
       path: 'agent-todos',
       name: 'MyAgentTodos',
       component: () => import('@/views/ai/agent/todo/index.vue'),
-      props: { assignedOnly: true },
+      // 默认只看明确指派的待办。任务中心可精确定位一条记录，身份和审批资格由原服务复核。
+      props: (route: RouteLocationNormalized) => ({ assignedOnly: true, focusId: typeof route.query.todoId === 'string'
+        && /^[1-9]\d*$/.test(route.query.todoId) ? route.query.todoId : undefined }),
       meta: { title: '我的 Agent 待办', hidden: true }
     }]
   },

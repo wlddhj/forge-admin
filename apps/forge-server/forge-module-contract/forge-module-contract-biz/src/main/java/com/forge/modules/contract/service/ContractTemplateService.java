@@ -35,6 +35,9 @@ public interface ContractTemplateService {
     /** 启用/停用（启用要求已有内容版本） */
     void changeStatus(Long id, Integer status);
 
+    /** 批量返回当前调用人仍有权查看的模板编号，供历史起草任务筛选。 */
+    java.util.List<Long> visibleTemplateIds(java.util.List<Long> ids);
+
     /** 模板详情 */
     TemplateDtos.TemplateResponse getTemplate(Long id);
 

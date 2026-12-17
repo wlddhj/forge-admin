@@ -45,8 +45,8 @@ public class JobAccess {
         return tenant;
     }
 
-    /** 查询入口的 ai:agent:query 由控制器校验，执行人 0 不能作为访问者身份。 */
-    Reader reader() {
+    /** 共享调度查询身份，不授予查询权。执行历史和任务中心分别复核 ai:agent:query，执行人 0 不能作为访问者。 */
+    public Reader reader() {
         long tenant = tenant();
         var user = UserContext.get();
         return new Reader(tenant, user.getUserId(), user.isAdmin());

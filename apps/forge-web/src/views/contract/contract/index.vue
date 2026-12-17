@@ -136,6 +136,9 @@
     <!-- 新建/编辑草稿 -->
     <ContractForm v-model="formVisible" :contract="editing" @success="getList" />
     <!-- 详情抽屉 -->
+    <ContractReviewReportDialog v-if="taskReport" v-model="reportVisible" :view="taskReport.data"
+      :contract-title="taskReport.task.title" :task-id="taskReport.task.id" :created-at="taskReport.task.createTime"
+      from-center @closed="taskReport = undefined" />
     <ContractReviewDialog v-if="reviewVisible && reviewRow" v-model="reviewVisible"
       :contract-id="reviewRow.id" :contract-title="reviewRow.title" :draft="reviewRow.status === 0" />
     <ContractDetail v-model="detailVisible" :contract-id="detailId" @updated="getList" />
@@ -150,6 +153,8 @@
 import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
+import { useTaskResult } from '@/composables/useTaskResult'
+import ContractReviewReportDialog from './components/ContractReviewReportDialog.vue'
 import { hasPermission } from '@/directives/permission'
 import { useResponsive } from '@/composables/useResponsive'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -267,6 +272,9 @@ const openForm = (row: ContractItem | null) => {
   formVisible.value = true
 }
 
+// 合同编号取自已复核的业务范围，原报告接口另行检查合同、任务和最新正文版本。
+const { result: taskReport, visible: reportVisible } = useTaskResult('contract-review', (task, signal) =>
+  contractApi.reviewReport(task.scope.slice('contract:'.length), task.id, signal))
 const reviewMode = ref(false)
 // 分类树另需查询权限。手机选择合同草稿时优先展示标题和评审操作，不留左树占位。
 const showCategories = computed(() => hasPermission('contract:category:list') && !(reviewMode.value && isMobile.value))

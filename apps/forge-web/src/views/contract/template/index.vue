@@ -124,6 +124,7 @@
 
     <!-- 基础信息表单 -->
     <TemplateForm ref="formRef" @success="getList" />
+    <TemplateAiDraftDialog v-if="taskDraft && previewVisible" v-model="previewVisible" :readonly-preview="taskDraft.data" />
     <TemplateAiDraftDialog v-model="draftDialogVisible" @draft-ready="openDraftEditor" />
     <!-- 内容编辑器 -->
     <TemplateEditor v-model="editorVisible" :template="editingTemplate" :initial-draft="editingDraft" @saved="onEditorSaved" />
@@ -142,6 +143,9 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { hasAllPermissions } from '@/directives/permission'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
+import { useTaskResult } from '@/composables/useTaskResult'
+import { agentTaskApi } from '@/api/ai/agentTask'
+import type { TemplateDraftPreview } from '@/types/contract'
 import { formatDateTime } from '@/utils/dateFormat'
 import CategoryAsideTree from '@/views/contract/components/CategoryAsideTree.vue'
 import TablePagination from '@/components/TablePagination.vue'
@@ -221,6 +225,9 @@ const draftDialogVisible = ref(false)
 const canDraftTemplate = computed(() =>
   hasAllPermissions(['contract:category:list', 'contract:template:create', 'contract:template:version']))
 
+// 从任务中心只读预览，不回填或覆盖用户正在编辑的模板。
+const { result: taskDraft, visible: previewVisible } = useTaskResult('contract-template-long-draft',
+  (task, signal) => agentTaskApi.result<TemplateDraftPreview>(task.id, signal))
 // 起草弹窗挂载到 body，缓存页退回应用中心时必须移除遮罩。
 onDeactivated(() => { draftDialogVisible.value = false })
 

@@ -38,7 +38,12 @@ public interface AiAgentRunService {
     /**
      * 按当前租户与候选人查询待办。assignedOnly 为真时只返回业务模块指派的待办。
      */
-    Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly);
+    default Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly) {
+        return pageTodos(status, pageNum, pageSize, assignedOnly, null);
+    }
+
+    /** 任务中心定位单条待办时，在原有的候选资格和租户条件上追加编号。 */
+    Map<String, Object> pageTodos(String status, int pageNum, int pageSize, boolean assignedOnly, Long todoId);
 
     /** 查询当前用户被明确指派且尚未处理的待办，只返回列表摘要字段。 */
     Page<AiAgentTodo> pageMyPendingTodoSummaries(int limit);

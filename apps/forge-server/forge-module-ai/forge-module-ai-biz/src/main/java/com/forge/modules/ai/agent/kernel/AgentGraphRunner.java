@@ -20,6 +20,7 @@ import com.forge.modules.ai.api.agent.AgentRunRequest;
 import com.forge.modules.ai.api.agent.AgentRunResult;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.entity.AiAgentConfig;
+import com.forge.modules.ai.agent.task.TaskRunLink;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.entity.AiAgentTeam;
@@ -175,6 +176,7 @@ public class AgentGraphRunner {
             run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
         } else {
             run.setTenantId(business.request.scope().tenantId());
+            run.setParentTaskId(TaskRunLink.parentId(run.getTenantId(), userId));
             run.setInputSummary(agentConfig.getAgentName());
             if (business.profile != null) run.setExecutionProfile(objectMapper.writeValueAsString(business.profile));
         }

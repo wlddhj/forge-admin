@@ -17,7 +17,7 @@
     </template>
 
     <template #footer>
-      <el-button v-if="report" @click="report = undefined">返回任务</el-button>
+      <el-button v-if="report && !initialReport" @click="report = undefined">返回任务</el-button>
       <el-button v-else @click="visible = false">关闭</el-button>
       <el-button v-if="!report && instanceIds.length && !submitted" type="primary" :loading="submitting"
         :disabled="instanceIds.length > maxInstances" @click="submit">
@@ -39,11 +39,13 @@ const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{
   /** 本次从列表勾选的实例。不传选中项时只打开历史任务。 */
   instanceIds: string[]
+  /** 任务中心精确定位的只读报告，不触发勾选、重新诊断或加载其他任务。 */
+  initialReport?: BatchDiagnosisReport
 }>()
 const maxInstances = 10
 const taskQuery: AgentTaskQuery = { type: 'workflow-batch-diagnosis', scope: 'instances' }
 const loadResult = agentTaskApi.result<BatchDiagnosisReport>
-const report = ref<BatchDiagnosisReport>()
+const report = ref<BatchDiagnosisReport | undefined>(props.initialReport)
 const submitting = ref(false)
 const submitted = ref(false)
 const refreshKey = ref(0)

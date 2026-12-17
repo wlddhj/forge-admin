@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.TaskCenterMapper">
+    <!-- 先在任务归属范围内去重，再由注册的业务定义批量核对对象可见性。 -->
+    <select id="scopes" resultType="com.forge.modules.ai.dto.agent.TaskCenter$BusinessScope">
+        SELECT DISTINCT task_type, scope_key FROM ai_agent_task
+        WHERE tenant_id = #{reader.tenantId} AND user_id = #{reader.userId} AND deleted = 0
+        <if test="q.startDate != null">AND create_time &gt;= #{q.startDate}</if>
+        <if test="q.endDate != null">
+            <bind name="until" value="q.endDate.plusDays(1)"/>
+            AND create_time &lt; #{until}
+        </if>
+        <if test="q.state != null">AND status = #{q.state}</if>
+    </select>
+
+    <!-- 判定待办资格时不要求可看运行正文。指定候选与旧通用审批权互斥，BOT 另需专属权限。 -->
+    <sql id="visible">
+        <bind name="reader" value="access.reader"/>
+        SELECT * FROM (
+            <!-- 各分支统计时只投影来源、状态和提交时间。读取当前页才连接名称表、解析运行入口。 -->
+            SELECT 'TODO' AS source, 'WAITING_APPROVAL' AS state, t.create_time AS created_at
+            <if test="details">
+                 , t.id AS record_id, t.title,
+                   CASE WHEN r.last_node = 'bot.report' THEN 'BOT 汇报审批'
+                        WHEN t.approver_ids IS NULL THEN '人工审批' ELSE '指定审批人' END AS stage,
+                   NULL AS finished_at, NULL AS completed, NULL AS total,
+                   NULL AS task_type, NULL AS scope_key, NULL AS subject_key, NULL AS target_id,
+                   NULL AS window_time, NULL AS attempt_no, NULL AS trigger_type, NULL AS run_id
+            </if>
+            FROM ai_agent_todo t
+            JOIN ai_agent_run r ON r.tenant_id = t.tenant_id AND r.id = t.run_id AND r.deleted = 0
+            WHERE t.tenant_id = #{reader.tenantId} AND t.deleted = 0 AND t.status = 'PENDING'
+              AND r.status = 'WAITING_APPROVAL'
+              AND (JSON_CONTAINS(t.approver_ids, #{candidate})
+                   <if test="access.legacyApproval">OR t.approver_ids IS NULL</if>)
+            <if test="!access.reportApproval">AND (r.last_node IS NULL OR r.last_node != 'bot.report')</if>
+
+            <if test="!access.scopes.isEmpty()">
+                UNION ALL
+                SELECT 'TASK', a.status, a.create_time
+                <if test="details">
+                     , a.id, a.title, a.message,
+                       CASE WHEN a.status IN ('SUCCEEDED','FAILED') THEN a.update_time END,
+                       a.completed_count, a.total_count, a.task_type, a.scope_key, a.subject_key,
+                       NULL, NULL, NULL, NULL,
+                       <choose>
+                           <when test="access.runs">
+                               COALESCE((SELECT MAX(x.id) FROM ai_agent_run x
+                                         WHERE x.tenant_id = a.tenant_id AND x.user_id = a.user_id
+                                           AND x.parent_task_id = a.id AND x.deleted = 0),
+                                        (SELECT x.id FROM ai_agent_run x
+                                         WHERE x.tenant_id = a.tenant_id AND x.user_id = a.user_id
+                                           AND x.id = a.run_id AND x.deleted = 0 AND x.parent_task_id IS NULL))
+                           </when>
+                           <otherwise>NULL</otherwise>
+                       </choose>
+                </if>
+                FROM ai_agent_task a
+                WHERE a.tenant_id = #{reader.tenantId} AND a.user_id = #{reader.userId} AND a.deleted = 0
+                  AND <foreach collection="access.scopes" index="kind" item="keys" open="(" separator=" OR " close=")">
+                      (a.task_type = #{kind} AND a.scope_key IN
+                      <foreach collection="keys" item="scope" open="(" separator="," close=")">#{scope}</foreach>)
+                  </foreach>
+            </if>
+
+            <if test="access.bots">
+                UNION ALL
+                SELECT 'BOT', e.state, e.create_time
+                <if test="details">
+                     , e.id, b.bot_name, e.message, e.finish_time,
+                       NULL, NULL, NULL, NULL, NULL, e.bot_id, e.window_time, e.attempt_no, e.trigger_type,
+                       <choose><when test="access.runs">r.id</when><otherwise>NULL</otherwise></choose>
+                </if>
+                FROM ai_bot_execution e
+                JOIN ai_bot b ON b.id = e.bot_id AND b.tenant_id = e.tenant_id AND b.owner_id = e.owner_id AND b.deleted = 0
+                <if test="details and access.runs">
+                    LEFT JOIN ai_agent_run r ON r.id = e.run_id AND r.tenant_id = e.tenant_id AND r.deleted = 0
+                      AND r.user_id = e.owner_id AND r.trigger_type = 'BUSINESS'
+                </if>
+                WHERE e.tenant_id = #{reader.tenantId} AND e.owner_id = #{reader.userId} AND e.deleted = 0
+            </if>
+
+            <if test="access.runs">
+                <!-- 复用调度历史的运行身份与明细授权。审批移交后展示实际运行状态和结束时间。 -->
+                UNION ALL
+                SELECT 'JOB', <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.effectiveState"/>, e.create_time
+                <if test="details">
+                     , e.id, j.job_name,
+                       CASE WHEN e.state != 'WAITING_APPROVAL' THEN e.message
+                            WHEN r.id IS NULL THEN '关联运行不可用'
+                            WHEN r.status = 'RUNNING' THEN '审批后继续执行'
+                            WHEN r.status = 'WAITING_APPROVAL' THEN '等待人工审批'
+                            ELSE '审批后已结束' END,
+                       <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.effectiveFinish"/>,
+                       NULL, NULL, NULL, NULL, NULL, e.job_id, e.window_time, e.attempt_no, e.trigger_type,
+                       CASE WHEN <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.canRead"/> THEN r.id END
+                </if>
+                FROM ai_agent_job_execution e
+                JOIN ai_agent_job j ON j.id = e.job_id AND j.tenant_id = e.tenant_id AND j.deleted = 0
+                LEFT JOIN ai_agent_run r ON <include refid="com.forge.modules.ai.mapper.AiAgentJobExecutionMapper.jobRun"/>
+                WHERE e.tenant_id = #{reader.tenantId} AND e.deleted = 0
+
+                <!-- 排除上层已关联的运行，与上层是否命中当前筛选、是否有权打开无关。 -->
+                UNION ALL
+                SELECT CASE WHEN r.team_id IS NULL THEN 'AGENT' ELSE 'TEAM' END, r.status, COALESCE(r.start_time, r.create_time)
+                <if test="details">
+                     , r.id,
+                       CASE WHEN r.team_id IS NULL THEN COALESCE(c.agent_name, '智能体运行')
+                            ELSE COALESCE(g.team_name, '团队运行') END,
+                       CASE WHEN r.last_node = 'bot.report' THEN 'BOT 汇报'
+                            WHEN r.last_node = '__END__' THEN NULL ELSE r.last_node END, r.end_time,
+                       NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, r.id
+                </if>
+                FROM ai_agent_run r
+                <if test="details">
+                    LEFT JOIN ai_agent_config c ON c.id = r.agent_id AND c.deleted = 0
+                    LEFT JOIN ai_agent_team g ON g.id = r.team_id AND g.tenant_id = r.tenant_id AND g.deleted = 0
+                </if>
+                WHERE r.tenant_id = #{reader.tenantId} AND r.user_id = #{reader.userId} AND r.deleted = 0
+                  AND r.parent_task_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM ai_agent_task a WHERE a.tenant_id = r.tenant_id AND a.run_id = r.id
+                                  AND a.user_id = r.user_id AND a.deleted = 0)
+                  AND NOT EXISTS (SELECT 1 FROM ai_bot_execution b WHERE b.tenant_id = r.tenant_id AND b.run_id = r.id
+                                  AND b.owner_id = r.user_id AND b.deleted = 0)
+            </if>
+        ) v WHERE 1 = 1
+        <if test="q.source != null">AND v.source = #{q.source}</if>
+        <if test="q.state != null">AND v.state = #{q.state}</if>
+        <if test="q.startDate != null">AND v.created_at &gt;= #{q.startDate}</if>
+        <if test="q.endDate != null">
+            <bind name="until" value="q.endDate.plusDays(1)"/>
+            AND v.created_at &lt; #{until}
+        </if>
+    </sql>
+
+    <!-- 角标和列表复用同一分支条件。定时执行包括租户定时任务及本人 BOT 的每次尝试。 -->
+    <sql id="mine">v.source NOT IN ('JOB','TODO')</sql>
+    <sql id="pending">v.source = 'TODO'</sql>
+    <sql id="running">v.state IN ('QUEUED','RUNNING')</sql>
+    <sql id="failed">v.state IN ('FAILED','INVALID_OUTPUT')</sql>
+    <sql id="completed">v.state = 'SUCCEEDED'</sql>
+    <sql id="scheduled">v.source IN ('JOB','BOT')</sql>
+
+    <select id="counts" resultType="com.forge.modules.ai.dto.agent.TaskCenter$Counts">
+        <bind name="details" value="false"/>
+        <bind name="candidate" value="access.reader.userId.toString()"/>
+        SELECT COUNT(CASE WHEN <include refid="mine"/> THEN 1 END) AS mine,
+               COUNT(CASE WHEN <include refid="pending"/> THEN 1 END) AS pending,
+               COUNT(CASE WHEN <include refid="running"/> THEN 1 END) AS running,
+               COUNT(CASE WHEN <include refid="failed"/> THEN 1 END) AS failed,
+               COUNT(CASE WHEN <include refid="completed"/> THEN 1 END) AS completed,
+               COUNT(CASE WHEN <include refid="scheduled"/> THEN 1 END) AS scheduled
+        FROM (<include refid="visible"/>) v
+    </select>
+
+    <select id="rows" resultType="com.forge.modules.ai.dto.agent.TaskCenter$Row">
+        <bind name="details" value="true"/>
+        <bind name="candidate" value="access.reader.userId.toString()"/>
+        <include refid="visible"/>
+        AND <choose>
+            <when test="q.view.name() == 'MINE'"><include refid="mine"/></when>
+            <when test="q.view.name() == 'PENDING'"><include refid="pending"/></when>
+            <when test="q.view.name() == 'RUNNING'"><include refid="running"/></when>
+            <when test="q.view.name() == 'FAILED'"><include refid="failed"/></when>
+            <when test="q.view.name() == 'COMPLETED'"><include refid="completed"/></when>
+            <when test="q.view.name() == 'SCHEDULED'"><include refid="scheduled"/></when>
+            <otherwise>1 = 0</otherwise>
+        </choose>
+        ORDER BY v.created_at DESC, v.source, v.record_id DESC
+        LIMIT #{q.pageSize} OFFSET #{offset}
+    </select>
+</mapper>

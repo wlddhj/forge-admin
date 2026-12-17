@@ -35,6 +35,13 @@ public class AiAgentTaskController {
         return Result.success(tasks.list(type, scope, subject));
     }
 
+    /** 按业务类型和原编号定位本人任务，完整结果仍通过原结果接口读取。 */
+    @Operation(summary = "定位本人的业务任务")
+    @GetMapping("/{id}")
+    public Result<AgentTaskRuntime.View> get(@PathVariable Long id, @RequestParam String type) {
+        return Result.success(tasks.get(id, type));
+    }
+
     /** 失败任务回到同一队列，从最后保存的位置继续处理。 */
     @Operation(summary = "重试 Agent 后台任务")
     @OperationLog(title = "重试 Agent 后台任务", businessType = OperationLog.BusinessType.UPDATE, isSaveResponseData = false)

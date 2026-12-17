@@ -1,5 +1,8 @@
 package com.forge.modules.ai.api.agent.task;
 
+import com.forge.common.exception.BusinessException;
+
+import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -28,6 +31,23 @@ public interface AgentTaskDefinition<I, C, R> {
 
     /** 校验当前调用者的额外业务权限，例如角色。后台使用发起人的现有权限。 */
     default void authorize(String scope) {}
+
+    /**
+     * 任务中心在核对 permissions 后按类型批量复核业务范围，统计与分页共用结果。
+     * 默认沿用逐项授权。覆盖时必须保持与 authorize 相同的租户和对象可见性。
+     */
+    default Set<String> visibleScopes(Set<String> scopes) {
+        var visible = new HashSet<String>();
+        for (String scope : scopes) {
+            try {
+                authorize(scope);
+                visible.add(scope);
+            } catch (BusinessException denied) {
+                // 单个业务范围失效不能导致其他任务消失。
+            }
+        }
+        return visible;
+    }
 
     /** 同一用户、租户、类型和范围内最多有一项活跃工作的分组。 */
     default String activeGroup(String scope, String subject) { return subject; }
