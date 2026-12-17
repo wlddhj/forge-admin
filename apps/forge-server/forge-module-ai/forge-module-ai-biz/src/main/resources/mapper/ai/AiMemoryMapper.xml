@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiMemoryMapper">
+    <select id="setting" resultType="com.forge.modules.ai.dto.agent.MemoryDtos$Setting">
+        SELECT is_enabled AS enabled, revision FROM ai_memory_setting
+        WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0
+    </select>
+
+    <update id="setEnabled">
+        <choose>
+            <when test="revision == 0">
+                INSERT IGNORE INTO ai_memory_setting(tenant_id, user_id, is_enabled, revision)
+                VALUES(#{tenant}, #{user}, #{enabled}, 1)
+            </when>
+            <otherwise>
+                UPDATE ai_memory_setting SET is_enabled = #{enabled}, revision = revision + 1
+                WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0 AND revision = #{revision}
+            </otherwise>
+        </choose>
+    </update>
+
+    <update id="erase">
+        UPDATE ai_memory SET content = '', keyword = '', source_run_id = NULL, revision = revision + 1, deleted = 1
+        WHERE id = #{row.id} AND tenant_id = #{row.tenantId} AND user_id = #{row.userId}
+          AND scope_type = #{row.scopeType} AND revision = #{row.revision} AND deleted = 0
+    </update>
+
+    <insert id="logAction">
+        INSERT INTO ai_memory_audit(tenant_id, user_id, action_type, memory_id, scope_type, revision,
+                                    setting_revision, run_id, reply_id)
+        VALUES(#{tenant}, #{user}, #{action}, #{row.id}, #{row.scopeType}, #{row.revision},
+               #{setting}, #{run}, #{reply})
+    </insert>
+
+    <select id="history" resultType="com.forge.modules.ai.dto.agent.MemoryDtos$Activity">
+        SELECT id, action_type, memory_id, scope_type, revision, run_id, reply_id, create_time
+        FROM ai_memory_audit WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0 ORDER BY id DESC
+    </select>
+
+    <!-- 两个范围各有三条预算，防止大量共享条目挤掉个人偏好。空关键词只对个人偏好生效。 -->
+    <select id="matches" resultType="com.forge.modules.ai.entity.AiMemory">
+        SELECT id, scope_type, content, revision FROM ai_memory
+        WHERE tenant_id = #{tenant} AND deleted = 0 AND expire_time &gt; CURRENT_TIMESTAMP AND scope_type = #{scope}
+        <choose>
+            <when test="scope == 'PERSONAL'">
+                AND user_id = #{user} AND (keyword = '' OR LOCATE(LOWER(keyword), LOWER(#{question})) &gt; 0)
+            </when>
+            <otherwise>
+                AND scope_type = 'TENANT' AND keyword != '' AND LOCATE(LOWER(keyword), LOWER(#{question})) &gt; 0
+            </otherwise>
+        </choose>
+        ORDER BY CASE WHEN keyword = '' THEN 1 ELSE 0 END, update_time DESC, id DESC LIMIT 3
+    </select>
+
+    <!-- 只恢复原运行选中的版本，禁止在审批期间换入新正文或重新开启后的授权。 -->
+    <select id="selected" resultType="com.forge.modules.ai.entity.AiMemory">
+        SELECT m.id, m.scope_type, m.content, m.revision FROM ai_memory_audit a
+        JOIN ai_memory m ON m.tenant_id = a.tenant_id AND m.id = a.memory_id
+            AND m.scope_type = a.scope_type AND m.revision = a.revision
+        JOIN ai_memory_setting s ON s.tenant_id = a.tenant_id AND s.user_id = a.user_id
+            AND s.revision = a.setting_revision AND s.is_enabled = 1 AND s.deleted = 0
+        WHERE a.tenant_id = #{tenant} AND a.user_id = #{user} <choose>
+            <when test="run != null">AND a.run_id = #{run}</when>
+            <otherwise>AND a.reply_id = #{reply}</otherwise>
+        </choose>
+          AND a.action_type = 'RECALL' AND a.deleted = 0 AND m.deleted = 0 AND m.expire_time &gt; CURRENT_TIMESTAMP
+          AND (m.scope_type = 'TENANT' OR (m.scope_type = 'PERSONAL' AND m.user_id = #{user}))
+        ORDER BY a.id LIMIT 6
+    </select>
+
+    <select id="recalled" resultType="java.lang.Long">
+        SELECT DISTINCT <choose><when test="agent">run_id</when><otherwise>reply_id</otherwise></choose>
+        FROM ai_memory_audit WHERE tenant_id = #{tenant} AND action_type = 'RECALL' AND deleted = 0
+          AND <choose><when test="agent">run_id</when><otherwise>reply_id</otherwise></choose> IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+</mapper>

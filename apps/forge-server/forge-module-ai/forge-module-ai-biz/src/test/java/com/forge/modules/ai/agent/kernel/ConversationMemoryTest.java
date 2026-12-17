@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.kernel;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +42,7 @@ class ConversationMemoryTest {
     private AgentProperties agentProperties;
     private AiAgentRunMapper runMapper;
     private AgentGraphRunner runner;
+    private final MemoryRecall memories = mock(MemoryRecall.class);
     private final AiAgentRunStepMapper steps = mock(AiAgentRunStepMapper.class);
 
     @BeforeEach
@@ -53,7 +56,7 @@ class ConversationMemoryTest {
                 mock(AiAgentTodoMapper.class), mock(AiAgentCheckpointMapper.class),
                 mock(AiModelConfigMapper.class), mock(AiAgentTeamMapper.class),
                 mock(AiAgentTeamMemberMapper.class), new ObjectMapper(), null, null, mock(AgentRunLifecycle.class),
-                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class)));
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), mock(TenantSkillCatalog.class)), memories);
     }
 
     @Test
@@ -108,6 +111,16 @@ class ConversationMemoryTest {
         when(steps.selectList(any())).thenReturn(List.of(step));
         String memory = runner.buildConversationMemory(9L, 1L);
         assertTrue(memory.contains("普通回答") && !memory.contains("原文片段") && !memory.contains("查询绑定资料"));
+    }
+
+    @Test
+    void 长期记忆影响的问答不能通过短期历史重新带入() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiAgentRunStep.class);
+        var old = run("项目旧名称", "已删除的记忆");
+        old.setId(42L);
+        when(runMapper.selectList(any())).thenReturn(List.of(old));
+        when(memories.referenced(List.of(42L), true)).thenReturn(Set.of(42L));
+        assertNull(runner.buildConversationMemory(9L, 1L));
     }
 
     private AiAgentRun run(String input, String answer) {

@@ -70,6 +70,9 @@ export const DICT_TYPE = {
   // 站内汇报事件、审批和投递状态
   AI_BOT_REPORT_EVENT: 'ai_bot_report_event',
   AI_BOT_REPORT_STATE: 'ai_bot_report_state',
+  /** 长期记忆的可见范围与个人采纳历史。 */
+  AI_MEMORY_SCOPE: 'ai_memory_scope',
+  AI_MEMORY_ACTION: 'ai_memory_action',
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',
   AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',

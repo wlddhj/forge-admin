@@ -32,6 +32,9 @@
             <el-icon><ChatLineRound /></el-icon>
           </button>
           <h1 class="chat-title" :title="chatTitle">{{ chatTitle }}</h1>
+          <el-button v-if="canUseMemory" class="memory-entry" :icon="Collection" text @click="memoryOpen = true">
+            长期记忆
+          </el-button>
         </div>
         <div class="chat-settings">
           <el-select v-if="!agentMode" v-model="selectedModelId" class="chat-target" aria-label="模型" placeholder="选择模型">
@@ -90,6 +93,10 @@
                   <template v-if="item.answer">
                     <el-divider style="margin: 8px 0" />
                     <MarkdownRenderer :content="item.answer" />
+                    <el-button v-if="canUseMemory && item.status === 'DONE' && item.runId" link type="primary"
+                      size="small" class="save-preference" @click="remember(item.runId)">
+                      添加个人偏好
+                    </el-button>
                   </template>
                 </div>
               </template>
@@ -176,12 +183,15 @@
         </div>
       </div>
     </section>
+    <MemoryDrawer v-if="memoryOpen && canUseMemory" v-model="memoryOpen" />
+    <MemoryFormDialog v-if="rememberOpen && canUseMemory" v-model="rememberOpen" scope="PERSONAL"
+      :source-run-id="sourceRunId" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, onActivated, nextTick, watch } from 'vue'
-import { ChatDotRound, ChatLineRound, Picture, Plus, Promotion } from '@element-plus/icons-vue'
+import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, nextTick, watch } from 'vue'
+import { ChatDotRound, ChatLineRound, Collection, Picture, Plus, Promotion } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import { useResponsive } from '@/composables/useResponsive'
@@ -196,6 +206,9 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
 import ChatHistory from './components/ChatHistory.vue'
+import MemoryDrawer from './components/MemoryDrawer.vue'
+import MemoryFormDialog from './components/MemoryFormDialog.vue'
+import type { MemoryId } from '@/api/ai/memory'
 import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
 import type { AgentConfig, AgentEventFrame, AgentConversation } from '@/api/ai/agent'
 import { getAgentTeams } from '@/api/ai/agentTeam'
@@ -204,6 +217,26 @@ import type { AgentTeam } from '@/api/ai/agentTeam'
 const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const canCreateConversation = computed(() => hasPermission('ai:chat:create'))
+const canUseMemory = computed(() => hasPermission('ai:memory:use'))
+const memoryOpen = ref(false)
+const rememberOpen = ref(false)
+const sourceRunId = ref<MemoryId>()
+
+// 只关联成功运行编号，不自动提取或复制模型回答、图片和文档片段。
+function remember(runId: MemoryId) {
+  sourceRunId.value = runId
+  rememberOpen.value = true
+}
+
+// 切离缓存页面、变更身份或失权时销毁记忆面板和编辑草稿，避免再次激活后显示旧内容。
+function closeMemory() {
+  sourceRunId.value = undefined
+  memoryOpen.value = rememberOpen.value = false
+}
+
+watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory], closeMemory)
+onDeactivated(closeMemory)
+
 const historyRef = ref<InstanceType<typeof ChatHistory>>()
 const historyToggle = ref<HTMLButtonElement>()
 const mobileHistoryOpen = ref(false)
@@ -318,6 +351,8 @@ const agentImages = ref<string[]>([])
 const imageInputRef = ref<HTMLInputElement | null>(null)
 
 interface AgentSessionItem {
+  /** 仅在成功后可用作个人偏好的来源。 */
+  runId?: MemoryId
   role: 'user' | 'assistant'
   content: string
   images?: string[]
@@ -486,6 +521,10 @@ const applyRunResult = (reply: AgentSessionItem, run: { status: string; finalAns
 /** 单帧应用（SSE 流与 WebSocket 恢复事件共用）：入时间线 + 终态/增量/中断分支 */
 const applyAgentFrame = (reply: AgentSessionItem, frame: AgentEventFrame) => {
   reply.frames.push(frame)
+  if (frame.event === 'FINAL' || frame.event === 'APPROVAL_REQUIRED') {
+    const id = frame.data?.runId
+    if (typeof id === 'string' || typeof id === 'number') reply.runId = id
+  }
   if (frame.event === 'FINAL') {
     reply.answer = String(frame.data?.answer ?? '')
     reply.status = 'DONE'
@@ -602,7 +641,7 @@ const loadAgentHistory = async (conversationId?: number) => {
         role: 'user', content: run.inputSummary || '', frames: [], answer: '', status: 'DONE'
       })
       const reply: AgentSessionItem = reactive({
-        role: 'assistant', content: '', frames: [], answer: run.finalAnswer || '', status: 'DONE'
+        role: 'assistant', runId: run.id, content: '', frames: [], answer: run.finalAnswer || '', status: 'DONE'
       })
       if (run.status === 'WAITING_APPROVAL') {
         reply.frames.push({
@@ -611,7 +650,7 @@ const loadAgentHistory = async (conversationId?: number) => {
         })
         reply.status = 'WAITING'
         pollRunResult(reply, run.id)
-      } else if (run.status === 'FAILED') {
+      } else if (run.status === 'FAILED' || run.status === 'CANCELLED') {
         reply.answer = run.errorMsg ? `运行失败：${run.errorMsg}` : '运行失败'
         reply.status = 'FAILED'
       } else if (run.status === 'RUNNING') {
@@ -916,6 +955,15 @@ watch(selectedModelId, () => {
   gap: 10px;
   min-width: 0;
 }
+
+.memory-entry {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline: 8px;
+  color: var(--el-text-color-regular);
+}
+
+.save-preference { margin-top: 10px; }
 
 .chat-title {
   overflow: hidden;

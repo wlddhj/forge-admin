@@ -7,6 +7,7 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -83,6 +84,7 @@ public class AgentGraphRunner {
     private final AiModelResolver modelResolver;
     private final AgentRunLifecycle lifecycle;
     private final AgentSkillCatalog skills;
+    private final MemoryRecall memories;
 
     /** 模型原文和工具领域对象仅供本次业务调用验证。 */
     private static final class BusinessRun {
@@ -193,6 +195,8 @@ public class AgentGraphRunner {
             // 任务关联失败或已取消时走既有失败收尾，禁止继续调用模型。
             if (guard != null) guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
+            // 只为交互运行选择记忆。恢复执行跳过注册，按原运行坐标复核。
+            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) {
                 state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
@@ -255,6 +259,8 @@ public class AgentGraphRunner {
             state.put(AgentGraphState.EXPERT_STEPS, 0);
             state.put(AgentGraphState.DISPATCH_QUEUE, List.of());
             state.put(AgentGraphState.EXPERT_ROUND, 0);
+            // 只为交互运行选择记忆。恢复执行跳过注册，按原运行坐标复核。
+            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null, null, guard);
@@ -455,6 +461,9 @@ public class AgentGraphRunner {
                 memberTools.put(member.getAgentId(), candidates.forAgent(member.getAgentId(), team.getId(), caller));
             }
             ctx.setTeamTools(Map.copyOf(memberTools));
+        }
+        if (business == null && "CONVERSATION".equals(run.getTriggerType())) {
+            ctx.setLongTermReferences(memories.agent(run));
         }
         ctx.setAssistantChat(assistantChat);
         ctx.getNodeModels().forEach((node, model) ->
@@ -768,7 +777,9 @@ public class AgentGraphRunner {
                         .select(AiAgentRunStep::getRunId).in(AiAgentRunStep::getRunId, ids)
                         .eq(AiAgentRunStep::getToolName, DocumentSearchTool.CODE))
                         .stream().map(AiAgentRunStep::getRunId).toList();
-                runs = runs.stream().filter(item -> !sensitive.contains(item.getId())).toList();
+                // 使用过长期记忆的回答也可能复述正文。即使退出或删除后也不能通过短期历史重新带入。
+                var referenced = memories.referenced(ids, true);
+                runs = runs.stream().filter(item -> !sensitive.contains(item.getId()) && !referenced.contains(item.getId())).toList();
                 if (runs.isEmpty()) return null;
             }
             int perAnswerBudget = Math.max(200,

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.request.CreateConversationRequest;
@@ -24,6 +25,7 @@ import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.AiPersonalAccess;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,6 +44,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -59,6 +62,7 @@ public class AiChatServiceImpl implements AiChatService {
     private final AiUsageRecorder usageRecorder;
     private final TransactionOperations transactions;
     private final ObjectMapper objectMapper;
+    private final MemoryRecall memories;
 
     @Override
     @Transactional
@@ -262,7 +266,7 @@ public class AiChatServiceImpl implements AiChatService {
         ChatTurn turn = startTurn(request);
         ChatResponse result;
         try {
-            result = llmClient.chat(request, turn.model());
+            result = llmClient.chat(forModel(request, turn), turn.model());
         } catch (RuntimeException e) {
             finishTurn(turn, "", null, null, null, "模型调用失败");
             throw e;
@@ -291,7 +295,7 @@ public class AiChatServiceImpl implements AiChatService {
         StringBuffer content = new StringBuffer();
         StringBuffer reasoning = new StringBuffer();
         return Flux.concat(Mono.fromSupplier(() -> json(Map.of("messageId", turn.reply().getId().toString()))),
-                        Flux.defer(() -> llmClient.streamFrames(request, turn.model()))
+                        Flux.defer(() -> llmClient.streamFrames(forModel(request, turn), turn.model()))
                                 .timeout(Duration.ofMinutes(3))
                                 .mapNotNull(frame -> streamEvent(turn, frame, content, reasoning, startNanos)))
                 .take(Duration.ofMinutes(5))
@@ -377,7 +381,7 @@ public class AiChatServiceImpl implements AiChatService {
                 conversationMapper.insert(conversation);
             }
             request.setConversationId(conversation.getId());
-            loadRecentHistory(request, conversation, model);
+            long remaining = loadRecentHistory(request, conversation, model);
             AiMessage input = newMessage(conversation, "user", request.getContent(), 1);
             AiMessage reply = newMessage(conversation, "assistant", "", 2);
             reply.setModelId(model.getId());
@@ -393,12 +397,13 @@ public class AiChatServiceImpl implements AiChatService {
             messageMapper.insert(input);
             messageMapper.insert(reply);
             return new ChatTurn(conversation.getId(), userId, TenantContextHolder.getTenantId(),
-                    TenantContextHolder.isIgnore(), model, reply, new AtomicBoolean());
+                    TenantContextHolder.isIgnore(), model, reply, new AtomicBoolean(),
+                    memories.chat(conversation.getUserId(), userId, reply.getId(), input.getContent(), remaining - 32));
         });
     }
 
     /** 获取最近的已完成消息。按字节估算输入上限，预留当前消息和输出所需空间。 */
-    private void loadRecentHistory(ChatRequest request, AiConversation conversation, AiModelConfig model) {
+    private long loadRecentHistory(ChatRequest request, AiConversation conversation, AiModelConfig model) {
         List<AiMessage> recent = messageMapper.selectList(new LambdaQueryWrapper<AiMessage>()
                 .eq(AiMessage::getConversationId, conversation.getConversationId())
                 .eq(AiMessage::getStatus, 1)
@@ -409,17 +414,31 @@ public class AiChatServiceImpl implements AiChatService {
         Integer outputLimit = llmClient.resolveOutputTokens(request, model);
         long budget = (long) window - Math.max(0, outputLimit == null ? 0 : outputLimit)
                 - messageBudget(request.getContent());
+        // 回答可能包含偏好或租户事实。使用过记忆的旧回复不能绕过本轮的开关、时效或触发词。
+        var referenced = memories.referenced(recent.stream().map(AiMessage::getId).filter(Objects::nonNull).toList(), false);
         for (AiMessage message : recent) {
-            budget -= messageBudget(message.getContent());
-            if (budget < 0) {
-                break;
-            }
+            if (referenced.contains(message.getId())) continue;
+            int cost = messageBudget(message.getContent());
+            if (budget < cost) break;
+            budget -= cost;
             ChatRequest.MessageItem item = new ChatRequest.MessageItem();
             item.setRole(message.getRole());
             item.setContent(message.getContent());
             history.add(item);
         }
         request.setMessages(history.reversed());
+        return budget;
+    }
+
+    /** 普通对话只在请求上游前构造副本，原消息、标题和日志参数均不混入参考资料。 */
+    private ChatRequest forModel(ChatRequest original, ChatTurn turn) {
+        if (turn.references() == null) return original;
+        String references = turn.references().get();
+        if (references.isBlank()) return original;
+        var modelInput = new ChatRequest();
+        BeanUtils.copyProperties(original, modelInput);
+        modelInput.setContent(references + "本次问题\n" + original.getContent());
+        return modelInput;
     }
 
     private int messageBudget(String content) {
@@ -490,7 +509,7 @@ public class AiChatServiceImpl implements AiChatService {
     }
 
     private record ChatTurn(Long conversationId, Long userId, Long tenantId, boolean tenantIgnored,
-                            AiModelConfig model, AiMessage reply, AtomicBoolean finished) {
+                            AiModelConfig model, AiMessage reply, AtomicBoolean finished, Supplier<String> references) {
     }
 
     /** 非流式调用在有确定模型和结果时记录用量。 */

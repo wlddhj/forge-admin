@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -71,7 +73,7 @@ class AiChatGenerateTitleTest {
     @BeforeEach
     void setUp() {
         chatService = new AiChatServiceImpl(llmClient, modelResolver, conversationMapper,
-                messageMapper, usageRecorder, transactions, new ObjectMapper());
+                messageMapper, usageRecorder, transactions, new ObjectMapper(), mock(MemoryRecall.class));
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(1L);
         // 乐观锁条件更新缺省命中 1 行（个别用例覆写为 0 模拟并发输家）

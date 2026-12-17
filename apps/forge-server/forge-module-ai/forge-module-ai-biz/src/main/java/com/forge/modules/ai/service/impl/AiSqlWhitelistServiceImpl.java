@@ -14,6 +14,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -23,6 +25,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
+    // 通用 SQL 仅隔离租户，不能表达个人归属、同意版本和时效。历史误配和新配置都须拦截。
+    private static final Set<String> MEMORY_TABLES = Set.of("ai_memory", "ai_memory_setting", "ai_memory_audit");
     private static final long CACHE_TTL_MS = 10 * 60 * 1000L;
 
     private final AiSharedConfigAccess sharedConfigAccess;
@@ -103,7 +107,8 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
                 if (cachedAt == 0 || now - cachedAt > CACHE_TTL_MS) {
                     enabledCache = whitelistMapper.selectList(new LambdaQueryWrapper<AiSqlWhitelist>()
                             .eq(AiSqlWhitelist::getEnabled, 1)
-                            .orderByAsc(AiSqlWhitelist::getTableName));
+                            .orderByAsc(AiSqlWhitelist::getTableName)).stream()
+                            .filter(row -> !memoryTable(row.getTableName())).toList();
                     cachedAt = now;
                     cache = enabledCache;
                 }
@@ -116,7 +121,13 @@ public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
         if (tableName == null || tableName.isBlank()) {
             throw new BusinessException("表名不能为空");
         }
-        return tableName.trim().toLowerCase();
+        if (memoryTable(tableName)) throw new BusinessException("长期记忆表不能加入通用 SQL 白名单");
+        return tableName.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean memoryTable(String name) {
+        String plain = name.replace("`", "").replace("\"", "").replace("'", "");
+        return MEMORY_TABLES.contains(plain.substring(plain.lastIndexOf('.') + 1).strip().toLowerCase(Locale.ROOT));
     }
 
     private void checkDuplicate(String tableName, Long excludeId) {

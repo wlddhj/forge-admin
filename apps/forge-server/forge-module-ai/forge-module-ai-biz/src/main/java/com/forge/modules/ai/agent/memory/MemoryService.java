@@ -1,0 +1,159 @@
+package com.forge.modules.ai.agent.memory;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.forge.common.exception.BusinessException;
+import com.forge.common.response.PageResult;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.skill.TenantSkillScope;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Activity;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Entry;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
+import com.forge.modules.ai.dto.agent.MemoryDtos.Toggle;
+import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiMemory;
+import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiMemoryMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.Objects;
+
+/** 记忆的同意、纠错与删除。个人归属始终按当前账号检查，管理身份不豁免。 */
+@Service
+@RequiredArgsConstructor
+public class MemoryService {
+    static final String PERSONAL = "PERSONAL";
+    static final String TENANT = "TENANT";
+    static final String USE = "ai:memory:use";
+    private final TenantProperties tenants;
+    private final AiMemoryMapper memories;
+    private final AiAgentRunMapper runs;
+
+    static boolean permitted(String permission) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.isAuthenticated()
+                && auth.getAuthorities().stream().anyMatch(a -> permission.equals(a.getAuthority()));
+    }
+
+    private long tenant() {
+        if (!permitted(USE)) throw new BusinessException(403, "缺少长期记忆权限");
+        return TenantSkillScope.checkUser(tenants);
+    }
+
+    /** 开关只影响当前用户在当前租户的召回，关闭后仍可管理已确认的条目。 */
+    public Setting setting() {
+        return Objects.requireNonNullElse(memories.setting(tenant(), UserContext.getCurrentUserId()), new Setting(false, 0));
+    }
+
+    /** 开关版本和同意记录同事务提交。重复使用旧版本不能覆盖另一页面做出的退出决定。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Setting toggle(Toggle input) {
+        long tenant = tenant();
+        long user = UserContext.getCurrentUserId();
+        changed(memories.setEnabled(tenant, user, input.enabled(), input.revision()));
+        var current = new Setting(input.enabled(), input.revision() + 1);
+        memories.logAction(tenant, user, current.enabled() ? "ENABLE" : "DISABLE", null, current.revision(), null, null);
+        return current;
+    }
+
+    private LambdaQueryWrapper<AiMemory> visible(long tenant, String scope) {
+        if (!PERSONAL.equals(scope) && !TENANT.equals(scope)) throw new BusinessException("未知的记忆范围");
+        return new LambdaQueryWrapper<AiMemory>().eq(AiMemory::getTenantId, tenant)
+                .eq(AiMemory::getScopeType, scope)
+                .eq(PERSONAL.equals(scope), AiMemory::getUserId, UserContext.getCurrentUserId());
+    }
+
+    /** 管理页只返回本人的偏好或当前租户已发布的事实，不返回发布人的身份。 */
+    public PageResult<Entry> list(String scope, long page, long size) {
+        var filter = visible(tenant(), scope).orderByDesc(AiMemory::getUpdateTime, AiMemory::getId);
+        var result = memories.selectPage(new Page<>(page, size), filter);
+        var now = LocalDateTime.now();
+        return PageResult.of(result.getRecords().stream().map(row -> new Entry(row.getId(), row.getScopeType(),
+                row.getKeyword(), row.getContent(), row.getSourceRunId(), row.getExpireTime(),
+                !row.getExpireTime().isAfter(now), row.getRevision(), row.getUpdateTime())).toList(),
+                result.getTotal(), page, size);
+    }
+
+    /** 历史按操作账号隔离，只含版本和来源编号。 */
+    public PageResult<Activity> history(long page, long size) {
+        var result = memories.history(new Page<>(page, size), tenant(), UserContext.getCurrentUserId());
+        return PageResult.of(result.getRecords(), result.getTotal(), page, size);
+    }
+
+    private void requireWrite(String scope) {
+        if (TENANT.equals(scope) && !permitted("ai:memory:publish")) throw new BusinessException(403, "缺少租户事实发布权限");
+        if (!TENANT.equals(scope) && !PERSONAL.equals(scope)) throw new BusinessException("未知的记忆范围");
+    }
+
+    private AiMemory owned(long tenant, String scope, long id, int revision) {
+        var row = memories.selectOne(visible(tenant, scope).eq(AiMemory::getId, id));
+        if (row == null) throw new BusinessException(404, "记忆条目不存在");
+        if (row.getRevision() != revision) throw conflict();
+        return row;
+    }
+
+    /** 新建需明确确认，纠错重新计算有效期。权限和来源都从可信坐标核对，禁止偏好直接转为共享事实。 */
+    @Transactional(rollbackFor = Exception.class)
+    public Long save(String scope, Long id, Save input) {
+        long tenant = tenant();
+        long user = UserContext.getCurrentUserId();
+        requireWrite(scope);
+        if (!Boolean.TRUE.equals(input.confirmed())) throw new BusinessException("请先确认记忆与可见范围");
+        String keyword = Objects.toString(input.keyword(), "").strip();
+        if (TENANT.equals(scope) && keyword.isBlank()) throw new BusinessException("租户事实必须填写触发词");
+        // 只关联本人已成功的交互运行。禁止共享原始运行、系统任务或借用他人运行。
+        if (input.sourceRunId() != null && (id != null || !PERSONAL.equals(scope)
+                || !permitted("ai:agent:run") || !runs.exists(new LambdaQueryWrapper<AiAgentRun>()
+                .eq(AiAgentRun::getTenantId, tenant).eq(AiAgentRun::getUserId, user)
+                .eq(AiAgentRun::getId, input.sourceRunId()).eq(AiAgentRun::getTriggerType, "CONVERSATION")
+                .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_SUCCEEDED)))) {
+            throw new BusinessException(404, "来源运行不可用");
+        }
+        var row = id == null ? new AiMemory() : owned(tenant, scope, id, input.revision());
+        row.setContent(input.content().strip());
+        row.setKeyword(keyword);
+        row.setExpireTime(LocalDateTime.now().plusDays(input.validDays()).withNano(0));
+        row.setRevision(input.revision() + 1);
+        if (id == null) {
+            if (input.revision() != 0) throw conflict();
+            row.setTenantId(tenant);
+            row.setUserId(user);
+            row.setScopeType(scope);
+            row.setSourceRunId(input.sourceRunId());
+            changed(memories.insert(row));
+        } else {
+            changed(memories.update(null, new LambdaUpdateWrapper<AiMemory>()
+                    .eq(AiMemory::getId, id).eq(AiMemory::getTenantId, tenant).eq(AiMemory::getUserId, row.getUserId())
+                    .eq(AiMemory::getScopeType, scope).eq(AiMemory::getRevision, input.revision())
+                    .set(AiMemory::getContent, row.getContent()).set(AiMemory::getKeyword, keyword)
+                    .set(AiMemory::getExpireTime, row.getExpireTime()).set(AiMemory::getRevision, row.getRevision())));
+        }
+        memories.logAction(tenant, user, id == null ? "CONFIRM" : "CORRECT", row, null, row.getSourceRunId(), null);
+        return row.getId();
+    }
+
+    /** 按原版本撤回条目。清除正文及来源，仅保留无正文的操作历史。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void remove(String scope, long id, int revision) {
+        long tenant = tenant();
+        requireWrite(scope);
+        var row = owned(tenant, scope, id, revision);
+        changed(memories.erase(row));
+        memories.logAction(tenant, UserContext.getCurrentUserId(), "REMOVE", row, null, null, null);
+    }
+
+    private static void changed(int rows) {
+        if (rows != 1) throw conflict();
+    }
+
+    private static BusinessException conflict() {
+        return new BusinessException(409, "记忆或设置已变更，请刷新后再操作");
+    }
+}

@@ -314,7 +314,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     response.getContent() == null ? 0 : response.getContent().length());
             if (retry < 1) {
                 ChatRequest retryRequest = new ChatRequest();
-                retryRequest.setContent(prompt
+                retryRequest.setContent(buildSupervisorPrompt(ctx, state, index)
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
                 ctx.checkModelAccess();
@@ -360,6 +360,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         state.value(AgentGraphState.IMAGE_TEXT)
                 .map(String::valueOf).filter(t -> !t.isBlank())
                 .ifPresent(t -> sb.append("图片识别结果：").append(t).append('\n'));
+        // 仅主管读取。专家不获得发起人的完整长期记忆。
+        sb.append(ctx.references());
         String memory = state.value(AgentGraphState.CONVERSATION_MEMORY)
                 .map(String::valueOf).orElse("");
         String renderedMemory = promptBudgeter.renderMemory(memory);
@@ -1054,7 +1056,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             sb.append("请综合以上专家汇报，给出完整、准确的最终回答。");
 
             ChatRequest request = new ChatRequest();
-            request.setContent(sb.toString());
+            request.setContent(ctx.references() + sb);
             request.setTemperature(0.5);
             StringBuilder answerBuf = new StringBuilder();
             ctx.checkModelAccess();
@@ -1070,6 +1072,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
                 ctx.checkModelAccess();
+                // 流式回退前再次复核，等待期间可能已过期或撤回。
+                request.setContent(ctx.references() + sb);
                 ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());

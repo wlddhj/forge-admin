@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent.graph;
 
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
@@ -159,7 +160,7 @@ class SupervisorTeamParallelTest {
                 todoMapper, checkpointMapper, modelConfigMapper,
                 teamMapper, teamMemberMapper, objectMapper, null, new AiModelResolver(modelConfigMapper, new AiModuleConfig()),
                 new AgentRunLifecycle(runMapper, todoMapper, new TransactionTemplate(mock(PlatformTransactionManager.class))),
-                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), tenantSkills));
+                new AgentSkillCatalog(mock(AiSkillVersionMapper.class), tenantSkills), mock(MemoryRecall.class));
         lenient().when(runMapper.update(any(), any())).thenReturn(1);
 
         // 无记忆、无表白名单

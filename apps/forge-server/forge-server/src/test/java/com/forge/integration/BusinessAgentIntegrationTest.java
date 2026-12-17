@@ -15,6 +15,7 @@ import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.framework.web.config.JacksonConfig;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.command.AgentOperationWorker;
@@ -346,7 +347,7 @@ public class BusinessAgentIntegrationTest {
         return new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), new ToolRegistry(List.of()), props,
                 null, configs, runs, steps, todos, null, models, null, null, json, null, new AiModelResolver(models, module),
                 new AgentRunLifecycle(runs, todos, tx),
-                skills);
+                skills, mock(MemoryRecall.class));
     }
 
     private <T> T transactional(T target) {

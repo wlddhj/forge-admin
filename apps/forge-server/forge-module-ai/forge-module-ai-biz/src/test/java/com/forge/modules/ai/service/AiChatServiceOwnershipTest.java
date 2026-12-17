@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.StreamFrame;
 import com.forge.modules.ai.dto.request.ChatRequest;
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.TransactionStatus;
@@ -32,6 +34,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -39,9 +42,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,6 +75,8 @@ class AiChatServiceOwnershipTest {
     @Mock
     private AiUsageRecorder usageRecorder;
 
+    @Mock
+    private MemoryRecall memories;
     private AiChatServiceImpl service;
 
     @BeforeAll
@@ -82,7 +90,7 @@ class AiChatServiceOwnershipTest {
     @BeforeEach
     void setUp() {
         service = new AiChatServiceImpl(llmClient, modelResolver, conversationMapper,
-                messageMapper, usageRecorder, transactions, new ObjectMapper());
+                messageMapper, usageRecorder, transactions, new ObjectMapper(), memories);
         UserContext user = new UserContext();
         user.setUserId(OUTSIDER);
         user.setAccountType(0);
@@ -196,6 +204,28 @@ class AiChatServiceOwnershipTest {
         assertThrows(BusinessException.class, () -> service.chatStream(request).collectList()
                 .block(Duration.ofSeconds(2)));
         verify(messageMapper).update(any(), any());
+    }
+
+    @Test
+    void 普通对话只将记忆发给模型且不带回曾经使用过的旧回答() {
+        ChatRequest request = streamRequest(Flux.just(StreamFrame.content("正文"), StreamFrame.done(2L, 3L)));
+        when(messageMapper.update(any(), any())).thenReturn(1);
+        var previous = new AiMessage();
+        previous.setId(88L);
+        previous.setContent("不再可见的历史");
+        previous.setRole("assistant");
+        when(messageMapper.selectList(any())).thenReturn(List.of(previous));
+        when(memories.referenced(List.of(88L), false)).thenReturn(Set.of(88L));
+        when(memories.chat(eq(OUTSIDER), eq(OUTSIDER), eq(2L), eq("问题"), anyLong())).thenReturn(() -> "个人偏好");
+        service.chatStream(request).collectList().block(Duration.ofSeconds(2));
+        var sent = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llmClient).streamFrames(sent.capture(), any());
+        assertTrue(sent.getValue().getContent().contains("个人偏好"));
+        assertTrue(sent.getValue().getMessages().isEmpty());
+        assertEquals("问题", request.getContent());
+        var saved = ArgumentCaptor.forClass(AiMessage.class);
+        verify(messageMapper, times(2)).insert(saved.capture());
+        assertEquals("问题", saved.getAllValues().getFirst().getContent());
     }
 
     private ChatRequest streamRequest(Flux<StreamFrame> frames) {

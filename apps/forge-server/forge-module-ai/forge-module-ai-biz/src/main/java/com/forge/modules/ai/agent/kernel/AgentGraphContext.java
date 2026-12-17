@@ -37,6 +37,14 @@ public class AgentGraphContext {
         if (beforeModel != null) beforeModel.run();
     }
 
+    /** 仅交互运行携带的实时读取器，不持有记忆正文，也不写入检查点。 */
+    private Supplier<String> longTermReferences;
+
+    /** 每次构造模型请求重新检查记忆，不复用上一次请求的正文。 */
+    public String references() {
+        return longTermReferences == null ? "" : longTermReferences.get();
+    }
+
     /** 单 Agent 本轮使用的有序技能说明。只在内存中拼接，避免修改全局配置或团队成员提示。 */
     private String skillPrompt = "";
 

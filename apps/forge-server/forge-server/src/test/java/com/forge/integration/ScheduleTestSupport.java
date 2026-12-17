@@ -13,6 +13,7 @@ import com.forge.framework.mybatis.config.MybatisPlusConfig;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.bot.BotQueue;
@@ -259,7 +260,7 @@ abstract class ScheduleTestSupport {
         return new AgentGraphRunner(new AgentGraphRegistry(List.of(graph)), tools, props,
                 null, configs, runs, steps, todos, session.getMapper(AiAgentCheckpointMapper.class), models, null, null, json, null, new AiModelResolver(models, module),
                 new AgentRunLifecycle(runs, todos, tx),
-                skills);
+                skills, mock(MemoryRecall.class));
     }
 
     <T> T transactional(T target) {

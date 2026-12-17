@@ -107,7 +107,8 @@ public class AiChatController {
     @Operation(summary = "发送消息")
     @PostMapping("/message")
     @PreAuthorize("hasAuthority('ai:chat:create')")
-    @OperationLog(title = "AI对话管理", businessType = OperationLog.BusinessType.INSERT)
+    @OperationLog(title = "AI对话管理", businessType = OperationLog.BusinessType.INSERT,
+            isSaveRequestData = false, isSaveResponseData = false)
     public Result<MessageResponse> sendMessage(@Valid @RequestBody ChatRequest request) {
         MessageResponse response = aiChatService.sendMessage(request);
         return Result.success(response);

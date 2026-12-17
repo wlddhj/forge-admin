@@ -420,6 +420,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     }
 
     private void appendMemory(AgentGraphContext ctx, AgentGraphState state, StringBuilder sb) {
+        sb.append(ctx.references());
         String memory = state.value(AgentGraphState.CONVERSATION_MEMORY)
                 .map(String::valueOf).orElse("");
         String rendered = promptBudgeter.renderMemory(memory);
@@ -587,7 +588,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             sb.append("请基于以上信息给出完整、准确的最终回答。");
 
             ChatRequest request = new ChatRequest();
-            request.setContent(sb.toString());
+            request.setContent(ctx.references() + sb);
             request.setTemperature(0.5);
             // 流式总结：token 级 CONTENT 增量事件，前端打字机渲染
             StringBuilder answerBuf = new StringBuilder();
@@ -605,6 +606,8 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             String answer = answerBuf.toString();
             if (answer.isBlank()) {
                 ctx.checkModelAccess();
+                // 流式回退前再次复核，等待期间可能已过期或撤回。
+                request.setContent(ctx.references() + sb);
                 ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
                 if (!Boolean.TRUE.equals(response.getSuccess())) {
                     throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());

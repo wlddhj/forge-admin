@@ -1,0 +1,38 @@
+package com.forge.modules.ai.dto.agent;
+
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+
+import java.time.LocalDateTime;
+
+/** 记忆管理请求和只读投影。操作人、可见范围和租户由服务端确定。 */
+public final class MemoryDtos {
+    private MemoryDtos() {}
+
+    /** 首次使用时 enabled=false、revision=0。不修改其他租户的选择。 */
+    public record Setting(boolean enabled, int revision) {}
+
+    /** 修改召回开关，携带读到的版本以防旧页面覆盖退出决定。 */
+    public record Toggle(@NotNull Boolean enabled, @NotNull @Min(0) Integer revision) {}
+
+    /** 新建版本为 0。有效天数从本次确认算起，来源只能在新建个人偏好时指定。 */
+    public record Save(@NotBlank @Size(max = 200) String content,
+                       @Size(max = 40) String keyword,
+                       @NotNull @Min(1) @Max(365) Integer validDays,
+                       @Positive Long sourceRunId,
+                       @NotNull @Min(0) Integer revision,
+                       @NotNull @AssertTrue(message = "请确认记忆内容与可见范围") Boolean confirmed) {}
+
+    /** 管理页保留过期条目供本人纠错或删除，过期标志以服务端时间为准。 */
+    public record Entry(Long id, String scopeType, String keyword, String content, Long sourceRunId,
+                        LocalDateTime expireTime, boolean expired, Integer revision, LocalDateTime updateTime) {}
+
+    /** 仅限本人查询。runId 是确认来源或采用条目的运行，replyId 仅用于普通对话，开关事件无条目。 */
+    public record Activity(Long id, String actionType, Long memoryId, String scopeType, Integer revision,
+                           Long runId, Long replyId, LocalDateTime createTime) {}
+}
