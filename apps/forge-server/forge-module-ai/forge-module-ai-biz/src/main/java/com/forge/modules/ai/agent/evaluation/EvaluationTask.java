@@ -12,8 +12,10 @@ import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Model;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
 import com.forge.modules.ai.dto.agent.Evaluation.Ticket;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
+import com.forge.modules.ai.entity.AiEvaluationBatch;
 import com.forge.modules.ai.entity.AiEvaluationItem;
 import com.forge.modules.ai.service.AiUsageRecorder;
 import com.forge.modules.ai.service.EvaluationPlanner;
@@ -75,7 +77,7 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
             int number = i / 2 + 1;
             boolean base = i % 2 == 0;
             context.progress("样本 " + number + " / " + samples.size() + (base ? " · 基准" : " · 候选"));
-            var item = invoke(context.userId(), data.grading(), samples.get(number - 1), base ? sides.base() : sides.candidate());
+            var item = invoke(batch, context.userId(), data.grading(), samples.get(number - 1), base ? sides.base() : sides.candidate());
             item.setBatchId(batch.getId());
             item.setSampleNo(number);
             item.setSide(base ? "BASE" : "CANDIDATE");
@@ -87,7 +89,7 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
     /** 用固定字段顺序序列化，模型收到的内容不随 JVM 的 Map 迭代顺序变化。 */
     private record Input(String question, String mockResult) {}
 
-    private AiEvaluationItem invoke(long user, Strategy strategy, Sample sample, Side side) {
+    private AiEvaluationItem invoke(AiEvaluationBatch batch, long user, Strategy strategy, Sample sample, Side side) {
         var item = new AiEvaluationItem();
         // 不序列化整个样本，预期事实、禁止结论和评分锚点不能进入模型输入。
         var body = json.writeValueAsString(new Input(sample.input(), sample.mockResult()));
@@ -95,6 +97,8 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
         message.setRole("system");
         message.setContent(side.system());
         var request = new ChatRequest();
+        request.setCostOrigin(new Origin(batch.getTenantId(), user, "EVALUATION", batch.getAgentId(), null,
+                batch.getTaskId(), batch.getId(), side.arm().skills()));
         request.setMessages(List.of(message));
         request.setContent(ConversationalAssistantGraph.applyTemplate(side.template(), body, true));
         request.setTemperature(0.0);
@@ -105,6 +109,8 @@ public class EvaluationTask implements AgentTaskDefinition<Ticket, Checkpoint, T
         ChatResponse response = null;
         try {
             response = llm.chatForDecision(request, side.model(), null, null, Duration.ofSeconds(TIMEOUT));
+        } catch (BusinessException denied) {
+            throw denied;
         } catch (RuntimeException ignored) {
             // 供应商异常可能包含服务地址、请求体和凭据，只记统一失败原因。
         }

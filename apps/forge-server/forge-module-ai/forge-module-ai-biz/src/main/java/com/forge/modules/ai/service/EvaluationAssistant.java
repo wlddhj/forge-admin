@@ -1,5 +1,6 @@
 package com.forge.modules.ai.service;
 
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.agent.evaluation.EvaluationFormats;
@@ -13,6 +14,7 @@ import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Generate;
 import com.forge.modules.ai.dto.agent.Evaluation.JudgeRequest;
 import com.forge.modules.ai.dto.agent.Evaluation.Judgment;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -79,7 +81,7 @@ public class EvaluationAssistant {
         var body = Map.of("职责", spec.prompt(), "工具", spec.tools().stream().map(t -> t.title() + " " + t.description()).toList(),
                 "答题协议", EvaluationFormats.instruction(scene.strategy()), "示例", scene.samples().getFirst(),
                 "测试重点", input.focus(), "回归方向", hint);
-        var node = ask(current.decision(), prompt, body, 1400);
+        var node = ask(current.decision(), prompt, body, 1400, input.agentId(), null);
         Sample sample;
         try {
             if (node.size() != 7 || !strings(node, "title", "input", "mockResult", "action", "evidence")
@@ -129,7 +131,7 @@ public class EvaluationAssistant {
                     reason 为 300 字内的中文理由，指出具体依据或缺失项。不要复述敏感信息。
                     """;
             var node = ask(model, prompt, Map.of("题目", rubric, "答题协议", EvaluationFormats.instruction(data.grading()),
-                    "答案", item.getOutputText()), 600);
+                    "答案", item.getOutputText()), 600, batch.getAgentId(), batchId);
             var score = node.path("score");
             var reason = node.path("reason").stringValue();
             if (node.size() != 2 || !score.isIntegralNumber() || !score.canConvertToInt()
@@ -145,12 +147,14 @@ public class EvaluationAssistant {
     }
 
     /** 统一限制模型时限、返回体和 JSON 形状。调用与评测双方分别记账，禁止返回供应商异常明文。 */
-    private JsonNode ask(AiModelConfig selected, String prompt, Object body, int tokens) {
+    private JsonNode ask(AiModelConfig selected, String prompt, Object body, int tokens, Long agent, Long batch) {
         var model = resolver.withOutputTokenLimit(resolver.forFastResponse(selected), tokens);
         var message = new ChatRequest.MessageItem();
         message.setRole("system");
         message.setContent(prompt);
         var request = new ChatRequest();
+        request.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), UserContext.getCurrentUserId(),
+                "EVALUATION", agent, null, null, batch, List.of()));
         request.setMessages(List.of(message));
         request.setContent(json.writeValueAsString(body));
         request.setJsonObjectOutput(true);
@@ -161,6 +165,8 @@ public class EvaluationAssistant {
         ChatResponse response = null;
         try {
             response = llm.chatForDecision(request, model, null, null, TIMEOUT);
+        } catch (BusinessException denied) {
+            throw denied;
         } catch (RuntimeException ignored) {
             // 下方按调用失败记账，异常可能包含模型地址或凭据。
         }

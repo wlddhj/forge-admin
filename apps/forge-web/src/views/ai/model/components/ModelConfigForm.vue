@@ -31,6 +31,19 @@
       <el-form-item label="最大 Tokens" prop="maxTokens">
         <el-input-number v-model="formData.maxTokens" :min="1" :max="100000" :step="100" />
       </el-form-item>
+      <el-form-item label="上下文窗口" prop="contextWindow">
+        <el-input-number v-model="formData.contextWindow" :min="1" :max="10000000" :precision="0" />
+        <span class="form-tip">按完整输入窗口和本次最大输出预留费用，请按模型实际规格填写。</span>
+      </el-form-item>
+      <el-form-item label="输入单价" prop="inputPrice">
+        <el-input-number v-model="formData.inputPrice" :min="0" :max="9999.999999" :precision="6" :step="0.001" />
+        <span class="form-tip">元 / 千 Token</span>
+      </el-form-item>
+      <el-form-item label="输出单价" prop="outputPrice">
+        <el-input-number v-model="formData.outputPrice" :min="0" :max="9999.999999" :precision="6" :step="0.001" />
+        <span class="form-tip">元 / 千 Token</span>
+        <div class="form-tip">任一单价为 0 时记为待计价，启用金额硬限额后将暂停此模型调用。调价只影响新调用。</div>
+      </el-form-item>
       <el-form-item label="Temperature" prop="temperature">
         <el-slider v-model="formData.temperature" :min="0" :max="2" :step="0.1" show-input />
       </el-form-item>
@@ -80,12 +93,18 @@ const formData = reactive<AddModelRequest>({
   apiEndpoint: '',
   apiKey: '',
   maxTokens: 4096,
+  contextWindow: 8192,
+  inputPrice: 0,
+  outputPrice: 0,
   temperature: 0.7,
   thinkingDisabled: 0,
   remark: ''
 })
 
 const formRules: FormRules = {
+  contextWindow: [{ required: true, message: '请填写上下文窗口', trigger: 'blur' }],
+  inputPrice: [{ required: true, message: '请填写输入单价', trigger: 'blur' }],
+  outputPrice: [{ required: true, message: '请填写输出单价', trigger: 'blur' }],
   modelName: [{ required: true, message: '请输入模型名称', trigger: 'blur' }],
   modelCode: [{ required: true, message: '请输入模型代码', trigger: 'blur' }],
   provider: [{ required: true, message: '请输入提供商', trigger: 'blur' }],
@@ -112,6 +131,9 @@ const open = (type: 'create' | 'update', row?: ModelConfigResponse) => {
       formData.apiKey = ''
       apiKeyMask.value = row.apiKey || ''
       formData.maxTokens = row.maxTokens
+      formData.contextWindow = row.contextWindow ?? 8192
+      formData.inputPrice = row.inputPrice ?? 0
+      formData.outputPrice = row.outputPrice ?? 0
       formData.temperature = row.temperature
       formData.thinkingDisabled = row.thinkingDisabled ?? 0
     } finally {
@@ -137,6 +159,9 @@ const handleSubmit = async () => {
         apiEndpoint: formData.apiEndpoint,
         apiKey: formData.apiKey?.trim() ? formData.apiKey.trim() : undefined,
         maxTokens: formData.maxTokens,
+        contextWindow: formData.contextWindow,
+        inputPrice: formData.inputPrice,
+        outputPrice: formData.outputPrice,
         temperature: formData.temperature,
         thinkingDisabled: formData.thinkingDisabled
       }
@@ -164,6 +189,9 @@ const resetForm = () => {
     apiEndpoint: '',
     apiKey: '',
     maxTokens: 4096,
+    contextWindow: 8192,
+    inputPrice: 0,
+    outputPrice: 0,
     temperature: 0.7,
     thinkingDisabled: 0,
     remark: ''

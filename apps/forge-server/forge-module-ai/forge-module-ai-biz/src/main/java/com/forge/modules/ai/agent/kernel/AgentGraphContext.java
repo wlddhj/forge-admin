@@ -5,6 +5,7 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentTeam;
@@ -180,8 +181,14 @@ public class AgentGraphContext {
 
     /** 将整轮截止点带给模型客户端，包括同一请求的模型重试。 */
     public ChatRequest budgeted(ChatRequest request) {
+        return budgeted(request, team == null && agentConfig != null ? agentConfig.getId() : null);
+    }
+
+    /** 主管不借用专家身份。专家在进入异步决策与竞速之前固定本次调用的角色。 */
+    public ChatRequest budgeted(ChatRequest request, Long memberId) {
         remainingBudget();
         request.setAgentDeadlineNanos(deadlineNanos);
+        request.setCostOrigin(new Origin(tenantId, userId, "AGENT", memberId, runId, null, null, List.of()));
         return request;
     }
 

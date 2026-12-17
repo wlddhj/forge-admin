@@ -45,6 +45,7 @@ import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.controller.admin.AiAgentTaskController;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -305,7 +306,7 @@ public class BusinessAgentIntegrationTest {
                 session.getMapper(CtCategoryMapper.class), tenants);
         var reviewTask = new ContractReviewTaskDefinition(reviewSource, reviewAgent, runtime);
         tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask, reviewTask),
-                new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add));
+                new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add, mock(CostAdmission.class)));
         reviewController = new ContractReviewController(reviewTask, tasks, new ContractReviewReportPdf(new OpenHtmlToPdfClient()));
         sharedTasks = new AiAgentTaskController(tasks);
         workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);

@@ -1,6 +1,7 @@
 package com.forge.modules.ai.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.forge.modules.ai.dto.cost.Cost;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
@@ -11,6 +12,10 @@ import java.util.List;
  */
 @Data
 public class ChatRequest {
+    /** 仅由执行器设置的计费归属，客户端不能指定租户、执行人或运行编号。 */
+    @JsonIgnore
+    private Cost.Origin costOrigin;
+
     /**
      * 对话ID（可选，不传则创建新对话）
      */

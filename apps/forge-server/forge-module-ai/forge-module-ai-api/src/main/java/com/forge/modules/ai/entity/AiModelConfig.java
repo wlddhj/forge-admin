@@ -54,9 +54,15 @@ public class AiModelConfig {
 
     private Integer contextWindow;
 
+    /** 人民币元每千输入 token，0 为尚未定价。 */
     private BigDecimal inputPrice;
 
+    /** 人民币元每千输出 token，0 为尚未定价。 */
     private BigDecimal outputPrice;
+
+    /** 仅价格变化时更新，健康探测和启停不产生新计价版本。 */
+    @JsonIgnore
+    private LocalDateTime priceTime;
 
     private Integer isDefault;
 

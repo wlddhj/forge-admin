@@ -1,5 +1,7 @@
 package com.forge.modules.ai.service;
 
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
@@ -7,6 +9,7 @@ import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Trial;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialRequest;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import lombok.RequiredArgsConstructor;
@@ -30,7 +33,7 @@ public class AgentCapabilityTrialService {
     private final AiModelResolver models;
     private final LlmClient llm;
 
-    /** 挂起调用方事务，仅调用一次决策模型。禁止创建会话、运行、待办、用量记录或通知。 */
+    /** 挂起调用方事务，仅调用一次决策模型。计入实际模型账单，不创建会话、运行、待办或通知。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Trial run(long id, boolean scheduled, TrialRequest request) {
         var plan = capabilities.resolve(id, request.draft(), scheduled);
@@ -56,6 +59,8 @@ public class AgentCapabilityTrialService {
                 request.input(), view.business());
         if (input.length() + message.getContent().length() > 32000) throw new BusinessException("试跑内容过长，请精简提示词或模板");
         var chat = new ChatRequest();
+        chat.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), UserContext.getCurrentUserId(), "TRIAL",
+                plan.config().getId(), null, null, null, view.skills().stream().map(skill -> skill.ref()).toList()));
         chat.setContent(input);
         chat.setMessages(List.of(message));
         chat.setMaxTokens(models.outputTokenLimit(model));
@@ -66,6 +71,8 @@ public class AgentCapabilityTrialService {
         try {
             // 不传工具定义或回调，模型即使生成工具调用文本也不会被解析和执行。
             answer = llm.chatForDecision(chat, model, null, null, Duration.ofSeconds(seconds));
+        } catch (BusinessException denied) {
+            throw denied;
         } catch (RuntimeException failure) {
             throw new BusinessException("试跑模型请求失败，请检查模型状态或超时设置");
         }

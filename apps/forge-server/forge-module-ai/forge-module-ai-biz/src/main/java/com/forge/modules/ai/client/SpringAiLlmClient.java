@@ -5,6 +5,7 @@ import tools.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -74,6 +75,7 @@ public class SpringAiLlmClient implements LlmClient {
     private final com.forge.modules.ai.config.AiMetrics aiMetrics;
     private final OpenAiCompatStreamClient streamClient;
     private final HttpClient completionHttpClient;
+    private final CostMeter meter;
 
     public SpringAiLlmClient(OpenAiChatModelFactory modelFactory,
                              ObjectMapper objectMapper,
@@ -85,7 +87,8 @@ public class SpringAiLlmClient implements LlmClient {
                              ModelHealthCache healthCache,
                              com.forge.modules.ai.config.AiMetrics aiMetrics,
                              OpenAiCompatStreamClient streamClient,
-                             @Qualifier("aiCompletionHttpClient") HttpClient completionHttpClient) {
+                             @Qualifier("aiCompletionHttpClient") HttpClient completionHttpClient, CostMeter meter) {
+        this.meter = meter;
         this.modelFactory = modelFactory;
         this.objectMapper = objectMapper;
         this.modelConfigMapper = modelConfigMapper;
@@ -101,6 +104,7 @@ public class SpringAiLlmClient implements LlmClient {
 
     @Override
     public ChatResponse chat(ChatRequest request, AiModelConfig modelConfig) {
+        meter.capture(request);
         ChatResponse primary = doChat(request, modelConfig);
         if (Boolean.TRUE.equals(primary.getSuccess())) {
             return primary;
@@ -127,6 +131,8 @@ public class SpringAiLlmClient implements LlmClient {
                 }
                 log.warn("LLM 故障转移: 备用模型 [{}] 失败({})", candidate.getModelName(), response.getErrorMessage());
             }
+        } catch (BusinessException denied) {
+            throw denied;
         } catch (Exception e) {
             log.warn("LLM 故障转移流程异常，返回主模型原始失败响应", e);
         }
@@ -170,10 +176,13 @@ public class SpringAiLlmClient implements LlmClient {
         response.setModelId(modelConfig.getId());
         response.setProvider(modelConfig.getProvider());
         long start = System.currentTimeMillis();
+        CostMeter.Ticket ticket = null;
         try {
             ChatModel chatModel = modelFactory.get(modelConfig);
+            Prompt prompt = buildPrompt(request, modelConfig);
+            ticket = meter.start(request, modelConfig, resolveOutputTokens(request, modelConfig), () -> false);
             // 全限定名：与本项目 DTO ChatResponse 同名，import 冲突（规范允许的例外）
-            org.springframework.ai.chat.model.ChatResponse aiResponse = chatModel.call(buildPrompt(request, modelConfig));
+            org.springframework.ai.chat.model.ChatResponse aiResponse = chatModel.call(prompt);
 
             response.setSuccess(true);
             response.setModelName(modelConfig.getModelName());
@@ -198,6 +207,9 @@ public class SpringAiLlmClient implements LlmClient {
                 response.setErrorMessage("输出被 max_tokens=" + modelConfig.getMaxTokens()
                         + " 截断（思考类模型推理耗尽预算），请调大 max_tokens 或换用非思考模型");
             }
+        } catch (BusinessException denied) {
+            // 预算拒绝不污染健康状态，也不触发备用模型。
+            throw denied;
         } catch (Exception e) {
             String friendly = friendlyError(e);
             log.error("LLM 非流式调用失败 [{}]: {}", modelConfig.getModelName(), friendly, e);
@@ -205,6 +217,8 @@ public class SpringAiLlmClient implements LlmClient {
             response.setModelName(modelConfig.getModelName());
             response.setErrorMessage(friendly);
             response.setResponseTime(System.currentTimeMillis() - start);
+        } finally {
+            if (ticket != null) meter.finish(ticket, response);
         }
         recordHealth(modelConfig, response);
         aiMetrics.llmCall("chat", modelConfig.getModelName(),
@@ -238,16 +252,33 @@ public class SpringAiLlmClient implements LlmClient {
 
     @Override
     public Flux<StreamFrame> streamFrames(ChatRequest request, AiModelConfig modelConfig) {
+        meter.capture(request);
         return Flux.defer(() -> {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
             String body = toOpenAiBody(prompt, modelConfig, true, false);
-            if (body == null) {
-                return springAiStreamFrames(prompt, modelConfig);
-            }
-            String url = chatCompletionsUrl(modelConfig.getApiEndpoint());
-            return streamClient.stream(new OpenAiCompatStreamClient.StreamRequest(
-                    url, modelConfig.getApiKey(), body, streamHeadersTimeout()));
+            // 每次订阅单独预留。下游收到 DONE 后可能立即取消，以已观察到的结束帧为准。
+            var ticket = meter.hold(request, modelConfig, resolveOutputTokens(request, modelConfig), () -> false);
+            Flux<StreamFrame> upstream = Flux.defer(() -> {
+                if (body == null) {
+                    var stream = springAiStreamFrames(prompt, modelConfig);
+                    meter.dispatch(ticket);
+                    return stream;
+                }
+                return streamClient.stream(new OpenAiCompatStreamClient.StreamRequest(
+                        chatCompletionsUrl(modelConfig.getApiEndpoint()), modelConfig.getApiKey(), body,
+                        streamHeadersTimeout(), () -> meter.dispatch(ticket)));
+            });
+            var done = new AtomicReference<StreamFrame>();
+            var characters = new AtomicInteger();
+            return upstream.doOnNext(frame -> {
+                if (frame.type() == StreamFrame.Type.DONE) done.set(frame);
+                else if (frame.text() != null) characters.addAndGet(frame.text().length());
+            }).doFinally(signal -> {
+                var last = done.get();
+                meter.finish(ticket, last == null ? null : last.promptTokens(),
+                        last == null ? null : last.completionTokens(), characters.get(), last != null);
+            });
         });
     }
 
@@ -279,6 +310,7 @@ public class SpringAiLlmClient implements LlmClient {
     @Override
     public ChatResponse chatForDecision(ChatRequest request, AiModelConfig modelConfig, Consumer<String> onDelta,
                                         Consumer<String> onReasoning) {
+        meter.capture(request);
         boolean skipPrimary = healthCache.recentlyFailed(modelConfig);
         if (skipPrimary) {
             log.info("主模型 [{}] 近期失败已标记，跳过直接竞速备用模型", modelConfig.getModelName());
@@ -329,6 +361,7 @@ public class SpringAiLlmClient implements LlmClient {
         if (remaining != null) {
             timeout = Math.max(1L, Math.min(timeout, remaining.toMillis()));
         }
+        CostMeter.Ticket ticket = null;
         try {
             aiModuleConfig.requireEnabled();
             Prompt prompt = buildPrompt(request, modelConfig);
@@ -337,16 +370,22 @@ public class SpringAiLlmClient implements LlmClient {
             boolean wholeResult = remaining != null && onDelta == null && onReasoning == null
                     && (Integer.valueOf(1).equals(modelConfig.getThinkingDisabled()) || modelConfig.getReasoningEffort() != null);
             String body = toOpenAiBody(prompt, modelConfig, !wholeResult, request.isJsonObjectOutput());
-            if (body != null && wholeResult) {
-                completeText(modelConfig, body, Duration.ofMillis(timeout), response);
+            var prepared = body != null && wholeResult ? textRequest(modelConfig, body, Duration.ofMillis(timeout)) : null;
+            ticket = meter.hold(request, modelConfig, resolveOutputTokens(request, modelConfig), abandoned);
+            if (prepared != null) {
+                meter.dispatch(ticket);
+                completeText(prepared, Duration.ofMillis(timeout), response);
             } else if (body != null) {
-                completeDecisionNative(modelConfig, body, timeout, onDelta, onReasoning, response);
+                completeDecisionNative(modelConfig, body, timeout, onDelta, onReasoning, response, ticket);
             } else {
                 // 含图片等 media：回退 Spring AI 通路（无 reasoning 回调）
-                completeDecisionLegacy(modelConfig, prompt, timeout, onDelta, response);
+                completeDecisionLegacy(modelConfig, prompt, timeout, onDelta, response, ticket);
             }
             response.setSuccess(true);
             response.setResponseTime(System.currentTimeMillis() - start);
+        } catch (BusinessException denied) {
+            // 预算拒绝不污染健康状态，也不触发备用模型。
+            throw denied;
         } catch (Exception e) {
             String friendly = friendlyError(e instanceof Exception ex ? ex : new RuntimeException(e));
             String message = String.valueOf(e.getMessage()).toLowerCase();
@@ -361,6 +400,8 @@ public class SpringAiLlmClient implements LlmClient {
                     ? "决策模型响应超时（" + timeout + "ms）"
                     : friendly);
             response.setResponseTime(System.currentTimeMillis() - start);
+        } finally {
+            if (ticket != null) meter.finish(ticket, response);
         }
         // 竞速输家（胜者已定）且本调用失败：跳过健康负缓存——该失败多因放弃/超时，
         // 不代表模型不可用，写入会误伤刚被胜者验证过的候选
@@ -375,21 +416,28 @@ public class SpringAiLlmClient implements LlmClient {
     }
 
     /** 非流式生成只接收完整正文。超时取消底层 HTTP 请求，总预算覆盖读取响应体的时间。 */
-    private void completeText(AiModelConfig model, String body, Duration timeout, ChatResponse response) {
+    private HttpRequest textRequest(AiModelConfig model, String body, Duration timeout) {
         URI uri = URI.create(chatCompletionsUrl(model.getApiEndpoint()));
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
             throw new IllegalArgumentException("模型文本生成端点须使用 HTTPS");
         }
-        var request = HttpRequest.newBuilder(uri).timeout(timeout)
+        return HttpRequest.newBuilder(uri).timeout(timeout)
                 .header("Authorization", "Bearer " + model.getApiKey())
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
+    private void completeText(HttpRequest request, Duration timeout, ChatResponse response) {
         var reply = Mono.fromFuture(completionHttpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()))
                 .block(timeout);
         if (reply.statusCode() != 200) {
             throw new OpenAiCompatStreamClient.UpstreamStreamException(reply.statusCode(), null);
         }
         var result = objectMapper.readTree(reply.body());
+        // 即使正文不完整，已返回的供应商用量仍应据实结算。缺字段不能伪装成零。
+        var usage = result.path("usage");
+        if (usage.path("prompt_tokens").isIntegralNumber()) response.setInputTokens(usage.path("prompt_tokens").asInt());
+        if (usage.path("completion_tokens").isIntegralNumber()) response.setOutputTokens(usage.path("completion_tokens").asInt());
         var choice = result.path("choices").path(0);
         var content = choice.path("message").path("content");
         if (result.hasNonNull("error") || !content.isString() || content.stringValue().isBlank()
@@ -397,9 +445,6 @@ public class SpringAiLlmClient implements LlmClient {
             throw new IllegalStateException("模型未返回完整文本");
         }
         response.setContent(content.stringValue());
-        var usage = result.path("usage");
-        response.setInputTokens(usage.path("prompt_tokens").asInt(0));
-        response.setOutputTokens(usage.path("completion_tokens").asInt(0));
     }
 
     /**
@@ -407,13 +452,13 @@ public class SpringAiLlmClient implements LlmClient {
      */
     private void completeDecisionNative(AiModelConfig modelConfig, String body, long timeout,
                                         Consumer<String> onDelta, Consumer<String> onReasoning,
-                                        ChatResponse response) {
+                                        ChatResponse response, CostMeter.Ticket ticket) {
         StringBuilder content = new StringBuilder();
         AtomicReference<StreamFrame> doneRef = new AtomicReference<>();
         String url = chatCompletionsUrl(modelConfig.getApiEndpoint());
         streamClient
                 .stream(new OpenAiCompatStreamClient.StreamRequest(url, modelConfig.getApiKey(), body,
-                        streamHeadersTimeout()))
+                        streamHeadersTimeout(), () -> meter.dispatch(ticket)))
                 .doOnNext(frame -> {
                     switch (frame.type()) {
                         case REASONING -> {
@@ -444,7 +489,7 @@ public class SpringAiLlmClient implements LlmClient {
      * Spring AI 通路聚合（media 回退用）：MessageAggregator 聚合流（含末块 usage），doOnNext 透传文本增量
      */
     private void completeDecisionLegacy(AiModelConfig modelConfig, Prompt prompt, long timeout,
-                                        Consumer<String> onDelta, ChatResponse response) {
+                                        Consumer<String> onDelta, ChatResponse response, CostMeter.Ticket ticket) {
         ChatModel chatModel = modelFactory.get(modelConfig);
         StringBuilder content = new StringBuilder();
         AtomicReference<org.springframework.ai.chat.model.ChatResponse> aggregated =
@@ -461,6 +506,7 @@ public class SpringAiLlmClient implements LlmClient {
                         }
                     }
                 });
+        meter.dispatch(ticket);
         org.springframework.ai.chat.model.ChatResponse aiResponse =
                 aggregator.aggregate(withDelta, aggregated::set)
                         .blockLast(Duration.ofMillis(timeout));
@@ -504,6 +550,8 @@ public class SpringAiLlmClient implements LlmClient {
                     return outcome;
                 }
             }
+        } catch (BusinessException denied) {
+            throw denied;
         } catch (Exception e) {
             log.warn("LLM 决策故障转移流程异常，返回主模型原始失败响应", e);
         }
@@ -748,6 +796,7 @@ public class SpringAiLlmClient implements LlmClient {
     }
 
     private String friendlyStreamError(Throwable e) {
+        if (e instanceof BusinessException denied) return denied.getMessage();
         if (e instanceof OpenAiCompatStreamClient.UpstreamStreamException upstream) {
             // 请求级超时（含上游排队等待）：status=0 且 cause 为 HttpTimeoutException
             Throwable cause = upstream.getCause();

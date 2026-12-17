@@ -79,10 +79,12 @@ public class AiModelController {
         return Result.success();
     }
 
+    /** 可同时修订单价与上下文窗口，密钥与配置正文不进入操作日志。 */
     @Operation(summary = "配置模型")
     @PutMapping("/{id}/config")
     @PreAuthorize("hasAuthority('ai:model:config')")
-    @OperationLog(title = "AI模型配置", businessType = OperationLog.BusinessType.UPDATE)
+    @OperationLog(title = "AI模型配置", businessType = OperationLog.BusinessType.UPDATE,
+            isSaveRequestData = false, isSaveResponseData = false)
     public Result<AiModelConfig> configModel(@PathVariable Long id, @RequestBody AiModelConfig config) {
         aiModelService.updateModelConfig(id, config);
         AiModelConfig updated = aiModelService.getModelConfig(id);
@@ -111,7 +113,8 @@ public class AiModelController {
     @Operation(summary = "新增模型配置")
     @PostMapping
     @PreAuthorize("hasAuthority('ai:model:add')")
-    @OperationLog(title = "AI模型配置", businessType = OperationLog.BusinessType.INSERT)
+    @OperationLog(title = "AI模型配置", businessType = OperationLog.BusinessType.INSERT,
+            isSaveRequestData = false, isSaveResponseData = false)
     public Result<Void> addModelConfig(@Valid @RequestBody AiModelConfig config) {
         aiModelService.addModelConfig(config);
         return Result.success();

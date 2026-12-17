@@ -50,6 +50,7 @@ import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.controller.admin.AiBotController;
 import com.forge.modules.ai.controller.admin.AiBotReportController;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -227,7 +228,7 @@ abstract class ScheduleTestSupport {
         reporting.setProxyTargetClass(true);
         reporting.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         reportApi = (AiBotReportController) reporting.getProxy();
-        queue = transactional(new BotQueue(access, clock, bots, executions, reports));
+        queue = transactional(new BotQueue(access, clock, bots, executions, reports, mock(CostAdmission.class)));
         service = transactional(new BotService(access, clock, queue, bots, executions));
         botSource = new BotWorker(bots, executions, clock, queue, access, runtime);
         worker = new ScheduleDispatcher(List.of(botSource), Runnable::run);

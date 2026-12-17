@@ -10,6 +10,7 @@ import com.forge.modules.ai.agent.schedule.ScheduleClock;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle.Window;
 import com.forge.modules.ai.agent.schedule.ScheduleSource.Route;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.agent.JobExecution;
 import com.forge.modules.ai.entity.AiAgentJob;
 import com.forge.modules.ai.entity.AiAgentJobExecution;
@@ -46,6 +47,7 @@ public class JobExecutionQueue {
     private final AiAgentRunMapper runs;
     private final AiAgentTodoMapper todos;
     private final ScheduleClock clock;
+    private final CostAdmission admission;
 
     /** 同步入口在提交事务内直接领取，后台轮询不可能再次执行同一尝试。 */
     public record Claim(AiAgentJob job, AiAgentJobExecution row) {
@@ -114,7 +116,8 @@ public class JobExecutionQueue {
         var row = new AiAgentJobExecution();
         row.setJobId(job.getId());
         row.setRequesterId(requesterId);
-        ScheduleLifecycle.enqueue(row, job.getTenantId(), window, now, active(job) == null ? null : "已有尝试排队或执行");
+        ScheduleLifecycle.enqueue(row, job.getTenantId(), window, now, active(job) == null
+                ? admission.rejection(job.getTenantId()) : "已有尝试排队或执行");
         if (immediate && !ScheduleLifecycle.claim(row, now, 120)) throw new BusinessException(409, "当前任务无法领取");
         if (records.insert(row) != 1) throw new BusinessException("任务提交失败");
         return row;

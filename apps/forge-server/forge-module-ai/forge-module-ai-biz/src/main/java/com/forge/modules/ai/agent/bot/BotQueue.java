@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle.Window;
 import com.forge.modules.ai.agent.schedule.ScheduleSource.Route;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.entity.AiBot;
 import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.mapper.AiBotExecutionMapper;
@@ -46,6 +47,7 @@ public class BotQueue {
     private final AiBotMapper bots;
     private final AiBotExecutionMapper records;
     private final BotReportService reports;
+    private final CostAdmission admission;
 
     /** 本岗位的记录查询必须带完整归属，含重试来源及草稿。 */
     static LambdaQueryWrapper<AiBotExecution> scope(AiBot bot) {
@@ -110,6 +112,8 @@ public class BotQueue {
         } else if (records.selectCount(scope(bot).eq(AiBotExecution::getBudgetDay, now.toLocalDate())
                 .in(AiBotExecution::getBudgetState, RESERVED, USED)) >= bot.getDailyLimit()) {
             skip = "今日额度已用完，次日恢复";
+        } else {
+            skip = admission.rejection(bot.getTenantId());
         }
         var row = new AiBotExecution();
         ScheduleLifecycle.enqueue(row, bot.getTenantId(), window, now, skip);

@@ -6,6 +6,7 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -57,7 +58,7 @@ class NativeToolCallingTest {
         aiModuleConfig.getClient().setDecisionTimeout(2000);
         LocalCaches caches = new LocalCaches();
         nativeToolCalling = new NativeToolCalling(modelFactory, objectMapper, sysConfigService,
-                aiModuleConfig, caches);
+                aiModuleConfig, caches, mock(CostMeter.class));
         toolRegistry = new ToolRegistry(List.of(new EchoTool()));
         model.setId(1L);
         model.setModelName("glm");

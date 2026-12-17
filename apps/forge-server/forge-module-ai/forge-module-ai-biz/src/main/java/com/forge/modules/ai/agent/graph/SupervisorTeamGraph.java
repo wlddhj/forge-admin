@@ -782,8 +782,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         if (nativeToolCalling.enabled(model)) {
             ctx.checkModelAccess();
             try {
-                response = nativeToolCalling.call(buildExpertNativePrompt(ctx, state, agent, task, allowedTools),
+                response = nativeToolCalling.call(ctx.budgeted(buildExpertNativePrompt(ctx, state, agent, task, allowedTools), agent.getId()),
                         model, ctx.getToolRegistry(), allowedTools, onDelta, ctx.remainingBudget());
+            } catch (BusinessException denied) {
+                throw denied;
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
                 log.info("[team-expert] native 不支持，回退 JSON 协议: {}", e.getMessage());
             } catch (Exception e) {
@@ -795,7 +797,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             request.setContent(buildExpertPrompt(ctx, state, agent, task, allowedTools));
             request.setTemperature(0.1);
             ctx.checkModelAccess();
-            response = llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
+            response = llmClient.chatForDecision(ctx.budgeted(request, agent.getId()), model, onDelta, onReasoning);
         }
         if (!Boolean.TRUE.equals(response.getSuccess())) {
             throw new BusinessException("专家决策模型调用失败 [" + agentName + "]: " + response.getErrorMessage());
@@ -808,7 +810,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         + "\n\n注意：上一次输出无法解析为合法 JSON，请务必只输出一个完整合法的 JSON 对象。");
                 retryRequest.setTemperature(0.1);
                 ctx.checkModelAccess();
-                ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest), model, onDelta, onReasoning);
+                ChatResponse retryResponse = llmClient.chatForDecision(ctx.budgeted(retryRequest, agent.getId()), model, onDelta, onReasoning);
                 if (Boolean.TRUE.equals(retryResponse.getSuccess())) {
                     Map<String, Object> retryDecision = decisionJsonParser.parseDecision(retryResponse.getContent());
                     if (retryDecision != null) {
@@ -1060,7 +1062,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             request.setTemperature(0.5);
             StringBuilder answerBuf = new StringBuilder();
             ctx.checkModelAccess();
-            llmClient.stream(request, model)
+            llmClient.stream(ctx.budgeted(request), model)
                     .doOnNext(frame -> {
                         String delta = extractContentDelta(frame);
                         if (delta != null && !delta.isEmpty()) {

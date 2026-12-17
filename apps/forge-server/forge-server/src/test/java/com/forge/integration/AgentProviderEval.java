@@ -7,6 +7,7 @@ import com.forge.modules.ai.client.OpenAiCompatStreamClient;
 import com.forge.modules.ai.client.SpringAiLlmClient;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -46,7 +47,7 @@ final class AgentProviderEval {
         var caches = new LocalCaches();
         live = new SpringAiLlmClient(new OpenAiChatModelFactory(settings, caches), json, null, null, settings,
                 Runnable::run, Runnable::run, new ModelHealthCache(caches, settings), mock(AiMetrics.class),
-                new OpenAiCompatStreamClient(json), HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+                new OpenAiCompatStreamClient(json), HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(), mock(CostMeter.class));
     }
 
     /** 真实调用沿用业务的阶段预算，按模型响应收集有返回值的 token 计数。 */

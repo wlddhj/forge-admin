@@ -37,6 +37,10 @@ export interface ModelConfigRequest {
   modelType?: string
   apiKey?: string
   apiEndpoint?: string
+  /** 完整输入窗口，用于调用前预留。价格单位为元每千 token，0 表示待计价。 */
+  contextWindow?: number
+  inputPrice?: number
+  outputPrice?: number
   maxTokens?: number
   temperature?: number
   thinkingDisabled?: number
@@ -50,6 +54,10 @@ export interface AddModelRequest {
   modelType: string
   apiEndpoint?: string
   apiKey?: string
+  /** 完整输入窗口，用于调用前预留。价格单位为元每千 token，0 表示待计价。 */
+  contextWindow?: number
+  inputPrice?: number
+  outputPrice?: number
   maxTokens?: number
   temperature?: number
   thinkingDisabled?: number

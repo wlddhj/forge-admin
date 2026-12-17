@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及裁判字段、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源与经验候选的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -63,6 +63,13 @@ DROP TRIGGER IF EXISTS ai_task_event_run_update;
 DROP TRIGGER IF EXISTS ai_task_event_step_insert;
 DROP TRIGGER IF EXISTS ai_task_event_todo_insert;
 DROP TRIGGER IF EXISTS ai_task_event_todo_update;
+DROP TABLE ai_cost_call, ai_cost_period, ai_cost_budget;
+ALTER TABLE ai_model_config DROP COLUMN price_time;
+DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission LIKE 'ai:cost:%');
+DELETE FROM sys_menu WHERE permission LIKE 'ai:cost:%';
+DELETE FROM sys_dict_data WHERE dict_type LIKE 'ai_cost_%';
+DELETE FROM sys_dict_type WHERE dict_type LIKE 'ai_cost_%';
+ALTER TABLE ai_agent_run DROP INDEX idx_run_pilot, DROP COLUMN pilot_batch_id;
 DROP TABLE ai_evaluation_item, ai_evaluation_batch, ai_evaluation_set;
 DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission LIKE 'ai:evaluation:%');
 DELETE FROM sys_menu WHERE permission LIKE 'ai:evaluation:%';
@@ -118,6 +125,8 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261217-ai-cost-budget.sql "$ai_migrations/V2026121715__ai_cost_budget.sql"
+cmp sql/upgrade-20261217-ai-evaluation-release.sql "$ai_migrations/V2026121714__ai_evaluation_release.sql"
 cmp sql/upgrade-20261217-ai-evaluation-plus.sql "$ai_migrations/V2026121710__ai_evaluation_plus.sql"
 cmp sql/upgrade-20261217-ai-evaluation.sql "$ai_migrations/V2026121709__ai_evaluation.sql"
 cmp sql/upgrade-20261217-ai-task-detail.sql "$ai_migrations/V2026121708__ai_task_detail.sql"
@@ -135,7 +144,8 @@ for pass in 1 2; do
         sql/upgrade-20261217-bot-reports.sql sql/upgrade-20261217-ai-memory.sql sql/upgrade-20261217-ai-experience.sql \
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
-        sql/upgrade-20261217-ai-evaluation-plus.sql; do
+        sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
+        sql/upgrade-20261217-ai-cost-budget.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -174,8 +184,21 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_evaluation_set WHERE tenant_id=7 AND series_key='test'"
     # 业务场景由已部署 Agent 提供，安装脚本不再创建场景字典。
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_dict_type WHERE dict_type='ai_evaluation_scenario'"
-    assert_sql "$database" 16 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type LIKE 'ai_evaluation_%' AND deleted=0"
-    assert_sql "$database" '7:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission LIKE 'ai:evaluation:%'"
+    assert_sql "$database" 18 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type LIKE 'ai_evaluation_%' AND deleted=0"
+    assert_sql "$database" '8:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission LIKE 'ai:evaluation:%'"
+    # 两种安装路径默认不启用限额，重复升级不能清空预算或重置存量单价生效时间。
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_cost_call"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_cost_period"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_cost_budget"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM ai_model_config WHERE price_time IS NULL"
+    sql "$database" -e "INSERT INTO ai_cost_budget(tenant_id,model_id,amount,warning_percent,is_hard,revision) VALUES(7,0,10,80,1,1);
+        UPDATE ai_model_config SET price_time='2026-12-17 10:00:00' ORDER BY id LIMIT 1"
+    sql "$database" < "$ai_migrations/V2026121715__ai_cost_budget.sql"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_cost_budget WHERE tenant_id=7 AND model_id=0 AND amount=10 AND is_hard=1"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_model_config WHERE price_time='2026-12-17 10:00:00'"
+    assert_sql "$database" 19 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type LIKE 'ai_cost_%' AND deleted=0"
+    assert_sql "$database" '5:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE m.permission LIKE 'ai:cost:%'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission LIKE 'ai:cost:%'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission LIKE 'ai:evaluation:%'"
     assert_sql "$database" 10 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_task_event_kind' AND deleted=0"
     assert_sql "$database" 11 "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME LIKE 'ai_task_event_%'"
@@ -213,7 +236,7 @@ SQL
     assert_sql "$database" '智能体管理,智能体团队,定时任务,BOT 巡检' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
     assert_sql "$database" '310,357,350' "SELECT GROUP_CONCAT(id ORDER BY sort_order) FROM sys_menu WHERE parent_id=381"
-    assert_sql "$database" '运行历史,用量统计,评测中心' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=382"
+    assert_sql "$database" '运行历史,用量统计,评测中心,成本与预算' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=382"
     assert_sql "$database" '模型配置,SQL 白名单' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=383"
     assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE r.role_id=1 AND m.parent_id=300 AND m.menu_type=0 AND m.permission IS NULL"
 done

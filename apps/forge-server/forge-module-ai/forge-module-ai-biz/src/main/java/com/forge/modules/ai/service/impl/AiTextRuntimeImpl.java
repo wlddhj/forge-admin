@@ -9,6 +9,7 @@ import com.forge.modules.ai.api.model.AiTextResult.Status;
 import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -94,6 +95,8 @@ public class AiTextRuntimeImpl implements AiTextRuntime {
 
     private ChatRequest chatRequest(AiTextRequest input) {
         var request = new ChatRequest();
+        request.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), UserContext.getCurrentUserId(),
+                "TEXT", null, null, null, null, List.of()));
         request.setContent(input.input());
         request.setTemperature(input.temperature());
         if (input.systemPrompt() != null && !input.systemPrompt().isBlank()) {

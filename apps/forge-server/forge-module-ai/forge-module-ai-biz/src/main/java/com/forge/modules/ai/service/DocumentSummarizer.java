@@ -1,7 +1,9 @@
 package com.forge.modules.ai.service;
 
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.dto.response.DocumentResponse;
@@ -40,6 +42,8 @@ public class DocumentSummarizer {
                 .replace("{max_length}", String.valueOf(maxLength == null ? 500 : maxLength));
 
         ChatRequest request = new ChatRequest();
+        request.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), UserContext.getCurrentUserId(),
+                "DOCUMENT", null, null, null, null, List.of()));
         ChatRequest.MessageItem system = new ChatRequest.MessageItem();
         system.setRole("system");
         system.setContent(prompt);

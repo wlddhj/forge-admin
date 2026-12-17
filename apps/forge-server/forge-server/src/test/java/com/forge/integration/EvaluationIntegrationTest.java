@@ -17,6 +17,7 @@ import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -193,14 +194,14 @@ class EvaluationIntegrationTest {
         var handler = new EvaluationTask(store, planner, rules, llm, mock(AiUsageRecorder.class), json);
         var actor = mock(AgentTaskActor.class);
         doAnswer(call -> { login(7, 2, ALL); return null; }).when(actor).restore(71L, 7L);
-        tasks = managed(new AgentTaskService(taskMapper, List.of(handler), actor, tenants, json, Runnable::run));
+        tasks = managed(new AgentTaskService(taskMapper, List.of(handler), actor, tenants, json, Runnable::run, mock(CostAdmission.class)));
         var bindings = managed(new AiTenantSkillBindingService(agents, null, null, session.getMapper(AiTenantSkillBindingMapper.class),
                 tenantSkills, tenants, json));
         var sources = new EvaluationSources(runs, store, scenarios, sets);
         var assistant = new EvaluationAssistant(store, sources, scenarios, rules, capabilities, resolver, llm, usage, json,
                 Validation.buildDefaultValidatorFactory().getValidator());
         var service = managed(new EvaluationService(store, rules, planner, handler, tasks, sets, batches,
-                items, json, scenarios, sources));
+                items, json, scenarios, sources, mock(CostAdmission.class)));
         var rollouts = managed(new EvaluationRollouts(store, reports, planner, batches, agents, bindings,
                 new AiSharedConfigAccess(tenants), json));
         var proxy = new ProxyFactory(new AiEvaluationController(service, reports, rollouts, sources, assistant));

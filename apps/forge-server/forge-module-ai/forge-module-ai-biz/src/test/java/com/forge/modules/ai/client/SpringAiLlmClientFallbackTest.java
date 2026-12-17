@@ -1,6 +1,7 @@
 package com.forge.modules.ai.client;
 
 import tools.jackson.databind.ObjectMapper;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -53,7 +54,7 @@ class SpringAiLlmClientFallbackTest {
         client = new SpringAiLlmClient(modelFactory, new ObjectMapper(), modelConfigMapper, sysConfigService,
                 aiModuleConfig, java.util.concurrent.Executors.newFixedThreadPool(2), java.util.concurrent.Executors.newFixedThreadPool(2),
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(), aiModuleConfig),
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient, mock(CostMeter.class));
         lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
     }
 

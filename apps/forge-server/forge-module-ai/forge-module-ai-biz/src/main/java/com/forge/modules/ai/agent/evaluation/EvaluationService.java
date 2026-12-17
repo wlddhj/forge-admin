@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.agent.Evaluation.Dataset;
 import com.forge.modules.ai.dto.agent.Evaluation.Options;
 import com.forge.modules.ai.dto.agent.Evaluation.Plan;
@@ -45,6 +46,7 @@ public class EvaluationService {
     private final ObjectMapper json;
     private final EvaluationScenarios scenarios;
     private final EvaluationSources sources;
+    private final CostAdmission admission;
 
     /** 维护者无需模型试跑权限即可读取可新建的场景及公开示例。 */
     public List<EvaluationScenario> scenarios() {
@@ -119,7 +121,10 @@ public class EvaluationService {
 
     private Ticket enqueue(Start request, Plan frozen, Long originId) {
         var set = store.dataset(request.setId());
-        var plan = planner.prepare(request, set, frozen).plan();
+        var sides = planner.prepare(request, set, frozen);
+        admission.requireModel(store.tenant(), sides.base().model());
+        admission.requireModel(store.tenant(), sides.candidate().model());
+        var plan = sides.plan();
         var batch = new AiEvaluationBatch();
         batch.setTenantId(store.tenant());
         batch.setCreateBy(UserContext.getCurrentUserId());

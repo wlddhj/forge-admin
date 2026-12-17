@@ -3,6 +3,7 @@ package com.forge.modules.ai.client;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.framework.localcache.LocalCaches;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -26,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,7 +73,7 @@ class FailoverRaceTest {
         client = new SpringAiLlmClient(modelFactory,
                 new ObjectMapper(), modelConfigMapper,
                 sysConfigService, aiModuleConfig, executor, executor, healthCache,
-                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient);
+                com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient, mock(CostMeter.class));
         lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
     }
 

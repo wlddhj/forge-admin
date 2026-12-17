@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -130,8 +131,9 @@ public class AiModelServiceImpl implements AiModelService {
         refreshAllModelStatus();
     }
 
+    /** 只修改显式传入的定价参数，生效时间与新价格同事务保存。 */
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void updateModelConfig(Long id, AiModelConfig config) {
         sharedConfigAccess.requirePlatformWriter();
         AiModelConfig existing = modelConfigMapper.selectById(id);
@@ -184,6 +186,14 @@ public class AiModelServiceImpl implements AiModelService {
         if (config.getThinkingDisabled() != null) {
             existing.setThinkingDisabled(config.getThinkingDisabled());
         }
+        validatePricing(config);
+        if (config.getContextWindow() != null) existing.setContextWindow(config.getContextWindow());
+        if (changed(config.getInputPrice(), existing.getInputPrice())
+                || changed(config.getOutputPrice(), existing.getOutputPrice())) {
+            if (config.getInputPrice() != null) existing.setInputPrice(config.getInputPrice());
+            if (config.getOutputPrice() != null) existing.setOutputPrice(config.getOutputPrice());
+            existing.setPriceTime(LocalDateTime.now());
+        }
         existing.setHealthStatus(0);
         modelConfigMapper.updateById(existing);
     }
@@ -217,8 +227,9 @@ public class AiModelServiceImpl implements AiModelService {
     }
 
     /** 新配置只能登记已实现调用通路的能力。 */
+    /** 新模型从首次配置时间开始计价，未配置的单价沿用数据库的未定价标记。 */
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public void addModelConfig(AiModelConfig config) {
         sharedConfigAccess.requirePlatformWriter();
         if (config.getModelName() == null || config.getModelName().isBlank()) {
@@ -252,6 +263,8 @@ public class AiModelServiceImpl implements AiModelService {
         if (config.getTemperature() == null) {
             config.setTemperature(new BigDecimal("0.7"));
         }
+        validatePricing(config);
+        config.setPriceTime(LocalDateTime.now());
         modelConfigMapper.insert(config);
     }
 
@@ -268,6 +281,22 @@ public class AiModelServiceImpl implements AiModelService {
         }
         modelConfigMapper.deleteById(id);
     }
+
+    /** 空值保留旧价，显式 0 标记待计价。拒绝会被数据库截断或舍入的金额。 */
+    private void validatePricing(AiModelConfig config) {
+        if (config.getContextWindow() != null && config.getContextWindow() <= 0) {
+            throw new BusinessException("上下文窗口必须大于零");
+        }
+        for (BigDecimal price : new BigDecimal[]{config.getInputPrice(), config.getOutputPrice()}) {
+            if (price != null && (price.signum() < 0 || price.compareTo(BigDecimal.valueOf(10000)) >= 0
+                    || price.stripTrailingZeros().scale() > 6)) throw new BusinessException("模型单价需在 0 至 9999.999999 之间，最多六位小数");
+        }
+    }
+
+    private boolean changed(BigDecimal input, BigDecimal current) {
+        return input != null && (current == null || current.compareTo(input) != 0);
+    }
+
     private void requireSupportedModelType(String modelType) {
         if (!AiModelTypes.supportsChat(modelType)) {
             throw new BusinessException("当前仅支持文本生成和多模态理解模型");

@@ -10,6 +10,7 @@ import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
 import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.entity.AiAgentTask;
 import com.forge.modules.ai.mapper.AiAgentTaskMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -58,10 +59,13 @@ public class AgentTaskService implements AgentTaskRuntime {
     private final TenantProperties tenants;
     private final ObjectMapper json;
     private final Executor executor;
+    private final CostAdmission admission;
     private final ConcurrentMap<String, ActiveTask> active = new ConcurrentHashMap<>();
 
     public AgentTaskService(AiAgentTaskMapper tasks, List<AgentTaskDefinition<?, ?, ?>> definitions, AgentTaskActor actor,
-                            TenantProperties tenants, ObjectMapper json, @Qualifier("agentTaskExecutor") Executor executor) {
+                            TenantProperties tenants, ObjectMapper json, @Qualifier("agentTaskExecutor") Executor executor,
+                            CostAdmission admission) {
+        this.admission = admission;
         this.tasks = tasks;
         this.definitions = definitions.stream().collect(Collectors.toUnmodifiableMap(
                 definition -> key(definition.code()), Function.identity()));
@@ -99,6 +103,8 @@ public class AgentTaskService implements AgentTaskRuntime {
         task.setCreateTime(LocalDateTime.now());
         try {
             tasks.insert(task);
+            // 新插入时检查，拒绝会回滚整个提交。并发重复发起仍可返回已存在的任务。
+            admission.requireRoom(owner.tenantId());
             return view(task);
         } catch (DuplicateKeyException duplicate) {
             // 唯一键仲裁并发发起。锁定读可看到另一事务刚提交的活跃记录。
@@ -154,6 +160,7 @@ public class AgentTaskService implements AgentTaskRuntime {
         if (QUEUED.equals(task.getStatus()) || RUNNING.equals(task.getStatus())) return view(task);
         if (!FAILED.equals(task.getStatus())) throw new BusinessException(409, "只有失败的任务可以重试");
 
+        admission.requireRoom(task.getTenantId());
         int completed = task.getCheckpointJson() == null ? 0 : task.getCompletedCount();
         String message = completed == 0 && task.getCompletedCount() > 0 ? "旧任务未保留已完成内容，等待从头重试"
                 : completed > 0 ? "已完成 " + completed + " 项，等待继续处理" : "等待重试";

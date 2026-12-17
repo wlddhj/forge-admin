@@ -70,8 +70,8 @@ public class OpenAiChatModelFactory {
         };
     }
 
-    /** 官方 SDK 内建重试次数（替代旧自建 RetryTemplate：2 次 × 3s 退避） */
-    private static final int SDK_MAX_RETRIES = 2;
+    /** 关闭 SDK 隐式重试，所有重试及主备切换必须逐次经过预算与结算。 */
+    private static final int SDK_MAX_RETRIES = 0;
 
     private final AiModuleConfig aiModuleConfig;
     private final Cache<Long, CachedModel> cache;

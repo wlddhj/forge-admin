@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiCostCallMapper">
+    <sql id="unpriced">
+        (input_price IS NULL OR input_price &lt;= 0 OR output_price IS NULL OR output_price &lt;= 0)
+        AND state IN ('SENT','PENDING')
+    </sql>
+    <sql id="scope">
+        FROM ai_cost_call WHERE deleted = 0 AND tenant_id = #{tenant} AND month_start = #{f.month}
+        <if test="owner != null">AND user_id = #{owner}</if>
+        <if test="f.userId != null and owner == null">AND user_id = #{f.userId}</if>
+        <if test="f.modelId != null">AND model_id = #{f.modelId}</if>
+        <if test="f.agentId != null">AND agent_id = #{f.agentId}</if>
+        <if test="f.botId != null">AND bot_id = #{f.botId}</if>
+        <if test="f.batchId != null">AND batch_id = #{f.batchId}</if>
+        <if test="f.runId != null">AND run_id = #{f.runId}</if>
+        <if test="f.taskId != null">AND task_id = #{f.taskId}</if>
+        <if test="f.jobId != null">AND job_id = #{f.jobId}</if>
+        <if test="f.skill != null">AND LOCATE(CONCAT('|', #{f.skill}, '|'), skill_refs) &gt; 0</if>
+        <if test="f.source != null">AND source = #{f.source}</if>
+        <if test="f.state != null">AND state = #{f.state}</if>
+        <if test="f.usageType != null">AND usage_type = #{f.usageType}</if>
+        <if test="f.unpriced == true">AND <include refid="unpriced"/></if>
+    </sql>
+    <sql id="sums">
+        COUNT(*) AS total, COUNT(sent_time) AS actual_calls,
+        COALESCE(SUM(CASE WHEN usage_type = 'ACTUAL' THEN input_tokens ELSE 0 END),0) AS input_tokens,
+        COALESCE(SUM(CASE WHEN usage_type = 'ACTUAL' THEN output_tokens ELSE 0 END),0) AS output_tokens,
+        COUNT(CASE WHEN usage_type = 'ESTIMATED' THEN 1 END) AS estimated,
+        COUNT(CASE WHEN usage_type = 'MISSING' AND sent_time IS NOT NULL THEN 1 END) AS missing,
+        COALESCE(SUM(amount),0) AS spent,
+        COALESCE(SUM(CASE WHEN state IN ('RESERVED','SENT','PENDING') THEN reserved ELSE 0 END),0) AS held,
+        COUNT(CASE WHEN state = 'PENDING' THEN 1 END) AS pending,
+        COUNT(CASE WHEN <include refid="unpriced"/> THEN 1 END) AS unpriced
+    </sql>
+    <select id="details" resultType="com.forge.modules.ai.entity.AiCostCall">
+        SELECT id, call_key, month_start, user_id, source, model_id, model_name, agent_id, team_id,
+               run_id, task_id, bot_id, job_id, execution_id, attempt_no, batch_id, skill_refs, price_version,
+               price_time, input_price, output_price, input_tokens, output_tokens, usage_type, state, reserved,
+               amount, is_success, duration_ms, sent_time, finish_time, create_time, resolve_time
+               <if test="owner == null">, resolve_by, resolve_note</if>
+        <include refid="scope"/> ORDER BY id DESC LIMIT #{f.pageSize} OFFSET #{offset}
+    </select>
+    <select id="summary" resultType="com.forge.modules.ai.dto.cost.Cost$Summary">
+        SELECT #{tenant} AS tenant_id, <include refid="sums"/> <include refid="scope"/>
+    </select>
+    <select id="platform" resultType="com.forge.modules.ai.dto.cost.Cost$Summary">
+        SELECT tenant_id, <include refid="sums"/> FROM ai_cost_call
+        WHERE deleted = 0 AND month_start = #{month} AND tenant_id &gt; #{after}
+        GROUP BY tenant_id ORDER BY tenant_id LIMIT 100
+    </select>
+</mapper>

@@ -1,7 +1,9 @@
 package com.forge.modules.ai.agent.skill;
 
+import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import com.forge.modules.ai.dto.skill.SkillDtos;
@@ -54,6 +56,8 @@ public class SkillTrialRunner {
             String guidance = skill == null ? "" : AgentSkillCatalog.render(List.of(skill));
             message.setContent(guidance + "仅处理虚构材料，不调用工具。只输出含 summary 和 next 两个非空字符串的 JSON 对象。");
             var request = new ChatRequest();
+            request.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), userId, "TRIAL", null, null, null, null,
+                    skill == null || skill.ref() == null ? List.of() : List.of(skill.ref())));
             request.setMessages(List.of(message));
             request.setContent(input);
             request.setTemperature(0.0);

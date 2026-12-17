@@ -99,7 +99,11 @@ public class OpenAiCompatStreamClient {
      */
     private final AtomicReference<String> lastGoodIp = new AtomicReference<>();
 
-    public record StreamRequest(String url, String apiKey, String body, Duration headersTimeout) {
+    /** beforeSend 在 TLS 握手成功后、写入第一个请求字节前执行，失败不得重发。 */
+    public record StreamRequest(String url, String apiKey, String body, Duration headersTimeout, Runnable beforeSend) {
+        public StreamRequest(String url, String apiKey, String body, Duration headersTimeout) {
+            this(url, apiKey, body, headersTimeout, () -> {});
+        }
 
         public StreamRequest(String url, String apiKey, String body) {
             this(url, apiKey, body, Duration.ofSeconds(60));
@@ -240,7 +244,7 @@ public class OpenAiCompatStreamClient {
                     throw new UpstreamStreamException("上游流式响应中断: " + e.getMessage(), e);
                 }
                 last = e;
-                log.warn("[原生流] 节点 {} 首字节超时或连接失败({})，切换下一候选",
+                log.warn("[原生流] 节点 {} 连接或握手失败({})，切换下一候选",
                         addr.getHostAddress(), e.getClass().getSimpleName());
             }
         }
@@ -258,6 +262,7 @@ public class OpenAiCompatStreamClient {
         long firstByteTimeout = Math.max(5_000, Math.min(30_000, request.headersTimeout().toMillis()));
         SSLSocket socket = (SSLSocket)
                 SSL_SOCKET_FACTORY.createSocket();
+        boolean writing = false;
         try {
             socket.connect(new InetSocketAddress(addr, port), CONNECT_TIMEOUT_MS);
             SSLParameters params = socket.getSSLParameters();
@@ -280,6 +285,8 @@ public class OpenAiCompatStreamClient {
                     + "Content-Length: " + request.body().getBytes(StandardCharsets.UTF_8).length + "\r\n"
                     + "Connection: close\r\n\r\n";
             OutputStream out = socket.getOutputStream();
+            request.beforeSend().run();
+            writing = true;
             out.write(head.getBytes(StandardCharsets.UTF_8));
             out.write(request.body().getBytes(StandardCharsets.UTF_8));
             out.flush();
@@ -304,6 +311,10 @@ public class OpenAiCompatStreamClient {
             BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8));
             long deadline = System.currentTimeMillis() + MAX_STREAM_DURATION.toMillis();
             readFrames(reader, sink, deadline, worstGap);
+        } catch (IOException failure) {
+            // 首帧前断开也可能已被供应商计费。仅连接、握手阶段允许换节点。
+            if (writing) throw new UpstreamStreamException("上游流式请求发出后连接中断", failure);
+            throw failure;
         } finally {
             try {
                 socket.close();

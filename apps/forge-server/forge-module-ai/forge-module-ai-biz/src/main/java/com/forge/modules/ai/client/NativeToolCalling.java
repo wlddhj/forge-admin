@@ -5,6 +5,7 @@ import com.forge.framework.localcache.LocalCaches;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.config.AiModuleConfig;
+import com.forge.modules.ai.cost.CostMeter;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -47,6 +48,7 @@ public class NativeToolCalling {
     private final ObjectMapper objectMapper;
     private final SysConfigService sysConfigService;
     private final AiModuleConfig aiModuleConfig;
+    private final CostMeter meter;
     /** 端点不支持 tools 的模型指纹缓存（配置变更指纹变化后自动重新探测） */
     private final Cache<String, Boolean> unsupportedCache;
 
@@ -54,7 +56,8 @@ public class NativeToolCalling {
                              ObjectMapper objectMapper,
                              SysConfigService sysConfigService,
                              AiModuleConfig aiModuleConfig,
-                             LocalCaches localCaches) {
+                             LocalCaches localCaches, CostMeter meter) {
+        this.meter = meter;
         this.modelFactory = modelFactory;
         this.objectMapper = objectMapper;
         this.sysConfigService = sysConfigService;
@@ -97,6 +100,7 @@ public class NativeToolCalling {
         response.setModelName(model.getModelName());
         response.setModelId(model.getId());
         response.setProvider(model.getProvider());
+        CostMeter.Ticket ticket = null;
         try {
             ChatModel chatModel = modelFactory.get(model);
             List<ToolCallback> callbacks = new ArrayList<>();
@@ -135,6 +139,7 @@ public class NativeToolCalling {
             // FQN-OK 原因：org.springframework.ai.chat.model.ChatResponse 与 com.forge.modules.ai.dto.response.ChatResponse 同名冲突，无法 import 简名
             AtomicReference<org.springframework.ai.chat.model.ChatResponse> aggregated = new AtomicReference<>(); // FQN-OK
             MessageAggregator aggregator = new MessageAggregator();
+            ticket = meter.start(request, model, modelFactory.resolveMaxTokens(model), () -> false);
             org.springframework.ai.chat.model.ChatResponse aiResponse = aggregator.aggregate( // FQN-OK
                             chatModel.stream(prompt).doOnNext(chunk -> {
                                 var output = chunk.getResult() == null ? null : chunk.getResult().getOutput();
@@ -187,6 +192,8 @@ public class NativeToolCalling {
                 throw new ToolsUnsupportedException("端点不支持原生 tool-calling: " + e.getMessage(), e);
             }
             throw e instanceof RuntimeException runtimeException ? runtimeException : new RuntimeException(e);
+        } finally {
+            if (ticket != null) meter.finish(ticket, response);
         }
         return response;
     }

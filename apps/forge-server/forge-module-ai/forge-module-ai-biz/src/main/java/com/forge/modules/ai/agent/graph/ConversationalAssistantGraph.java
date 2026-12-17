@@ -241,8 +241,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             var remaining = ctx.remainingBudget();
             try {
                 response = remaining == null
-                        ? nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta)
-                        : nativeToolCalling.call(buildNativeRequest(ctx, state), model, ctx.getToolRegistry(), null, onDelta, remaining);
+                        ? nativeToolCalling.call(ctx.budgeted(buildNativeRequest(ctx, state)), model, ctx.getToolRegistry(), null, onDelta)
+                        : nativeToolCalling.call(ctx.budgeted(buildNativeRequest(ctx, state)), model, ctx.getToolRegistry(), null, onDelta, remaining);
+            } catch (BusinessException denied) {
+                throw denied;
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
                 ctx.remainingBudget();
                 log.info("[agent-decision] native 不支持，回退 JSON 协议: {}", e.getMessage());
@@ -327,7 +329,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
         if (ctx.getInvocationScope() == null) {
             return llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning);
         }
-        var response = llmClient.chatForDecision(request, model, onDelta, onReasoning, remaining);
+        var response = llmClient.chatForDecision(ctx.budgeted(request), model, onDelta, onReasoning, remaining);
         if ("TIMEOUT".equals(response.getErrorCode())) {
             throw new BusinessException(504, "Agent 运行超时");
         }
@@ -593,7 +595,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             // 流式总结：token 级 CONTENT 增量事件，前端打字机渲染
             StringBuilder answerBuf = new StringBuilder();
             ctx.checkModelAccess();
-            llmClient.stream(request, model)
+            llmClient.stream(ctx.budgeted(request), model)
                     .doOnNext(frame -> {
                         String delta = extractContentDelta(frame);
                         if (delta != null && !delta.isEmpty()) {

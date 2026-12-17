@@ -24,6 +24,7 @@ import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.controller.admin.AiAgentController;
 import com.forge.modules.ai.controller.admin.AiAgentJobController;
+import com.forge.modules.ai.cost.CostAdmission;
 import com.forge.modules.ai.dto.agent.BotDtos.Version;
 import com.forge.modules.ai.dto.agent.JobExecution;
 import com.forge.modules.ai.dto.request.ChatRequest;
@@ -88,7 +89,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         jobMapper = session.getMapper(AiAgentJobMapper.class);
         var records = session.getMapper(AiAgentJobExecutionMapper.class);
         access = new JobAccess(jobMapper, records, tenants, mock(TenantApi.class), new AgentTaskActor(users, auth, tenants));
-        jobs = transactional(new JobExecutionQueue(access, jobMapper, records, runs, todos, time));
+        jobs = transactional(new JobExecutionQueue(access, jobMapper, records, runs, todos, time, mock(CostAdmission.class)));
         quartz = new AgentJobTask(access, jobs);
         jobSource = new JobWorker(jobs, access, time, records, session.getMapper(AiAgentConfigMapper.class),
                 mock(AiAgentTeamService.class), runner, new AgentProperties());

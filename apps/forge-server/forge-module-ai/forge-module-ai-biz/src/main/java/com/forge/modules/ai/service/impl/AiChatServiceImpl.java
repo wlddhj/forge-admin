@@ -8,6 +8,7 @@ import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.request.CreateConversationRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -164,6 +165,8 @@ public class AiChatServiceImpl implements AiChatService {
         }
         String input = content.length() > TITLE_INPUT_MAX_LEN ? content.substring(0, TITLE_INPUT_MAX_LEN) : content;
         ChatRequest titleRequest = new ChatRequest();
+        titleRequest.setCostOrigin(new Origin(TenantContextHolder.getTenantId(), conversation.getUserId(),
+                "TITLE", null, null, null, null, List.of()));
         titleRequest.setModelId(conversation.getModelId());
         titleRequest.setContent(TITLE_PROMPT_TEMPLATE + input);
         titleRequest.setTemperature(0.3);
@@ -432,6 +435,8 @@ public class AiChatServiceImpl implements AiChatService {
 
     /** 普通对话只在请求上游前构造副本，原消息、标题和日志参数均不混入参考资料。 */
     private ChatRequest forModel(ChatRequest original, ChatTurn turn) {
+        // 流式发起时登录线程可能已经退出，归属取已校验的会话快照。
+        original.setCostOrigin(new Origin(turn.tenantId(), turn.userId(), "CHAT", null, null, null, null, List.of()));
         if (turn.references() == null) return original;
         String references = turn.references().get();
         if (references.isBlank()) return original;
