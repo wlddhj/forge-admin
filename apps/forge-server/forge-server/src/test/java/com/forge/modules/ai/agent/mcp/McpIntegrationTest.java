@@ -27,6 +27,7 @@ import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.controller.admin.AiMcpController;
 import com.forge.modules.ai.controller.admin.AiMcpServiceController;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Save;
@@ -68,6 +69,7 @@ import java.util.function.Supplier;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +78,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -327,6 +330,162 @@ class McpIntegrationTest {
         assertThrows(BusinessException.class, () -> admin.trial(id, new Trial(2, "list_issues", Map.of())));
         admin.grant(id, new Grant(2, List.of("list_issues"), "octocat/Hello-World"));
         return id;
+    }
+
+    /** 真实授权事务和角色校验。未开启、错误服务、失效版本或私有仓库不得打开免审批。 */
+    @Test
+    void publicGrantVerifiesOutsideTransactionAndCannotCrossServiceOrTenant() {
+        long id = github();
+        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
+        assertFalse(only().publicRead());
+        login(7, "ai:mcp:query", "ai:mcp:register");
+        assertThrows(AccessDeniedException.class, () -> admin.grant(id, request));
+        login(8, ALL);
+        assertThrows(BusinessException.class, () -> admin.grant(id, request));
+        login(7, ALL);
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, request.tools(), request.repository(), true)));
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, List.of(), request.repository(), true)));
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, request.tools(), "owner/..", true)));
+        verify(remote, times(0)).publicRepositoryId(any(), anyLong());
+        when(remote.publicRepositoryId(eq(request.repository()), anyLong())).thenAnswer(inv -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            throw new McpFailure(McpFailure.Reason.DENIED);
+        }).thenReturn(321L);
+        tx.executeWithoutResult(ignored -> assertThrows(BusinessException.class, () -> admin.grant(id, request)));
+        assertFalse(only().publicRead());
+        assertEquals(3, only().revision());
+        tx.executeWithoutResult(ignored -> admin.grant(id, request));
+        assertTrue(only().publicRead());
+        assertEquals(4, only().revision());
+        assertEquals(List.of("ALWAYS", "FIRST", "NONE"), registry.mcpCandidates().getFirst().approvalOptions());
+        assertEquals(321L, jdbc.queryForObject("select public_repository_id from ai_mcp_service", Long.class));
+        assertTrue(admin.probe(id, 4).getData().success());
+        assertTrue(only().publicRead());
+    }
+
+    @Test
+    void publicVerificationExplainsBlockedDnsAndRateLimitWithoutChangingGrants() {
+        long id = github();
+        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
+        when(remote.publicRepositoryId(any(), anyLong())).thenThrow(new McpFailure(McpFailure.Reason.ADDRESS))
+                .thenThrow(new McpFailure(McpFailure.Reason.LIMITED));
+        var blocked = assertThrows(BusinessException.class, () -> admin.grant(id, request));
+        assertTrue(blocked.getMessage().contains("api.github.com"));
+        assertTrue(blocked.getMessage().contains("Fake-IP"));
+        assertTrue(assertThrows(BusinessException.class, () -> admin.grant(id, request)).getMessage().contains("限流"));
+        assertEquals(3, only().revision());
+        assertEquals(request.tools(), only().grants());
+        assertFalse(only().publicRead());
+    }
+
+    /** 只撤销部分工具无需联网，不能夹带换仓、增加工具或改变保留工具的绑定。 */
+    @Test
+    void offlinePublicReadReductionOnlyRetainsExistingBindings() {
+        long id = github();
+        var original = only().tools().getFirst();
+        var issues = new Tool(original.name(), original.title(), null, original.fingerprint(),
+                new Form(true, original.form().schema(), null, null));
+        var commits = new Tool("list_commits", "提交记录", null, "commits", issues.form());
+        when(remote.probe(any(), any())).thenReturn(List.of(issues, commits));
+        assertTrue(admin.probe(id, 3).getData().success());
+        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
+        String repo = "octocat/Hello-World";
+        var both = List.of(issues.name(), commits.name());
+        admin.grant(id, new Grant(4, both, repo, true));
+        var binding = only().tools().getFirst().form().agentCode();
+        properties.setEnabled(false);
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(5, List.of(issues.name()), "a/b", true)));
+        admin.grant(id, new Grant(5, List.of(issues.name()), repo, true));
+        assertTrue(only().publicRead());
+        assertEquals(List.of(issues.name()), only().grants());
+        assertEquals(binding, only().tools().getFirst().form().agentCode());
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(6, both, repo, true)));
+        verify(remote, times(1)).publicRepositoryId(any(), anyLong());
+    }
+
+    @Test
+    void genericMcpCannotUsePublicReadEvenWithARepositoryName() {
+        long id = prepareOnline();
+        assertThrows(BusinessException.class, () -> admin.grant(id,
+                new Grant(2, List.of(ORDERS.name()), "octocat/Hello-World", true)));
+        verify(remote, times(0)).publicRepositoryId(any(), anyLong());
+        assertFalse(only().publicRead());
+    }
+
+    @Test
+    void publicVerificationCannotOverwriteConcurrentRevocation() {
+        long id = github();
+        when(remote.publicRepositoryId(any(), anyLong())).thenAnswer(inv -> {
+            admin.grant(id, new Grant(3, List.of()));
+            return 321L;
+        });
+        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
+        assertEquals(409, assertThrows(BusinessException.class, () -> admin.grant(id, request)).getCode());
+        assertTrue(only().grants().isEmpty());
+        assertFalse(only().publicRead());
+    }
+
+    /** 验证开启后仍需独立选择，执行前复查公开性，仓库同名重建和在途转私有均不得交出结果。 */
+    @Test
+    void publicReadChecksCurrentIdentityBeforeDispatchAndAfterResponse() {
+        long id = github();
+        String code = registry.mcpDefinitions().getFirst().code();
+        var caller = ToolExecutionContext.of(71L, 7L);
+        when(remote.publicRepositoryId(eq("octocat/Hello-World"), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
+                AgentJson.write(List.of(code)));
+        assertTrue(registry.interactiveRun(caller, false).forAgent(61L, null, caller).requiresApproval(List.of(code)));
+        jdbc.update("update ai_agent_access set approval_json=?,revision=2 where agent_id=61",
+                AgentJson.write(new AgentAccessPolicy.Settings(Map.of(code, "NONE"))));
+        var run = registry.interactiveRun(caller, false).forAgent(61L, null, caller, 91L);
+        assertFalse(run.requiresApproval(List.of(code)));
+        assertThrows(BusinessException.class, () -> run.execute(code, Map.of("owner", "someone"), caller));
+        var calls = new AtomicInteger();
+        when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            calls.incrementAndGet();
+            return "公开仓库结果";
+        });
+        var out = (AgentToolOutput) run.execute(code, Map.of(), caller);
+        assertTrue(run.mcpEvidence(code, AgentJson.write(out.modelData())).contains("公开仓库结果"));
+        verify(remote, times(3)).publicRepositoryId(eq("octocat/Hello-World"), anyLong());
+        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(999L, 321L)
+                .thenThrow(new McpFailure(McpFailure.Reason.DENIED), new McpFailure(McpFailure.Reason.TIMEOUT));
+        assertEquals(403, assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller)).getCode());
+        assertEquals(1, calls.get());
+        var revoked = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        assertEquals(403, revoked.getCode());
+        assertFalse(revoked.getMessage().contains("公开仓库结果"));
+        assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
+        assertEquals(2, calls.get());
+        assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        assertEquals("TIMEOUT", api.setting().getData().calls().getFirst().resultCode());
+        assertEquals(2, calls.get());
+    }
+
+    /** 即使停止外呼也可关闭资格。恢复后原工具编码和已保存的免审批策略全部失效。 */
+    @Test
+    void revokingAndReenablingPublicReadRequiresFreshAgentBinding() {
+        long id = github();
+        var caller = ToolExecutionContext.of(71L, 7L);
+        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
+        String old = registry.mcpDefinitions().getFirst().code();
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,approval_json,revision) values(7,61,0,?,?,1)",
+                AgentJson.write(List.of(old)), AgentJson.write(new AgentAccessPolicy.Settings(Map.of(old, "NONE"))));
+        var directory = registry.interactiveRun(caller, false).forAgent(61L, null, caller, 91L);
+        assertFalse(directory.requiresApproval(List.of(old)));
+        properties.setEnabled(false);
+        admin.grant(id, new Grant(4, List.of("list_issues"), "octocat/Hello-World", false));
+        assertFalse(only().publicRead());
+        verify(remote, times(1)).publicRepositoryId(any(), anyLong());
+        properties.setEnabled(true);
+        admin.grant(id, new Grant(5, List.of("list_issues"), "octocat/Hello-World", true));
+        assertFalse(old.equals(registry.mcpDefinitions().getFirst().code()));
+        assertThrows(BusinessException.class, () -> directory.execute(old, Map.of(), caller));
+        assertTrue(registry.interactiveRun(caller, false).forAgent(61L, null, caller, 91L).availableTools(null).isEmpty());
+        verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
     }
 
     /** 存量 GitHub 服务默认放宽时限。调节和还原都不应丢失仓库或生成新的 Agent 工具编码。 */

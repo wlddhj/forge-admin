@@ -6,17 +6,23 @@ import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -46,6 +52,67 @@ class McpToolCallTest {
         assertTrue(item.allowed());
         var form = new Form(true, item.form().schema(), "octocat/Hello-World", "mcp_test");
         return new Tool(item.name(), item.title(), null, item.fingerprint(), form);
+    }
+
+    /** 核验请求与 MCP 通道分开构建。只发固定地址、公开仓库路径和四个非敏感头。 */
+    @Test
+    void repositoryLookupNeverIncludesMcpCredentialsOrArguments() {
+        var request = McpTransport.repositoryRequest("octocat/Hello-World");
+        assertEquals("GET", request.method());
+        assertEquals("https://api.github.com/repos/octocat/Hello-World", request.url().toString());
+        assertNull(request.body());
+        assertEquals(Set.of("Accept", "Accept-Encoding", "User-Agent", "Cache-Control"), request.headers().names());
+        for (String invalid : List.of("org/..", "org/repo?a=b", "org/repo/other", "other.example/path#part")) {
+            assertThrows(BusinessException.class, () -> McpTransport.repositoryRequest(invalid));
+        }
+    }
+
+    /** 拒绝跟随仓库重定向、过大响应和限流页面，避免用错误内容确认仓库公开。 */
+    @Test
+    void repositoryLookupRejectsRedirectsRateLimitsAndInvalidResponses() throws IOException {
+        var response = new Response.Builder().request(McpTransport.repositoryRequest("org/repo"))
+                .protocol(Protocol.HTTP_1_1).message("test").header("Content-Type", "application/json; charset=utf-8")
+                .body(ResponseBody.create("{}", null));
+        for (int status : List.of(301, 307, 401, 403, 404, 500)) {
+            assertEquals(McpFailure.Reason.DENIED, assertThrows(McpFailure.class,
+                    () -> McpTransport.readRepository(response.code(status).build())).reason);
+        }
+        response.header("X-RateLimit-Remaining", "0");
+        for (int status : List.of(403, 429)) {
+            assertEquals(McpFailure.Reason.LIMITED, assertThrows(McpFailure.class,
+                    () -> McpTransport.readRepository(response.code(status).build())).reason);
+        }
+        assertEquals("{}", McpTransport.readRepository(response.code(200).build()));
+        response.header("Content-Type", "text/html").body(ResponseBody.create("{}", null));
+        assertThrows(McpFailure.class, () -> McpTransport.readRepository(response.build()));
+        response.header("Content-Type", "application/json").body(ResponseBody.create(" ".repeat(McpTransport.MAX_BYTES + 1), null));
+        assertEquals(McpFailure.Reason.TOO_LARGE, assertThrows(McpFailure.class,
+                () -> McpTransport.readRepository(response.build())).reason);
+    }
+
+    /** 匿名响应必须同时匹配仓库名、编号和两项公开标记，拒绝缺项、类型强转及非官方服务。 */
+    @Test
+    void publicReadRequiresUnambiguousGitHubMetadata() {
+        var transport = mock(McpTransport.class);
+        var client = new McpClient(transport);
+        String repo = "octocat/Hello-World";
+        String valid = """
+                {"id":321,"full_name":"OctoCat/Hello-World","private":false,"visibility":"public"}
+                """;
+        when(transport.repositoryMetadata(repo, 123L)).thenReturn(valid);
+        assertEquals(321L, client.publicRepositoryId(repo, 123L));
+        for (String invalid : List.of("{}", "not-json", valid + "{}", valid.replace("321", "0"),
+                valid.replace("321", "\"321\""), valid.replace("321", "3.21"),
+                valid.replace("false", "true"), valid.replace("false", "\"false\""),
+                valid.replace("public", "internal"), valid.replace("visibility", "label"),
+                valid.replace("OctoCat", "transfer"), valid.replace("321", "321,\"id\":123"))) {
+            when(transport.repositoryMetadata(repo, 123L)).thenReturn(invalid);
+            assertThrows(McpFailure.class, () -> client.publicRepositoryId(repo, 123L));
+        }
+        assertTrue(McpTools.githubRead(URL, bound(DETAIL)));
+        assertFalse(McpTools.githubRead("https://api.githubcopilot.com.example/mcp", bound(ISSUES)));
+        assertFalse(McpTools.githubRead("https://api.githubcopilot.com:444/mcp", bound(ISSUES)));
+        assertFalse(McpTools.githubRead(URL, new Tool("issue_write", "写入", null, "fake", bound(ISSUES).form())));
     }
 
     @Test
@@ -94,7 +161,7 @@ class McpToolCallTest {
         String legacy = """
                 [{"name":"order_backlog_summary","title":"订单积压","reason":null,"fingerprint":"old"}]
                 """;
-        var old = new Row(1, "ERP", "ERP", "https://example.org/mcp", null, legacy, "[]", null, 1, null);
+        var old = new Row(1, "ERP", "ERP", "https://example.org/mcp", null, legacy, "[]", null, 1, null, null);
         assertEquals(new Tool(McpTools.ORDERS, "订单积压", null, "old"), McpDirectory.tools(old).getFirst());
     }
 

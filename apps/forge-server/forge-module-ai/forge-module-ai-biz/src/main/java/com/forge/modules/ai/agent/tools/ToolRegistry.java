@@ -301,7 +301,9 @@ public class ToolRegistry {
             if (scope == null || scope.teamId() != null || !requiresCaller(tool)) {
                 throw new BusinessException(403, "MCP 工具仅限已授权的独立对话");
             }
-            return assistantAccess.asCaller(scope.caller(), () -> external.read(args, () -> checkReplay(tool.name(), context)));
+            boolean publicRead = ToolApprovals.NONE.equals(approvalMode(tool));
+            return assistantAccess.asCaller(scope.caller(),
+                    () -> external.read(args, publicRead, () -> checkReplay(tool.name(), context)));
         }
         if (tool instanceof DocumentSearchTool search) {
             if (scope == null) throw new BusinessException(403, "当前 Agent 未绑定个人知识库");

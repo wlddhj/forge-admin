@@ -129,6 +129,27 @@ describe('Agent 知识与工具授权', () => {
     wrapper.unmount()
   })
 
+  it('仅当后端开放公开仓库资格时可选择免审批，保存前明确提示跨会话外发', async () => {
+    api.tools.mockResolvedValue({
+      revision: 7, codes: ['mcp_issue_read'], approvals: { mcp_issue_read: 'ALWAYS' },
+      candidates: [{ code: 'mcp_issue_read', title: 'GitHub 详情', risk: 'HIGH', requiresApproval: true,
+        approvalOptions: ['ALWAYS', 'FIRST', 'NONE'] }]
+    })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const wrapper = open('tools')
+    await flushPromises()
+    expect(wrapper.findAllComponents({ name: 'ElOption' }).map(item => item.props('label')))
+      .toEqual(['每次审批', '首次审批', '免审批'])
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'NONE')
+    await flushPromises()
+    expect(wrapper.text()).toContain('公开仓库查询将跳过人工待办')
+    await wrapper.findAll('button').find(b => b.text() === '保存白名单')!.trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('新会话也可直接发送查询参数'), expect.any(String), expect.anything())
+    expect(api.updateTools).toHaveBeenCalledWith(11, 7, ['mcp_issue_read'], { mcp_issue_read: 'NONE' })
+    wrapper.unmount()
+  })
+
   it('点击引用才加载内容，失权后重新核对并移除旧片段', async () => {
     api.citation.mockResolvedValueOnce({ fileName: '资料.md', snippet: '<i>样本</i>', citation: '[D9:content:11-12]' })
       .mockRejectedValueOnce(new Error('失效'))

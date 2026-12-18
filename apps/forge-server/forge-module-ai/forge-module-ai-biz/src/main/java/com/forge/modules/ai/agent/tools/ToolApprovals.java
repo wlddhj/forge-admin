@@ -21,20 +21,21 @@ public final class ToolApprovals {
 
     /** 静态候选不接受客户端传入的工具类型或风险。 */
     public static Candidate candidate(AgentToolDefinition definition) {
-        return candidate(definition, false);
+        return candidate(definition, null);
     }
 
-    /** 动态工具必须从已校验的服务目录取出，不能靠名称或自报的模块名获得首次审批资格。 */
+    /** 动态工具必须从已校验的服务目录取出，不能靠名称或自报的模块名降低审批下限。 */
     public static Candidate candidate(AgentTool tool) {
-        return candidate(tool.definition(), tool instanceof McpAgentTool external && external.repositoryScoped());
+        return candidate(tool.definition(), tool instanceof McpAgentTool external ? external : null);
     }
 
-    private static Candidate candidate(AgentToolDefinition definition, boolean repositoryScoped) {
+    private static Candidate candidate(AgentToolDefinition definition, McpAgentTool external) {
         List<String> options;
         if (definition.effect() == AgentToolDefinition.Effect.WRITE || "sql_query".equals(definition.code())) {
             options = List.of(REQUIRED);
-        } else if (repositoryScoped) {
-            options = List.of(ALWAYS, FIRST);
+        } else if (external != null && external.repositoryScoped()) {
+            // 第一项始终是旧客户端和新勾选工具的默认值。租户允许免审批不会自动改变 Agent 策略。
+            options = external.publicReadEnabled() ? List.of(ALWAYS, FIRST, NONE) : List.of(ALWAYS, FIRST);
         } else if (definition.requiresApproval() || definition.code().startsWith("mcp_")) {
             options = List.of(REQUIRED);
         } else if (definition.scope() == AgentToolDefinition.Scope.BUSINESS) {

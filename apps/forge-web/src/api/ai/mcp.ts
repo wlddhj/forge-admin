@@ -74,6 +74,8 @@ export interface McpService {
   callbackId: string | null
   tools: McpTool[]
   grants: string[]
+  /** 服务已允许为公开仓库选择免审批。旧后端缺少本字段时隐藏开关。 */
+  publicRead?: boolean
   checkedAt: number | null
   revision: number
   /** 空值表示自动选择服务默认时限，实际秒数由后端计算。 */
@@ -121,9 +123,9 @@ export const mcpApi = {
   probe: (row: McpService, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/probe', null,
       { signal, timeout: mcpRequestTimeoutMs, params: { revision: row.revision } }).then(r => r.data),
-  /** 完整替换指定服务的只读授权。空数组表示全部撤销。 */
-  grant: (row: McpService, tools: string[], repository?: string) =>
-    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository }),
+  /** 完整替换只读授权。空数组撤销全部。publicRead 仅申请免审批资格，仓库身份由后端核验。 */
+  grant: (row: McpService, tools: string[], repository?: string, publicRead?: boolean) =>
+    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository, publicRead }),
   /** 手动试查已授权的工具。GitHub 仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
   trial: (row: McpService, name: string, args: Record<string, unknown>, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/trial', { revision: row.revision, name, arguments: args },

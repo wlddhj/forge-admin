@@ -3,7 +3,7 @@
 <mapper namespace="com.forge.modules.ai.mapper.AiMcpServiceMapper">
     <sql id="view">
         SELECT id, service_code AS code, display_name AS name, endpoint, callback_id, catalog_json AS catalog,
-               grants_json AS grants, checked_at, revision, timeout_seconds FROM ai_mcp_service
+               grants_json AS grants, checked_at, revision, timeout_seconds, public_repository_id FROM ai_mcp_service
         WHERE tenant_id = #{tenant} AND deleted = 0
     </sql>
     <select id="list" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
@@ -38,18 +38,18 @@
     </update>
     <update id="edit">
         UPDATE ai_mcp_service SET display_name = #{row.name}, endpoint = #{row.endpoint}, callback_id = #{row.callbackId},
-            timeout_seconds = #{row.timeoutSeconds}, credential_cipher = #{cipher}, catalog_json = NULL, checked_at = NULL, grants_json = '[]',
+            timeout_seconds = #{row.timeoutSeconds}, credential_cipher = #{cipher}, catalog_json = NULL, checked_at = NULL, public_repository_id = NULL, grants_json = '[]',
             revision = revision + 1, update_by = #{user}
         <include refid="current"/>
     </update>
     <update id="tools">
         UPDATE ai_mcp_service SET grants_json = #{grants}, revision = revision + 1, update_by = #{user},
-            catalog_json = #{catalog}
+            catalog_json = #{catalog}, public_repository_id = #{publicRepositoryId}
             <if test="tested">, checked_at = CURRENT_TIMESTAMP</if>
         <include refid="current"/>
     </update>
     <update id="remove">
-        UPDATE ai_mcp_service SET deleted = id, credential_cipher = NULL, grants_json = '[]', catalog_json = NULL,
+        UPDATE ai_mcp_service SET deleted = id, public_repository_id = NULL, credential_cipher = NULL, grants_json = '[]', catalog_json = NULL,
             revision = revision + 1, update_by = #{user}
         <include refid="current"/>
     </update>

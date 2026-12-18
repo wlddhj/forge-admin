@@ -762,7 +762,7 @@ forge:
 3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。只填写 GitHub 仓库网址中 `github.com/` 后的所有者和仓库名，例如 `github/github-mcp-server`。`owner/repo` 是格式示例，照填会查询名为 `owner/repo` 的仓库。保存后，后端为每次查询填入固定仓库，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
 4. 点 **试查工具**。列表首次可直接点 **开始试查**，也可以选择 `OPEN`、输入标签并按回车。每页默认 5 条，最多 20 条。切换到 **Issue 详情**，填入上一步返回的编号，选 `get` 查看详情或 `get_comments` 查看评论。试查消耗真实调用额度，结果不发给模型。
 5. 进入 **智能体管理 → 目标 Agent → 白名单**，核对服务编码和仓库，勾选需要的工具并保存。已有工具要继续使用时保留勾选。此操作需要 `ai:agent:query` 和 `ai:agent:tools`。只在使用 `conversational-assistant` 图的独立对话中开放。全局目录不列出外部服务，单个 Agent 的工具视图只返回本人当前可用的外部工具。
-6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。默认每次查询都在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。仅限定仓库的 GitHub 工具可改用[首次审批](#230-agent-工具审批策略)。团队、BOT、定时任务和自动业务诊断不继承这项能力。
+6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。默认每次查询都在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。限定仓库的 GitHub 工具可改用[首次审批](#230-agent-工具审批策略)，公开仓库还可单独配置[免审批](#231-github-公开仓库免审批)。团队、BOT、定时任务和自动业务诊断不继承这项能力。
 
 **复查公开 Issue。** 如果授权仓库是 `github/github-mcp-server`，可先试查 **Issue 详情**，选择 `get` 并输入 `110`。再向 Agent 提问「请用 GitHub 只读工具查询 github/github-mcp-server 的 Issue #110，给出原始英文标题、编号、状态和标签，并用一句中文概括问题。」核对待办只读取这一条 Issue。批准后在「最近调用」中应新增一次 `issue_read` 对话查询，结果可与 [GitHub 页面](https://github.com/github/github-mcp-server/issues/110) 核对。详见[联调记录](ai-upgrade-plan.md#6c-github-真实联调记录)。
 
@@ -803,7 +803,7 @@ forge:
 
 | 方式 | 如何设置 | 运行时行为 |
 | --- | --- | --- |
-| 免审批 | 普通对话只读工具的默认值 | 通过权限和资源检查后直接查询。文档检索仍只读本人绑定的文档 |
+| 免审批 | 普通对话只读工具默认采用。官方 GitHub 公开仓库的指定只读工具需[分两步开启](#231-github-公开仓库免审批) | 通过权限和资源检查后直接查询，新会话也生效。文档检索仍只读本人绑定的文档 |
 | 首次审批 | 仅可为限定仓库的官方 GitHub 只读工具选择 | 审批人核对本轮参数和复用范围。批准且查询和运行都成功后，同一会话中的后续单项查询可直接调用 |
 | 每次审批 | GitHub 默认采用，普通对话只读工具也可收紧到此方式 | 本轮调用进入人工待办，批准后才继续。下一轮重新确认 |
 | 强制审批 | SQL、其他声明需审的工具和通用 MCP 由平台锁定 | 每轮确认。业务写入和 BOT 汇报继续由各自的业务候选人审批 |
@@ -814,6 +814,20 @@ forge:
 **复用边界**　只限同一租户、用户、会话、Agent、仓库工具及白名单版本。没有会话编号、一次申请多个工具调用、未完成、失败、驳回和历史待办均不产生可复用的审批。新开会话、修改白名单、换仓、服务撤权再授权或原记录被清理后，都需要重新审批。每次执行仍复查调用者、最新白名单和服务授权。团队专家、定时任务遵循各自的工具范围和审批策略，不能复用对话 MCP。
 
 **接口兼容**　GET 返回候选工具的 `approvalOptions`，第一项为默认值。PUT 提交 `revision`、`codes` 和 `approvals`，策略映射的键必须与已勾选的编码完全一致。可用值为 `NONE`、`FIRST`、`ALWAYS`、`REQUIRED`，禁用时直接移出 `codes`。旧版只提交编码的请求保留已选工具的策略。冲突时重新打开确认，避免覆盖其他管理员修改。
+
+### 2.31 GitHub 公开仓库免审批
+
+**适用范围**　仅限[已适配的 GitHub 只读工具](#229-通用-mcp-工具与-agent-集成)，包括 Issue 列表及详情、拉取请求列表及详情、提交记录。只能选择该服务实际发现并授权的工具。私有仓库保留每次或首次审批，通用 MCP 仍强制审批。
+
+1. **允许服务使用免审批。** 具有 `ai:mcp:query`、`ai:mcp:manage` 的授权人进入 **MCP 工具 → 在线服务 → 工具授权**，勾选只读工具，填写公开仓库，例如 `github/github-mcp-server`。勾选 **允许 Agent 对此公开仓库配置免审批** 并保存。仅开启此项不会改变已有 Agent 的审批方式。
+2. **在 Agent 上按工具选择。** 具有 `ai:agent:query`、`ai:agent:tools` 的管理员打开 **智能体管理 → 目标 Agent → 白名单**。例如将「Issue 列表」改为「免审批」，将「Issue 详情」保留「每次审批」。核对外发提示并保存。对当前租户内有权调用这个 Agent 和 MCP 的所有用户生效。
+3. **验证。** 在独立对话中请求「查询授权仓库最新的 1 条 Issue，只用列表工具」。新会话也可直接查询。在「运行历史 → 步骤明细」确认审批方式，在「MCP 工具 → 最近调用」确认本次工具名与结果。单独请求详情仍需等待审批。同一轮还使用了需要审批的工具时，仍可能产生待办。
+
+**公开性核验**　开启、增加工具或换仓时，后端匿名读取 [GitHub 仓库元数据](https://docs.github.com/en/rest/repos/repos#get-a-repository)，仅向 `https://api.github.com/repos/{owner}/{repo}` 提交仓库路径，不带 MCP 令牌、对话或工具参数。请仅对允许披露仓库名的公开仓库申请。服务端核对完整名称、公开状态和仓库编号，核验失败保留原授权。真正的 MCP 查询仍使用已登记的只读凭据，仅允许访问所绑定仓库。
+
+**执行保护**　发送工具参数前和收到结果后各匿名核验一次，使用本轮剩余时限，每次最多 5 秒。仓库转私有、同名重建、重定向、超时、限流或无法确认时，停止查询或丢弃在途结果。不会复用历史回答代替查询。免审批仅省去人工确认，调用人权限、参数校验、配额、结果过滤和审计保持生效。
+
+**排查和撤销**　连接测试只检查 MCP 地址。申请免审批还需所有后端节点可通过 HTTPS 访问 `api.github.com`。遇到非公网地址提示时，检查后端 DNS。使用 Clash Fake-IP 时，将 `api.github.com` 与 `api.githubcopilot.com` 一并加入 `fake-ip-filter`，保留公网地址校验。若无法访问仓库接口，可改用每次或首次审批。只需调整单个 Agent 时直接修改白名单。关闭服务级免审批会使该服务原工具绑定失效，需重新勾选。仅撤销部分工具时无需联网，同仓库其余工具保留绑定。
 
 ## 3. 前端页面
 
@@ -1139,7 +1153,7 @@ forge:
 | PUT | `/ai/mcp/services/{id}` | `ai:mcp:register`。另带 `revision`，编码不可修改。`timeoutSeconds` 传 `null` 恢复默认，仅改超时保留授权 |
 | DELETE | `/ai/mcp/services/{id}?revision=…` | `ai:mcp:register`。删除指定版本的服务 |
 | POST | `/ai/mcp/services/{id}/probe?revision=…` | `ai:mcp:register`。测试并更新工具清单 |
-| PUT | `/ai/mcp/services/{id}/grants` | `ai:mcp:manage`。提交 `revision` 和完整 `tools` 名称数组。勾选 GitHub 工具时另填 `repository`，空数组全部撤权 |
+| PUT | `/ai/mcp/services/{id}/grants` | `ai:mcp:manage`。提交 `revision` 和完整 `tools` 名称数组。GitHub 工具另填 `repository`，`publicRead` 为可选的公开仓库免审批开关，省略按关闭处理。空数组全部撤权 |
 | POST | `/ai/mcp/services/{id}/reports/{name}?revision=…` | `ai:mcp:report`。手动查询已授权的订单或库存汇总 |
 | GET | `/ai/mcp/services/demo` | 查看模拟服务的工具及拦截原因 |
 | POST | `/ai/mcp/services/demo/{name}` | 试查固定模拟结果 |
@@ -1187,7 +1201,7 @@ ai:
 | `ai_assistant_setting` | 个人助手设置 | 账号和租户唯一，保存默认目标、并发修订号与方法重置版本 |
 | `ai_assistant_method_use` | 单轮方法引用 | 每次运行或普通回复只关联一份方法，不保存方法正文。移除后仍用于历史过滤 |
 | `ai_mcp_setting` | 租户回执服务 | 租户唯一，记录服务编码、绑定指纹、版本和限流窗口。停用保留窗口 |
-| `ai_mcp_service` | 在线 MCP 服务 | 租户内活动编码唯一，保存 HTTPS 地址、可选超时秒数、可选回调、加密令牌、发现快照、授权清单与版本 |
+| `ai_mcp_service` | 在线 MCP 服务 | 租户内活动编码唯一，保存 HTTPS 地址、可选超时秒数、可选回调、加密令牌、发现快照、授权清单与版本。`public_repository_id` 仅保存服务端核验过的 GitHub 仓库编号，空值关闭免审批 |
 | `ai_mcp_call` | MCP 测试与查询审计 | 按租户和随机请求编号标识调用。记录操作人、调用类型、动态工具名、服务、耗时、超时阶段及时限和结果分类，不存地址、令牌、参数或响应 |
 | `ai_application_preference` | 本人应用收藏与最近使用 | `tenant_id`、`user_id`、`app_key` 唯一，`favorite_time` 和 `visit_time` 独立。通用 SQL 目录禁止读取 |
 | `ai_chat_conversation` | 对话会话 | `conversation_id`（业务ID）、`user_id`、`model_id`、`title`、`summary`、`total_messages`、`total_tokens`、`total_cost`、`last_message_time` |
@@ -1288,6 +1302,8 @@ ai:
 **5B-2 成本与预算**　已有 5B-1.2 库先备份，部署后端前执行[成本与预算增量脚本](../../sql/upgrade-20261217-ai-cost-budget.sql)或等价的 `V2026121715__ai_cost_budget.sql`。新库使用最新的 `sql/init.sql` 和 `sql/init-ai.sql`。新增模型计价生效时间和三张租户表，不回填历史调用。新权限默认仅授予内置平台角色。所有节点更新后刷新菜单、字典和权限缓存，按需给套餐和角色分配[相关权限](#416-成本与预算)，重新登录。先核对单价、窗口和真实账单，再逐步启用硬限额。降级前关闭硬限额，暂停新请求和调度，处理在途记录并保留账本。旧节点不能执行金额限制。
 
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
+
+**6D+ MCP 分级审批策略**　完成 6D 后备份旧库，执行[公开仓库增量脚本](../../sql/upgrade-20261218-ai-mcp-public-read.sql)或对应的 `V2026121807__ai_mcp_public_read.sql`，新库使用最新 `sql/init-ai.sql`。可空列 `ai_mcp_service.public_repository_id` 默认关闭，重复执行保留已有选择。复用 6D 字典和权限。更新所有后端节点及管理端后再开启。回退前先将相关工具改回每次或首次审批，关闭服务级免审批，处理在途查询，重新勾选需要保留的工具。确认白名单生效后再回退应用，保留可空列与审计。
 
 **6D Agent 工具审批策略**　已升级到 6C 的旧库按顺序执行下方的超时脚本及[审批策略脚本](../../sql/upgrade-20261218-ai-tool-approval.sql)（对应 `V2026121806__ai_tool_approval.sql`），再更新所有后端节点、管理端并刷新 `ai_tool_approval` 字典。新库使用最新 `sql/init-ai.sql`。旧白名单策略列和历史待办指纹均为空，原有审批不会自动复用。旧节点无法识别租户新增的每次审批限制，回退前应先关闭这些工具并处理在途请求，保留可空列和索引。
 

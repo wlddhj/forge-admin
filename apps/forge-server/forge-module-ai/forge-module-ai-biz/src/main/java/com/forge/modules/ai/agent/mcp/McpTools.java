@@ -34,6 +34,12 @@ final class McpTools {
         return "https".equals(uri.getScheme()) && "api.githubcopilot.com".equalsIgnoreCase(uri.getHost());
     }
 
+    /** 平台审批下限只对官方地址和本地已适配的只读契约开放。通用服务不能凭同名、声明或仓库参数降低审批。 */
+    static boolean githubRead(String endpoint, Tool tool) {
+        return tool != null && tool.allowed() && tool.form() != null && tool.form().github()
+                && GITHUB.containsKey(tool.name()) && McpEndpoint.valid(endpoint) && github(URI.create(endpoint));
+    }
+
     static boolean report(String name) {
         return ORDERS.equals(name) || INVENTORY.equals(name);
     }

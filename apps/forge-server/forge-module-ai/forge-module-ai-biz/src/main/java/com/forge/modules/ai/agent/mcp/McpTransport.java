@@ -57,6 +57,67 @@ final class McpTransport implements AutoCloseable {
         return new Exchange(endpoint, token, Duration.ofSeconds(timeoutSeconds), managed);
     }
 
+    /** 仅按仓库路径构造匿名 GET，不接受调用方指定的地址、MCP 凭据、会话或业务参数。 */
+    static Request repositoryRequest(String repository) {
+        return new Request.Builder().url("https://api.github.com/repos/" + McpArguments.repository(repository))
+                .header("Accept", "application/vnd.github+json").header("Accept-Encoding", "identity")
+                .header("User-Agent", "Forge-MCP").header("Cache-Control", "no-cache").get().build();
+    }
+
+    /** 核验仓库公开性，只允许固定域名。在调用前后复核时不能延长原服务的总时限。 */
+    String repositoryMetadata(String repository, long deadline) {
+        var request = repositoryRequest(repository);
+        // 域名解析计入核验时限，独立连接池确保只使用这次校验通过的公网地址。
+        var timeout = Duration.ofSeconds(5);
+        long limit = Math.min(deadline, System.nanoTime() + timeout.toNanos());
+        var connection = connection(request.url().uri(), true, timeout, limit);
+        try {
+            var call = connection.newCall(request);
+            long left = limit - System.nanoTime();
+            if (left <= 0) throw new McpFailure(Reason.TIMEOUT);
+            call.timeout().timeout(left, TimeUnit.NANOSECONDS);
+            try (var response = call.execute()) {
+                return readRepository(response);
+            }
+        } catch (CharacterCodingException invalid) {
+            throw new McpFailure(Reason.INVALID);
+        } catch (InterruptedIOException timeoutError) {
+            throw new McpFailure(Reason.TIMEOUT);
+        } catch (IOException invalid) {
+            throw new McpFailure(Reason.UNAVAILABLE);
+        } finally {
+            connection.connectionPool().evictAll();
+        }
+    }
+
+    /** 只接受完整的 JSON 成功响应。重定向可能指向其他仓库，限流和错误页也不能作为公开证明。 */
+    static String readRepository(Response response) throws IOException {
+        if (response.code() == 429 || response.code() == 403 && "0".equals(response.header("X-RateLimit-Remaining"))) {
+            throw new McpFailure(Reason.LIMITED);
+        }
+        if (response.code() != 200) throw new McpFailure(Reason.DENIED);
+        var body = response.body();
+        McpFailure.require(body != null && "application/json".equalsIgnoreCase(
+                response.header("Content-Type", "").split(";", 2)[0].trim()));
+        byte[] bytes = body.byteStream().readNBytes(MAX_BYTES + 1);
+        if (bytes.length > MAX_BYTES) throw new McpFailure(Reason.TOO_LARGE);
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    /** 各轮复用 HTTP 客户端的安全设置，连接和 DNS 结果只在本轮使用。 */
+    private OkHttpClient connection(URI endpoint, boolean managed, Duration timeout, long deadline) {
+        var builder = http.newBuilder().connectionPool(new ConnectionPool(1, timeout.toMillis(), TimeUnit.MILLISECONDS))
+                .connectTimeout(timeout).readTimeout(timeout).writeTimeout(timeout);
+        if (managed) {
+            var addresses = endpoints.resolve(endpoint, deadline);
+            builder.dns(host -> {
+                if (!host.equalsIgnoreCase(endpoint.getHost())) throw new UnknownHostException();
+                return addresses;
+            });
+        }
+        return builder.build();
+    }
+
     /** 在首个请求之前解析一次在线登记的域名。预置地址仅来自受控部署配置。 */
     final class Exchange implements Channel {
         private final URI endpoint;
@@ -87,16 +148,7 @@ final class McpTransport implements AutoCloseable {
             // 初始化、通知、发现和查询在同一轮复用已建立的 TLS 连接，避免重复握手耗尽整轮时限。
             // 每轮独占连接池，严禁跨调用、用户或租户复用连接，断开重连也只能使用本轮核验的地址。
             // 读写和连接不能被 HTTP 客户端的默认时限提前截断，每次 POST 仍只分配整轮剩余时间。
-            var builder = http.newBuilder().connectionPool(new ConnectionPool(1, timeout.toMillis(), TimeUnit.MILLISECONDS))
-                    .connectTimeout(timeout).readTimeout(timeout).writeTimeout(timeout);
-            if (managed) {
-                var addresses = endpoints.resolve(endpoint, deadline);
-                builder.dns(host -> {
-                    if (!host.equalsIgnoreCase(endpoint.getHost())) throw new UnknownHostException();
-                    return addresses;
-                });
-            }
-            connection = builder.build();
+            connection = connection(endpoint, managed, timeout, deadline);
         }
 
         /** 正常、超时、撤权、协议失败都立即释放本轮空闲连接。调度线程池仍由组件共享。 */

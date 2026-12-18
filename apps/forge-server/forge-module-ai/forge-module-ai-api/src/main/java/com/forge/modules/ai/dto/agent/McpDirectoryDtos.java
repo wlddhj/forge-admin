@@ -34,10 +34,13 @@ public final class McpDirectoryDtos {
         @Override public String toString() { return "MCP 服务登记"; }
     }
 
-    /** 授权只接收当前已测试版本中明确支持的工具名。空列表撤销全部授权。 */
+    /** 仅接受已测试的只读工具。publicRead 只申请资格，仓库编号由服务端核验。旧请求默认关闭。 */
     public record Grant(@NotNull @Positive Integer revision, @NotNull @Size(max = 64)
                         List<@NotNull @Pattern(regexp = "[a-zA-Z0-9_.-]{1,128}") String> tools,
-                        @Size(max = 140) String repository) {
+                        @Size(max = 140) String repository, Boolean publicRead) {
+        /** 未明确申请免审批的仓库保留原审批下限。 */
+        public Grant(Integer revision, List<String> tools, String repository) { this(revision, tools, repository, false); }
+
         /** 保留 6B+ 的本地汇总和回执授权。 */
         public Grant(Integer revision, List<String> tools) { this(revision, tools, null); }
     }
@@ -52,9 +55,9 @@ public final class McpDirectoryDtos {
     /** 只保留支持的参数结构。仓库及 Agent 工具编码由服务端在明确授权后绑定，撤权即清空。 */
     public record Form(boolean github, Map<String, Object> schema, String repository, String agentCode) {}
 
-    /** 供 Mapper 内部使用的服务快照。catalog 为发现结果，grants 为实际授权名称，均不含远端描述。 */
+    /** 供 Mapper 内部使用的服务快照。catalog 为发现结果，grants 为实际授权名称，均不含远端描述。publicRepositoryId 为空时禁止免审批。 */
     public record Row(long id, String code, String name, String endpoint, Long callbackId, String catalog,
-                      String grants, LocalDateTime checkedAt, int revision, Integer timeoutSeconds) {}
+                      String grants, LocalDateTime checkedAt, int revision, Integer timeoutSeconds, Long publicRepositoryId) {}
 
     /** 经过校验的名称、本地用途、不可授权原因和契约指纹。reason 非空时禁止勾选。 */
     public record Tool(String name, String title, String reason, String fingerprint, Form form) {
@@ -67,10 +70,10 @@ public final class McpDirectoryDtos {
         public boolean allowed() { return reason == null; }
     }
 
-    /** 管理端投影。仅登记人员可见地址，任何人都不能查看令牌。超时同时返回可空的设置值和实际秒数。 */
+    /** 管理端投影。仅登记人员可见地址，任何人都不能查看令牌。publicRead 表示租户已开放免审批选项，调用时仍须复核。 */
     public record Item(String id, String code, String name, String endpoint, String callbackId,
                        List<Tool> tools, List<String> grants, LocalDateTime checkedAt, int revision,
-                       Integer timeoutSeconds, int effectiveTimeoutSeconds) {}
+                       Integer timeoutSeconds, int effectiveTimeoutSeconds, boolean publicRead) {}
 
     /** 仅包含当前租户在线登记的服务。onlineAllowed 为 false 时仍可管理登记、撤权和使用演示。 */
     public record Directory(boolean onlineAllowed, List<Item> services) {}

@@ -14,6 +14,7 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.api.agent.ScopedReadTool;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Outcome;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
@@ -129,6 +130,27 @@ public class McpService {
         });
     }
 
+    /** 只有授权人能申请公开仓库免审批。先在事务外核验，失败不改变原授权，关闭和撤权无需联网。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void grant(long id, Grant input) {
+        long tenant = directory.tenant("ai:mcp:manage");
+        var checked = directory.validateGrant(tenant, id, input);
+        Long repositoryId = checked.retainedRepositoryId();
+        if (Boolean.TRUE.equals(input.publicRead()) && repositoryId == null) {
+            if (mapper.acquire(tenant, null, PER_MINUTE) != 1) throw new BusinessException("核验过于频繁，请稍后重试");
+            try {
+                repositoryId = client.publicRepositoryId(input.repository(), Long.MAX_VALUE);
+            } catch (McpFailure unavailable) {
+                if (unavailable.reason == Reason.ADDRESS) {
+                    throw new BusinessException("api.github.com 解析到了非公网地址，请检查后端 DNS 或将此域名加入代理的 Fake-IP 排除列表");
+                }
+                if (unavailable.reason == Reason.LIMITED) throw new BusinessException("GitHub 仓库核验已限流，请稍后重试");
+                throw new BusinessException("无法确认该仓库公开。请核对仓库名、公开状态和 api.github.com 访问，或关闭免审批后保存");
+            }
+        }
+        directory.grant(tenant, checked, input, repositoryId);
+    }
+
     /** 无参的租户汇总独立授权，前后两次读取同一行版本，拒绝在途撤权或删除。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Outcome report(long id, int revision, String name) {
@@ -160,7 +182,7 @@ public class McpService {
         var row = directory.require(tenant, id, trial.revision());
         var tool = McpDirectory.authorized(row, trial.name());
         if (tool == null || tool.form() == null) throw new BusinessException(403, "请先授权此只读工具");
-        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", () -> directory.tenant("ai:mcp:debug"));
+        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", false, () -> directory.tenant("ai:mcp:debug"));
     }
 
     /**
@@ -168,12 +190,13 @@ public class McpService {
      * 在途授权检查失败时丢弃外部结果并抛出 403，让工具步骤与 MCP 审计保留相同的拒绝原因。
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Runnable recheck) {
+    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, boolean publicRead, Runnable recheck) {
         long tenant = tenant("ai:agent:run", "ai:mcp:invoke");
-        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, recheck);
+        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, publicRead, recheck);
     }
 
-    private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose, Runnable recheck) {
+    private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose,
+                            boolean publicRead, Runnable recheck) {
         var checked = McpArguments.validate(tool, args);
         long user = UserContext.getCurrentUserId();
         return audit(tenant, purpose, row.code(), tool.name(), () -> {
@@ -184,12 +207,29 @@ public class McpService {
                 recheck.run();
             };
             guard.run();
+            var server = McpDirectory.server(tenant, row);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(server.effectiveTimeoutSeconds());
             String token = acquire(tenant, row);
-            String result = client.invoke(McpDirectory.server(tenant, row), token, tool, checked, guard);
-            guard.run();
+            // MCP 握手和发现不含业务参数。只在真实发送前与接收后匿名核验，避免列表浏览触发外呼。
+            Runnable dispatch = publicRead ? () -> {
+                guard.run();
+                verifyPublicRepository(row, tool, deadline);
+                guard.run();
+            } : guard;
+            String result = client.invoke(server, token, tool, checked, dispatch);
+            dispatch.run();
             McpFailure.require(result != null && !result.isBlank());
             return new Outcome(true, result);
         });
+    }
+
+    /** 仓库同名重建也会改变编号，绝不把原免审批授权移交给新仓库。 */
+    private void verifyPublicRepository(Row row, Tool tool, long deadline) {
+        Long expected = row.publicRepositoryId();
+        if (expected == null || expected <= 0 || !McpTools.githubRead(row.endpoint(), tool)
+                || expected != client.publicRepositoryId(tool.form().repository(), deadline)) {
+            throw new McpFailure(Reason.DENIED);
+        }
     }
 
     /** 模型读回本轮证据或复用审批凭据时也必须持有同一个仍有效的工具授权。 */

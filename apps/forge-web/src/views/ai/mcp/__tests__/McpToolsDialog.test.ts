@@ -15,11 +15,11 @@ const commits: McpTool = {
 }
 let wrapper: VueWrapper
 
-async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true) {
+async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true, publicRead?: boolean) {
   permission.mockReturnValue(manage)
   const row: McpService = {
     id: '2', name: 'GitHub Repos', code: 'GITHUB_REPOS', checkedAt: 100, revision: 3,
-    endpoint: null, callbackId: null, tools, grants
+    endpoint: null, callbackId: null, tools, grants, publicRead
   }
   wrapper = mount(McpToolsDialog, {
     props: { modelValue: true, row, online },
@@ -71,11 +71,51 @@ describe('MCP 工具授权弹窗', () => {
   })
 
   it('查看权限只能核对仓库和授权，不能编辑或保存', async () => {
-    await openDialog([commits], [commits.name], false)
+    await openDialog([commits], [commits.name], false, true, true)
     expect(wrapper.text()).toContain('已授权 1 / 1')
     expect(wrapper.get('#mcp-repository').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.tool input').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.public-read input').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.el-dialog__footer').text()).toBe('关闭')
+  })
+
+  it('公开仓库默认关闭，明确申请后核验失败保留表单供修改', async () => {
+    const row = await openDialog([commits], [commits.name], true, true, false)
+    const box = wrapper.get('.public-read input')
+    expect((box.element as HTMLInputElement).checked).toBe(false)
+    await box.setValue(true)
+    expect(wrapper.text()).toContain('匿名向 GitHub 核验仓库')
+    grant.mockRejectedValueOnce(new Error('暂时无法核验'))
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenCalledWith(row, [commits.name], 'github/github-mcp-server', true)
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    await wrapper.get('#mcp-repository').setValue('octocat/Hello-World')
+    await flushPromises()
+    expect((wrapper.get('.public-read input').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenLastCalledWith(row, [commits.name], 'octocat/Hello-World', false)
+  })
+
+  it('服务停用后可只撤销部分工具，保留原仓库其他工具的免审批资格', async () => {
+    const issues = { ...commits, name: 'list_issues', title: 'Issue 列表' }
+    const row = await openDialog([commits, issues], [commits.name, issues.name], true, false, true)
+    await wrapper.get('.tool input').setValue(false)
+    expect(wrapper.text()).toContain('仅撤销未选工具，无需联网')
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenCalledWith(row, [issues.name], 'github/github-mcp-server', true)
+  })
+
+  it('服务停用后允许关闭免审批，并提示旧绑定将失效', async () => {
+    const row = await openDialog([commits], [commits.name], true, false, true)
+    await wrapper.get('.public-read input').setValue(false)
+    expect(wrapper.text()).toContain('旧工具绑定将失效')
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenCalledWith(row, [commits.name], 'github/github-mcp-server', false)
   })
 
   it('保存期间锁定工具和仓库，避免提交后继续修改选择', async () => {

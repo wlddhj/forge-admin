@@ -92,14 +92,14 @@ public class AiMcpServiceController {
         return Result.success(service.probe(id, revision));
     }
 
-    /** 替换本服务的只读授权，提交空数组即撤销。 */
+    /** 替换本服务的只读授权，空列表撤销。仅明确开启公开仓库免审批资格时发起匿名核验。 */
     @PutMapping("/{id}/grants")
     @PreAuthorize(VIEW + " and hasAuthority('ai:mcp:manage')")
     @Operation(summary = "设置 MCP 只读工具授权")
     @OperationLog(title = "设置 MCP 只读工具授权", businessType = OperationLog.BusinessType.UPDATE,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<Void> grant(@PathVariable @Positive long id, @Valid @RequestBody Grant input) {
-        directory.grant(id, input);
+        service.grant(id, input);
         return Result.success();
     }
 

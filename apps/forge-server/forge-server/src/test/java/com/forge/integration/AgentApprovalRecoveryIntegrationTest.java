@@ -135,6 +135,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -864,17 +865,22 @@ class AgentApprovalRecoveryIntegrationTest {
 
     /** 复用生产审批图和恢复队列，仅模拟 MCP 外呼与模型两个边界。 */
     private String configureMcp(boolean github, String policyMode) {
+        return configureMcp(github, policyMode, false);
+    }
+
+    private String configureMcp(boolean github, String policyMode, boolean publicReadEnabled) {
         String code = "mcp_list_issues_12ab";
         var provider = mock(McpAgentTool.Provider.class);
         var tool = mock(McpAgentTool.class);
         when(tool.name()).thenReturn(code);
         when(tool.repositoryScoped()).thenReturn(github);
+        when(tool.publicReadEnabled()).thenReturn(publicReadEnabled);
         when(tool.definition()).thenReturn(new AgentToolDefinition(code, "GITHUB · Issue 列表 · octocat/Hello-World",
                 "MCP", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true, "只读查询", AgentToolDefinition.objectSchema(Map.of())));
         when(tool.highRisk()).thenReturn(true);
         when(tool.effect()).thenReturn(Effect.READ);
-        when(tool.read(any(), any())).thenAnswer(inv -> {
-            inv.<Runnable>getArgument(1).run();
+        when(tool.read(any(), anyBoolean(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(2).run();
             toolCalls.incrementAndGet();
             return new AgentToolOutput(Map.of("ref", "test-ref"), null, "已查询");
         });
@@ -906,6 +912,29 @@ class AgentApprovalRecoveryIntegrationTest {
 
     private AiAgentRun chat(long conversation) {
         return runner.runStream(config, conversation, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    /** 服务开放资格后仍须逐项选择。免审批跨会话生效，每轮重新执行工具，收紧策略后恢复提审。 */
+    @Test
+    void publicReadNeedsExplicitAgentPolicyAndStillRecordsEachExecution() {
+        String code = configureMcp(true, null, true);
+        long id = config.getId();
+        assertEquals("ALWAYS", access.tools(id).approvals().get(code));
+        assertEquals("WAITING_APPROVAL", chat(101L).getStatus());
+        access.updateTools(id, new ToolUpdate(1, List.of(code), Map.of(code, "NONE")));
+        for (long conversation : List.of(102L, 103L)) {
+            var run = chat(conversation);
+            assertEquals("SUCCEEDED", run.getStatus());
+            assertNull(pending(run.getId()));
+            var step = json.readTree(jdbc.queryForObject(
+                    "select step_output from ai_agent_run_step where run_id=? and tool_name=?", String.class, run.getId(), code));
+            assertEquals("NONE", step.path("approvalMode").asString());
+            assertFalse(step.path("approved").asBoolean(true));
+        }
+        assertEquals(2, toolCalls.get());
+        access.updateTools(id, new ToolUpdate(2, List.of(code), Map.of(code, "FIRST")));
+        assertEquals("WAITING_APPROVAL", chat(103L).getStatus());
+        assertEquals(2, toolCalls.get());
     }
 
     /** 工具重新绑定后必须重新提审，旧问题与回答只供用户查看，不能交给下一轮决策模型。 */

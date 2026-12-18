@@ -42,6 +42,17 @@
         </span>
         <p v-if="switchingRepo" class="warning">保存后旧仓库的工具绑定将失效，请到「智能体管理 → 白名单」重新勾选新仓库的工具。</p>
         <p v-else-if="validRepository" class="hint">仅查询此仓库。更换仓库或重新授权后需重新绑定。</p>
+        <!-- 仅支持该开关的后端可申请免审批资格。切换仓库后需重新主动勾选。 -->
+        <template v-if="row.publicRead !== undefined">
+          <el-checkbox v-model="publicRead" class="public-read"
+            :disabled="!editable || saving || !validRepository || (!online && !publicRead)">
+            允许 Agent 对此公开仓库配置免审批
+          </el-checkbox>
+          <p v-if="reducingPublicRead" class="hint">仅撤销未选工具，无需联网。其余工具保留原绑定，免审批查询时仍会核验仓库。</p>
+          <p v-else-if="publicRead" class="hint">保存时将匿名向 GitHub 核验仓库。还需在「智能体管理 → 白名单」逐项选择免审批。核验失败时停止免审批查询。</p>
+          <p v-else-if="row.publicRead && !switchingRepo" class="warning">关闭后本服务的旧工具绑定将失效，需在 Agent 白名单重新勾选。</p>
+          <p v-else class="hint">默认每次审批。私有仓库请保持关闭，仍可在 Agent 白名单选择首次审批。</p>
+        </template>
       </div>
       <!-- 仅有受限工具时直接展示原因。受限项不参与授权勾选，避免长列表淹没可用工具。 -->
       <details v-if="blockedGroups.length" class="blocked" :open="!available.length">
@@ -75,7 +86,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown, FolderOpened, InfoFilled, Lock, Search } from '@element-plus/icons-vue'
 import { mcpApi, type McpService, type McpTool } from '@/api/ai/mcp'
@@ -114,12 +125,19 @@ const revoking = computed(() => props.row.grants.length > 0 && !checked.value.le
 const original = props.row.tools.find(tool => tool.form?.repository)?.form?.repository ?? ''
 const repository = ref(original)
 const github = computed(() => props.row.tools.some(tool => tool.form?.github && checked.value.includes(tool.name)))
+const publicRead = ref(props.row.publicRead === true)
+watch([repository, github], () => { publicRead.value = false })
 const validRepository = computed(() => /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(repository.value)
   && !/\/\.{1,2}$/.test(repository.value))
 // 仓库参与后端工具编码的计算。仅在已有授权换仓时提醒重新绑定，首次授权和撤销不受影响。
 const switchingRepo = computed(() => github.value && !!original && validRepository.value && repository.value !== original)
+// 同一仓库只减少已授权工具时，后端无需重新外呼，不提示已完成新的公开性核验。
+const reducingPublicRead = computed(() => publicRead.value && props.row.publicRead && github.value
+  && repository.value === original && checked.value.length < props.row.grants.length
+  && checked.value.every(name => props.row.grants.includes(name)))
 const changed = computed(() => {
   if (github.value && !validRepository.value) return false
+  if (github.value && publicRead.value !== !!props.row.publicRead) return true
   return (github.value && repository.value !== original) || checked.value.length !== props.row.grants.length
     || checked.value.some(name => !props.row.grants.includes(name))
 })
@@ -129,15 +147,19 @@ async function save() {
   if (!editable.value || saving.value || !changed.value) return
   saving.value = true
   try {
-    if (github.value) await mcpApi.grant(props.row, checked.value, repository.value)
+    if (github.value && props.row.publicRead !== undefined) {
+      await mcpApi.grant(props.row, checked.value, repository.value, publicRead.value)
+    } else if (github.value) await mcpApi.grant(props.row, checked.value, repository.value)
     else await mcpApi.grant(props.row, checked.value)
     if (disposed) return
     if (switchingRepo.value) ElMessage.success('仓库已更换，请到「智能体管理 → 白名单」重新勾选工具')
+    else if (publicRead.value && !reducingPublicRead.value) ElMessage.success('公开仓库已核验，可到「智能体管理 → 白名单」逐项选择免审批')
     else ElMessage.success(checked.value.length ? '工具授权已更新' : '已撤销全部工具授权')
     visible.value = false
     emit('success')
   } catch {
-    if (disposed) return
+    // 匿名核验失败时保留工具和仓库，方便纠正仓库名或主动关闭免审批后重试。
+    if (disposed || publicRead.value) return
     visible.value = false
     emit('refresh')
   } finally {

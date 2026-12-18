@@ -33,6 +33,7 @@
               <el-tag size="small" effect="plain" :type="row.grants.length ? 'success' : 'info'">
                 {{ !row.checkedAt ? '待测试' : '已授权 ' + row.grants.length + ' / ' + row.tools.length }}
               </el-tag>
+              <el-tag v-if="row.publicRead" size="small" effect="plain" type="warning">允许配置公开仓库免审批</el-tag>
             </div>
             <div v-if="row.endpoint || row.callbackId" class="meta line">
               <span v-if="row.endpoint" class="endpoint" :title="row.endpoint">{{ row.endpoint }}</span>

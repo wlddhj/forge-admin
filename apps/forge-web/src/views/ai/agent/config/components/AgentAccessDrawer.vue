@@ -50,6 +50,11 @@
         <p v-if="policy.candidates.some(item => item.code.startsWith('mcp_'))">
           MCP 仅供有调用权限的用户在独立对话中使用。查询参数会发往外部服务，结果会交给模型总结。
         </p>
+        <p v-if="policy.candidates.some(item => item.approvalOptions?.includes('FIRST') && !item.approvalOptions.includes('NONE'))">
+          如需免审批，请先在「MCP 工具 → 工具授权」开启 GitHub 公开仓库免审批资格。
+        </p>
+        <el-alert v-if="usesPublicRead" type="warning" :closable="false" show-icon title="公开仓库查询将跳过人工待办"
+          description="对有调用权限的用户，新会话也可直接外发查询参数。仓库转为私有或无法核验时，系统会停止免审批查询。" />
         <el-alert v-if="usesFirst" type="warning" :closable="false" show-icon title="首次审批仅在同一会话内有效"
           description="首次批准并查询成功后，同一用户使用该 Agent 的同一仓库工具，后续单次查询可更换参数直接执行。新会话、换仓或修改白名单后需重新审批。" />
         <p v-if="!policy.candidates.length">该 Agent 没有声明可用工具。</p>
@@ -109,6 +114,7 @@ const codes = ref<string[]>([])
 const { getDictLabel: approvalLabel } = useDict(DICT_TYPE.AI_TOOL_APPROVAL)
 const approvals = ref<Record<string, ToolApproval>>({})
 const usesFirst = computed(() => codes.value.some(code => approvals.value[code] === 'FIRST'))
+const usesPublicRead = computed(() => codes.value.some(code => code.startsWith('mcp_') && approvals.value[code] === 'NONE'))
 const selected = ref<KnowledgeDocument[]>([])
 const results = ref<KnowledgeDocument[]>([])
 const keyword = ref('')
@@ -203,7 +209,8 @@ const save = async () => {
   try {
     if (policy.value) {
       const plan = codes.value.length ? '将允许 ' + codes.value.length + ' 个工具，其他工具将被禁用。' : '将禁用所有工具。'
-      const notice = usesFirst.value ? '首次审批通过并查询成功后，同一会话内可自动发送后续查询参数。' : ''
+      const notice = (usesFirst.value ? '首次审批通过并查询成功后，同一会话内可自动发送后续查询参数。' : '')
+        + (usesPublicRead.value ? '免审批的 GitHub 工具在新会话也可直接发送查询参数，无需人工确认。' : '')
       const confirmed = await ElMessageBox.confirm(plan + notice + '变更会影响当前租户的所有用户及待审批任务，已有首次审批将失效。', '更新租户白名单',
         { type: 'warning', confirmButtonText: '确认更新', cancelButtonText: '取消' }).then(() => true, () => false)
       if (!confirmed || current !== generation) return

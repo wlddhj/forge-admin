@@ -23,6 +23,24 @@ import java.util.Map;
 class McpClient {
     private final McpTransport transport;
 
+    /** 仅明确公开且全名相符的 GitHub 仓库返回稳定编号。不可用、转私有或响应含糊时拒绝免审批。 */
+    long publicRepositoryId(String repository, long deadline) {
+        try {
+            var data = AgentJson.readCommand(transport.repositoryMetadata(repository, deadline), JsonNode.class);
+            var id = data.path("id");
+            var hidden = data.path("private");
+            if (id.isIntegralNumber() && id.canConvertToLong() && id.longValue() > 0
+                    && repository.equalsIgnoreCase(data.path("full_name").stringValue())
+                    && hidden.isBoolean() && !hidden.booleanValue()
+                    && "public".equals(data.path("visibility").stringValue())) {
+                return id.longValue();
+            }
+        } catch (JacksonException invalid) {
+            throw new McpFailure(Reason.INVALID);
+        }
+        throw new McpFailure(Reason.DENIED);
+    }
+
     /** 测试只握手和分页发现，绝不发送 tools/call。 */
     List<Tool> probe(Server server, String token) {
         try (var channel = open(server, token, true)) {
