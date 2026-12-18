@@ -8,7 +8,8 @@ import { prepareStart } from '../../assistant/start'
 
 const api = vi.hoisted(() => ({
   setting: vi.fn(), get: vi.fn(), models: vi.fn(), messages: vi.fn(), post: vi.fn(), turn: vi.fn(),
-  list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn()
+  list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn(),
+  run: vi.fn(), steps: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
   'ai:application:query', 'ai:chat:query', 'ai:chat:create', 'ai:agent:query', 'ai:agent:run', 'ai:team:query'
@@ -20,7 +21,8 @@ vi.mock('@/api/ai/experiencePlus', () => ({ methodApi: api }))
 vi.mock('@/utils/sse', () => ({ createSSE: () => ({ connectPost: api.post, abort: vi.fn() }) }))
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/api/ai/agent', () => ({
-  getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream
+  getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream,
+  getAgentRun: api.run, getAgentSteps: api.steps
 }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: api.teams }))
 vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationMessages: api.messages, getConversationList: async () => ({ list: [] }) }))
@@ -37,7 +39,10 @@ const enter = async (aiApp?: string, start?: ReturnType<typeof prepareStart>) =>
   chat = mount(Chat, { global: {
     plugins: [router, ElementPlus],
     directives: { permission: () => {} },
-    stubs: { ChatHistory: { template: '<div />', methods: { clearSearch() {} } }, AgentStepTimeline: true, Checked: true, CaretRight: true, Loading: true }
+    stubs: {
+      ChatHistory: { template: '<div />', methods: { clearSearch() {} } },
+      Checked: true, CaretRight: true, Loading: true, CircleCheckFilled: true, CircleCloseFilled: true, WarningFilled: true
+    }
   } })
   await flushPromises()
   return router
@@ -67,6 +72,39 @@ describe('应用中心与个人助手进入对话', () => {
   afterEach(() => {
     chat?.unmount()
     ElMessage.closeAll()
+    vi.useRealTimers()
+  })
+
+  it('另一节点处理审批后，轮询清除待办提示并补录缺失的工具结果，不重复实时步骤', async () => {
+    const runId = '9007199254740993'
+    api.stream.mockImplementation(async (_, send) => {
+      send({ event: 'STEP_END', node: 'approval', name: '人工确认',
+        data: { seq: 1, status: 'INTERRUPTED', output: '等待人工确认' } })
+      send({ event: 'APPROVAL_REQUIRED', data: { runId } })
+    })
+    api.run.mockResolvedValueOnce({ status: 'RUNNING' }).mockResolvedValueOnce({ status: 'SUCCEEDED', finalAnswer: '未取得数据' })
+    api.steps.mockResolvedValue([
+      { seq: 1, nodeName: 'approval', stepType: 'INTERRUPT', status: 'SUCCESS' },
+      { seq: 2, nodeName: 'tools', stepType: 'TOOL', toolName: 'issue_read', status: 'FAILED',
+        errorMsg: 'ACCESS_DENIED', stepOutput: '不可展示的外部结果' }
+    ])
+    await enter('agent:7')
+    vi.useFakeTimers()
+    await chat.get('textarea').setValue('查 Issue')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    expect(chat.text()).toContain('已生成待办')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(chat.text()).not.toContain('等待人工确认')
+    expect(chat.text()).toContain('人工审批已处理')
+    expect(api.steps).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(api.run).toHaveBeenCalledWith(runId)
+    expect(api.steps.mock.calls).toEqual([[runId]])
+    expect(chat.text()).not.toContain('人工审批已处理')
+    expect(chat.findAll('.step-title').map(item => item.text())).toEqual(['人工确认', '工具结果: issue_read'])
+    expect(chat.text()).toContain('权限不足或工具已关闭')
+    expect(chat.text()).not.toContain('不可展示的外部结果')
   })
 
   it('同名同号的团队与单 Agent 精确切换，不自动创建会话或发送消息', async () => {

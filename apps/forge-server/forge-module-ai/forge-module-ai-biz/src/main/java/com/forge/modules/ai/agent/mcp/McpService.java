@@ -48,6 +48,7 @@ import java.util.function.Supplier;
 public class McpService {
     private static final int PER_MINUTE = 6;
     private static final String TOOL = McpReceiptSource.TOOL.code();
+    private static final String AGENT_CALL = "MCP_AGENT";
     private final TenantProperties tenants;
     private final McpProperties properties;
     private final AiMcpMapper mapper;
@@ -162,11 +163,14 @@ public class McpService {
         return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", () -> directory.tenant("ai:mcp:debug"));
     }
 
-    /** 仅由单次运行绑定的工具调用，绑定校验由注册表按原始调用人恢复，不能借管理员的调试权限执行。 */
+    /**
+     * 仅由单次运行绑定的工具调用。注册表按原始调用人复核权限，不能借管理员的调试权限执行。
+     * 在途授权检查失败时丢弃外部结果并抛出 403，让工具步骤与 MCP 审计保留相同的拒绝原因。
+     */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Runnable recheck) {
         long tenant = tenant("ai:agent:run", "ai:mcp:invoke");
-        return dynamic(tenant, snapshot, tool, args, "MCP_AGENT", recheck);
+        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, recheck);
     }
 
     private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose, Runnable recheck) {
@@ -324,6 +328,10 @@ public class McpService {
     }
 
     private static Outcome missing(String tool, Reason reason) {
+        // Agent 按 403 识别 ACCESS_DENIED。只传本地提示，审计仍由 finally 收尾，管理端试查沿用 Outcome。
+        if (AGENT_CALL.equals(tool) && reason == Reason.DENIED) {
+            throw new BusinessException(403, reason.message + "。");
+        }
         return missing(tool, reason.message);
     }
 

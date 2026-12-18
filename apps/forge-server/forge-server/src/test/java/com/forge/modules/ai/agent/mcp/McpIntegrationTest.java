@@ -401,6 +401,32 @@ class McpIntegrationTest {
         var stopped = admin.trial(id, input).getData();
         assertFalse(stopped.success());
         assertFalse(stopped.message().contains("撤权前"));
+        assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
+    }
+
+    /** 外呼已发出后另一节点撤权，审计与 Agent 工具步骤都要保留拒绝原因，不能交出返回内容。 */
+    @Test
+    void agentRevokedWhileAwaitingResponsePreservesAccessDenial() {
+        long id = github();
+        String code = registry.mcpDefinitions().getFirst().code();
+        var user = ToolExecutionContext.of(71L, 7L);
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
+                AgentJson.write(List.of(code)));
+        var run = registry.interactiveRun(user, true).forAgent(61L, null, user);
+        when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            admin.grant(id, new Grant(3, List.of()));
+            return "撤权后到达的外部数据";
+        });
+
+        var denied = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), user, true));
+        assertEquals(403, denied.getCode());
+        assertFalse(denied.getMessage().contains("外部数据"));
+        var call = api.setting().getData().calls().getFirst();
+        assertEquals("MCP_AGENT", call.toolCode());
+        assertEquals("list_issues", call.remoteTool());
+        assertEquals("DENIED", call.resultCode());
+        verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
     }
 
     @Test

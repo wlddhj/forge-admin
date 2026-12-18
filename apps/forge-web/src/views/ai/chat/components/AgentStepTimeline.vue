@@ -29,7 +29,8 @@ import type { AgentEventFrame } from '@/api/ai/agent'
 
 defineOptions({ name: 'AgentStepTimeline' })
 
-const props = defineProps<{ frames: AgentEventFrame[] }>()
+// 历史事件保留中断点，只有当前运行仍待审批才提示用户前往人工待办。
+const props = defineProps<{ frames: AgentEventFrame[]; waiting: boolean }>()
 
 interface TimelineItem {
   title: string
@@ -54,6 +55,7 @@ interface TimelineItem {
 const NODE_TITLES: Record<string, string> = {
   multimodal: '图片理解',
   decision: '工具决策',
+  approval: '人工确认',
   tools: '工具执行',
   summary: '总结回答',
   supervisor: '调度决策',
@@ -121,15 +123,16 @@ const steps = computed<TimelineItem[]>(() => {
         if (d.cacheHit) lastStart.cacheHit = true
         if (d.output) lastStart.detail = String(d.output).slice(0, 200)
       } else {
+        const submitted = d.status === 'INTERRUPTED'
         items.push({
           title,
           status: d.status === 'FAILED' ? 'FAILED' : 'SUCCESS',
-          statusLabel: d.status === 'SKIPPED' ? '跳过' : '完成',
-          detail: d.output ? String(d.output).slice(0, 200) : undefined,
+          statusLabel: submitted ? '已提交' : d.status === 'FAILED' ? '失败' : d.status === 'SKIPPED' ? '跳过' : '完成',
+          detail: d.output && (!submitted || props.waiting) ? String(d.output).slice(0, 200) : undefined,
           duration: d.durationMs,
           firstDeltaMs: d.firstDeltaMs,
           tagType: d.status === 'FAILED' ? 'danger' : 'success',
-          icon: 'CircleCheckFilled',
+          icon: d.status === 'FAILED' ? 'CircleCloseFilled' : 'CircleCheckFilled',
           running: false,
           timestamp: `#${d.seq ?? ''}`,
           cacheHit: Boolean(d.cacheHit)
@@ -156,16 +159,17 @@ const steps = computed<TimelineItem[]>(() => {
         running: false,
         timestamp: ''
       })
-    } else if (frame.event === 'APPROVAL_REQUIRED') {
-      items.push({
-        title: '等待人工确认',
-        detail: '本轮工具调用需要人工确认，已生成待办，请在「AI 管理 → 人工待办」中处理',
-        tagType: 'warning',
-        icon: 'WarningFilled',
-        running: false,
-        timestamp: ''
-      })
     }
+  }
+  if (props.waiting) {
+    items.push({
+      title: '等待人工确认',
+      detail: '本轮工具调用需要人工确认，已生成待办，请在「AI 管理 → 人工待办」中处理',
+      tagType: 'warning',
+      icon: 'WarningFilled',
+      running: false,
+      timestamp: ''
+    })
   }
   return items
 })

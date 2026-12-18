@@ -91,7 +91,7 @@
                   <div v-if="item.approvalNotice" class="approval-notice">
                     <el-icon style="margin-right: 4px"><Checked /></el-icon>{{ item.approvalNotice }}
                   </div>
-                  <AgentStepTimeline :frames="item.frames" />
+                  <AgentStepTimeline :frames="item.frames" :waiting="item.status === 'WAITING'" />
                   <template v-if="item.answer">
                     <el-divider style="margin: 8px 0" />
                     <MarkdownRenderer :content="item.answer" />
@@ -229,6 +229,7 @@ import type { ConversationResponse, MessageResponse } from '@/api/ai/chat'
 import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
+import { restoreAgentSteps } from './agentProgress'
 import ChatHistory from './components/ChatHistory.vue'
 import ExperienceAction from '../components/ExperienceAction.vue'
 import PersonalMethodDrawer from './components/PersonalMethodDrawer.vue'
@@ -237,7 +238,7 @@ import MemoryAction from './components/MemoryAction.vue'
 import type { MemoryId } from '@/api/ai/memory'
 import AssistantTurnDialog from './components/AssistantTurnDialog.vue'
 import { useChatAssistant, agentCodeFor } from './useChatAssistant'
-import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
+import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentSteps, getAgentConversations, agentApi } from '@/api/ai/agent'
 import type { AgentConfig, AgentEventFrame, AgentConversation } from '@/api/ai/agent'
 import { getAgentTeams } from '@/api/ai/agentTeam'
 import type { AgentTeam } from '@/api/ai/agentTeam'
@@ -390,7 +391,7 @@ interface AgentSessionItem {
   frames: AgentEventFrame[]
   answer: string
   status: 'RUNNING' | 'DONE' | 'WAITING' | 'FAILED'
-  /** 审批通过后的气泡提示（轮询发现 WAITING_APPROVAL→RUNNING 迁移时填充） */
+  /** 审批已处理、运行尚未结束时的提示。仅凭运行中状态无法区分通过和驳回。 */
   approvalNotice?: string
 }
 const agentSessions = ref<AgentSessionItem[]>([])
@@ -448,21 +449,24 @@ const handleCreateConversation = async () => {
 /** WebSocket 实时消费审批恢复推送（轮询的秒级前置）：审批通过亮提示、完成立即回填 */
 const { onNotification } = useWebSocket()
 const unsubscribeNotification = onNotification(async (notification) => {
-  const runId = Number(notification.relatedId)
+  const runId = notification.relatedId
   if (!runId) return
   const reply = findReplyByRunId(runId)
   if (!reply) return
   if (notification.type === 'AGENT_RUN_STATUS') {
-    if (reply.status === 'WAITING' && !reply.approvalNotice) {
-      reply.approvalNotice = notification.content || '人工已审核通过，Agent 正在继续执行…'
+    if (reply.status === 'WAITING') {
+      reply.status = 'RUNNING'
+      reply.approvalNotice = notification.content || '人工审批已处理，正在更新执行结果…'
       scrollToBottom()
     }
   } else if (notification.type === 'AGENT_RUN_EVENT') {
     // 恢复执行的过程帧（审批通过后 resume 事件经 WebSocket 回传），与 SSE 流同渲染
-    if (reply.status === 'WAITING') reply.status = 'RUNNING'
     try {
       const frame = JSON.parse(notification.content || '') as AgentEventFrame
-      if (frame?.event) applyAgentFrame(reply, frame)
+      if (frame?.event) {
+        if (reply.status === 'WAITING') reply.status = 'RUNNING'
+        applyAgentFrame(reply, frame)
+      }
     } catch { /* 帧解析失败忽略，完成推送/轮询兜底终态 */ }
   } else if (notification.type === 'AGENT_RUN') {
     // 完成推送先于轮询命中：直接拉一次 run 回填终态
@@ -537,13 +541,18 @@ const applyRunResult = (reply: AgentSessionItem, run: { status: string; finalAns
     reply.approvalNotice = undefined
     reply.answer = run.finalAnswer || reply.answer || ''
     scrollToBottom()
-  } else if (run.status === 'FAILED' || run.status === 'CANCELLED') {
+  } else if (run.status === 'FAILED' || run.status === 'CANCELLED' || run.status === 'INVALID_OUTPUT') {
     reply.status = 'FAILED'
     reply.approvalNotice = undefined
     reply.answer = run.errorMsg ? `运行失败：${run.errorMsg}` : reply.answer
     scrollToBottom()
-  } else if (run.status === 'RUNNING' && reply.status === 'WAITING' && !reply.approvalNotice) {
-    reply.approvalNotice = '人工已审核通过，Agent 正在继续执行…'
+  } else if (run.status === 'RUNNING' && reply.status === 'WAITING') {
+    reply.status = 'RUNNING'
+    reply.approvalNotice = '人工审批已处理，正在更新执行结果…'
+    scrollToBottom()
+  } else if (run.status === 'WAITING_APPROVAL' && reply.status === 'RUNNING') {
+    reply.status = 'WAITING'
+    reply.approvalNotice = undefined
     scrollToBottom()
   }
 }
@@ -551,6 +560,9 @@ const applyRunResult = (reply: AgentSessionItem, run: { status: string; finalAns
 /** 单帧应用（SSE 流与 WebSocket 恢复事件共用）：入时间线 + 终态/增量/中断分支 */
 const applyAgentFrame = (reply: AgentSessionItem, frame: AgentEventFrame) => {
   reply.frames.push(frame)
+  if (frame.event === 'FINAL' || frame.event === 'ERROR' || frame.event === 'APPROVAL_REQUIRED') {
+    reply.approvalNotice = undefined
+  }
   if (frame.event === 'FINAL' || frame.event === 'APPROVAL_REQUIRED') {
     const id = frame.data?.runId
     if (typeof id === 'string' || typeof id === 'number') reply.runId = id
@@ -562,7 +574,7 @@ const applyAgentFrame = (reply: AgentSessionItem, frame: AgentEventFrame) => {
     reply.answer = (reply.answer || '') + String(frame.data?.delta ?? '')
   } else if (frame.event === 'APPROVAL_REQUIRED') {
     reply.status = 'WAITING'
-    pollRunResult(reply, Number(frame.data?.runId))
+    if (reply.runId) pollRunResult(reply, reply.runId)
   } else if (frame.event === 'ERROR') {
     reply.status = 'FAILED'
     if (frame.data?.message) ElMessage.error(String(frame.data.message))
@@ -570,39 +582,49 @@ const applyAgentFrame = (reply: AgentSessionItem, frame: AgentEventFrame) => {
   scrollToBottom()
 }
 
-/** 按 runId 找到对话中的对应气泡（审批中断帧携带 runId） */
-const findReplyByRunId = (runId: number): AgentSessionItem | undefined =>
+/** 订阅按运行编号定位审批气泡，避免长整数编号转成数字后匹配到其他运行。 */
+const findReplyByRunId = (runId: number | string): AgentSessionItem | undefined =>
   agentSessions.value.find(item =>
     item.role === 'assistant'
     && item.status !== 'DONE' && item.status !== 'FAILED'
-    && item.frames.some(f => f.event === 'APPROVAL_REQUIRED' && Number(f.data?.runId) === runId)
+    && String(item.runId) === String(runId)
   )
 
-/** 中断等待人工确认的 run：轮询状态，审批通过后提示，完成后回填答案到对话气泡（WebSocket 推送的兜底） */
-const pollRunResult = (reply: AgentSessionItem, runId: number) => {
-  if (!runId) return
+// 同一运行可能多次中断。只保留一个串行轮询，终态只补一次步骤。
+const polling = new WeakSet<AgentSessionItem>()
+const pollRunResult = (reply: AgentSessionItem, runId: number | string) => {
+  if (!runId || polling.has(reply)) return
+  polling.add(reply)
   let attempts = 0
   const token = identity
-  const timer = setInterval(async () => {
-    if (token !== identity) {
-      clearInterval(timer)
-      return
-    }
-    attempts++
+  const current = () => token === identity && agentSessions.value.includes(reply)
+  const finished = () => reply.status === 'DONE' || reply.status === 'FAILED'
+  const poll = async () => {
+    if (!current()) return
     try {
-      const run = await getAgentRun(runId)
-      if (run.status === 'SUCCEEDED' || run.status === 'FAILED' || run.status === 'CANCELLED') {
-        clearInterval(timer)
+      if (!finished()) {
+        const run = await getAgentRun(runId)
+        if (!current()) return
+        applyRunResult(reply, run)
       }
-      applyRunResult(reply, run)
     } catch {
       // 轮询失败忽略，下轮重试
     }
-    // 15 分钟上限：覆盖"发起对话 → 离开去审批 → 回来"的长间隔场景
-    if (attempts >= 300) {
-      clearInterval(timer)
+    if (!current()) return
+    if (!finished() && ++attempts < 300) {
+      setTimeout(poll, 3000)
+      return
     }
-  }, 3000)
+    polling.delete(reply)
+    // 其他节点的 WebSocket 帧可能无法送达。先展示答案，步骤接口失败也不影响已确认的终态。
+    if (finished() && canViewAgent.value) {
+      const steps = await getAgentSteps(runId).catch(() => [])
+      if (!current()) return
+      reply.frames = restoreAgentSteps(reply.frames, steps)
+      scrollToBottom()
+    }
+  }
+  setTimeout(poll, 3000)
 }
 
 /** Agent 会话列表 */
