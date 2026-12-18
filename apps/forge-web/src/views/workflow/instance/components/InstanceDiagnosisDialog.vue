@@ -2,7 +2,11 @@
   <el-dialog v-model="visible" title="排查流程异常" :width="isMobile ? '94%' : '620px'" append-to-body>
     <div v-if="loading" class="diagnosis-loading" role="status">正在核验流程实例…</div>
     <el-alert v-else-if="error" :title="error" type="error" :closable="false" show-icon />
-    <InstanceDiagnosisDetails v-else-if="diagnosis" :diagnosis="diagnosis" />
+    <InstanceDiagnosisDetails v-else-if="diagnosis" :diagnosis="diagnosis">
+      <template #receipt="{ record }">
+        <CallbackReceipt v-if="visible && instanceId" :instance-id="instanceId" :record-id="record.recordId" />
+      </template>
+    </InstanceDiagnosisDetails>
     <template #footer>
       <el-button @click="visible = false">关闭</el-button>
       <el-button type="primary" :loading="loading" :disabled="!instanceId" @click="loadDiagnosis">
@@ -16,6 +20,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { processInstanceApi, type InstanceDiagnosis } from '@/api/workflow/process-instance'
 import { useResponsive } from '@/composables/useResponsive'
+import CallbackReceipt from './CallbackReceipt.vue'
 import InstanceDiagnosisDetails from './InstanceDiagnosisDetails.vue'
 
 defineOptions({ name: 'InstanceDiagnosisDialog' })

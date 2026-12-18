@@ -39,6 +39,9 @@
             <el-descriptions-item label="HTTP 状态">{{ record.httpStatus ?? '未收到响应' }}</el-descriptions-item>
             <el-descriptions-item label="重试次数">{{ record.retryCount ?? '—' }}</el-descriptions-item>
           </el-descriptions>
+          <!-- 只有单实例人工排查入口提供回执操作，批量报告不加载外部证据。 -->
+          <slot v-if="record.httpStatus && record.httpStatus >= 200 && record.httpStatus < 300"
+            name="receipt" :record="record" />
         </el-collapse-item>
       </el-collapse>
     </template>

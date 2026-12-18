@@ -1,0 +1,36 @@
+-- 6B 回执集成测试。无参数，仅在独立 H2 库创建设置和审计表。
+CREATE TABLE IF NOT EXISTS ai_mcp_setting (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    service_code varchar(32) DEFAULT NULL,
+    binding_hash char(64) DEFAULT NULL,
+    revision int NOT NULL DEFAULT 1,
+    window_start datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    call_count int NOT NULL DEFAULT 0,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_mcp_setting_tenant (tenant_id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_mcp_call (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    request_key char(36) NOT NULL,
+    tool_code varchar(64) NOT NULL,
+    service_code varchar(32) DEFAULT NULL,
+    result_code varchar(24) NOT NULL,
+    elapsed_ms int DEFAULT NULL,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted tinyint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_mcp_request (tenant_id, request_key),
+    KEY idx_mcp_recent (tenant_id, deleted, id)
+);

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiMcpMapper">
+    <select id="setting" resultType="com.forge.modules.ai.dto.agent.McpDtos$Setting">
+        SELECT service_code, binding_hash, revision FROM ai_mcp_setting WHERE tenant_id = #{tenant} AND deleted = 0
+    </select>
+    <insert id="insertSetting">
+        INSERT IGNORE INTO ai_mcp_setting (tenant_id, service_code, binding_hash, create_by, update_by)
+        VALUES (#{tenant}, #{code}, #{hash}, #{user}, #{user})
+    </insert>
+    <update id="updateSetting">
+        UPDATE ai_mcp_setting SET service_code = #{code}, binding_hash = #{hash},
+            revision = revision + 1, update_by = #{user}
+        WHERE tenant_id = #{tenant} AND revision = #{revision} AND deleted = 0
+    </update>
+    <!-- 数据库时钟统一各节点的固定窗口。先更新计数，再推进窗口，避免 MySQL 读到新起点。 -->
+    <update id="acquire">
+        UPDATE ai_mcp_setting
+        SET call_count = CASE WHEN TIMESTAMPADD(SECOND, 60, window_start) &lt;= CURRENT_TIMESTAMP
+                              THEN 1 ELSE call_count + 1 END,
+            window_start = CASE WHEN TIMESTAMPADD(SECOND, 60, window_start) &lt;= CURRENT_TIMESTAMP
+                                THEN CURRENT_TIMESTAMP ELSE window_start END
+        WHERE tenant_id = #{tenant} AND revision = #{revision} AND deleted = 0 AND service_code IS NOT NULL
+          AND (call_count &lt; #{quota} OR TIMESTAMPADD(SECOND, 60, window_start) &lt;= CURRENT_TIMESTAMP)
+    </update>
+    <insert id="beginCall">
+        INSERT INTO ai_mcp_call (tenant_id, user_id, request_key, tool_code, service_code, result_code, create_by, update_by)
+        VALUES (#{tenant}, #{user}, #{key}, #{tool}, #{code}, 'PENDING', #{user}, #{user})
+    </insert>
+    <update id="finishCall">
+        UPDATE ai_mcp_call SET result_code = #{result}, elapsed_ms = #{elapsed}
+        WHERE tenant_id = #{tenant} AND request_key = #{key} AND result_code = 'PENDING' AND deleted = 0
+    </update>
+    <select id="recent" resultType="com.forge.modules.ai.dto.agent.McpDtos$Call">
+        SELECT tool_code, service_code, result_code, elapsed_ms, create_time FROM ai_mcp_call
+        WHERE tenant_id = #{tenant} AND deleted = 0 ORDER BY id DESC LIMIT 20
+    </select>
+</mapper>

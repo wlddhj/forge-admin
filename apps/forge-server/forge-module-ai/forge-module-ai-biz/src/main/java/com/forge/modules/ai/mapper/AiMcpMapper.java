@@ -1,0 +1,37 @@
+package com.forge.modules.ai.mapper;
+
+import com.forge.modules.ai.dto.agent.McpDtos.Call;
+import com.forge.modules.ai.dto.agent.McpDtos.Setting;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+import java.util.List;
+
+/** MCP 租户登记、跨节点限流及调用审计。所有读写都显式指定操作租户。 */
+@Mapper
+public interface AiMcpMapper {
+    /** 读取登记和版本，未登记时为空。 */
+    Setting setting(@Param("tenant") long tenant);
+
+    /** 租户唯一键仲裁首次保存。 */
+    int insertSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("code") String code,
+                      @Param("hash") String hash);
+
+    /** 按版本更换或停用接入，不重置限流窗口。 */
+    int updateSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("code") String code,
+                      @Param("hash") String hash, @Param("revision") int revision);
+
+    /** 仅处于原启用版本且仍有配额时消耗一次，返回影响行数。 */
+    int acquire(@Param("tenant") long tenant, @Param("revision") int revision, @Param("quota") int quota);
+
+    /** 外部通信前先登记调用，审计不可用时禁止出站。 */
+    int beginCall(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
+                  @Param("tool") String tool, @Param("code") String code);
+
+    /** 仅完成本租户尚未结束的这一次调用。 */
+    int finishCall(@Param("tenant") long tenant, @Param("key") String key, @Param("result") String result,
+                   @Param("elapsed") int elapsed);
+
+    /** 按提交次序查看最近二十次查询。 */
+    List<Call> recent(@Param("tenant") long tenant);
+}

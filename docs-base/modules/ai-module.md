@@ -656,6 +656,66 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 记忆继续使用 `ai:memory:use`，个人方法沿用 `ai:agent:query` 和 `ai:experience:submit`。服务端按当前账号、租户和原运行或回复编号检查归属。普通对话、单 Agent 和团队主管在调用模型前重新检查有效资料，审批恢复只读取原来选择的条目。使用过这些参考资料的旧回答不会通过短期历史再次带入。已发送的请求与历史消息不会被改写。定时任务、BOT 与业务执行不继承个人设置。
 
+### 2.27 MCP 工具与流程回执
+
+流程回调收到 HTTP 2xx 时，Forge 能确认投递成功。接收系统可能仍在排队，也可能在接收后拒绝了业务请求。6B 为这一步核对提供只读回执。接入默认关闭，已有流程诊断、批量任务和审批不依赖 MCP。
+
+#### 如何使用
+
+1. 运维按下文登记接收方提供的专用服务。在「AI 管理 → 智能体与自动化 → 智能体管理」确认「流程异常排查」已启用。已限定租户工具白名单时，显式勾选「外部处理回执（MCP）」并保留需要的本地工具。未设置白名单的租户沿用原规则，仍需单独启用接入。
+2. 在同一租户的「智能体与自动化 → MCP 工具」选择服务，核对回调编号，确认启用。每个租户一次启用一个服务。页面显示的凭据就绪仅表示服务器上有格式有效的令牌，首次查询才会验证接收方是否接受。页面不会主动探测外部系统。
+3. 工作流、租户或平台管理员在目标租户打开已结束流程的「排查流程异常」，展开「投递证据」下回调成功的那一条，点击「查询接收方回执」。需要实例查询、回调查询和 MCP 使用权限。查询只针对这次终态中该订阅的最新投递。回调订阅应仍然启用，且匹配流程和终态事件。
+4. 回执单独显示。已处理、处理中、已拒绝均是接收方提供的参考状态。暂无回执、超时、授权不足、凭据失效或结果不合规时，业务是否已完成仍未确定。请在接收系统核实，避免仅凭缺少回执就重发。查询不调用模型，不执行回调重发、流程写入或自动补偿。
+
+#### 运维登记
+
+在受控的外部 Spring 配置中合并以下示例。示例编号和保留域名仅说明格式。确认接收方能按下方约定查询后，才在目标环境启用。各节点的服务清单和凭据来源应保持一致。
+
+```yaml
+forge:
+  ai:
+    mcp:
+      enabled: true
+      servers:
+        - tenant-id: 7
+          code: ORDER_RECEIPT
+          name: 订单处理中心
+          callback-id: 12
+          endpoint: https://receipts.example.com/mcp
+```
+
+- `forge.ai.mcp.enabled` 默认读取 `FORGE_AI_MCP_ENABLED`，缺省关闭。使用外部配置直接指定 `enabled` 时，停用也应修改该配置。配置和进程环境变量在节点启动时读取。
+- `tenant-id` 是业务租户编号，单租户部署为 1。`callback-id` 是该租户的 `wf_business_callback.id`。`code` 以大写字母开头，只允许大写字母、数字和下划线，最多 32 位。同一租户重复的编码一律停用。更换同编码的地址或回调后要重新确认绑定。
+- 由密钥管理系统将只读 Bearer 令牌注入进程环境，变量名为 `FORGE_MCP_TOKEN_<租户编号>_<服务编码>`，本例为 `FORGE_MCP_TOKEN_7_ORDER_RECEIPT`。接收方应限制该令牌只能读取此租户、此订阅的回执。轮换时更换对应变量并更新节点。不要在仓库、地址、前端表单或数据库中填入令牌。
+- 只登记受信任的 HTTPS 地址，禁止 URL 内的身份信息、查询串和片段，不跟随重定向。运维应将出站网络限制在审核过的目标，保护 DNS 与 TLS 证书信任链。日志不得记录请求头或报文。指纹可以关联相同报文，仍需按业务数据审查外发范围。
+
+#### 接收方约定
+
+使用 [MCP 2025-11-25 初始化流程](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、[Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 和 [工具调用](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。以下为本试点支持的范围。
+
+1. 在原 Webhook 接收时，按租户和订阅隔离保存原始 UTF-8 请求体的 SHA-256 小写十六进制与处理状态。不要重排 JSON、变更空格或拼入请求头。接收方应能处理相同报文的重复投递。
+2. 客户端依次 POST `initialize`、`notifications/initialized`、`tools/list`、`tools/call`。初始化需声明版本、`serverInfo` 和 `capabilities.tools`。通知返回空的 HTTP 202。其他请求返回 HTTP 200，使用 JSON 或返回一个完整事件后结束的 SSE。若分配会话，客户端仅在本次查询中传回会话编号，接收方应让短会话自动到期。
+3. `tools/list` 只返回一个名为 `workflow_callback_receipt` 的工具，不分页。需明确声明 `annotations.readOnlyHint=true`。仅接入经审核的只读实现，声明本身不能限制接收系统的行为。输入 Schema 要求 `{"type":"object","properties":{"payloadSha256":{"type":"string"}},"required":["payloadSha256"],"additionalProperties":false}`。
+4. `tools/call` 唯一业务参数为 `payloadSha256`。响应需准确回显 JSON-RPC 的 `id`，`result.content` 为数组，`structuredContent` 只含相同指纹和状态。允许 `PROCESSED`、`PROCESSING`、`REJECTED`、`NOT_FOUND`。以下为符合格式的示例，实际指纹须与请求相同。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [],
+    "structuredContent": {
+      "payloadSha256": "68d2b68aa0765cbac8f4fc9f78739dd4e5dea895219c8c4dcb59d72275dbac8e",
+      "status": "PROCESSED"
+    }
+  }
+}
+```
+
+本地工具编码为 `MCP_CALLBACK_RECEIPT`，只在管理员手动查询时按实例绑定。模型、浏览器不能指定接收地址、远端工具、指纹或凭据。握手后发送指纹前、结果展示前再次核对登记版本、工具上限和业务范围。接收方自由文本、链接及错误内容均不展示或交给模型。
+
+各节点通过数据库共享租户配额，每个固定 60 秒窗口最多 6 次查询，握手也计入一次查询，失败不自动重试。建连上限 2 秒，整轮网络等待上限 6 秒，响应正文累计最多 64 KiB。页面展示最近 20 次调用的时间、工具、服务编码、耗时及结果分类。「待确认」表示审计尚未收到终态，可能仍在执行或节点曾中断。「已取得回执」也可能对应接收方拒绝处理，不能据此认定业务成功。
+
 ---
 
 ## 3. 前端页面
@@ -673,6 +733,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 智能体与自动化 | 智能体团队 | `views/ai/agent-team` | 角色技能绑定、Supervisor 提示词和模型、轮次上限、成员职责和工具白名单 |
 | 智能体与自动化 | 定时任务 | `views/ai/agent/job` | 单 Agent 或团队的 Cron、启停、异步提交、执行记录、取消、失败重试和运行详情 |
 | 智能体与自动化 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试、草稿提审、汇报规则和收发记录 |
+| 智能体与自动化 | MCP 工具 | `views/ai/mcp` | 选择租户回执服务、启用或停用、查看配额与最近调用 |
 | 知识与技能 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 知识与技能 | 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、经验审阅与合并、贡献授权、版本效果和引用调整 |
 | 知识与技能 | 平台技能 | `views/ai/skill` | 平台经验审阅、工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
@@ -962,6 +1023,14 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 普通对话和 Agent 对话的发送请求可选传 `personalMethod`，包含 `methodId` 和 `methodEpoch`。过期或非本人选择不允许提交。重置递增 `methodEpoch`，只修改默认目标不会使已选方法过期。
 
+### 4.18 MCP 工具
+
+| 方法 | 路径 | 权限和用途 |
+| --- | --- | --- |
+| GET | `/ai/mcp/setting` | `ai:mcp:query`。查询本租户允许的服务、当前登记、Agent 授权、限制和最近审计 |
+| PUT | `/ai/mcp/setting` | `ai:mcp:query` 和 `ai:mcp:manage`。提交 `serviceCode` 和已读 `revision`，首次版本为 0。编码为 null 时停用，旧版本不能覆盖新设置 |
+| POST | `/ai/mcp/workflow-receipt` | `ai:mcp:use`、`workflow:instance:query`、`workflow:callback:query` 及流程诊断资格。请求仅接受两个正整数字符串，如 `{"instanceId":"41","recordId":"51"}`。返回 `available` 和本地说明 `message` |
+
 ---
 
 ## 5. 配置项
@@ -993,6 +1062,8 @@ ai:
 | `ai_model_config` | **唯一模型配置源** | `model_name`、`model_code`、`provider`、`api_endpoint`（base-url）、`api_key`、`max_tokens`、`temperature`、`context_window`、`input_price`/`output_price`、`price_time`、`is_default`、`status` |
 | `ai_assistant_setting` | 个人助手设置 | 账号和租户唯一，保存默认目标、并发修订号与方法重置版本 |
 | `ai_assistant_method_use` | 单轮方法引用 | 每次运行或普通回复只关联一份方法，不保存方法正文。移除后仍用于历史过滤 |
+| `ai_mcp_setting` | 租户回执服务 | 租户唯一，记录服务编码、绑定指纹、版本和限流窗口。停用保留窗口 |
+| `ai_mcp_call` | 回执查询审计 | 按租户和随机请求编号标识调用。记录操作人、工具、服务、耗时和结果分类，不存地址、令牌、参数或响应 |
 | `ai_application_preference` | 本人应用收藏与最近使用 | `tenant_id`、`user_id`、`app_key` 唯一，`favorite_time` 和 `visit_time` 独立。通用 SQL 目录禁止读取 |
 | `ai_chat_conversation` | 对话会话 | `conversation_id`（业务ID）、`user_id`、`model_id`、`title`、`summary`、`total_messages`、`total_tokens`、`total_cost`、`last_message_time` |
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
@@ -1092,6 +1163,8 @@ ai:
 **5B-2 成本与预算**　已有 5B-1.2 库先备份，部署后端前执行[成本与预算增量脚本](../../sql/upgrade-20261217-ai-cost-budget.sql)或等价的 `V2026121715__ai_cost_budget.sql`。新库使用最新的 `sql/init.sql` 和 `sql/init-ai.sql`。新增模型计价生效时间和三张租户表，不回填历史调用。新权限默认仅授予内置平台角色。所有节点更新后刷新菜单、字典和权限缓存，按需给套餐和角色分配[相关权限](#416-成本与预算)，重新登录。先核对单价、窗口和真实账单，再逐步启用硬限额。降级前关闭硬限额，暂停新请求和调度，处理在途记录并保留账本。旧节点不能执行金额限制。
 
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
+
+**6B MCP 工具**　已完成 6A 的旧库先备份，执行 [MCP 增量脚本](../../sql/upgrade-20261218-ai-mcp-tool.sql) 或等价的 `V2026121802__ai_mcp_tool.sql`。新库使用 `sql/init-ai.sql`。脚本新增两张表、`ai_mcp_result` 字典和三个菜单权限，仅授权初始平台角色。更新所有节点和管理端，刷新字典与菜单缓存，按需配置套餐及角色并重新登录。完成[接收方约定](#接收方约定)核对后按租户启用。回退时先停用租户接入，再关闭部署开关、核对在途调用并撤销外部凭据。保留登记、调用审计和内置工具。
 
 **6A 个人智能助手**　已安装 4B+ 的旧库先备份，在部署后端前执行[个人助手增量脚本](../../sql/upgrade-20261218-ai-personal-assistant.sql)或等价的 `V2026121801__ai_personal_assistant.sql`。新库已包含在 `sql/init-ai.sql`。脚本仅为初始超级管理员角色授予新增菜单，其他用户按套餐与角色分配并重新登录。两个新表禁止加入通用 SQL 白名单。回退时保留引用和历史过滤，参见[发布与回退](ai-upgrade-plan.md#4-验证发布与回退)。
 

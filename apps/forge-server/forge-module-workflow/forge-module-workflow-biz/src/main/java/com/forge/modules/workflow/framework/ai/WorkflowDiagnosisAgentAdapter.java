@@ -7,6 +7,7 @@ import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
@@ -19,6 +20,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /** 流程模块声明取证范围和结论格式；模型、预算、结果校验与运行记录由底座管理。 */
 @Slf4j
@@ -26,8 +28,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
         AgentDefinition<InstanceDiagnosisAgent.EvidenceAccess, WorkflowDiagnosisAgentAdapter.Answer> {
-    static final String CODE = "workflow-callback-diagnosis";
-    static final String SOURCE = "workflow.diagnosis";
+    static final String CODE = McpReceiptSource.AGENT_CODE;
+    static final String SOURCE = McpReceiptSource.SOURCE;
     private static final List<TypedReadTool<NoArguments, Evidence>> TOOLS = List.of(
             new TypedReadTool<>(Tool.TERMINAL_DELIVERIES.name(), "终态投递记录", "workflow",
                     "查询当前实例的终态投递、状态和证据编号", NoArguments.class, Evidence.class),
@@ -53,7 +55,9 @@ public class WorkflowDiagnosisAgentAdapter implements InstanceDiagnosisAgent,
             """, 20, 800, DecisionProtocol.JSON);
     private static final Spec SPEC = new Spec(CODE, "流程异常排查", SOURCE, "workflow-instance",
             "用已核验的审批时间线或终态投递记录说明流程异常。",
-            TOOLS.stream().map(TypedReadTool::definition).toList(), 2, 1, 35);
+            // 回执进入 2B 授权目录，只有人工查询会绑定它。自动诊断和批量诊断仍只构建本地工具。
+            Stream.concat(TOOLS.stream().map(TypedReadTool::definition), Stream.of(McpReceiptSource.TOOL)).toList(),
+            2, 1, 35);
     private final ObjectProvider<AgentRuntime> runtimeProvider;
 
     /** 模型结论，引用最多五条已读取的证据；证据真实性由工作流规则进一步校验。 */

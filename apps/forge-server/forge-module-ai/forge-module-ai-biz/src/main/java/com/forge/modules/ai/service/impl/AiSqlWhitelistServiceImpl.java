@@ -25,9 +25,9 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AiSqlWhitelistServiceImpl implements AiSqlWhitelistService {
 
-    // 通用 SQL 仅隔离租户，不能表达记忆归属、同意版本、个人应用偏好、经验审阅资格、任务来源权限和账单归属。历史误配和新配置都须拦截。
+    // 通用 SQL 仅隔离租户，不能表达记忆归属、同意版本、个人应用偏好、经验审阅资格、任务来源权限、账单归属和 MCP 接入权限。历史误配和新配置都须拦截。
     private static final Set<String> RESTRICTED_TABLES = Set.of("ai_memory", "ai_memory_setting", "ai_memory_audit",
-            "ai_experience", "ai_assistant_setting", "ai_assistant_method_use",
+            "ai_experience", "ai_assistant_setting", "ai_assistant_method_use", "ai_mcp_setting", "ai_mcp_call",
             "ai_personal_method", "ai_experience_contribution", "ai_experience_copy",
             "ai_application_preference", "ai_task_event",
             "ai_evaluation_set", "ai_evaluation_batch", "ai_evaluation_item",

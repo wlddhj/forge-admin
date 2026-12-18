@@ -81,6 +81,9 @@ forge:
   info:
     base-package: com.forge
   ai:
+    mcp:
+      # 6B 仅支持回执查询。servers 和各租户令牌由部署环境提供，登记示例见 ai-module.md。
+      enabled: ${FORGE_AI_MCP_ENABLED:false}
     agent:
       sql-result-char-budget: ${AI_AGENT_SQL_BUDGET:6000}     # SQL 工具结果字符预算
       http-max-response-bytes: ${AI_AGENT_HTTP_MAX_BYTES:1048576}  # HTTP 工具响应字节上限

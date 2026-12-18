@@ -1755,7 +1755,8 @@ public class BusinessAgentIntegrationTest {
         var tools = new AgentToolCatalogService(new ToolRegistry(List.of()), catalog, configService, json);
 
         var directory = tools.list();
-        assertEquals(List.of("APPROVAL_TIMELINE", "CALLBACK_SUBSCRIPTIONS", "TERMINAL_DELIVERIES", "contract_reference_clauses"),
+        assertEquals(List.of("APPROVAL_TIMELINE", "CALLBACK_SUBSCRIPTIONS", "MCP_CALLBACK_RECEIPT",
+                        "TERMINAL_DELIVERIES", "contract_reference_clauses"),
                 directory.stream().map(tool -> tool.definition().code()).toList());
         assertTrue(directory.stream().filter(tool -> "workflow".equals(tool.definition().module()))
                 .allMatch(tool -> tool.agents().getFirst().code().equals(diagnosis.spec().code())));
