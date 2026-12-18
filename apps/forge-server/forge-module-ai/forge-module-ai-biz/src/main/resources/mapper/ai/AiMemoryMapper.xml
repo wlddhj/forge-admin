@@ -17,17 +17,14 @@
         WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0
     </select>
 
-    <update id="setEnabled">
-        <choose>
-            <when test="revision == 0">
-                INSERT IGNORE INTO ai_memory_setting(tenant_id, user_id, is_enabled, revision)
-                VALUES(#{tenant}, #{user}, #{enabled}, 1)
-            </when>
-            <otherwise>
-                UPDATE ai_memory_setting SET is_enabled = #{enabled}, revision = revision + 1
-                WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0 AND revision = #{revision}
-            </otherwise>
-        </choose>
+    <insert id="insertSetting">
+        INSERT IGNORE INTO ai_memory_setting(tenant_id, user_id, is_enabled, revision)
+        VALUES(#{tenant}, #{user}, #{enabled}, 1)
+    </insert>
+
+    <update id="updateSetting">
+        UPDATE ai_memory_setting SET is_enabled = #{enabled}, revision = revision + 1
+        WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0 AND revision = #{revision}
     </update>
 
     <update id="erase">

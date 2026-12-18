@@ -20,9 +20,12 @@ public interface AiMemoryMapper extends BaseMapper<AiMemory> {
     /** 读取本人设置，未选择过返回空。 */
     Setting setting(@Param("tenant") long tenant, @Param("user") long user);
 
-    /** 首次设置用唯一键，后续按读到的版本修改，返回 0 表示并发冲突。 */
-    int setEnabled(@Param("tenant") long tenant, @Param("user") long user,
-                   @Param("enabled") boolean enabled, @Param("revision") int revision);
+    /** 首次设置本人召回开关，版本从 1 开始。唯一键冲突返回 0，保留已有选择。 */
+    int insertSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("enabled") boolean enabled);
+
+    /** 按本人已读版本更新召回开关，版本不匹配或记录已删除时返回 0。 */
+    int updateSetting(@Param("tenant") long tenant, @Param("user") long user,
+                      @Param("enabled") boolean enabled, @Param("revision") int revision);
 
     /** 删除时同时擦除正文、关键词和来源，保留事件定位和版本。 */
     int erase(@Param("row") AiMemory row);

@@ -5,19 +5,16 @@
         SELECT target_key, revision, method_epoch FROM ai_assistant_setting
         WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0
     </select>
-    <update id="save">
-        <choose>
-            <when test="revision == 0">
-                INSERT IGNORE INTO ai_assistant_setting
-                    (tenant_id, user_id, target_key, revision, method_epoch, create_by, update_by)
-                VALUES (#{tenant}, #{user}, #{key}, 1, CASE WHEN #{reset} THEN 1 ELSE 0 END, #{user}, #{user})
-            </when>
-            <otherwise>
-                UPDATE ai_assistant_setting SET target_key = #{key}, revision = revision + 1,
-                    method_epoch = method_epoch + CASE WHEN #{reset} THEN 1 ELSE 0 END, update_by = #{user}
-                WHERE tenant_id = #{tenant} AND user_id = #{user} AND revision = #{revision} AND deleted = 0
-            </otherwise>
-        </choose>
+    <insert id="insertSetting">
+        INSERT IGNORE INTO ai_assistant_setting
+            (tenant_id, user_id, target_key, revision, method_epoch, create_by, update_by)
+        VALUES (#{tenant}, #{user}, #{key}, 1, CASE WHEN #{reset} THEN 1 ELSE 0 END, #{user}, #{user})
+    </insert>
+
+    <update id="updateSetting">
+        UPDATE ai_assistant_setting SET target_key = #{key}, revision = revision + 1,
+            method_epoch = method_epoch + CASE WHEN #{reset} THEN 1 ELSE 0 END, update_by = #{user}
+        WHERE tenant_id = #{tenant} AND user_id = #{user} AND revision = #{revision} AND deleted = 0
     </update>
     <!-- 按持久化来源验证归属。会话管理员也不能查看其他人的参考资料。消息表无逻辑删除列。 -->
     <select id="ownsTurn" resultType="boolean">

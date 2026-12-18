@@ -1,15 +1,15 @@
 package com.forge.integration;
 
-import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
-import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.permission.DeptDataPermissionRule;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.mybatis.config.MybatisPlusConfig;
+import com.forge.framework.mybatis.permission.DataPermissionRuleFactoryImpl;
+import com.forge.framework.mybatis.permission.DataPermissionRuleHandler;
+import com.forge.framework.tenant.config.TenantAutoConfiguration;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
@@ -102,14 +102,16 @@ class MemoryIntegrationTest {
         tx = new TransactionTemplate(new DataSourceTransactionManager(data));
         var tenants = new TenantProperties();
         tenants.setIgnoreTables(Set.of());
-        var plugin = new MybatisPlusInterceptor();
-        plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
-        plugin.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
+        // 使用应用的完整拦截器链。只装租户插件会漏掉首次写入时 SQL 与映射命令类型不一致的问题。
+        var rules = new DataPermissionRuleFactoryImpl(List.of(new DeptDataPermissionRule(tenants)));
+        var mybatis = new MybatisPlusConfig(new DataPermissionRuleHandler(rules));
+        var plugin = mybatis.mybatisPlusInterceptor();
+        new TenantAutoConfiguration().tenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants), plugin);
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(data);
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
-        factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
+        factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMemoryMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAssistantMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
@@ -440,6 +442,27 @@ class MemoryIntegrationTest {
         assertEquals("", turn.get());
         assertNull(assistant.turn(null, 3L).method());
         assertTrue(recall.referenced(List.of(3L), false).contains(3L));
+    }
+
+    @Test
+    void firstAssistantResetCreatesBothSettingsAndSubsequentWritesRequireTheCurrentRevisions() {
+        login(71, 7, PERSONAL_ACCESS);
+        assistant.reset(new Reset(0, 0));
+        var initial = assistant.profile();
+        assertEquals(1, initial.revision());
+        assertEquals(1, initial.methodEpoch());
+        assertEquals(new Setting(false, 1), initial.memory());
+        assertEquals("DISABLE", api.history(1, 20).getData().getList().getFirst().actionType());
+
+        assertThrows(BusinessException.class, () -> assistant.reset(new Reset(0, 0)));
+        assertEquals(new Setting(true, 2), api.toggle(new Toggle(true, 1)).getData());
+        assertThrows(BusinessException.class, () -> assistant.reset(new Reset(1, 1)));
+        assertEquals(1, assistant.profile().methodEpoch());
+        assertEquals(new Setting(true, 2), api.setting().getData());
+        assistant.reset(new Reset(1, 2));
+        assertEquals(new Setting(false, 3), api.setting().getData());
+        assertEquals(2, assistant.profile().methodEpoch());
+        assertEquals(3L, api.history(1, 20).getData().getTotal());
     }
 
     @Test

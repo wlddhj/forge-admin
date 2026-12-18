@@ -2,12 +2,14 @@ package com.forge.integration;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
-import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.permission.DeptDataPermissionRule;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.mybatis.config.MybatisPlusConfig;
+import com.forge.framework.mybatis.permission.DataPermissionRuleFactoryImpl;
+import com.forge.framework.mybatis.permission.DataPermissionRuleHandler;
+import com.forge.framework.tenant.config.TenantAutoConfiguration;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
@@ -90,14 +92,17 @@ class ApplicationCenterIntegrationTest {
         var tenants = new TenantProperties();
         tenants.setEnable(true);
         tenants.setIgnoreTables(Set.of("ai_agent_config", "ai_model_config"));
-        var plugin = new MybatisPlusInterceptor();
-        plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
+        // 使用应用的完整拦截器链。只装租户插件会漏掉首次写入时 SQL 与映射命令类型不一致的问题。
+        var rules = new DataPermissionRuleFactoryImpl(List.of(new DeptDataPermissionRule(tenants)));
+        var mybatis = new MybatisPlusConfig(new DataPermissionRuleHandler(rules));
+        var plugin = mybatis.mybatisPlusInterceptor();
+        new TenantAutoConfiguration().tenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants), plugin);
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(source);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAssistantMapper.xml"));
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
-        factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
+        factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiModelConfigMapper.class, AiApplicationPreferenceMapper.class, AiAgentConfigMapper.class,
                 AiAgentAccessMapper.class, AiAgentTeamMapper.class, AiAgentTeamMemberMapper.class)) {

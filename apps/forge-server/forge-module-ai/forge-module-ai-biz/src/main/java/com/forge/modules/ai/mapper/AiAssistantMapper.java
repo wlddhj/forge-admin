@@ -14,9 +14,13 @@ public interface AiAssistantMapper {
     /** 未设置时返回空。 */
     Setting setting(@Param("tenant") long tenant, @Param("user") long user);
 
-    /** 唯一键和已读修订号防止并发首次创建、旧页面覆盖重置结果。 */
-    int save(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
-             @Param("revision") int revision, @Param("reset") boolean reset);
+    /** 首次写入本人默认目标或执行重置。重置使旧方法选择失效，唯一键冲突返回 0。 */
+    int insertSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
+                      @Param("reset") boolean reset);
+
+    /** 按已读版本更新本人设置，仅重置时递增方法版本。未匹配有效记录时返回 0。 */
+    int updateSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
+                      @Param("revision") int revision, @Param("reset") boolean reset);
 
     /** 仅允许本人查询仍存在的交互运行或普通会话回复。 */
     boolean ownsTurn(@Param("tenant") long tenant, @Param("user") long user,

@@ -99,7 +99,12 @@ public class AssistantService {
     }
 
     private void save(long tenant, String key, int revision, boolean reset) {
-        if (settings.save(tenant, UserContext.getCurrentUserId(), key, revision, reset) != 1) throw conflict();
+        long user = UserContext.getCurrentUserId();
+        // 按命令类型分开映射。首次插入冲突时直接报错，不能改走更新覆盖另一页面的选择。
+        int rows = revision == 0
+                ? settings.insertSetting(tenant, user, key, reset)
+                : settings.updateSetting(tenant, user, key, revision, reset);
+        if (rows != 1) throw conflict();
     }
 
     private BusinessException conflict() {

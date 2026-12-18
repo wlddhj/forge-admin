@@ -61,7 +61,11 @@ public class MemoryService {
     public Setting toggle(Toggle input) {
         long tenant = tenant();
         long user = UserContext.getCurrentUserId();
-        changed(memories.setEnabled(tenant, user, input.enabled(), input.revision()));
+        // 版本 0 只尝试创建，保持映射命令与 SQL 类型一致，避免数据权限拦截器将插入当作更新。
+        int rows = input.revision() == 0
+                ? memories.insertSetting(tenant, user, input.enabled())
+                : memories.updateSetting(tenant, user, input.enabled(), input.revision());
+        changed(rows);
         var current = new Setting(input.enabled(), input.revision() + 1);
         memories.logAction(tenant, user, current.enabled() ? "ENABLE" : "DISABLE", null, current.revision(), null, null);
         return current;
