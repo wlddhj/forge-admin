@@ -453,7 +453,8 @@ public class AgentGraphRunner {
         var candidates = business != null ? business.tools : interactive
                 ? toolRegistry.interactiveRun(caller, assistantChat) : toolRegistry.legacyRun(caller);
         // 团队按成员分别收窄，禁止把任何专家的文档共享给其他专家。
-        var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller) : candidates;
+        var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller,
+                interactive ? run.getConversationId() : null) : candidates;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
             lifecycle.step(caller.tenantId(), run.getId(), event, lease);
             logStep(run.getId(), event, activeTools);
@@ -577,7 +578,7 @@ public class AgentGraphRunner {
         } catch (RuntimeException streamError) {
             ctx.remainingBudget();
             if (business == null && containsInterrupt(streamError)) {
-                return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, extractInterruptReason(streamError));
+                return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, ctx, extractInterruptReason(streamError));
             }
             throw streamError;
         }
@@ -629,8 +630,7 @@ public class AgentGraphRunner {
         if (lease != null && saver.get(config).filter(cp -> approvalNode(team != null).equals(cp.getNextNodeId())).isEmpty()) {
             throw new BusinessException("找不到待确认的工具检查点");
         }
-        return pauseForApproval(run, config, saver, stepRecorder, lease, emitter,
-                buildTodoContent(run.getId(), config, saver, stepRecorder, activeTools));
+        return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, ctx, null);
     }
 
     /** 外层审批结论仅写入一次。后续重启从最新节点继续，不重新授予下一轮工具。 */
@@ -666,13 +666,25 @@ public class AgentGraphRunner {
 
     private AiAgentRun pauseForApproval(AiAgentRun run, RunnableConfig config, MysqlCheckpointSaver saver,
                                         StepRecorder recorder, AgentApprovalQueue.Lease lease,
-                                        Consumer<AgentEvents.AgentEvent> emitter, String content) {
+                                        Consumer<AgentEvents.AgentEvent> emitter, AgentGraphContext ctx, String content) {
         // 在待办可见之前保证恢复所需的检查点已写入数据库。
         saver.flush(config);
+        // 普通运行按间隔落库，先刷入本轮检查点再重建待办，避免从上一次分派或决策取错明细。
+        if (content == null || ctx.getTeam() != null) {
+            content = buildTodoContent(run.getId(), config, saver, recorder, ctx);
+        }
         recorder.flush();
         AiAgentTodo todo = new AiAgentTodo();
         todo.setRunId(run.getId());
-        todo.setTitle("Agent 高危操作确认（运行 #" + run.getId() + "）");
+        // 只信任本轮已落库的中断检查点。旧待办、混合调用和从步骤回推的展示文本不能产生复用资格。
+        String scope = saver.get(config).filter(cp -> ConversationalAssistantGraph.NODE_APPROVAL.equals(cp.getNextNodeId()))
+                .map(cp -> approvalScope(cp.getState().get(AgentGraphState.DECISION), ctx.getToolRegistry())).orElse(null);
+        todo.setApprovalScope(scope);
+        if (scope != null) {
+            content = "首次审批。批准并查询成功后，同一发起人在本会话内使用同一 Agent 的该仓库工具时，"
+                    + "即使查询参数不同也可直接调用。更换仓库或更新白名单后须重新审批。\n\n" + content;
+        }
+        todo.setTitle("Agent 工具调用确认（运行 #" + run.getId() + "）");
         todo.setContent(content);
         todo.setStatus(AiAgentTodo.STATUS_PENDING);
         if (lease == null) {
@@ -687,6 +699,15 @@ public class AgentGraphRunner {
         emitter.accept(new AgentEvents.AgentEvent(AgentEvents.Type.APPROVAL_REQUIRED, null,
                 "approval", Map.of("runId", run.getId(), "todoId", todo.getId())));
         return run;
+    }
+
+    /** 审批复用只覆盖单独提审的一项工具，不把同批调用自动扩展到下一轮。 */
+    private static String approvalScope(Object raw, ToolRegistry tools) {
+        if (raw instanceof Map<?, ?> decision && decision.get("calls") instanceof List<?> calls && calls.size() == 1
+                && calls.getFirst() instanceof Map<?, ?> call && call.get("tool") instanceof String name) {
+            return tools.firstApprovalKey(name);
+        }
+        return null;
     }
 
     private AiAgentRun completeLegacyRun(AiAgentRun run, String status, AgentApprovalQueue.Lease lease) {
@@ -755,13 +776,13 @@ public class AgentGraphRunner {
     }
 
     /**
-     * 提取中断原因（含待执行的高危工具调用明细）作为待办内容
+     * 提取中断原因（含待确认的工具调用明细）作为待办内容
      */
     private String extractInterruptReason(Throwable error) {
         org.bsc.langgraph4j.GraphInterruptException interrupt = findInterrupt(error);
         String reason = interrupt != null ? interrupt.getMessage() : null;
         return reason == null || reason.isBlank()
-                ? "Agent 判定需要执行高危工具，请人工确认。"
+                ? "本轮工具调用需要人工确认。"
                 : reason;
     }
 
@@ -847,10 +868,19 @@ public class AgentGraphRunner {
     }
 
     /**
-     * 兜底待办内容：依次尝试 checkpoint 状态 → 缓冲/落库的最近决策步骤输出，提取待执行的高危工具调用明细
+     * 框架正常收流时从待审批的检查点还原明细。团队并行时最后一条决策可能属于另一名专家。
+     * 只有独立对话允许从缓冲或落库的决策步骤恢复展示文本。
      */
     private String buildTodoContent(Long runId, RunnableConfig config, MysqlCheckpointSaver saver,
-                                    StepRecorder stepRecorder, ToolRegistry activeTools) {
+                                    StepRecorder stepRecorder, AgentGraphContext ctx) {
+        var activeTools = ctx.getToolRegistry();
+        if (ctx.getTeam() != null) {
+            return saver.get(config).map(cp -> SupervisorTeamGraph.approvalDetails(ctx,
+                    new AgentGraphState(cp.getState()), objectMapper))
+                    .orElseThrow(() -> new BusinessException("未找到待确认的专家工具，已停止执行"));
+        }
+        var reason = saver.lastInterruptReason(config).filter(text -> !text.isBlank());
+        if (reason.isPresent()) return reason.get();
         try {
             var checkpoint = saver.get(config);
             if (checkpoint.isPresent()) {
@@ -884,13 +914,13 @@ public class AgentGraphRunner {
                     return fromStep;
                 }
                 if (!modelOutput.isBlank()) {
-                    return "Agent 判定需要执行高危工具，请人工确认。模型决策原文：\n" + modelOutput;
+                    return "本轮工具调用需要人工确认。模型决策原文：\n" + modelOutput;
                 }
             }
         } catch (Exception e) {
             log.warn("从决策步骤提取待办明细失败 runId={}: {}", runId, e.getMessage());
         }
-        return "Agent 判定需要执行高危工具（sql_query 等），请确认是否允许继续执行。";
+        return "本轮工具调用需要人工确认。无法核对调用明细时，请驳回并重新发起。";
     }
 
     /**
@@ -911,7 +941,7 @@ public class AgentGraphRunner {
         if (!anyToolCall) {
             return null;
         }
-        StringBuilder sb = new StringBuilder("Agent 判定需要执行高危工具，请人工确认：\n");
+        StringBuilder sb = new StringBuilder("按工具审批策略，以下调用需要人工确认：\n");
         for (Object call : calls) {
             if (call instanceof Map<?, ?> c) {
                 String name = String.valueOf(c.get("tool"));

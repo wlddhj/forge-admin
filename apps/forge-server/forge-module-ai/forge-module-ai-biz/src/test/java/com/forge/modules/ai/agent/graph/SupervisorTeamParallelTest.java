@@ -73,6 +73,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -269,6 +270,8 @@ class SupervisorTeamParallelTest {
         assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, run.getStatus());
         assertEquals(1, todos.size());
         assertTrue(todos.get(0).getContent().contains("高危"), "待办应包含高危详情");
+        assertTrue(todos.get(0).getContent().contains("risk_tool"), "待办需展示实际待确认工具");
+        assertFalse(todos.get(0).getContent().contains("echo_tool"), "已完成的专家不进入本轮审批");
         int bDecidesBefore = expertDecides.get("B").get();
         int aDecidesBefore = expertDecides.get("A").get();
 

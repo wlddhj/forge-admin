@@ -8,6 +8,7 @@ import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
+import com.forge.modules.ai.agent.tools.ToolApprovals;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.Candidate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.Document;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.Knowledge;
@@ -26,7 +27,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 配置租户工具上限与本人知识库。两个写入口使用独立权限、行和版本，互不覆盖。 */
 @Service
@@ -49,16 +52,41 @@ public class AgentAccessService {
         // 与运行时一致，第一次打开授权抽屉时不预选任何外部工具。
         var selected = codes == null ? ceiling.stream().filter(c -> !c.startsWith("mcp_")).toList()
                 : codes.stream().filter(ceiling::contains).toList();
-        return new Policy(revision(row), candidates, selected);
+        return new Policy(revision(row), candidates, selected, resolve(candidates, selected, policy.approvals(row), false));
     }
 
     /** 仅允许选择该入口由代码或业务白名单声明的编码，不能借此注册工具。 */
     @Transactional(rollbackFor = Exception.class)
     public void updateTools(long agent, ToolUpdate request) {
         long tenant = TenantSkillScope.checkUser(tenants);
-        var candidates = catalog.candidates(config(agent)).stream().map(Candidate::code).toList();
-        if (!candidates.containsAll(request.codes())) throw new BusinessException("包含该 Agent 未声明的工具");
-        save(tenant, agent, 0, request.revision(), request.codes());
+        var candidates = catalog.candidates(config(agent));
+        var selected = request.codes();
+        if (!candidates.stream().map(Candidate::code).toList().containsAll(selected)) {
+            throw new BusinessException("包含该 Agent 未声明的工具");
+        }
+        var supplied = request.approvals();
+        if (supplied != null && !supplied.keySet().equals(new HashSet<>(selected))) {
+            throw new BusinessException("审批策略必须与已启用的工具一一对应");
+        }
+        // 老客户端不能靠省略字段清空每次审批。白名单和策略由同一次版本条件更新提交。
+        var settings = resolve(candidates, selected, supplied == null ? policy.approvals(policy.find(tenant, agent, 0))
+                : supplied, supplied != null);
+        save(tenant, agent, 0, request.revision(), selected, new AgentAccessPolicy.Settings(settings));
+    }
+
+    /** 禁用的工具不保留旧策略。写入时拒绝越过平台下限，读取既有数据时按当前工具实现核定。 */
+    private Map<String, String> resolve(List<Candidate> candidates, List<String> selected,
+                                        Map<String, String> modes, boolean validate) {
+        var result = new LinkedHashMap<String, String>();
+        for (var candidate : candidates) {
+            if (!selected.contains(candidate.code())) continue;
+            String mode = modes.get(candidate.code());
+            if (validate && (mode == null || !candidate.approvalOptions().contains(mode))) {
+                throw new BusinessException("工具审批策略不符合平台限制，请重新打开白名单核对");
+            }
+            result.put(candidate.code(), ToolApprovals.effective(candidate, mode));
+        }
+        return result;
     }
 
     /** 失效、删除的文档不返回名称或编号。 */
@@ -96,7 +124,7 @@ public class AgentAccessService {
         if (ids.size() > 50 || policy.available(tenant, user, ids).size() != ids.size()) {
             throw new BusinessException(404, "所选文档不存在、不可用或重复");
         }
-        save(tenant, agent, user, request.revision(), ids);
+        save(tenant, agent, user, request.revision(), ids, null);
     }
 
     private Document document(AiDocument doc) {
@@ -120,13 +148,14 @@ public class AgentAccessService {
     }
 
     /** 首次创建用唯一键消除并发插入，后续只按身份与原版本更新，清空也推进版本。 */
-    private void save(long tenant, long agent, long user, int revision, List<?> values) {
+    private void save(long tenant, long agent, long user, int revision, List<?> values, AgentAccessPolicy.Settings settings) {
         if (new HashSet<>(values).size() != values.size()) throw new BusinessException("授权项不能重复");
         var row = new AiAgentAccess();
         row.setTenantId(tenant);
         row.setAgentId(agent);
         row.setUserId(user);
         row.setGrantsJson(AgentJson.write(values));
+        if (settings != null) row.setApprovalJson(AgentJson.write(settings));
         row.setRevision(revision + 1);
         if (revision == 0) {
             try {

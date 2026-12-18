@@ -10,8 +10,8 @@ public record AgentToolsResponse(String agentCode, String agentName, boolean ena
     /** 工具范围的配置来源。 */
     public enum Source { CONVERSATION, BUSINESS_DEFINITION, BUSINESS_CONFIG }
 
-    /** available 表示在当前部署及查询身份下可见。业务工具还需要本次调用的资源授权。 */
-    public record ToolItem(AgentToolDefinition definition, boolean available, List<AgentReference> agents) {}
+    /** approvalMode 只返回当前用户可见对话工具的生效策略。全局目录和业务工具仅展示静态声明。 */
+    public record ToolItem(AgentToolDefinition definition, boolean available, List<AgentReference> agents, String approvalMode) {}
 
     /** 声明或继承该工具的 Agent，enabled 对应 Agent 配置的启停状态。 */
     public record AgentReference(String code, String name, boolean enabled) {}

@@ -60,6 +60,7 @@ import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiAgentTodo;
+import com.forge.modules.ai.entity.AiConversation;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
@@ -73,6 +74,7 @@ import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
+import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
@@ -194,6 +196,7 @@ class AgentApprovalRecoveryIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugins);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMemoryMapper.xml"),
+                new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAssistantMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"), new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
@@ -206,7 +209,7 @@ class AgentApprovalRecoveryIntegrationTest {
         var tenantCatalog = new TenantSkillCatalog(platformVersions, session.getMapper(AiTenantSkillVersionMapper.class),
                 session.getMapper(AiSkillGrantMapper.class), session.getMapper(AiTenantSkillBindingMapper.class), tenants, json);
         for (Class<?> type : List.of(AiAgentRunStepMapper.class, AiAgentTodoMapper.class, AiAgentConfigMapper.class,
-                AiAgentAccessMapper.class, AiDocumentMapper.class, AiAgentTeamMemberMapper.class)) {
+                AiDocumentMapper.class, AiAgentTeamMemberMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         var steps = session.getMapper(AiAgentRunStepMapper.class);
@@ -292,9 +295,13 @@ class AgentApprovalRecoveryIntegrationTest {
                 mock(AiAgentConfigService.class), json);
         access = new AgentAccessService(tenants, bindings, configs, documents, policy, catalog);
         citations = new AgentCitationService(steps, runs, configs, tools, tenants, json);
+        var conversations = mock(AiConversationMapper.class);
+        var owned = new AiConversation();
+        owned.setUserId(USER);
+        when(conversations.selectById(any())).thenReturn(owned);
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 tools, props, null, configs, runs, steps, todos, restartableSaver,
-                models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
+                models, teams, members, json, conversations, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
                 new AgentSkillCatalog(platformVersions, tenantCatalog),
                 new MemoryRecall(session.getMapper(AiMemoryMapper.class), actor, tenants, session.getMapper(AiAssistantMapper.class)));
     }
@@ -826,14 +833,39 @@ class AgentApprovalRecoveryIntegrationTest {
         assertTrue(prompts.getLast().contains(DocumentSearchTool.MISSING));
     }
 
-    /** 复用生产审批图和恢复队列，模拟 MCP 工具与模型两个外部边界。 */
     @ParameterizedTest
-    @ValueSource(strings = {"approve", "revoke", "reject"})
-    void mcpRequiresExplicitBindingAndApprovalBeforeSingleReadAndSummary(String mode) {
+    @ValueSource(booleans = {false, true})
+    void readPolicyCanRequireApprovalForStandaloneAndTeamWithoutChangingToolRisk(boolean teamRun) {
+        seedKnowledge();
+        long agent = config.getId();
+        access.updateKnowledge(agent, new KnowledgeUpdate(0, List.of(1L)));
+        var selected = List.of("document_search");
+        var modes = Map.of("document_search", "ALWAYS");
+        access.updateTools(agent, new ToolUpdate(0, selected, modes));
+        access.updateTools(agent, new ToolUpdate(1, selected));
+        assertEquals(modes, access.tools(agent).approvals());
+        assertThrows(BusinessException.class, () -> access.updateTools(agent, new ToolUpdate(2, selected, Map.of())));
+        assertThrows(BusinessException.class, () -> access.updateTools(agent,
+                new ToolUpdate(2, List.of("approval_read"), Map.of("approval_read", "NONE"))));
+        stubSearch("证据", false);
+        var run = start(teamRun);
+        assertEquals("WAITING_APPROVAL", run.getStatus());
+        var todo = pending(run.getId());
+        assertNull(todo.getApprovalScope());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "批准单次检索"));
+        worker().recover();
+        assertEquals("SUCCEEDED", runs.selectById(run.getId()).getStatus());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id=? "
+                + "AND tool_name='document_search' AND status='SUCCESS'", Integer.class, run.getId()));
+    }
+
+    /** 复用生产审批图和恢复队列，仅模拟 MCP 外呼与模型两个边界。 */
+    private String configureMcp(boolean github, String policyMode) {
         String code = "mcp_list_issues_12ab";
         var provider = mock(McpAgentTool.Provider.class);
         var tool = mock(McpAgentTool.class);
         when(tool.name()).thenReturn(code);
+        when(tool.repositoryScoped()).thenReturn(github);
         when(tool.definition()).thenReturn(new AgentToolDefinition(code, "GITHUB · Issue 列表 · octocat/Hello-World",
                 "MCP", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true, "只读查询", AgentToolDefinition.objectSchema(Map.of())));
         when(tool.highRisk()).thenReturn(true);
@@ -854,7 +886,8 @@ class AgentApprovalRecoveryIntegrationTest {
         var policy = access.tools(config.getId());
         assertTrue(policy.candidates().stream().anyMatch(candidate -> candidate.code().equals(code)));
         assertFalse(policy.codes().contains(code));
-        access.updateTools(config.getId(), new ToolUpdate(0, List.of(code)));
+        access.updateTools(config.getId(), new ToolUpdate(0, List.of(code),
+                policyMode == null ? null : Map.of(code, policyMode)));
         when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
             decisions.incrementAndGet();
             return response("""
@@ -865,6 +898,80 @@ class AgentApprovalRecoveryIntegrationTest {
             prompts.add(inv.<ChatRequest>getArgument(0).getContent());
             return reactor.core.publisher.Flux.just("{\"content\":\"核验完成\"}");
         });
+        return code;
+    }
+
+    private AiAgentRun chat(long conversation) {
+        return runner.runStream(config, conversation, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    @Test
+    void firstApprovalIsScopedToOneConversationGrantAndSuccessfulCall() {
+        String code = configureMcp(true, "FIRST");
+        long agent = config.getId();
+        var first = chat(101L);
+        var todo = pending(first.getId());
+        assertNotNull(todo.getApprovalScope());
+        assertTrue(todo.getContent().contains("首次审批"));
+        assertEquals(0, toolCalls.get());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "首次批准"));
+        worker().recover();
+        assertEquals(1, toolCalls.get());
+        assertEquals("SUCCEEDED", chat(101L).getStatus());
+        assertEquals(2, toolCalls.get());
+        assertEquals("WAITING_APPROVAL", chat(102L).getStatus());
+        assertEquals("WAITING_APPROVAL", start(false).getStatus());
+        var caller = ToolExecutionContext.of(USER, TENANT);
+        var directory = tools.interactiveRun(caller, false).forAgent(agent, null, caller, 101L);
+        assertFalse(directory.requiresApproval(List.of(code)));
+        assertTrue(directory.requiresApproval(List.of(code, code)));
+        // 复用证据还要匹配实际运行的身份，不能只信任范围摘要。
+        jdbc.update("UPDATE ai_agent_run SET user_id=? WHERE id=?", USER + 1, first.getId());
+        assertTrue(directory.requiresApproval(List.of(code)));
+        jdbc.update("UPDATE ai_agent_run SET user_id=? WHERE id=?", USER, first.getId());
+        // 同一会话内执行失败的审批也不能成为后续凭据。
+        jdbc.update("UPDATE ai_agent_run_step SET status='FAILED' WHERE run_id=? AND tool_name=?", first.getId(), code);
+        assertTrue(directory.requiresApproval(List.of(code)));
+        jdbc.update("UPDATE ai_agent_run_step SET status='SUCCESS' WHERE run_id=? AND tool_name=?", first.getId(), code);
+        access.updateTools(agent, new ToolUpdate(1, List.of(), Map.of()));
+        access.updateTools(agent, new ToolUpdate(2, List.of(code), Map.of(code, "FIRST")));
+        assertThrows(BusinessException.class, () -> directory.execute(code, Map.of(), caller));
+        assertEquals("WAITING_APPROVAL", chat(101L).getStatus());
+        assertEquals(2, toolCalls.get());
+    }
+
+    @Test
+    void rejectedFirstApprovalCannotGrantReuse() {
+        String code = configureMcp(true, "FIRST");
+        assertThrows(BusinessException.class, () -> access.updateTools(config.getId(),
+                new ToolUpdate(1, List.of(code), Map.of(code, "NONE"))));
+        var todo = pending(chat(101L).getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), false, "驳回"));
+        worker().recover();
+        assertEquals("WAITING_APPROVAL", chat(101L).getStatus());
+        assertEquals(0, toolCalls.get());
+    }
+
+    @Test
+    void githubDefaultsToEveryCallAndOldPendingApprovalCannotAuthorizeFirstMode() {
+        String code = configureMcp(true, null);
+        assertEquals("ALWAYS", access.tools(config.getId()).approvals().get(code));
+        var todo = pending(chat(101L).getId());
+        assertNull(todo.getApprovalScope());
+        access.updateTools(config.getId(), new ToolUpdate(1, List.of(code), Map.of(code, "FIRST")));
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "只批准当前请求"));
+        worker().recover();
+        assertEquals(1, toolCalls.get());
+        assertEquals("WAITING_APPROVAL", chat(101L).getStatus());
+        assertEquals(1, toolCalls.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approve", "revoke", "reject"})
+    void mcpRequiresExplicitBindingAndApprovalBeforeSingleReadAndSummary(String mode) {
+        String code = configureMcp(false, null);
+        assertThrows(BusinessException.class, () -> access.updateTools(config.getId(),
+                new ToolUpdate(1, List.of(code), Map.of(code, "FIRST"))));
         var waiting = start(false);
         var todo = pending(waiting.getId());
         assertTrue(todo.getContent().contains("octocat/Hello-World"));

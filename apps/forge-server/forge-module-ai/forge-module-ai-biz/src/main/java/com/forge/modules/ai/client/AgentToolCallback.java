@@ -11,11 +11,12 @@ public class AgentToolCallback implements ToolCallback {
 
     private final ToolDefinition definition;
 
-    public AgentToolCallback(AgentTool agentTool, ObjectMapper objectMapper) {
+    /** 原生工具描述采用与 JSON 决策相同的运行时审批提示，不改变静态风险或工具参数。 */
+    public AgentToolCallback(AgentTool agentTool, ObjectMapper objectMapper, String approvalHint) {
         var tool = agentTool.definition();
         this.definition = ToolDefinition.builder()
                 .name(tool.code())
-                .description(tool.description() + (tool.requiresApproval() ? "（高危，需人工确认）" : ""))
+                .description(tool.description() + approvalHint)
                 .inputSchema(objectMapper.writeValueAsString(AgentJson.toolSchema(tool)))
                 .build();
     }

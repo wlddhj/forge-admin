@@ -60,7 +60,12 @@ public final class McpAgentTool implements AgentTool {
         }
     }
 
-    /** 不信任服务端 description。只使用本地标题、标识和审核后的参数定义，所有调用均要求人工确认。 */
+    /** 只允许官方 GitHub 适配器限定仓库的只读工具复用首次审批。远端自报名称或只读标记均不足以开启。 */
+    public boolean repositoryScoped() {
+        return tool.form().github() && tool.form().repository() != null && !tool.form().repository().isBlank();
+    }
+
+    /** 不信任服务端 description。保留平台高风险标记，首次审批由运行时按仓库及会话单独核验。 */
     @Override
     public AgentToolDefinition definition() {
         var form = tool.form();

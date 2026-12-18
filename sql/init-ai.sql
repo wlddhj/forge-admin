@@ -275,6 +275,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_todo` (
   `content` longtext COMMENT '待办内容(待确认操作说明)',
   `status` varchar(20) NOT NULL DEFAULT 'PENDING' COMMENT '状态(PENDING/APPROVED/REJECTED)',
   `approver_ids` json DEFAULT NULL COMMENT '业务指定候选审批人',
+  `approval_scope` char(64) DEFAULT NULL COMMENT '首次审批的会话、工具和授权版本指纹',
   `handler_id` bigint DEFAULT NULL COMMENT '处理人ID',
   `handler_name` varchar(50) DEFAULT NULL COMMENT '处理人名称',
   `handle_comment` varchar(500) DEFAULT NULL COMMENT '处理意见',
@@ -287,6 +288,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_todo` (
   `deleted` tinyint DEFAULT 0 COMMENT '删除标记',
   PRIMARY KEY (`id`),
   KEY `idx_run_id` (`run_id`),
+  KEY `idx_agent_approval_scope` (`tenant_id`, `approval_scope`, `status`, `deleted`),
   KEY `idx_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI Agent人工介入待办表';
 
@@ -849,6 +851,7 @@ CREATE TABLE IF NOT EXISTS ai_agent_access (
     agent_id bigint NOT NULL COMMENT '全局 Agent 编号，团队专家沿用其对应编号',
     user_id bigint NOT NULL COMMENT '0 为租户工具策略，正数为本人知识库',
     grants_json json NOT NULL COMMENT '工具编码数组或本人文档编号数组，空数组显式禁止',
+    approval_json json DEFAULT NULL COMMENT '工具审批策略，空值沿用平台默认',
     revision int NOT NULL DEFAULT 1 COMMENT '乐观锁版本，未配置为 0',
     create_by bigint DEFAULT NULL COMMENT '创建人',
     create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -869,6 +872,20 @@ SELECT 'ai_tool_risk', d.label, d.val, d.seq, d.style, 1 FROM (
     UNION ALL SELECT '高风险', 'HIGH', 3, 'danger'
 ) d WHERE NOT EXISTS (
     SELECT 1 FROM sys_dict_data e WHERE e.dict_type = 'ai_tool_risk' AND e.dict_value = d.val AND e.deleted = 0
+);
+
+INSERT IGNORE INTO sys_dict_type (dict_name, dict_type, status, is_system)
+VALUES ('Agent 工具审批策略', 'ai_tool_approval', 1, 1);
+
+INSERT INTO sys_dict_data (dict_type, dict_label, dict_value, dict_sort, list_class, status)
+SELECT 'ai_tool_approval', d.label, d.val, d.seq, d.style, 1 FROM (
+    SELECT '免审批' label, 'NONE' val, 1 seq, 'success' style
+    UNION ALL SELECT '首次审批', 'FIRST', 2, 'primary'
+    UNION ALL SELECT '每次审批', 'ALWAYS', 3, 'warning'
+    UNION ALL SELECT '强制审批', 'REQUIRED', 4, 'danger'
+    UNION ALL SELECT '禁止调用', 'DENY', 5, 'info'
+) d WHERE NOT EXISTS (
+    SELECT 1 FROM sys_dict_data e WHERE e.dict_type = 'ai_tool_approval' AND e.dict_value = d.val AND e.deleted = 0
 );
 
 INSERT IGNORE INTO sys_menu (id, menu_name, parent_id, route_path, component_path, icon, sort_order, menu_type, permission, status, visible, is_external, is_cached) VALUES

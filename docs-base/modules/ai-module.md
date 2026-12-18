@@ -34,7 +34,7 @@
 | 文档摘要 | 调用 LLM 生成 brief / detailed / bullet 三种风格摘要 |
 | 模型配置管理 | `ai_model_config` 表为唯一配置源（端点/密钥/温度/maxTokens），页面可增删改、启停、切换默认模型、探测可用性 |
 | 用量统计 | `ai_api_usage` 表按租户、用户、模型和日期汇总请求量及 token |
-| Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 高危工具人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
+| Agent 编排 | LangGraph4j 编排图（代码定义 graph_key）：工具决策循环 + 按工具策略人工审批中断 + 检查点恢复，支持对话、定时任务和业务调用 |
 | 单 Agent 技能 | 可混合绑定内置和平台发布的技能，固定版本并在运行详情显示指纹。默认无绑定 |
 | 平台技能中心 | 维护通用工作方法，使用固定样例试跑，经独立审核后发布，支持版本对比、按租户分发、引用查询、停用和紧急撤回 |
 | 租户与团队技能 | 租户发布私有版本，独立 Agent 可覆盖平台默认绑定，团队主管和每名专家分别选版 |
@@ -149,13 +149,13 @@ START → multimodal（图片理解，多模态模型，无图自动跳过）
           ▼
        decision（决策节点）◀────────────┐
           │ 严格 JSON 决策：            │
-          ├─ action=tool ──→ approval（高危且未审批）──approved──→ tools ──┘
+          ├─ action=tool ──→ approval（策略要求确认时）──approved──→ tools ──┘
           │                    │__rejected→ summary      │
           └─ action=final ──→ summary（流式总结）→ END
 ```
 
   - **decision（工具决策循环核心）**：以该 Agent 的 `system_prompt` + 可用工具清单 + 数据库真实表结构 + `user_prompt_template({input})` + 图片识别结果 + 已执行工具历史构造提示词，决策模型输出严格 JSON：`{"action":"tool","calls":[{"tool":"sql_query","args":{...}}]}` 或 `{"action":"final","answer":"…"}`；解析失败自动重试一次，仍失败按自然语言兜底 final（空输出判失败）
-  - **approval（高危审批中断）**：待执行工具含高危（`sql_query`）且本轮未经审批时抛 `GraphInterruptException` 中断。运行进入 `WAITING_APPROVAL` 并生成人工待办，提交审批时持久化恢复任务。通过后从检查点继续，驳回则跳过待确认调用。
+  - **approval（工具审批中断）**　按[当前策略](#230-agent-工具审批策略)需要人工确认时，运行进入 `WAITING_APPROVAL` 并生成待办。提交审批时保存恢复任务，通过后从检查点继续，驳回则跳过待确认调用。
   - **tools（工具并行执行）**：多个工具调用并行跑，结果（成功/失败）追加进工具历史供下一轮决策参考，回到 decision 循环
   - **summary（总结回答）**：决策为 final 时直出答案；达到 `max_steps` 上限时由总结模型基于全部工具记录流式总结（SSE 增量打字机输出）
   - **护栏**：决策循环 ≤ `max_steps`（Agent 配置，默认 8）+ recursionLimit = max_steps×3，防死循环
@@ -166,7 +166,7 @@ START → multimodal（图片理解，多模态模型，无图自动跳过）
 ```
 START → supervisor（主管模型决策：按成员职责分派/给最终答案）
           │ dispatch → expert_decide（专家决策：其 Agent 的提示词+模型+白名单工具）
-          │               ├─ 高危工具 → expert_approval（中断，人工待办，approve/reject 恢复）
+          │               ├─ 需确认的调用 → expert_approval（中断，人工待办，approve/reject 恢复）
           │               └─ 工具执行 → 循环决策 → expert_report（汇报回填）
           │ final / 达 max_rounds → summary（流式总结）→ END
 ```
@@ -176,7 +176,7 @@ START → supervisor（主管模型决策：按成员职责分派/给最终答�
 
 对话和团队可在[当前授权范围](#215-知识与工具)内使用 `sql_query`（需人工确认）、`http_fetch` 和 `document_search`。进入「AI 管理 → 智能体与自动化 → 智能体管理 → 工具目录」可查看工具所属模块、参数、审批要求及关联 Agent。Agent 每行「能力与工具」中的「工具」显示该配置的工具目录和来源，「查看能力」展示具体入口下的生效范围。
 
-在 AI 对话选择「智能对话助手(Agent)」，可以问「我的待办有哪些」或「近 7 天哪些流程积压最多」。两个工具均无需审批。
+在 AI 对话选择「智能对话助手(Agent)」，可以问「我的待办有哪些」或「近 7 天哪些流程积压最多」。两个工具默认免审批，租户可以收紧为每次审批。
 
 - **我的待办**汇总本人名下尚未处理的流程和 Agent 待办，每类给出总数和最近 5 条。流程部分沿用 `workflow:task:list` 权限和本人待办的查询规则。Agent 部分仅列出明确将本人设为审批人的待办。无权查询的来源会单独标明。
 - **流程积压统计**沿用 `workflow:instance:list` 权限。按当前租户过去 7 天发起且仍未结束的流程实例计数，同一流程编码的不同版本合并，展示积压最多的 10 个流程。
@@ -236,7 +236,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 ### 2.9 对话和团队工具审批恢复
 
-- 审批决定、运行恢复状态和 `ai_agent_approval_resume` 在同一事务提交。提交后事件用于唤醒线程池；服务重启、事件丢失或线程池满载时，由定时扫描领取未执行的任务和过期租约。每次新的审批只覆盖当时待确认的工具和专家检查点。
+- 审批决定、运行恢复状态和 `ai_agent_approval_resume` 在同一事务提交。提交后事件用于唤醒线程池；服务重启、事件丢失或线程池满载时，由定时扫描领取未执行的任务和过期租约。本轮批准只恢复待确认的工具和专家检查点。启用[首次审批](#230-agent-工具审批策略)的单工具查询成功后，后续同会话请求可以复用。
 - 首次生成审批待办时，先保存检查点，再同事务提交待办和待审批状态。还没有审批恢复任务的运行使用独立心跳。超过两分钟没有心跳且没有待执行的已审批命令时，由补扫明确标记失败。
 - 恢复期间在发出工具调用前记录凭据，返回后保存结果，再推进图检查点。旧租约无法覆盖新执行者的进度。已保存结果的工具在恢复时直接复用；只有发出记录、无法核验结果的工具会使运行明确失败，避免再次发出调用。
 - 恢复前重验 Agent 或团队启用状态，以及会话发起人的当前执行权限。权限失效或配置停用时，运行结束并通知发起人。
@@ -363,7 +363,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 
 **工具白名单**　未保存过白名单时沿用原有入口范围。[通用 MCP 工具](#229-通用-mcp-工具与-agent-集成)默认关闭，须逐项勾选。首次保存会固定勾选的编码，以后新增的编码需要单独开放。「全部关闭」后保存空列表会禁用该 Agent 在本租户的所有工具。需要恢复可重新勾选。业务调用仍由所属模块提供已授权的资源和工具，白名单只能缩小范围。团队再与专家的角色策略取交集，旧的空数组仍表示角色继承。新调用及审批恢复会重读权限，已发出的请求无法收回。
 
-风险由服务端工具定义确定。`READ` 为常规只读。`RESTRICTED` 包括文档检索、外部网页读取和按资源授权的业务读取。`HIGH` 包括需审批的 SQL 查询和写入操作。网页读取继续受部署域名限制，写入仍走业务审批命令。步骤显示工具名、风险、耗时和状态，失败时可按 `ACCESS_DENIED` 或 `TOOL_FAILED` 核对授权或执行问题。未授权编码可能不显示风险。
+风险由服务端工具定义确定。`READ` 为常规只读。`RESTRICTED` 包括文档检索、外部网页读取和按资源授权的业务读取。`HIGH` 包括 SQL、对话 MCP 和写入操作。[审批策略](#230-agent-工具审批策略)单独显示，不改变风险分级。网页读取继续受部署域名限制，写入仍走业务审批命令。步骤显示工具名、风险、耗时和状态，失败时可按 `ACCESS_DENIED` 或 `TOOL_FAILED` 核对授权或执行问题。未授权编码可能不显示风险。
 
 **个人知识库**　在「文档管理」上传并等待解析完成。点击 Agent 行的「知识库」，按文件名搜索本人文档，最多选择 50 篇。结果只展示名称和编号，每次显示最近的 30 篇，必要时缩小搜索范围。保存后到「查看能力 → 用户对话」核对可用文档数。文档检索默认无绑定，升级后既有文档也要主动选入。管理员不能替其他人打开私人文档。停用文档工具时绑定仍保留。「全部移除」并保存会撤销本人对该 Agent 的绑定。
 
@@ -762,7 +762,7 @@ forge:
 3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。只填写 GitHub 仓库网址中 `github.com/` 后的所有者和仓库名，例如 `github/github-mcp-server`。`owner/repo` 是格式示例，照填会查询名为 `owner/repo` 的仓库。保存后，后端为每次查询填入固定仓库，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
 4. 点 **试查工具**。列表首次可直接点 **开始试查**，也可以选择 `OPEN`、输入标签并按回车。每页默认 5 条，最多 20 条。切换到 **Issue 详情**，填入上一步返回的编号，选 `get` 查看详情或 `get_comments` 查看评论。试查消耗真实调用额度，结果不发给模型。
 5. 进入 **智能体管理 → 目标 Agent → 白名单**，核对服务编码和仓库，勾选需要的工具并保存。已有工具要继续使用时保留勾选。此操作需要 `ai:agent:query` 和 `ai:agent:tools`。只在使用 `conversational-assistant` 图的独立对话中开放。全局目录不列出外部服务，单个 Agent 的工具视图只返回本人当前可用的外部工具。
-6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。团队、BOT、定时任务和自动业务诊断不继承这项能力。
+6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。默认每次查询都在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。仅限定仓库的 GitHub 工具可改用[首次审批](#230-agent-工具审批策略)。团队、BOT、定时任务和自动业务诊断不继承这项能力。
 
 **复查公开 Issue。** 如果授权仓库是 `github/github-mcp-server`，可先试查 **Issue 详情**，选择 `get` 并输入 `110`。再向 Agent 提问「请用 GitHub 只读工具查询 github/github-mcp-server 的 Issue #110，给出原始英文标题、编号、状态和标签，并用一句中文概括问题。」核对待办只读取这一条 Issue。批准后在「最近调用」中应新增一次 `issue_read` 对话查询，结果可与 [GitHub 页面](https://github.com/github/github-mcp-server/issues/110) 核对。详见[联调记录](ai-upgrade-plan.md#6c-github-真实联调记录)。
 
@@ -787,6 +787,24 @@ forge:
 - 最近调用展示试查或 Agent 调用、远端工具名、服务、耗时和结果分类。出现「域名解析受限」时检查后端 DNS 和代理 Fake-IP 排除规则，保留公网地址校验。连接成功但查询失败时核对仓库、工具授权和凭据范围。
 
 ---
+
+### 2.30 Agent 工具审批策略
+
+打开 **AI 管理 → 智能体与自动化 → 智能体管理 → 白名单**，按工具调整审批方式并保存。需要 `ai:agent:query` 和 `ai:agent:tools`。变更影响当前租户使用该 Agent 的所有用户。工具旁的风险标签来自平台声明，审批选项只展示该工具允许的范围。
+
+| 方式 | 如何设置 | 运行时行为 |
+| --- | --- | --- |
+| 免审批 | 普通对话只读工具的默认值 | 通过权限和资源检查后直接查询。文档检索仍只读本人绑定的文档 |
+| 首次审批 | 仅可为限定仓库的官方 GitHub 只读工具选择 | 审批人核对本轮参数和复用范围。批准且查询和运行都成功后，同一会话中的后续单项查询可直接调用 |
+| 每次审批 | GitHub 默认采用，普通对话只读工具也可收紧到此方式 | 本轮调用进入人工待办，批准后才继续。下一轮重新确认 |
+| 强制审批 | SQL、其他声明需审的工具和通用 MCP 由平台锁定 | 每轮确认。业务写入和 BOT 汇报继续由各自的业务候选人审批 |
+| 禁止调用 | 取消勾选并保存 | 从该 Agent 的可调用范围移除，旧审批无法替代工具授权 |
+
+**示例**　将「Issue 详情」改为首次审批，「Issue 列表」保留每次审批。打开新会话，请 Agent 查询已授权仓库的一条 Issue，审批通过并成功后，在同一会话中查询另一条 Issue。两次都要实际访问 GitHub，第二次可直接发送不同的查询参数。在「运行历史 → 步骤明细」中核对「已复用同会话审批」。改为查询列表仍需确认。
+
+**复用边界**　只限同一租户、用户、会话、Agent、仓库工具及白名单版本。没有会话编号、一次申请多个工具调用、未完成、失败、驳回和历史待办均不产生可复用的审批。新开会话、修改白名单、换仓、服务撤权再授权或原记录被清理后，都需要重新审批。每次执行仍复查调用者、最新白名单和服务授权。团队专家、定时任务遵循各自的工具范围和审批策略，不能复用对话 MCP。
+
+**接口兼容**　GET 返回候选工具的 `approvalOptions`，第一项为默认值。PUT 提交 `revision`、`codes` 和 `approvals`，策略映射的键必须与已勾选的编码完全一致。可用值为 `NONE`、`FIRST`、`ALWAYS`、`REQUIRED`，禁用时直接移出 `codes`。旧版只提交编码的请求保留已选工具的策略。冲突时重新打开确认，避免覆盖其他管理员修改。
 
 ## 3. 前端页面
 
@@ -871,7 +889,7 @@ forge:
 | POST | `/ai/agent/chat/stream` | `ai:agent:run` | Agent/团队对话（SSE，`agentCode` 与 `teamCode` 二选一） |
 | GET | `/ai/agent/config/list` | `ai:agent:query` | Agent 配置列表（可按 status 过滤） |
 | PUT | `/ai/agent/config/{id}` | `ai:agent:config` | 更新全局配置，预览后以查询参数 `expectedRevision` 核对原值 |
-| GET / PUT | `/ai/agent/config/{id}/access/tools` | `ai:agent:query`、`ai:agent:tools` | 读取工具上限与白名单，提交 `revision` 和完整 `codes` |
+| GET / PUT | `/ai/agent/config/{id}/access/tools` | `ai:agent:query`、`ai:agent:tools` | 读取工具上限和审批选项，提交 `revision`、完整 `codes` 和 `approvals` |
 | GET / PUT | `/ai/agent/config/{id}/access/knowledge` | `ai:agent:query`、`ai:agent:knowledge`、`ai:document:query` | 查询个人知识库，提交 `revision` 和完整 `documentIds` |
 | GET | `/ai/agent/config/{id}/access/documents` | 同知识库 | 按 `keyword` 检索本人可绑定的文档 |
 | GET | `/ai/agent/config/{id}/access/citations/{stepId}/{index}` | 同知识库，另需 `ai:agent:run` | 以步骤和从 0 开始的序号重新核验来源 |
@@ -1122,7 +1140,7 @@ forge:
 | 方法 | 路径 | 权限与用途 |
 | --- | --- | --- |
 | POST | `/ai/mcp/services/{id}/trial` | `ai:mcp:query`、`ai:mcp:debug`。提交当前服务的 `revision`、已授权工具的 `name` 和 `arguments`，返回 `success` 与纯文本 `message` |
-| GET / PUT | `/ai/agent/config/{id}/access/tools` | `ai:agent:query`、`ai:agent:tools`。读取候选并提交当前版本和完整白名单，使用服务端生成的工具编码 |
+| GET / PUT | `/ai/agent/config/{id}/access/tools` | `ai:agent:query`、`ai:agent:tools`。读取候选并提交当前版本、完整白名单和审批策略，使用服务端生成的工具编码 |
 
 `GET /ai/mcp/services` 的可适配动态工具提供 `form.github`、`form.schema`、`form.repository` 和 `form.agentCode`。试查示例为 `{"revision":3,"name":"issue_read","arguments":{"method":"get","issue_number":42}}`。替换为当前版本和实际编号。独立对话复用 Agent 运行和人工审批接口，发起人另需 `ai:mcp:invoke`，无需试查或登记权限。没有绕过审批的对话工具直调接口。
 
@@ -1177,7 +1195,7 @@ ai:
 | `ai_tenant_skill_binding` | 独立 Agent、团队主管和专家的选择 | `tenant_id`、`team_id`、`agent_id` 联合唯一，`bindings` 存有序引用 |
 | `ai_bot` | 本人巡检岗位 | 租户、负责人、固定模板、名称、调度状态、首个时刻、周期、静默区间、额度、下一窗口及配置版本 |
 | `ai_bot_execution` | 触发尝试和额度流水 | `tenant_id`、`bot_id`、`window_time`、`attempt_no` 联合唯一。记录触发方式、配置版本、预算日与占用状态、运行编号、截止时间、终态及私有草稿 |
-| `ai_agent_access` | 租户工具白名单与个人文档集合 | `tenant_id`、`agent_id`、`user_id` 联合唯一。用户编号 0 存工具编码，正数存本人文档编号。`revision` 防止并发覆盖 |
+| `ai_agent_access` | 租户工具白名单与个人文档集合 | `tenant_id`、`agent_id`、`user_id` 联合唯一。用户编号 0 存工具编码和 `approval_json`，正数存本人文档编号。`revision` 防止并发覆盖 |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
 | `ai_agent_team` | Agent 团队（多 Agent 协作） | `team_code`、`supervisor_prompt`（主管调度规则）、`model_bindings`（supervisor/summary）、`max_rounds`、`status` |
 | `ai_agent_team_member` | 团队成员 | `team_id`、`agent_id`（引用 ai_agent_config）、`member_role`（职责，注入主管提示词）、`allowed_tools`（历史空值或空数组继承，非空数组指定编码，`{"mode":"NONE"}` 禁用）、`max_steps`、`sort_order` |
@@ -1187,7 +1205,7 @@ ai:
 | `ai_experience_copy` | 平台通用副本 | 全局表，只存通用方法、匿名评测计数、独立回避校验值和平台审阅、工作稿信息 |
 | `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`pilot_batch_id`（命中的租户试点批次）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
-| `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
+| `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`approval_scope`（首次审批范围指纹，仅服务端使用）、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
 | `ai_agent_approval_resume` | 对话和团队的工具审批恢复队列 | `todo_id`（恢复幂等键）、`run_id`、决定、租约和领取次数，执行或收尾完成后移除 |
 | `ai_agent_task` | 用户提交的后台长任务 | `task_type`、业务范围、发起人、活跃分组、进度、租约、输入、检查点、结果 |
@@ -1262,6 +1280,8 @@ ai:
 
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
 
+**6D Agent 工具审批策略**　已升级到 6C 的旧库按顺序执行下方的超时脚本及[审批策略脚本](../../sql/upgrade-20261218-ai-tool-approval.sql)（对应 `V2026121806__ai_tool_approval.sql`），再更新所有后端节点、管理端并刷新 `ai_tool_approval` 字典。新库使用最新 `sql/init-ai.sql`。旧白名单策略列和历史待办指纹均为空，原有审批不会自动复用。旧节点无法识别租户新增的每次审批限制，回退前应先关闭这些工具并处理在途请求，保留可空列和索引。
+
 **MCP 服务超时配置**　已完成 6C 的旧库先备份，执行[超时增量脚本](../../sql/upgrade-20261218-ai-mcp-timeout.sql)或对应的 `V2026121805__ai_mcp_timeout.sql`，再更新后端各节点及管理端。新库使用最新 `sql/init-ai.sql`。两个新增列 `ai_mcp_service.timeout_seconds`、`ai_mcp_call.timeout_detail` 均可为空，无需重建服务或重做授权。回退应用时保留可空列，旧节点使用原来的固定时限。
 
 **6C 通用 MCP 工具与 Agent 集成**　已完成 6B+ 的旧库先备份，执行[增量脚本](../../sql/upgrade-20261218-ai-mcp-agent.sql)或对应的 `V2026121804__ai_mcp_agent.sql`。新库使用最新 `sql/init-ai.sql`。脚本新增可空审计字段 `remote_tool`、调用类型和结果字典、`ai:mcp:debug` 和 `ai:mcp:invoke`。仅初始平台角色获得新权限。更新所有节点和管理端，刷新字典和权限缓存，给需要的套餐、角色授权并重新登录。按[试点步骤](#229-通用-mcp-工具与-agent-集成)重新测试。回退前先处理在途查询和待办，撤销动态工具的 Agent 绑定和服务授权。旧节点无法解析包含 `form` 的新快照，对已在 6C 下测试或保存授权的服务，在新版页面逐一编辑并按原地址保存以清空快照。此操作也会清空相应回执绑定和汇总授权，事先记录并在回退后重新发现和授权。保留审计数据。
@@ -1322,7 +1342,7 @@ mvn -f apps/forge-server/pom.xml -pl forge-server -am -Dmaven.test.skip=false \
 | 文档管理有记录，个人知识库搜索不到 | 确认是本人在当前租户上传的文档，且 `ai_document.status = 1`（已完成）。处理中（0）和失败（2）的文档不能绑定或检索，管理员也不能绑定他人的文档。 |
 | 摘要生成失败 | 检查文档 `content` 是否解析成功（`ai_document.status`/`error_message`），以及默认模型可用性 |
 | 修改配置后行为未变 | 调 `POST /ai/model/refresh` 主动失效模型实例缓存 |
-| 运行状态 WAITING_APPROVAL | 专家/Agent 要执行高危工具（如 `sql_query`）被中断，去「人工待办」审批；通过后自动恢复执行 |
+| 运行状态 WAITING_APPROVAL | 本轮工具调用按策略需要确认，请在「人工待办」核对参数。通过后自动恢复执行 |
 | 团队运行 FAILED，错误含"输出被 max_tokens 截断" | 思考类模型（如 GLM-4.7-FlashX）推理耗尽 token 预算，多轮后 prompt 变长更易触发；Supervisor/决策模型建议绑定非思考模型或调大 `max_tokens`，也可配置同类型备用模型走故障转移 |
 | 团队运行 FAILED，提示"决策模型未绑定" | 成员引用的 Agent 未配置 `model_bindings.decision`；在 Agent 管理页为该 Agent 绑定 text 模型 |
 | 团队对话不保存历史 | 发送时未归属会话（历史版本缺陷已修复）；确认前端为懒创建会话后的版本 |

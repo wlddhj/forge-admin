@@ -418,13 +418,16 @@ class McpIntegrationTest {
         login(7, "ai:agent:run", "ai:mcp:invoke");
         var run = registry.interactiveRun(user, true).forAgent(61L, null, user);
         assertTrue(run.hasHighRisk(List.of(code)));
+        assertEquals(List.of("ALWAYS", "FIRST"), registry.mcpCandidates().stream()
+                .filter(candidate -> code.equals(candidate.code())).findFirst().orElseThrow().approvalOptions());
         assertFalse(run.describeTools().contains("test-token-seven"));
         assertTrue(run.describeTools().contains("octocat/Hello-World"));
         when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             inv.<Runnable>getArgument(4).run();
             return "Issue #71";
         });
-        var output = (AgentToolOutput) run.execute(code, Map.of("perPage", 3), user);
+        assertThrows(BusinessException.class, () -> run.execute(code, Map.of("perPage", 3), user));
+        var output = (AgentToolOutput) run.execute(code, Map.of("perPage", 3), user, true);
         String receipt = AgentJson.write(output.modelData());
         assertFalse(receipt.contains("Issue #71"));
         assertTrue(run.mcpEvidence(code, receipt).contains("Issue #71"));

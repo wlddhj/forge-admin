@@ -9,6 +9,7 @@ import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.ToolApprovals;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
@@ -62,7 +63,7 @@ public class AgentToolCatalogService {
         var conversation = availableConversationCodes();
         return definitions.values().stream().sorted(Comparator.comparing(AgentToolDefinition::code))
                 .map(tool -> item(tool, tool.scope() == AgentToolDefinition.Scope.BUSINESS || conversation.contains(tool.code()),
-                        callers.getOrDefault(tool.code(), List.of()))).toList();
+                        callers.getOrDefault(tool.code(), List.of()), null)).toList();
     }
 
     /** 按 Agent 配置返回来源、启停状态和工具范围。 */
@@ -76,12 +77,15 @@ public class AgentToolCatalogService {
         var declared = declared(config, source);
         // 目录保留停用项方便排查，但可用标记必须与租户白名单和当前人的知识授权一致。
         Set<String> available;
+        var approvals = new LinkedHashMap<String, String>();
         if (source == Source.CONVERSATION && tenant != null) {
             var caller = ToolExecutionContext.of(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
             var entry = interactive(config, source)
                     ? registry.interactiveRun(caller, ConversationalAssistantGraph.isBuiltInAssistant(config))
                     : registry.legacyRun(caller);
-            var visible = entry.forAgent(id, null, caller).availableTools(null);
+            var active = entry.forAgent(id, null, caller);
+            var visible = active.availableTools(null);
+            visible.forEach(tool -> approvals.put(tool.name(), active.approvalMode(tool)));
             // 普通目录查询不能暴露其他仓库。完整外部候选只在具有工具管理权限的白名单接口展示。
             visible.stream().filter(tool -> tool instanceof McpAgentTool).map(AgentTool::definition).forEach(declared::add);
             available = visible.stream().map(AgentTool::name).collect(Collectors.toSet());
@@ -91,7 +95,7 @@ public class AgentToolCatalogService {
                     .filter(code -> policy == null || policy.contains(code)).collect(Collectors.toSet());
         }
         var tools = declared.stream()
-                .map(tool -> item(tool, available.contains(tool.code()), List.of())).toList();
+                .map(tool -> item(tool, available.contains(tool.code()), List.of(), approvals.get(tool.code()))).toList();
         return new AgentToolsResponse(config.getAgentCode(), config.getAgentName(), enabled(config), source, tools,
                 source == Source.BUSINESS_CONFIG ? available.stream().sorted().toList() : List.of());
     }
@@ -101,12 +105,12 @@ public class AgentToolCatalogService {
         var source = source(config);
         if (source == Source.BUSINESS_CONFIG) {
             return AgentBusinessSettings.from(config, json).tools().stream().sorted()
-                    .map(code -> new Candidate(code, code, AgentToolDefinition.Risk.RESTRICTED, false)).toList();
+                    .map(code -> new Candidate(code, code, AgentToolDefinition.Risk.RESTRICTED, false,
+                            List.of(ToolApprovals.NONE))).toList();
         }
-        var candidates = declared(config, source);
-        if (interactive(config, source)) candidates.addAll(registry.mcpDefinitions());
-        return candidates.stream()
-                .map(t -> new Candidate(t.code(), t.title(), t.risk(), t.requiresApproval())).toList();
+        var candidates = new ArrayList<>(declared(config, source).stream().map(ToolApprovals::candidate).toList());
+        if (interactive(config, source)) candidates.addAll(registry.mcpCandidates());
+        return List.copyOf(candidates);
     }
 
     private static boolean interactive(AiAgentConfig config, Source source) {
@@ -142,11 +146,10 @@ public class AgentToolCatalogService {
         };
     }
 
-    private static ToolItem item(AgentToolDefinition tool, boolean available, List<AgentReference> callers) {
+    private static ToolItem item(AgentToolDefinition tool, boolean available, List<AgentReference> callers, String approvalMode) {
         var display = tool.argumentType() == null ? tool : new AgentToolDefinition(tool.code(), tool.title(), tool.module(),
                 tool.scope(), tool.effect(), tool.requiresApproval(), tool.description(), AgentJson.toolSchema(tool));
-        return new ToolItem(display, available,
-                List.copyOf(callers));
+        return new ToolItem(display, available, List.copyOf(callers), approvalMode);
     }
 
     private static boolean enabled(AiAgentConfig config) {

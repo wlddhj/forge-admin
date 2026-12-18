@@ -159,7 +159,7 @@ const steps = computed<TimelineItem[]>(() => {
     } else if (frame.event === 'APPROVAL_REQUIRED') {
       items.push({
         title: '等待人工确认',
-        detail: '该操作被判定为高危（如 SQL 查询），已生成待办，请在「AI 管理 → 人工待办」中处理',
+        detail: '本轮工具调用需要人工确认，已生成待办，请在「AI 管理 → 人工待办」中处理',
         tagType: 'warning',
         icon: 'WarningFilled',
         running: false,

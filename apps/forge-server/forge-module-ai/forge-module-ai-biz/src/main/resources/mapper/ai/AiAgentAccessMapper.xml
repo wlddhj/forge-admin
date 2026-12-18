@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiAgentAccessMapper">
+    <!-- 范围指纹只在单个 GitHub 工具首次提审时生成。驳回、处理中、查询失败及已清理的历史均不可复用。 -->
+    <select id="approvedTodo" resultType="java.lang.Long">
+        SELECT t.id FROM ai_agent_todo t
+        JOIN ai_agent_run r ON r.id = t.run_id AND r.tenant_id = t.tenant_id AND r.deleted = 0
+        JOIN ai_agent_run_step s ON s.run_id = r.id AND s.tenant_id = r.tenant_id
+        WHERE t.tenant_id = #{tenant} AND t.deleted = 0 AND t.approval_scope = #{scope}
+          AND t.status = 'APPROVED' AND t.approver_ids IS NULL
+          AND r.agent_id = #{agent} AND r.user_id = #{user} AND r.conversation_id = #{conversation}
+          AND r.team_id IS NULL AND r.trigger_type = 'CONVERSATION' AND r.status = 'SUCCEEDED'
+          AND s.step_type = 'TOOL' AND s.tool_name = #{tool} AND s.status = 'SUCCESS'
+        LIMIT 1
+    </select>
+</mapper>

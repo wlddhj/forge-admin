@@ -185,7 +185,7 @@ CREATE TABLE IF NOT EXISTS ai_tenant_skill_binding (
 
 CREATE TABLE ai_agent_access (
     id bigint AUTO_INCREMENT PRIMARY KEY, tenant_id bigint NOT NULL, agent_id bigint NOT NULL,
-    user_id bigint NOT NULL, grants_json varchar NOT NULL, revision int NOT NULL,
+    user_id bigint NOT NULL, grants_json varchar NOT NULL, approval_json varchar, revision int NOT NULL,
     create_by bigint, update_by bigint, create_time datetime, update_time datetime, deleted tinyint DEFAULT 0,
     UNIQUE (tenant_id, agent_id, user_id)
 );
@@ -262,6 +262,7 @@ CREATE TABLE ai_agent_todo (
     content VARCHAR,
     status varchar(20) NOT NULL DEFAULT 'PENDING',
     approver_ids VARCHAR DEFAULT NULL,
+    approval_scope char(64) DEFAULT NULL,
     handler_id bigint DEFAULT NULL,
     handler_name varchar(50) DEFAULT NULL,
     handle_comment varchar(500) DEFAULT NULL,

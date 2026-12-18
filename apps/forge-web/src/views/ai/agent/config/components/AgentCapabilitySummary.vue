@@ -68,7 +68,8 @@
             <code>{{ tool.code }}</code>
           </div>
           <dict-value :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="tool.risk" />
-          <el-tag v-if="tool.requiresApproval" type="warning" size="small">需审批</el-tag>
+          <dict-value v-if="tool.approvalMode" :dict-type="DICT_TYPE.AI_TOOL_APPROVAL" :value="tool.approvalMode" />
+          <el-tag v-else-if="tool.requiresApproval" type="warning" size="small">需审批</el-tag>
         </div>
       </section>
       <section class="sheet">

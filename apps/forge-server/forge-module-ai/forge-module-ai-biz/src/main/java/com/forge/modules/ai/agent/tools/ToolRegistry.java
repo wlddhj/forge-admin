@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent.tools;
 
+import cn.hutool.crypto.digest.DigestUtil;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.assistant.AssistantAccess;
@@ -10,6 +11,7 @@ import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AssistantReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.config.AiMetrics;
+import com.forge.modules.ai.dto.agent.AgentAccessDtos.Candidate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -49,6 +51,12 @@ public class ToolRegistry {
     public List<AgentToolDefinition> mcpDefinitions() {
         if (mcp == null || selectedTenant() == null) return List.of();
         return mcp.current().stream().map(AgentTool::definition).toList();
+    }
+
+    /** 白名单编辑专用。只从真实工具对象判定仓库范围，避免误认同名的普通服务。 */
+    public List<Candidate> mcpCandidates() {
+        if (mcp == null || selectedTenant() == null) return List.of();
+        return mcp.current().stream().map(ToolApprovals::candidate).toList();
     }
 
     /** 仅供独立对话入口。恢复发起人的最新角色，之后仍须按 Agent 白名单逐项收窄。 */
@@ -149,6 +157,11 @@ public class ToolRegistry {
 
     /** 按 Agent 及团队角色缩小入口候选目录。运行、审批恢复与预览共享，模型不能指定身份。 */
     public ToolRegistry forAgent(Long agentId, Long teamId, ToolExecutionContext caller) {
+        return forAgent(agentId, teamId, caller, null);
+    }
+
+    /** 只有经运行入口验证归属的独立会话才传入 conversationId。无会话时首次审批退化为每次审批。 */
+    public ToolRegistry forAgent(Long agentId, Long teamId, ToolExecutionContext caller, Long conversationId) {
         if (policy == null) {
             // 无策略服务的独立测试环境也不得打开真实的个人文档检索。
             if (!tools.containsKey(DocumentSearchTool.CODE)) return this;
@@ -156,7 +169,7 @@ public class ToolRegistry {
                     aiMetrics, assistantAccess, assistantCaller, null, null);
         }
         if (agentId == null || agentId <= 0) throw new BusinessException(403, "缺少有效 Agent 身份");
-        var current = policy.open(agentId, teamId, caller, tools.keySet());
+        var current = policy.open(agentId, teamId, caller, tools.keySet(), conversationId);
         return new ToolRegistry(availableTools(current.codes()), aiMetrics, assistantAccess, assistantCaller, policy, current);
     }
 
@@ -203,9 +216,13 @@ public class ToolRegistry {
 
     /** 审批中断和从检查点重建的待办均展示本地服务与仓库，不依赖模型解释参数去向。 */
     public String approvalLabel(String name) {
-        if (!(tools.get(name) instanceof McpAgentTool external)) return name;
-        return external.definition().title() + "（" + name + "）"
-                + "\n批准后将向该服务发送查询参数，处理后的结果会发给总结模型。";
+        var tool = tools.get(name);
+        if (tool == null) return name;
+        String risk = tool.highRisk() ? "高危工具" : ToolApprovals.ALWAYS.equals(approvalMode(tool))
+                ? "租户要求每次审批" : "本轮一并确认";
+        String label = name + "（" + tool.definition().title() + " · " + risk + "）";
+        return tool instanceof McpAgentTool
+                ? label + "\n批准后将向该服务发送查询参数，处理后的结果会发给总结模型。" : label;
     }
 
     /** 查询当前工具的风险，未知工具不推测风险级别。 */
@@ -254,10 +271,16 @@ public class ToolRegistry {
 
     /** 带执行上下文的工具执行（不感知上下文的工具经 default 委托保持原行为），含计时指标 */
     public Object execute(String name, Map<String, Object> args, ToolExecutionContext context) {
+        return execute(name, args, context, false);
+    }
+
+    /** approved 只能由图内本轮审批状态提供，不能来自模型参数。直接调用与断点恢复都须过执行前检查。 */
+    public Object execute(String name, Map<String, Object> args, ToolExecutionContext context, boolean approved) {
         AgentTool tool = get(name);
         if (tool.effect() == Effect.WRITE) {
             throw new BusinessException("业务写工具必须通过审批命令执行");
         }
+        if (!approved && requiresApproval(List.of(name))) throw new BusinessException(403, "当前工具需要人工审批");
         if (aiMetrics == null) {
             return invoke(tool, args, context);
         }
@@ -349,7 +372,7 @@ public class ToolRegistry {
         for (AgentTool tool : availableTools(allowed)) {
             var definition = tool.definition();
             sb.append("- ").append(definition.code())
-                    .append(definition.requiresApproval() ? "（高危，需人工确认）" : "")
+                    .append(approvalHint(tool))
                     .append("：").append(definition.description())
                     .append(" 参数 Schema：").append(AgentJson.write(AgentJson.toolSchema(definition))).append('\n');
         }
@@ -365,5 +388,43 @@ public class ToolRegistry {
 
     public boolean hasHighRisk(Collection<String> toolNames) {
         return toolNames.stream().map(tools::get).anyMatch(t -> t != null && t.highRisk());
+    }
+
+    /** 风险分级不随租户策略改变。审批则按当前工具声明和白名单版本共同计算。 */
+    public String approvalMode(AgentTool tool) {
+        if (scope == null) return tool.highRisk() ? ToolApprovals.REQUIRED : ToolApprovals.NONE;
+        return ToolApprovals.effective(ToolApprovals.candidate(tool), scope.approvals().get(tool.name()));
+    }
+
+    /** 能力说明与决策提示共用，避免把租户要求审批的普通只读工具描述成高危工具。 */
+    public String approvalHint(AgentTool tool) {
+        return switch (approvalMode(tool)) {
+            case ToolApprovals.NONE -> "";
+            case ToolApprovals.FIRST -> "（同一会话首次查询需人工确认）";
+            default -> "（需人工确认）";
+        };
+    }
+
+    /** 混合调用整批提审。仅单工具、同会话、同版本的 GitHub 查询可以复用成功记录。 */
+    public boolean requiresApproval(Collection<String> names) {
+        for (String name : names) {
+            var tool = tools.get(name);
+            if (tool == null || ToolApprovals.NONE.equals(approvalMode(tool))) continue;
+            String key = names.size() == 1 ? firstApprovalKey(name) : null;
+            if (key == null || !AgentApprovalQueue.withTenant(scope.caller().tenantId(),
+                    () -> policy.approved(scope, name, key))) return true;
+        }
+        return false;
+    }
+
+    /** 工具编码已绑定服务、授权版本、契约和仓库。仅将服务端上下文的摘要写入待办，不持久化查询内容。 */
+    public String firstApprovalKey(String name) {
+        if (scope == null || scope.teamId() != null || !scope.caller().hasUser() || scope.caller().source() != null
+                || scope.conversationId() == null || scope.conversationId() <= 0 || scope.revision() <= 0
+                || !(tools.get(name) instanceof McpAgentTool tool) || !ToolApprovals.FIRST.equals(approvalMode(tool))) {
+            return null;
+        }
+        return DigestUtil.sha256Hex(AgentJson.write(List.of(scope.tenant(), scope.caller().userId(), scope.agent(),
+                scope.conversationId(), scope.revision(), name)));
     }
 }

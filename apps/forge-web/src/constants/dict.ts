@@ -62,6 +62,8 @@ export const DICT_TYPE = {
   /** AI模型类型 */
   AI_AGENT_RUN_STATUS: 'ai_agent_run_status',
   AI_TOOL_RISK: 'ai_tool_risk',
+  /** Agent 工具审批策略，允许的选项和默认值由服务端按工具下发。 */
+  AI_TOOL_APPROVAL: 'ai_tool_approval',
   /** 通用任务触发方式和调度执行状态。 */
   AI_JOB_TRIGGER: 'ai_job_trigger',
   AI_JOB_EXECUTION_STATE: 'ai_job_execution_state',

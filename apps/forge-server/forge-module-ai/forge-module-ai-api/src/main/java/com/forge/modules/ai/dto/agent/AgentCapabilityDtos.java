@@ -42,8 +42,13 @@ public final class AgentCapabilityDtos {
     /** name 为业务定义提供的展示名，试跑只提交 code。时限（秒）和单次输出上限已取各层限制的交集。 */
     public record Phase(String code, String name, int timeoutSeconds, Integer maxTokens, String protocol) {}
 
-    /** 业务工具的候选范围需在实际入口按资源二次授权。 */
-    public record Tool(String code, String title, boolean requiresApproval, Risk risk) {}
+    /** approvalMode 为当前租户对话工具的审批方式，业务入口为空。风险保留原静态声明。 */
+    public record Tool(String code, String title, boolean requiresApproval, Risk risk, String approvalMode) {
+        /** 业务工具按业务授权执行，写入审批独立于通用工具策略。 */
+        public Tool(String code, String title, boolean requiresApproval, Risk risk) {
+            this(code, title, requiresApproval, risk, null);
+        }
+    }
 
     /** 已校验的固定引用和运行内容指纹，不含正文。 */
     public record Skill(String ref, String sha256) {}

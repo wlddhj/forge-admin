@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.TableField;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.forge.framework.tenant.core.db.TenantBaseDO;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -36,6 +37,10 @@ public class AiAgentTodo extends TenantBaseDO {
 
     /** 业务指定候选用户的 JSON 数组。旧通用待办为空，沿用权限码授权。 */
     private String approverIds;
+
+    /** 服务端在创建首次审批待办时冻结复用范围指纹。旧待办和普通审批为空，禁止随待办接口返回。 */
+    @JsonIgnore
+    private String approvalScope;
 
     private Long handlerId;
 

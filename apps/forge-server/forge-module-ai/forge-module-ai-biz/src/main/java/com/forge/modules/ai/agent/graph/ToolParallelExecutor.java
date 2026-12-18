@@ -67,11 +67,11 @@ public class ToolParallelExecutor {
         }
     }
 
-    /** 检查点内的决策位置，团队可附本专家的工具白名单。 */
-    public record Invocation(String graphThread, int step, List<String> allowedTools, Long agentId) {
+    /** 检查点内的决策位置、专家范围和本轮人工批准状态。不得从模型返回的调用参数读取批准状态。 */
+    public record Invocation(String graphThread, int step, List<String> allowedTools, Long agentId, boolean approved) {
         /** 独立 Agent 沿用本轮目录。 */
         public Invocation(String graphThread, int step, List<String> allowedTools) {
-            this(graphThread, step, allowedTools, null);
+            this(graphThread, step, allowedTools, null, false);
         }
     }
 
@@ -157,7 +157,7 @@ public class ToolParallelExecutor {
                 ctx.remainingBudget();
                 var registry = ctx.toolsFor(invocation.agentId());
                 Supplier<ToolRecord> execute = () -> executeTool(ctx, registry, nodeLabel, toolName, args, context, truncate,
-                        business, invocation.allowedTools(), extra);
+                        business, invocation, extra);
                 var journal = ctx.getApprovalToolJournal();
                 // 写入或复用凭据时发生的异常须中止恢复，不能降格成普通工具失败。
                 return journal == null ? execute.get()
@@ -178,7 +178,7 @@ public class ToolParallelExecutor {
 
     private ToolRecord executeTool(AgentGraphContext ctx, ToolRegistry registry, String node, String tool, Map<String, Object> args,
                                    ToolExecutionContext context, UnaryOperator<String> truncate, boolean business,
-                                   List<String> allowedTools, Map<String, Object> callDetails) {
+                                   Invocation invocation, Map<String, Object> callDetails) {
         ctx.emit(AgentEvents.Type.TOOL_CALL, node, tool, callDetails);
         long started = System.currentTimeMillis();
         String result = null;
@@ -188,6 +188,7 @@ public class ToolParallelExecutor {
         var details = new LinkedHashMap<>(callDetails);
         var risk = registry.risk(tool);
         if (risk != null) details.put("risk", risk.name());
+        var allowedTools = invocation.allowedTools();
         try {
             ctx.remainingBudget();
             if (!registry.isAllowed(tool, allowedTools)) {
@@ -195,7 +196,13 @@ public class ToolParallelExecutor {
             }
             // 已提交到并行池的任务可能在排队时被取消。业务工具另有自己的按次资源校验。
             if (!business) ctx.checkModelAccess();
-            Object raw = registry.execute(tool, args, context);
+            // 审计保留策略、批准方式和原始风险，审批复用指纹不随事件返回。
+            if (!business) {
+                String mode = registry.approvalMode(registry.get(tool));
+                details.put("approvalMode", mode);
+                details.put("approved", invocation.approved());
+            }
+            Object raw = registry.execute(tool, args, context, invocation.approved());
             if (business && !(raw instanceof AgentToolOutput)) {
                 throw new IllegalStateException("业务工具需要返回结构化结果");
             }

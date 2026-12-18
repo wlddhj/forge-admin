@@ -41,15 +41,17 @@
       </template>
       <template v-else-if="policy">
         <el-alert type="info" :closable="false" show-icon title="对当前租户的所有用户生效"
-          description="同时限制独立运行和团队专家。开启工具仍需满足部署开关、角色、当前用户及业务资源权限。高风险工具保留审批。" />
+          description="取消勾选会禁止调用。已启用的工具仍需满足角色和资源权限。平台锁定的审批方式无法调整。" />
         <div class="heading">
           <h3>允许的工具 <small>{{ codes.length }} / {{ policy.candidates.length }}</small></h3>
           <el-button link type="danger" :disabled="saving || !codes.length" @click="codes = []">全部关闭</el-button>
         </div>
         <p v-if="!policy.revision">当前沿用入口范围。首次保存后，只允许勾选的工具，新注册的工具默认关闭。</p>
         <p v-if="policy.candidates.some(item => item.code.startsWith('mcp_'))">
-          MCP 工具默认关闭，仅供独立对话使用。发起人须有「在 Agent 中调用 MCP 工具」权限，每次调用都需人工审批，查询结果会发送给对话模型。
+          MCP 仅供有调用权限的用户在独立对话中使用。查询参数会发往外部服务，结果会交给模型总结。
         </p>
+        <el-alert v-if="usesFirst" type="warning" :closable="false" show-icon title="首次审批仅在同一会话内有效"
+          description="首次批准并查询成功后，同一用户使用该 Agent 的同一仓库工具，后续单次查询可更换参数直接执行。新会话、换仓或修改白名单后需重新审批。" />
         <p v-if="!policy.candidates.length">该 Agent 没有声明可用工具。</p>
         <el-checkbox-group v-model="codes" :disabled="saving" aria-label="租户工具白名单">
           <div v-for="item in policy.candidates" :key="item.code" class="entry">
@@ -59,7 +61,17 @@
             </el-checkbox>
             <div class="badges">
               <dict-value :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="item.risk" />
-              <el-tag v-if="item.requiresApproval" type="warning" size="small">需审批</el-tag>
+              <!-- 禁用仍沿用白名单语义。下拉项只来自平台提供的范围，字典仅负责翻译。 -->
+              <template v-if="policy.approvals && item.approvalOptions?.length">
+                <dict-value v-if="!codes.includes(item.code)" :dict-type="DICT_TYPE.AI_TOOL_APPROVAL" value="DENY" />
+                <dict-value v-else-if="item.approvalOptions.length === 1" :dict-type="DICT_TYPE.AI_TOOL_APPROVAL"
+                  :value="item.approvalOptions[0]" />
+                <el-select v-else v-model="approvals[item.code]" :aria-label="item.title + '审批方式'" size="small"
+                  class="approval" :disabled="saving">
+                  <el-option v-for="option in item.approvalOptions" :key="option" :value="option" :label="approvalLabel(option)" />
+                </el-select>
+              </template>
+              <el-tag v-else-if="item.requiresApproval" type="warning" size="small">需审批</el-tag>
             </div>
           </div>
         </el-checkbox-group>
@@ -79,10 +91,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { agentAccessApi, type AgentKnowledge, type AgentToolPolicy, type KnowledgeDocument } from '@/api/ai/agentAccess'
+import { agentAccessApi, type AgentKnowledge, type AgentToolPolicy, type KnowledgeDocument, type ToolApproval } from '@/api/ai/agentAccess'
 import type { AgentConfig } from '@/api/ai/agent'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
+import { useDict } from '@/composables/useDict'
 
 // 父页按权限选择入口。一次仅装载和保存一个范围，切换行或关闭时废弃旧请求。
 const props = defineProps<{ modelValue: boolean; row?: AgentConfig; mode: 'knowledge' | 'tools' }>()
@@ -93,6 +106,9 @@ const { isMobile } = useResponsive()
 const policy = ref<AgentToolPolicy>()
 const knowledge = ref<AgentKnowledge>()
 const codes = ref<string[]>([])
+const { getDictLabel: approvalLabel } = useDict(DICT_TYPE.AI_TOOL_APPROVAL)
+const approvals = ref<Record<string, ToolApproval>>({})
+const usesFirst = computed(() => codes.value.some(code => approvals.value[code] === 'FIRST'))
 const selected = ref<KnowledgeDocument[]>([])
 const results = ref<KnowledgeDocument[]>([])
 const keyword = ref('')
@@ -116,7 +132,8 @@ const changed = computed(() => {
   if (policy.value) {
     const old = policy.value.codes
     // 首次固定白名单有独立含义，即使保持全选也可保存。
-    return !policy.value.revision || old.length !== codes.value.length || old.some(code => !codes.value.includes(code))
+    return !policy.value.revision || old.length !== codes.value.length || old.some(code => !codes.value.includes(code)
+      || (policy.value?.approvals && approvals.value[code] !== policy.value.approvals[code]))
   }
   if (!knowledge.value) return false
   const old = knowledge.value.documents
@@ -146,6 +163,7 @@ const load = async () => {
   policy.value = undefined
   selected.value = []
   codes.value = []
+  approvals.value = {}
   keyword.value = ''
   results.value = []
   failed.value = saveFailed.value = loading.value = saving.value = searching.value = false
@@ -163,6 +181,10 @@ const load = async () => {
       if (current !== generation) return
       policy.value = data
       codes.value = [...data.codes]
+      // 新勾选的工具使用服务端默认值。禁用时仅保留当前抽屉的选择，保存不提交未勾选项。
+      for (const item of data.candidates) {
+        if (item.approvalOptions?.length) approvals.value[item.code] = data.approvals?.[item.code] ?? item.approvalOptions[0]
+      }
     }
   } catch {
     if (current === generation) failed.value = true
@@ -181,10 +203,16 @@ const save = async () => {
   try {
     if (policy.value) {
       const plan = codes.value.length ? '将允许 ' + codes.value.length + ' 个工具，其他工具将被禁用。' : '将禁用所有工具。'
-      const confirmed = await ElMessageBox.confirm(plan + '变更会影响当前租户的所有用户及待审批任务。', '更新租户白名单',
+      const notice = usesFirst.value ? '首次审批通过并查询成功后，同一会话内可自动发送后续查询参数。' : ''
+      const confirmed = await ElMessageBox.confirm(plan + notice + '变更会影响当前租户的所有用户及待审批任务，已有首次审批将失效。', '更新租户白名单',
         { type: 'warning', confirmButtonText: '确认更新', cancelButtonText: '取消' }).then(() => true, () => false)
       if (!confirmed || current !== generation) return
-      await agentAccessApi.updateTools(id, policy.value.revision, [...codes.value])
+      if (policy.value.approvals) {
+        const selected = Object.fromEntries(codes.value.map(code => [code, approvals.value[code]]))
+        await agentAccessApi.updateTools(id, policy.value.revision, [...codes.value], selected)
+      } else {
+        await agentAccessApi.updateTools(id, policy.value.revision, [...codes.value])
+      }
     } else if (knowledge.value) {
       await agentAccessApi.updateKnowledge(id, knowledge.value.revision, selected.value.map(doc => doc.id))
     } else return
@@ -211,6 +239,7 @@ p, small, code { margin: 0; font-size: 13px; font-weight: normal; line-height: 1
 .entry .el-checkbox { margin: 0; min-width: 0; height: auto; }
 .entry code { display: block; font-size: 12px; }
 .badges { flex-shrink: 0; flex-wrap: wrap; }
+.approval { width: 112px; }
 @media (max-width: 500px) {
   .badges { flex-direction: column; align-items: end; }
 }

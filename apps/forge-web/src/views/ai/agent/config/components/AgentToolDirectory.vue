@@ -28,7 +28,8 @@
         <template #default="{ row }">
           <div>{{ availability(row) }}</div>
           <dict-value :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="row.definition.risk" />
-          <small>{{ row.definition.effect === 'READ' ? '只读' : '写入' }}{{ row.definition.requiresApproval ? ' · 需人工确认' : '' }}</small>
+          <dict-value v-if="row.approvalMode" :dict-type="DICT_TYPE.AI_TOOL_APPROVAL" :value="row.approvalMode" />
+          <small>{{ row.definition.effect === 'READ' ? '只读' : '写入' }}{{ !row.approvalMode && row.definition.requiresApproval ? ' · 需人工确认' : '' }}</small>
         </template>
       </vxe-column>
       <vxe-column field="definition.description" title="说明" min-width="190" />

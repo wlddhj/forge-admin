@@ -28,6 +28,7 @@ import org.bsc.langgraph4j.GraphInput;
 import org.bsc.langgraph4j.RunnableConfig;
 import org.bsc.langgraph4j.StateGraph;
 import org.bsc.langgraph4j.action.AsyncEdgeAction;
+import org.bsc.langgraph4j.checkpoint.Checkpoint;
 import org.bsc.langgraph4j.action.AsyncNodeAction;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataAccessException;
@@ -350,7 +351,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             sb.append("- code: ").append(entry.agent().getAgentCode())
                     .append(" | 名称: ").append(entry.agent().getAgentName())
                     .append(" | 职责: ").append(entry.member().getMemberRole());
-            var names = ctx.getToolRegistry().availableTools(entry.policy().filter()).stream()
+            var names = ctx.toolsFor(entry.agent().getId()).availableTools(entry.policy().filter()).stream()
                     .map(AgentTool::name).toList();
             sb.append(" | 可用工具: ").append(names.isEmpty() ? "无" : String.join(",", names));
             sb.append('\n');
@@ -521,10 +522,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 String detail = String.join("\n\n", interruptDetails);
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
                         "seq", ctx.nextSeq(), "status", "INTERRUPTED",
-                        "output", "高危工具调用，等待人工确认：" + detail));
+                        "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(
                         RunnableConfig.builder().threadId("run-" + ctx.getRunId()).build(),
-                        "专家判定需要执行高危工具，请人工确认（通过/驳回作用于本轮全部待确认专家）：\n" + detail);
+                        "专家工具调用需要人工确认（通过/驳回作用于本轮全部待确认专家）：\n" + detail);
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
                     "seq", ctx.nextSeq(), "status", "SUCCESS",
@@ -543,13 +544,32 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     /** 冻结外层审批所覆盖的专家检查点，使中途再次中断的专家必须等待新的审批。 */
     public static Map<String, String> approvalTargets(AgentGraphContext ctx, AgentGraphState outer) {
         var targets = new LinkedHashMap<String, String>();
+        pendingExperts(ctx, outer).forEach((thread, checkpoint) -> targets.put(thread, checkpoint.getId()));
+        return targets;
+    }
+
+    /** 待办和恢复使用同一组中断检查点。并行完成的其他专家不能覆盖待审批人的工具、参数及风险。 */
+    public static String approvalDetails(AgentGraphContext ctx, AgentGraphState outer, ObjectMapper json) {
+        var details = new ArrayList<String>();
+        for (var checkpoint : pendingExperts(ctx, outer).values()) {
+            var state = new AgentGraphState(checkpoint.getState());
+            var dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElseThrow();
+            var tools = ctx.toolsFor(asLong(dispatch.get("agentId")));
+            details.add("专家 [" + Objects.toString(dispatch.get("agentName"), "专家") + "]\n"
+                    + GraphSupport.describePendingCalls(state, json, tools));
+        }
+        return details.isEmpty() ? null : "本次决定将应用于以下全部待确认专家。\n" + String.join("\n\n", details);
+    }
+
+    private static Map<String, Checkpoint> pendingExperts(AgentGraphContext ctx, AgentGraphState outer) {
+        var targets = new LinkedHashMap<String, Checkpoint>();
         int round = outer.<Integer>value(AgentGraphState.EXPERT_ROUND).orElse(0);
         int count = outer.<List<?>>value(AgentGraphState.DISPATCH_QUEUE).orElse(List.of()).size();
         for (int i = 0; i < count; i++) {
             String thread = subThreadId(ctx.getRunId(), round, i);
             var config = RunnableConfig.builder().threadId(thread).build();
             ctx.subSaver(thread).get(config).filter(cp -> NODE_EXPERT_APPROVAL.equals(cp.getNextNodeId()))
-                    .ifPresent(cp -> targets.put(thread, cp.getId()));
+                    .ifPresent(cp -> targets.put(thread, cp));
         }
         return targets;
     }
@@ -621,7 +641,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         if (!reachedEnd) {
             // 框架吞掉中断异常正常收流（动态中断）：本专家待审批，不写完成标记
             String reason = saver.lastInterruptReason(config)
-                    .orElseGet(() -> "判定需要执行高危工具（明细见决策步骤）");
+                    .orElseGet(() -> "工具调用需要人工确认（明细见决策步骤）");
             return new SubResult(null, "[" + report.get("agent") + "] " + reason);
         }
         if (finalAnswer == null) {
@@ -659,11 +679,15 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                             || !(decision.get("calls") instanceof List<?> calls) || calls.isEmpty()) {
                         return "done";
                     }
+                    // 同一个工具在不同专家上可以有不同审批要求，禁止使用团队的全局工具声明替代。
+                    var dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElse(Map.of());
+                    var registry = ctx.toolsFor(asLong(dispatch.get("agentId")));
+                    var allowed = allowedToolsOf(ctx, state);
                     List<String> toolNames = calls.stream()
                             .map(c -> String.valueOf(((Map<?, ?>) c).get("tool")))
-                            .filter(name -> ctx.getToolRegistry().isAllowed(name, allowedToolsOf(ctx, state)))
+                            .filter(name -> registry.isAllowed(name, allowed))
                             .toList();
-                    return !approved && ctx.getToolRegistry().hasHighRisk(toolNames) ? "approval" : "tools";
+                    return !approved && registry.requiresApproval(toolNames) ? "approval" : "tools";
                 }), Map.of("tools", NODE_EXPERT_TOOLS, "approval", NODE_EXPERT_APPROVAL, "done", NODE_EXPERT_REPORT))
                 .addConditionalEdges(NODE_EXPERT_APPROVAL, AsyncEdgeAction.edge_async(state ->
                         "REJECTED".equals(state.value(AgentGraphState.EXPERT_APPROVAL)
@@ -783,7 +807,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             ctx.checkModelAccess();
             try {
                 response = nativeToolCalling.call(ctx.budgeted(buildExpertNativePrompt(ctx, state, agent, task, allowedTools), agent.getId()),
-                        model, ctx.getToolRegistry(), allowedTools, onDelta, ctx.remainingBudget());
+                        model, ctx.toolsFor(agent.getId()), allowedTools, onDelta, ctx.remainingBudget());
             } catch (BusinessException denied) {
                 throw denied;
             } catch (NativeToolCalling.ToolsUnsupportedException e) {
@@ -850,8 +874,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
         sb.append(ctx.getTeamSkillPrompts().getOrDefault(agent.getId(), ""));
-        sb.append("可用工具：\n").append(ctx.getToolRegistry().describeTools(allowedTools)).append('\n');
-        String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task,
+        var registry = ctx.toolsFor(agent.getId());
+        sb.append("可用工具：\n").append(registry.describeTools(allowedTools)).append('\n');
+        String tables = registry.isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task,
                 tableSchemaInspector.enabledTables(), tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
@@ -880,7 +905,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         StringBuilder sb = new StringBuilder();
         sb.append(agent.getSystemPrompt()).append('\n');
         sb.append(ctx.getTeamSkillPrompts().getOrDefault(agent.getId(), ""));
-        String tables = ctx.getToolRegistry().isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task, tableSchemaInspector.enabledTables(),
+        String tables = ctx.toolsFor(agent.getId()).isAllowed("sql_query", allowedTools) ? promptBudgeter.renderTables(task, tableSchemaInspector.enabledTables(),
                 tableColumnSchemaCache::columnsOf) : "";
         if (!tables.isBlank()) {
             sb.append("数据库可用表（编写 SQL 必须使用以下真实表名与列名，禁止臆造）：\n").append(tables).append('\n');
@@ -937,20 +962,21 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         return null;
     }
 
-    // ========== 专家审批节点（子图内，高危工具中断） ==========
+    // ========== 专家审批节点（子图内，按策略中断） ==========
 
     private org.bsc.langgraph4j.action.NodeActionWithConfig<AgentGraphState> expertApprovalNode(AgentGraphContext ctx) {
         return (state, config) -> {
             String approval = state.value(AgentGraphState.EXPERT_APPROVAL)
                     .map(String::valueOf).orElse("");
             if (!"APPROVED".equals(approval) && !"REJECTED".equals(approval)) {
-                String detail = describePendingCalls(state);
+                var dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElse(Map.of());
+                String detail = GraphSupport.describePendingCalls(state, objectMapper, ctx.toolsFor(asLong(dispatch.get("agentId"))));
                 String agentName = dispatchedAgentName(state);
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_APPROVAL, "[" + agentName + "] 人工确认", Map.of(
                         "seq", ctx.nextSeq(), "status", "INTERRUPTED",
-                        "output", "高危工具调用，等待人工确认：" + detail));
+                        "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(config,
-                        "专家 [" + agentName + "] 判定需要执行高危工具，请人工确认：\n" + detail);
+                        "专家 [" + agentName + "] 的工具调用需要人工确认：\n" + detail);
             }
             return Map.of();
         };
@@ -961,10 +987,6 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 .map(v -> (Map<?, ?>) v)
                 .map(d -> str(d, "agentName", "专家"))
                 .orElse("专家");
-    }
-
-    private String describePendingCalls(AgentGraphState state) {
-        return GraphSupport.describePendingCalls(state, objectMapper);
     }
 
     // ========== 专家工具执行节点（子图内，白名单校验 + 并行执行） ==========
@@ -986,7 +1008,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             }
             long start = System.currentTimeMillis();
             var invocation = new ToolParallelExecutor.Invocation(threadKey,
-                    state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools, asLong(dispatch.get("agentId")));
+                    state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools, asLong(dispatch.get("agentId")),
+                    "APPROVED".equals(state.value(AgentGraphState.EXPERT_APPROVAL).orElse("")));
             var newHistory = toolParallelExecutor.runParallel(ctx, NODE_EXPERT_TOOLS, calls, ctx.toolContext(), agentCode,
                     agentName, ctx::nextSeq, decisionJsonParser::truncate, EXPERT_TOOL_WAIT_MINUTES, invocation);
             history.addAll(newHistory);
@@ -1008,7 +1031,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     .map(String::valueOf).orElse("");
             String output;
             if ("REJECTED".equals(approval)) {
-                output = "本轮包含高危操作，已被人工审核驳回，未执行。";
+                output = "本轮工具调用已被人工审核驳回，未执行。";
             } else {
                 Map<?, ?> decision = state.value(AgentGraphState.DECISION)
                         .map(v -> (Map<?, ?>) v).orElse(Map.of());

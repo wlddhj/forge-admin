@@ -33,7 +33,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * 内置对话 Agent 编排图：图片理解 → 工具决策(循环) → [高危确认] → 工具并行执行 → 总结回答
+ * 内置对话 Agent 编排图：图片理解 → 工具决策(循环) → [按策略审批] → 工具并行执行 → 总结回答
  */
 @Component
 @Slf4j
@@ -142,9 +142,9 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 String detail = GraphSupport.describePendingCalls(state, objectMapper, ctx.getToolRegistry());
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_APPROVAL, "人工确认", Map.of(
                         "seq", ctx.nextSeq(), "status", "INTERRUPTED",
-                        "output", "高危工具调用，等待人工确认：" + detail));
+                        "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(config,
-                        "Agent 判定需要执行高危工具，请人工确认：\n" + detail);
+                        "按工具审批策略，以下调用需要人工确认：\n" + detail);
             }
             return Map.of();
         };
@@ -166,7 +166,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 if (!tools.isEmpty()) {
                     help.append("\n\n当前会话还可以：");
                     tools.forEach(tool -> help.append("\n- ").append(tool.capabilityDescription())
-                            .append(tool.highRisk() ? "（需人工确认）" : ""));
+                            .append(ctx.getToolRegistry().approvalHint(tool)));
                 }
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_DECISION, "能力说明", Map.of(
                         "seq", seq, "status", "SUCCESS", "durationMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start),
@@ -483,7 +483,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                         || toolNames.stream().anyMatch(name -> !ctx.getToolRegistry().isAllowed(name, null)))) {
                     throw new BusinessException("工具调用超出本次 Agent 运行授权");
                 }
-                if (!approved && ctx.getToolRegistry().hasHighRisk(toolNames)) {
+                if (!approved && ctx.getToolRegistry().requiresApproval(toolNames)) {
                     return "approval";
                 }
                 return "tools";
@@ -513,17 +513,18 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             if (calls == null || calls.isEmpty()) {
                 return Map.of();
             }
-            // 从检查点直接恢复到执行节点时也要有本轮批准，不能仅依赖决策路由。
-            if (calls.stream().anyMatch(call -> call instanceof Map<?, ?> item
-                    && String.valueOf(item.get("tool")).startsWith("mcp_"))
-                    && !"APPROVED".equals(state.value(AgentGraphState.APPROVAL).orElse(""))) {
-                throw new BusinessException(403, "外部工具调用需要人工审批");
+            // 从旧检查点直达执行节点也要复核整批。首次审批只覆盖单工具，不能拆分批次借用。
+            boolean approved = "APPROVED".equals(state.value(AgentGraphState.APPROVAL).orElse(""));
+            if (!approved && calls.size() > 1 && ctx.getToolRegistry().requiresApproval(calls.stream()
+                    .map(call -> String.valueOf(((Map<?, ?>) call).get("tool"))).toList())) {
+                throw new BusinessException(403, "当前工具调用需要人工审批");
             }
             long start = System.currentTimeMillis();
             List<Map<String, Object>> newHistory = toolParallelExecutor.runParallel(ctx, NODE_TOOLS, calls,
                     ctx.toolContext(), null, null,
                     ctx::nextSeq, decisionJsonParser::truncate, TOOL_WAIT_MINUTES,
-                    new ToolParallelExecutor.Invocation("run-" + ctx.getRunId(), state.<Integer>value(AgentGraphState.STEPS).orElse(0), null));
+                    new ToolParallelExecutor.Invocation("run-" + ctx.getRunId(), state.<Integer>value(AgentGraphState.STEPS).orElse(0),
+                            null, null, approved));
             history.addAll(newHistory);
             ctx.emit(AgentEvents.Type.STEP_END, NODE_TOOLS, "工具执行", Map.of(
                     "seq", ctx.nextSeq(), "status", "SUCCESS",
@@ -542,7 +543,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
     private AsyncNodeAction<AgentGraphState> summaryNode(AgentGraphContext ctx) {
         return AsyncNodeAction.node_async(state -> {
             if ("REJECTED".equals(state.value(AgentGraphState.APPROVAL).map(String::valueOf).orElse(""))) {
-                String answer = "该请求包含高危操作，已被人工审核驳回，未执行。";
+                String answer = "本轮工具调用已被人工审核驳回，未执行。";
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(
                         "seq", ctx.nextSeq(), "status", "SUCCESS", "output", answer));
                 return Map.of(AgentGraphState.FINAL_ANSWER, answer);

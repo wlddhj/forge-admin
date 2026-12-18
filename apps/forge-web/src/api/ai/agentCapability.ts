@@ -1,6 +1,6 @@
 import request from '@/utils/request'
 import type { AgentConfig } from './agent'
-import type { ToolRisk } from './agentAccess'
+import type { ToolApproval, ToolRisk } from './agentAccess'
 
 /** 全局编辑允许的草稿字段。租户、来源、技能和工具授权只由服务端解析。 */
 export type AgentDraft = Partial<Pick<AgentConfig, 'agentName' | 'description' | 'systemPrompt' | 'userPromptTemplate'
@@ -38,7 +38,8 @@ export interface AgentCapability {
   ceiling: CapabilityBudget
   /** 名称由各业务 Agent 提供。旧版服务缺少 name 时显示编码，试跑始终按 code 选择阶段。 */
   phases: { code: string; name?: string; timeoutSeconds: number; maxTokens: number | null; protocol: string }[]
-  tools: { code: string; title: string; requiresApproval: boolean; risk: ToolRisk }[]
+  /** 对话工具包含当前审批方式，业务工具保留业务入口声明。 */
+  tools: { code: string; title: string; requiresApproval: boolean; risk: ToolRisk; approvalMode?: ToolApproval | null }[]
   /** 当前入口可用文档数，试跑不会读取文档。 */
   documentCount: number
   inherited: boolean

@@ -45,7 +45,7 @@ public class AgentAccessController {
         return Result.success(citations.get(id, stepId, index));
     }
 
-    /** 查询租户选择与代码上限，不返回个人绑定。 */
+    /** 查询租户白名单、审批策略和每个工具的可选范围，不返回个人绑定。 */
     @Operation(summary = "读取租户工具白名单")
     @GetMapping("/tools")
     @PreAuthorize(TOOLS)
@@ -53,7 +53,7 @@ public class AgentAccessController {
         return Result.success(service.tools(id));
     }
 
-    /** 按旧版本替换租户白名单。 */
+    /** 按旧版本一起替换租户白名单和审批策略，不允许降低平台强制审批下限。 */
     @Operation(summary = "更新租户工具白名单")
     @PutMapping("/tools")
     @PreAuthorize(TOOLS)

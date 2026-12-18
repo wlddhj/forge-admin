@@ -15,6 +15,7 @@ import com.forge.modules.ai.agent.kernel.RunScopedCache;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.agent.tools.ToolApprovals;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
@@ -120,8 +121,11 @@ public class AgentCapabilityService {
         var allowed = business && !globalOnly ? tools.tenantCodes(tenant, id) : null;
         List<Tool> available = business ? candidates(spec, settings).stream()
                 .filter(tool -> allowed == null || allowed.contains(tool.code())).toList()
-                : active == null ? List.of() : active.availableTools(null).stream().map(tool -> new Tool(tool.name(),
-                        tool.definition().title(), tool.definition().requiresApproval(), tool.definition().risk())).toList();
+                : active == null ? List.of() : active.availableTools(null).stream().map(tool -> {
+                    String mode = active.approvalMode(tool);
+                    return new Tool(tool.name(), tool.definition().title(), !ToolApprovals.NONE.equals(mode),
+                            tool.definition().risk(), mode);
+                }).toList();
         var budget = budget(config, spec, business);
         var ceiling = spec == null ? new Budget(business ? null : 50, null, null)
                 : new Budget(spec.maxSteps(), spec.toolsPerStep(), spec.timeoutSeconds());

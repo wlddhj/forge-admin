@@ -11,6 +11,10 @@ const api = vi.hoisted(() => ({
   updateKnowledge: vi.fn(), citation: vi.fn(), hasPermission: vi.fn()
 }))
 vi.mock('@/api/ai/agentAccess', () => ({ agentAccessApi: api }))
+vi.mock('@/api/system', () => ({ getDictDataByType: async () => [
+  { dictValue: 'ALWAYS', dictLabel: '每次审批' }, { dictValue: 'FIRST', dictLabel: '首次审批' },
+  { dictValue: 'NONE', dictLabel: '免审批' }, { dictValue: 'REQUIRED', dictLabel: '强制审批' }
+] }))
 vi.mock('@/directives/permission', () => ({ hasPermission: api.hasPermission }))
 
 const row = { id: 11, agentName: '助手', executionMode: 'LEGACY' } as AgentConfig
@@ -94,6 +98,34 @@ describe('Agent 知识与工具授权', () => {
     await flushPromises()
     expect(api.updateTools).toHaveBeenCalledWith(11, 5, [])
     expect(api.updateKnowledge).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('只展示平台允许的策略，修改策略即可保存，禁用的工具不提交策略', async () => {
+    api.tools.mockResolvedValue({
+      revision: 6, codes: ['sql_query', 'mcp_issue_read'], approvals: { sql_query: 'REQUIRED', mcp_issue_read: 'ALWAYS' },
+      candidates: [
+        { code: 'sql_query', title: 'SQL 查询', risk: 'HIGH', requiresApproval: true, approvalOptions: ['REQUIRED'] },
+        { code: 'mcp_issue_read', title: 'GitHub 详情', risk: 'HIGH', requiresApproval: true, approvalOptions: ['ALWAYS', 'FIRST'] },
+        { code: 'document_search', title: '文档检索', risk: 'RESTRICTED', requiresApproval: false, approvalOptions: ['NONE', 'ALWAYS'] }
+      ]
+    })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const wrapper = open('tools')
+    await flushPromises()
+    const save = wrapper.findAll('button').find(b => b.text() === '保存白名单')!
+    expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.findAllComponents({ name: 'ElSelect' })).toHaveLength(1)
+    expect(wrapper.findAllComponents({ name: 'ElOption' }).map(item => item.props('label'))).toEqual(['每次审批', '首次审批'])
+    wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'FIRST')
+    await flushPromises()
+    expect(wrapper.text()).toContain('首次审批仅在同一会话内有效')
+    expect(save.attributes('disabled')).toBeUndefined()
+    await save.trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('自动发送后续查询参数'), expect.any(String), expect.anything())
+    expect(api.updateTools).toHaveBeenCalledWith(11, 6, ['sql_query', 'mcp_issue_read'],
+      { sql_query: 'REQUIRED', mcp_issue_read: 'FIRST' })
     wrapper.unmount()
   })
 

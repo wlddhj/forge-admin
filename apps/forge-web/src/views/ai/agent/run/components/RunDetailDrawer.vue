@@ -46,6 +46,8 @@
             <span class="step-title">{{ step.title }}</span>
             <el-tag v-if="step.toolName" size="small" type="warning">{{ step.toolName }}</el-tag>
             <dict-value v-if="step.risk" :dict-type="DICT_TYPE.AI_TOOL_RISK" :value="step.risk" />
+            <dict-value v-if="step.approvalMode" :dict-type="DICT_TYPE.AI_TOOL_APPROVAL" :value="step.approvalMode" />
+            <small v-if="step.approvalMode === 'FIRST' && step.status === 'SUCCESS' && step.approved === false">已复用同会话审批</small>
             <el-tag :type="step.tagType" size="small">{{ step.statusLabel }}</el-tag>
             <span v-if="step.durationMs" class="step-meta">{{ (step.durationMs / 1000).toFixed(1) }}s</span>
             <span v-if="step.tokens" class="step-meta">{{ step.tokens }}</span>
@@ -69,7 +71,7 @@
 
 <script setup lang="ts">
 import { DICT_TYPE } from '@/constants/dict'
-import type { KnowledgeCitation, ToolRisk } from '@/api/ai/agentAccess'
+import type { KnowledgeCitation, ToolApproval, ToolRisk } from '@/api/ai/agentAccess'
 import { useResponsive } from '@/composables/useResponsive'
 import { hasPermission } from '@/directives/permission'
 import DatasetDialog from '@/views/ai/evaluation/components/DatasetDialog.vue'
@@ -150,6 +152,9 @@ defineExpose({ open })
 interface ParsedStep {
   id: number
   risk?: ToolRisk
+  /** 审批方式取执行当时的工具步骤。旧记录无此字段，不能用当前白名单反推。 */
+  approvalMode?: ToolApproval
+  approved?: boolean
   agentId?: string | number
   citations?: KnowledgeCitation[]
   title: string
@@ -195,6 +200,8 @@ const parseSteps = (rows: AgentRunStep[]): ParsedStep[] => {
     const step: ParsedStep = {
       id: row.id,
       risk: payload.risk,
+      approvalMode: row.stepType === 'TOOL' ? payload.approvalMode : undefined,
+      approved: row.stepType === 'TOOL' ? payload.approved : undefined,
       agentId: payload.agentId,
       citations: row.toolName === 'document_search' && Array.isArray(payload.citations) ? payload.citations : [],
       title: row.nodeName === 'tools' ? '工具执行' : (NODE_TITLES[row.nodeName] || row.nodeName),
