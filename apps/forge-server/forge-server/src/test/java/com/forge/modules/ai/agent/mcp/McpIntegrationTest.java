@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.permission.DeptDataPermissionRule;
+import com.forge.common.utils.CryptoUtils;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.mybatis.config.MybatisPlusConfig;
 import com.forge.framework.mybatis.permission.DataPermissionRuleFactoryImpl;
@@ -21,11 +22,17 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.controller.admin.AiMcpController;
+import com.forge.modules.ai.controller.admin.AiMcpServiceController;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Save;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import com.forge.modules.ai.dto.agent.McpDtos.Change;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiMcpMapper;
+import com.forge.modules.ai.mapper.AiMcpServiceMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,12 +80,13 @@ class McpIntegrationTest {
     private static final Server LOCAL = new Server(7L, "ERP", "回执", 11L, "https://local.example/mcp");
     private static final Server OTHER = new Server(8L, "ERP", "另一个租户", 19L, "https://other.example/mcp");
     private static final String DIGEST = "a".repeat(64);
-    private static final String[] ALL = {"ai:mcp:query", "ai:mcp:manage", "ai:mcp:use",
+    private static final String[] ALL = {"ai:mcp:query", "ai:mcp:manage", "ai:mcp:use", "ai:mcp:register", "ai:mcp:report",
             "workflow:instance:query", "workflow:callback:query"};
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
     private AiMcpController api;
+    private AiMcpServiceController admin;
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
 
@@ -100,7 +108,8 @@ class McpIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMcpMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMcpMapper.xml"),
+                new ClassPathResource("mapper/ai/AiMcpServiceMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(AiAgentConfigMapper.class);
         session.getConfiguration().addMapper(AiAgentAccessMapper.class);
@@ -126,17 +135,27 @@ class McpIntegrationTest {
             inv.getArgument(3, Runnable.class).run();
             return new Receipt(true, "已处理");
         });
-        var service = new McpService(tenants, properties, session.getMapper(AiMcpMapper.class), configs, catalog,
-                registry, beans.getBeanProvider(McpReceiptSource.class), remote, json);
         tx = new TransactionTemplate(new DataSourceTransactionManager(data));
+        var directory = transactional(new McpDirectory(tenants, properties, session.getMapper(AiMcpServiceMapper.class),
+                new CryptoUtils("test-mcp-local-only")));
+        var service = transactional(new McpService(tenants, properties, session.getMapper(AiMcpMapper.class), configs,
+                catalog, registry, beans.getBeanProvider(McpReceiptSource.class), remote, json, directory));
+        var controller = new ProxyFactory(new AiMcpController(service));
+        controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        api = (AiMcpController) controller.getProxy();
+        var management = new ProxyFactory(new AiMcpServiceController(directory, service));
+        management.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        admin = (AiMcpServiceController) management.getProxy();
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T transactional(T service) {
         var proxy = new ProxyFactory(service);
         var advice = new TransactionInterceptor();
         advice.setTransactionManager(tx.getTransactionManager());
         advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
         proxy.addAdvice(advice);
-        var controller = new ProxyFactory(new AiMcpController((McpService) proxy.getProxy()));
-        controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
-        api = (AiMcpController) controller.getProxy();
+        return (T) proxy.getProxy();
     }
 
     private void login(long tenant, String... permissions) {
@@ -263,5 +282,180 @@ class McpIntegrationTest {
         assertFalse(result.available());
         assertFalse(result.message().contains("过期结果"));
         assertEquals("DISABLED", api.setting().getData().calls().getFirst().resultCode());
+    }
+
+    private static final String ADDRESS = "https://orders.example.com/mcp";
+    private static final Save ORDER_SERVICE = new Save("ORDERS", "订单", ADDRESS, 11L, "test-token-seven", null);
+    private static final Tool ORDERS = new Tool(McpTools.ORDERS, "订单积压", null, "hash1");
+    private static final Tool RECEIPT = new Tool(McpTools.RECEIPT, "回执", null, "hash2");
+    private static final Tool REJECTED = new Tool("transfer", "其他", "写入", "hash3");
+
+    private Item only() {
+        return admin.list().getData().services().getFirst();
+    }
+
+    private long prepareOnline() {
+        admin.create(ORDER_SERVICE);
+        long id = Long.parseLong(only().id());
+        when(remote.probe(any(), eq("test-token-seven"))).thenAnswer(inv -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            return List.of(ORDERS, RECEIPT, REJECTED);
+        });
+        tx.executeWithoutResult(status -> assertTrue(admin.probe(id, 1).getData().success()));
+        assertTrue(only().grants().isEmpty());
+        assertEquals(3, only().tools().size());
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, List.of("transfer"))));
+        admin.grant(id, new Grant(2, List.of(ORDERS.name(), RECEIPT.name())));
+        return id;
+    }
+
+    @Test
+    void credentialsAreEncryptedWriteOnlyAndBoundToTheTenantAndEndpoint() {
+        assertThrows(BusinessException.class, () -> admin.create(new Save("ERP", "冲突", ADDRESS, null, "x", null)));
+        assertThrows(BusinessException.class, () -> admin.create(new Save("X", "本地", "http://localhost", null, "x", null)));
+        admin.create(ORDER_SERVICE);
+        long id = Long.parseLong(only().id());
+        assertThrows(BusinessException.class, () -> admin.create(ORDER_SERVICE));
+        assertFalse(AgentJson.write(ORDER_SERVICE).contains("test-token-seven"));
+        assertFalse(AgentJson.write(only()).contains("test-token-seven"));
+        var cipher = jdbc.queryForObject("select credential_cipher from ai_mcp_service", String.class);
+        assertTrue(cipher.startsWith("ENCv1:"));
+        assertFalse(cipher.contains("test-token-seven"));
+        assertThrows(BusinessException.class, () -> admin.edit(id,
+                new Save("ORDERS", "地址变更", "https://new.example.com/mcp", null, null, 1)));
+        login(8, ALL);
+        assertTrue(admin.list().getData().services().isEmpty());
+        assertThrows(BusinessException.class, () -> admin.remove(id, 1));
+        assertThrows(BusinessException.class, () -> admin.probe(id, 1));
+        admin.create(ORDER_SERVICE);
+        jdbc.update("update ai_mcp_service set credential_cipher=? where tenant_id=8", cipher);
+        assertFalse(admin.probe(Long.parseLong(only().id()), 1).getData().success());
+        assertEquals("CREDENTIAL", api.setting().getData().calls().getFirst().resultCode());
+        verifyNoInteractions(remote);
+    }
+
+    @Test
+    void managedReceiptUsesExplicitBindingAndInvalidatesOldSnapshots() {
+        long id = prepareOnline();
+        var profile = api.setting().getData();
+        assertEquals(1, profile.revision());
+        var option = profile.options().stream().filter(o -> "ORDERS".equals(o.code())).findFirst().orElseThrow();
+        assertThrows(BusinessException.class, () -> api.change(new Change("ORDERS", profile.revision())));
+        api.change(new Change(option.code(), profile.revision(), option.serviceId(), option.serviceRevision()));
+        when(remote.lookupManaged(any(), eq("test-token-seven"), eq(RECEIPT), eq(DIGEST), any()))
+                .thenReturn(new Receipt(true, "已处理"));
+        assertTrue(api.receipt(REQUEST).getData().available());
+        assertThrows(BusinessException.class, () -> admin.edit(id, new Save("ORDERS", "改名", ADDRESS, 11L, null, 1)));
+        admin.edit(id, new Save("ORDERS", "改名", ADDRESS, 11L, null, 3));
+        assertFalse(api.setting().getData().active());
+        assertTrue(only().tools().isEmpty());
+        assertTrue(only().grants().isEmpty());
+        assertTrue(admin.probe(id, 4).getData().success());
+        admin.edit(id, new Save("ORDERS", "新地址", "https://new.example.com/mcp", null, "rotated", 5));
+        when(remote.probe(any(), eq("rotated"))).thenReturn(List.of(ORDERS));
+        assertTrue(admin.probe(id, 6).getData().success());
+        admin.remove(id, 7);
+        assertTrue(admin.list().getData().services().isEmpty());
+        assertEquals(0, jdbc.queryForObject("select count(credential_cipher) from ai_mcp_service", Integer.class));
+        admin.create(ORDER_SERVICE);
+        assertTrue(only().grants().isEmpty());
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(1, List.of(ORDERS.name()))));
+    }
+
+    @Test
+    void reportRevocationDuringExecutionAndStaleDiscoveryAreRejected() {
+        long id = prepareOnline();
+        when(remote.report(any(), any(), eq(ORDERS), any())).thenAnswer(inv -> {
+            inv.getArgument(3, Runnable.class).run();
+            admin.grant(id, new Grant(3, List.of()));
+            assertEquals(4, jdbc.queryForObject("select revision from ai_mcp_service where id=?", Integer.class, id));
+            return "旧结果";
+        });
+        var result = admin.report(id, 3, ORDERS.name()).getData();
+        assertFalse(result.success());
+        verify(remote).report(any(), any(), eq(ORDERS), any());
+        assertFalse(result.message().contains("旧结果"));
+        assertFalse(admin.report(id, 4, ORDERS.name()).getData().success());
+        assertThrows(BusinessException.class, () -> admin.report(id, 4, "transfer"));
+        when(remote.probe(any(), eq("test-token-seven"))).thenAnswer(inv -> {
+            admin.remove(id, 4);
+            return List.of(ORDERS);
+        });
+        assertFalse(admin.probe(id, 4).getData().success());
+        assertTrue(admin.list().getData().services().isEmpty());
+    }
+
+    @Test
+    void changedToolContractDropsGrantAndNewToolsStayDisabled() {
+        long id = prepareOnline();
+        when(remote.probe(any(), eq("test-token-seven"))).thenReturn(List.of(
+                new Tool(ORDERS.name(), ORDERS.title(), null, "new-hash"), RECEIPT,
+                new Tool(McpTools.INVENTORY, "库存", null, "inventory")));
+        assertTrue(admin.probe(id, 3).getData().success());
+        assertEquals(List.of(RECEIPT.name()), only().grants());
+        properties.setEnabled(false);
+        assertFalse(admin.probe(id, 4).getData().success());
+        admin.grant(id, new Grant(4, List.of()));
+        assertTrue(only().grants().isEmpty());
+    }
+
+    @Test
+    void separatesRegistrationGrantsAndUse() {
+        long id = prepareOnline();
+        login(7, "ai:mcp:query", "ai:mcp:manage");
+        assertEquals(null, only().endpoint());
+        assertThrows(AccessDeniedException.class, () -> admin.create(ORDER_SERVICE));
+        assertThrows(AccessDeniedException.class, () -> admin.remove(id, 3));
+        assertThrows(AccessDeniedException.class, () -> admin.probe(id, 3));
+        assertThrows(AccessDeniedException.class, () -> admin.report(id, 3, ORDERS.name()));
+        login(7, "ai:mcp:query", "ai:mcp:report");
+        assertThrows(AccessDeniedException.class, () -> admin.grant(id, new Grant(3, List.of())));
+        when(remote.report(any(), any(), eq(ORDERS), any())).thenReturn("待处理 2 笔");
+        assertTrue(admin.report(id, 3, ORDERS.name()).getData().success());
+    }
+
+    @Test
+    void revokeAfterHandshakeSuppressesManagedReceiptAndClearsBinding() {
+        long id = prepareOnline();
+        api.change(new Change("ORDERS", api.setting().getData().revision(), Long.toString(id), 3));
+        when(remote.lookupManaged(any(), any(), eq(RECEIPT), eq(DIGEST), any())).thenAnswer(inv -> {
+            inv.getArgument(4, Runnable.class).run();
+            admin.grant(id, new Grant(3, List.of(ORDERS.name())));
+            return new Receipt(true, "旧回执");
+        });
+        var result = api.receipt(REQUEST).getData();
+        assertFalse(result.available());
+        assertFalse(result.message().contains("旧回执"));
+        assertFalse(api.setting().getData().active());
+        assertEquals(List.of(ORDERS.name()), only().grants());
+    }
+
+    @Test
+    void removingManagedServiceCannotUnbindLaterDeploymentWithSameCode() {
+        long id = prepareOnline();
+        var legacy = new Server(7L, "ORDERS", "预置接收方", 11L, ADDRESS);
+        properties.setServers(List.of(legacy));
+        doReturn("legacy-token").when(properties).token(legacy);
+        var profile = api.setting().getData();
+        assertEquals(1, profile.options().size());
+        assertThrows(BusinessException.class, () -> api.change(new Change("ORDERS", profile.revision(), Long.toString(id), 3)));
+        api.change(new Change("ORDERS", profile.revision()));
+        assertTrue(api.setting().getData().active());
+        admin.remove(id, 3);
+        assertTrue(api.setting().getData().active());
+    }
+
+    @Test
+    void defaultDeploymentAllowsExplicitOnlineGrantButNoPreconfiguredConnections() {
+        properties.setEnabled(null);
+        assertFalse(api.setting().getData().active());
+        assertTrue(api.setting().getData().options().isEmpty());
+        long id = prepareOnline();
+        assertEquals(1, api.setting().getData().options().size());
+        when(remote.report(any(), any(), eq(ORDERS), any())).thenReturn("模拟汇总");
+        assertTrue(admin.report(id, 3, ORDERS.name()).getData().success());
+        for (int i = 0; i < 4; i++) assertTrue(admin.report(id, 3, ORDERS.name()).getData().success());
+        assertFalse(admin.probe(id, 3).getData().success());
+        assertEquals("LIMITED", api.setting().getData().calls().getFirst().resultCode());
     }
 }

@@ -64,6 +64,11 @@
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-tika-document-reader</artifactId>
         </dependency>
+        <!-- MCP 使用可绑定已校验 DNS 结果的客户端，与现有传递依赖版本一致。 -->
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+        </dependency>
         <!-- Micrometer 指标门面（运行时 registry 由 forge-server 的 actuator 提供；缺失时 AiMetrics 降级 no-op） -->
         <dependency>
             <groupId>io.micrometer</groupId>

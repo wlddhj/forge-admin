@@ -21,8 +21,8 @@ public interface AiMcpMapper {
     int updateSetting(@Param("tenant") long tenant, @Param("user") long user, @Param("code") String code,
                       @Param("hash") String hash, @Param("revision") int revision);
 
-    /** 仅处于原启用版本且仍有配额时消耗一次，返回影响行数。 */
-    int acquire(@Param("tenant") long tenant, @Param("revision") int revision, @Param("quota") int quota);
+    /** 租户所有真实请求共享预算，回执另传启用版本，测试与汇总传空。 */
+    int acquire(@Param("tenant") long tenant, @Param("revision") Integer revision, @Param("quota") int quota);
 
     /** 外部通信前先登记调用，审计不可用时禁止出站。 */
     int beginCall(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,

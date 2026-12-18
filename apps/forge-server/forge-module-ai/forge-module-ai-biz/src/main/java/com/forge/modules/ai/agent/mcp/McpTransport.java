@@ -2,104 +2,132 @@ package com.forge.modules.ai.agent.mcp;
 
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
+import okhttp3.ConnectionPool;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.Proxy;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
-/** 回执服务专用的 Streamable HTTP 通道。无重定向、Cookie、自动发现、跨请求会话缓存或应用层重试。 */
+/** 只读 Streamable HTTP 通道。禁用重定向、代理、自动重试及压缩。各次查询不共享会话和解析结果。 */
 @Component
 final class McpTransport implements AutoCloseable {
     static final int MAX_BYTES = 64 * 1024;
     static final int TIMEOUT_SECONDS = 6;
     static final String VERSION = "2025-11-25";
-    private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-            .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(2)).build();
+    private final McpEndpoint endpoints = new McpEndpoint();
+    private final OkHttpClient http = new OkHttpClient.Builder()
+            .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .proxy(Proxy.NO_PROXY).protocols(List.of(Protocol.HTTP_1_1))
+            .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+            // OkHttp 遇到 503 和 Retry-After: 0 仍可能重新提交 POST。禁止重发认证和业务请求。
+            .addNetworkInterceptor(chain -> {
+                var response = chain.proceed(chain.request());
+                return response.code() == 503 ? response.newBuilder().removeHeader("Retry-After").build() : response;
+            })
+            .connectTimeout(2, TimeUnit.SECONDS).build();
 
-    /** 每次人工查询独占会话和累计预算。HTTP 连接池只能复用底层连接。 */
-    final class Exchange {
+    /** 真实接入和离线演示共用协议解析，演示通道不持有地址或凭据。 */
+    interface Channel {
+        String post(Map<String, Object> message);
+    }
+
+    /** 一个独立通道覆盖本轮握手、发现和至多一次业务调用。 */
+    Channel connect(URI endpoint, String token, boolean managed) {
+        return new Exchange(endpoint, token, Duration.ofSeconds(TIMEOUT_SECONDS), managed);
+    }
+
+    /** 在首个请求之前解析一次在线登记的域名。预置地址仅来自受控部署配置。 */
+    final class Exchange implements Channel {
         private final URI endpoint;
         private final String token;
         private final long deadline;
+        private final OkHttpClient connection;
         private String session;
         private int remaining = MAX_BYTES;
 
         Exchange(URI endpoint, String token, Duration timeout) {
+            this(endpoint, token, timeout, false);
+        }
+
+        Exchange(URI endpoint, String token, Duration timeout, boolean managed) {
             this.endpoint = endpoint;
             this.token = token;
             this.deadline = System.nanoTime() + timeout.toNanos();
+            if (managed) {
+                var addresses = endpoints.resolve(endpoint, deadline);
+                connection = http.newBuilder().dns(host -> {
+                    if (!host.equalsIgnoreCase(endpoint.getHost())) throw new UnknownHostException();
+                    return addresses;
+                }).build();
+            } else {
+                connection = http;
+            }
         }
 
-        /** 同一截止时间覆盖建连、握手、分块正文和工具调用。只有初始化响应可分配会话。 */
-        String post(Map<String, Object> message) {
-            long left = deadline - System.nanoTime();
-            if (left <= 0) throw new McpFailure(Reason.TIMEOUT);
+        /** 同一截止时间覆盖域名解析、握手、分块正文和业务查询。 */
+        @Override
+        public String post(Map<String, Object> message) {
             boolean init = "initialize".equals(message.get("method"));
-            var request = HttpRequest.newBuilder(endpoint).timeout(Duration.ofNanos(left))
+            var request = new Request.Builder().url(endpoint.toString())
                     .header("Authorization", "Bearer " + token)
-                    .header("Content-Type", "application/json")
-                    .header("Accept", "application/json, text/event-stream")
-                    .POST(HttpRequest.BodyPublishers.ofString(AgentJson.write(message)));
+                    .header("Accept", "application/json, text/event-stream").header("Accept-Encoding", "identity")
+                    .post(RequestBody.create(AgentJson.write(message), MediaType.get("application/json")));
             if (!init) request.header("MCP-Protocol-Version", VERSION);
             if (session != null) request.header("Mcp-Session-Id", session);
-
-            var pending = http.sendAsync(request.build(), info -> new LimitedBody(remaining));
-            HttpResponse<byte[]> response;
-            try {
-                response = pending.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            } catch (TimeoutException timeout) {
-                pending.cancel(true);
-                throw new McpFailure(Reason.TIMEOUT);
-            } catch (InterruptedException interrupted) {
-                pending.cancel(true);
-                Thread.currentThread().interrupt();
-                throw new McpFailure(Reason.UNAVAILABLE);
-            } catch (ExecutionException failed) {
-                for (Throwable cause = failed.getCause(); cause != null; cause = cause.getCause()) {
-                    if (cause instanceof McpFailure known) throw known;
-                    if (cause instanceof HttpTimeoutException) throw new McpFailure(Reason.TIMEOUT);
+            var call = connection.newCall(request.build());
+            long left = deadline - System.nanoTime();
+            if (left <= 0) throw new McpFailure(Reason.TIMEOUT);
+            call.timeout().timeout(left, TimeUnit.NANOSECONDS);
+            try (Response response = call.execute()) {
+                int status = response.code();
+                if (status == 401 || status == 403) throw new McpFailure(Reason.CREDENTIAL);
+                if (status == 429) throw new McpFailure(Reason.LIMITED);
+                if (status == 408 || status == 504) throw new McpFailure(Reason.TIMEOUT);
+                if (status >= 300) throw new McpFailure(Reason.UNAVAILABLE);
+                var body = response.body();
+                McpFailure.require(body != null);
+                // 只多读一个字节判断溢出，Content-Length 缺失和分块传输同样受限。
+                byte[] bytes = body.byteStream().readNBytes(remaining + 1);
+                remaining -= bytes.length;
+                if (remaining < 0) throw new McpFailure(Reason.TOO_LARGE);
+                if (!message.containsKey("id")) {
+                    McpFailure.require(status == 202 && bytes.length == 0);
+                    return "";
                 }
-                throw new McpFailure(Reason.UNAVAILABLE);
-            }
-            remaining -= response.body().length;
-            int status = response.statusCode();
-            if (status == 401 || status == 403) throw new McpFailure(Reason.CREDENTIAL);
-            if (status == 429) throw new McpFailure(Reason.LIMITED);
-            if (status == 408 || status == 504) throw new McpFailure(Reason.TIMEOUT);
-            if (status >= 300) throw new McpFailure(Reason.UNAVAILABLE);
-            if (!message.containsKey("id")) {
-                McpFailure.require(status == 202 && response.body().length == 0);
-                return "";
-            }
-            McpFailure.require(status == 200);
-            if (init) {
-                var ids = response.headers().allValues("Mcp-Session-Id");
-                McpFailure.require(ids.size() <= 1);
-                session = ids.isEmpty() ? null : ids.getFirst();
-                McpFailure.require(session == null || session.matches("[!-~]{1,256}"));
-            }
-            var type = response.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
-            try {
-                String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(response.body())).toString();
-                if ("text/event-stream".equalsIgnoreCase(type)) return singleEvent(body);
+                McpFailure.require(status == 200);
+                if (init) {
+                    var ids = response.headers("Mcp-Session-Id");
+                    McpFailure.require(ids.size() <= 1);
+                    session = ids.isEmpty() ? null : ids.getFirst();
+                    McpFailure.require(session == null || session.matches("[!-~]{1,256}"));
+                }
+                var type = response.header("Content-Type", "").split(";", 2)[0].trim();
+                String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                if ("text/event-stream".equalsIgnoreCase(type)) return singleEvent(text);
                 McpFailure.require("application/json".equalsIgnoreCase(type));
-                return body;
-            } catch (CharacterCodingException ex) {
+                return text;
+            } catch (CharacterCodingException invalid) {
                 throw new McpFailure(Reason.INVALID);
+            } catch (InterruptedIOException timeout) {
+                throw new McpFailure(Reason.TIMEOUT);
+            } catch (IOException error) {
+                throw new McpFailure(Reason.UNAVAILABLE);
             }
         }
     }
@@ -122,34 +150,10 @@ final class McpTransport implements AutoCloseable {
         return data.toString();
     }
 
-    /** 逐块计数后才交给内存缓冲，分块传输和伪造 Content-Length 也不能绕过上限。 */
-    private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
-        private final HttpResponse.BodySubscriber<byte[]> delegate = HttpResponse.BodySubscribers.ofByteArray();
-        private Flow.Subscription subscription;
-        private int left;
-
-        LimitedBody(int limit) { left = limit; }
-
-        @Override public CompletionStage<byte[]> getBody() { return delegate.getBody(); }
-        @Override public void onSubscribe(Flow.Subscription upstream) {
-            subscription = upstream;
-            delegate.onSubscribe(upstream);
-        }
-        @Override public void onNext(List<ByteBuffer> buffers) {
-            for (var buffer : buffers) {
-                if (buffer.remaining() > left) {
-                    subscription.cancel();
-                    delegate.onError(new McpFailure(Reason.TOO_LARGE));
-                    return;
-                }
-                left -= buffer.remaining();
-            }
-            delegate.onNext(buffers);
-        }
-        @Override public void onError(Throwable error) { delegate.onError(error); }
-        @Override public void onComplete() { delegate.onComplete(); }
+    /** 应用关闭时释放本组件持有的连接和解析线程。 */
+    @Override public void close() {
+        endpoints.close();
+        http.connectionPool().evictAll();
+        http.dispatcher().executorService().shutdown();
     }
-
-    /** 应用关闭时释放 HTTP 连接。 */
-    @Override public void close() { http.close(); }
 }

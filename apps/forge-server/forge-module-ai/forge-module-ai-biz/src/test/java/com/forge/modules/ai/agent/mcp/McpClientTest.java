@@ -94,6 +94,7 @@ class McpClientTest {
                 return;
             }
             if ("initialize".equals(method)) exchange.getResponseHeaders().add("Mcp-Session-Id", "test-session");
+            if (status == 503) exchange.getResponseHeaders().add("Retry-After", "0");
             if (status == 307) exchange.getResponseHeaders().add("Location", service.endpoint());
             var response = switch (method) {
                 case "initialize" -> init;

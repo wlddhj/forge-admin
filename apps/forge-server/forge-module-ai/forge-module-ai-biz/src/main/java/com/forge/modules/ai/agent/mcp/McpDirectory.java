@@ -1,0 +1,256 @@
+package com.forge.modules.ai.agent.mcp;
+
+import cn.hutool.crypto.digest.DigestUtil;
+import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.CryptoUtils;
+import com.forge.common.utils.UserContext;
+import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.assistant.AssistantAccess;
+import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
+import com.forge.modules.ai.agent.mcp.McpProperties.Server;
+import com.forge.modules.ai.agent.skill.TenantSkillScope;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Directory;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Save;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import com.forge.modules.ai.dto.agent.McpDtos.Change;
+import com.forge.modules.ai.dto.agent.McpDtos.Option;
+import com.forge.modules.ai.dto.agent.McpDtos.Setting;
+import com.forge.modules.ai.mapper.AiMcpServiceMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+
+/** 管理租户在线服务和授权。写操作只处理本地登记，调用远端必须在事务之外。 */
+@Service
+@RequiredArgsConstructor
+public class McpDirectory {
+    private final TenantProperties tenants;
+    private final McpProperties properties;
+    private final AiMcpServiceMapper services;
+    private final CryptoUtils crypto;
+
+    /** 只返回本租户的登记和发现结果，地址只有登记人员可见。 */
+    public Directory list() {
+        long tenant = tenant();
+        boolean editor = AssistantAccess.has("ai:mcp:register");
+        return new Directory(properties.onlineAllowed(), services.list(tenant).stream().map(row -> new Item(
+                Long.toString(row.id()), row.code(), row.name(), editor ? row.endpoint() : null,
+                Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision())).toList());
+    }
+
+    /** 服务编码不可修改且不能覆盖运维登记。只写密文，改址必须提供新凭据。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void save(Long id, Save input) {
+        long tenant = tenant("ai:mcp:register");
+        long user = UserContext.getCurrentUserId();
+        if (properties.reserved(tenant, input.code())) throw new BusinessException("该编码已由部署环境保留");
+        if (!McpEndpoint.valid(input.endpoint())) throw new BusinessException("请输入公网 HTTPS 域名地址，仅支持 443 端口，不含账户、查询串或片段");
+        if (id == null && input.revision() != null || id != null && input.revision() == null) throw conflict();
+        var old = id == null ? null : require(tenant, id, input.revision());
+        if (old != null && !old.code().equals(input.code())) throw new BusinessException("服务编码不可更改");
+        String token = input.token();
+        if (old != null && (token == null || token.isEmpty())) {
+            if (!old.endpoint().equals(input.endpoint())) throw new BusinessException("更换地址时必须重新填写令牌");
+            try {
+                token = token(tenant, old);
+            } catch (McpFailure failure) {
+                throw new BusinessException("原凭据不可用，请填写新令牌");
+            }
+        }
+        if (!McpProperties.validToken(token)) throw new BusinessException("请填写有效的只读令牌，无需 Bearer 前缀");
+        var row = new Row(id == null ? 0 : id, input.code(), input.name().strip(), input.endpoint(), input.callbackId(),
+                null, null, null, old == null ? 0 : old.revision());
+        String cipher = crypto.encrypt(identity(tenant, row) + token);
+        if (old == null) {
+            try {
+                check(services.create(tenant, user, row, cipher));
+            } catch (DuplicateKeyException duplicate) {
+                throw new BusinessException(409, "该服务编码已存在，请换一个编码");
+            }
+            // 与 6B 共享标准版本的限流窗口。已有回执选择和配额保持不变。
+            services.ensureSetting(tenant, user);
+        } else {
+            check(services.edit(tenant, user, row, cipher));
+            unbind(tenant, user, old);
+        }
+    }
+
+    /** 删除与撤销回执绑定同事务完成，重建同名服务不会继承原有凭据或授权。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void remove(long id, int revision) {
+        long tenant = tenant("ai:mcp:register");
+        var row = require(tenant, id, revision);
+        long user = UserContext.getCurrentUserId();
+        check(services.remove(tenant, user, row));
+        unbind(tenant, user, row);
+    }
+
+    /** 只允许勾选服务端发现且本地支持的只读工具，停用期间保留撤权能力。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void grant(long id, Grant input) {
+        long tenant = tenant("ai:mcp:manage");
+        var row = require(tenant, id, input.revision());
+        var eligible = tools(row).stream().filter(Tool::allowed).map(Tool::name).toList();
+        var selected = input.tools();
+        if (selected.size() != new HashSet<>(selected).size() || !eligible.containsAll(selected)
+                || !selected.isEmpty() && (!usable(tenant, row) && !grants(row).containsAll(selected))) {
+            throw new BusinessException(403, "请仅选择当前服务已发现且允许使用的工具");
+        }
+        persist(tenant, row, row.catalog(), selected, false);
+    }
+
+    /** 仅接收内部测试产生的安全快照。保留名称和契约均未改变的原授权，绝不自动授权新工具。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void discovered(long tenant, Row row, List<Tool> discovered) {
+        if (tenant != tenant("ai:mcp:register") || !usable(tenant, row)) throw conflict();
+        var previous = tools(row);
+        var granted = grants(row);
+        var retained = discovered.stream().filter(Tool::allowed).filter(previous::contains)
+                .map(Tool::name).filter(granted::contains).toList();
+        persist(tenant, row, AgentJson.write(discovered), retained, true);
+    }
+
+    private void persist(long tenant, Row row, String catalog, List<String> selected, boolean tested) {
+        long user = UserContext.getCurrentUserId();
+        check(services.tools(tenant, user, row, catalog, AgentJson.write(selected), tested));
+        if (!selected.contains(McpTools.RECEIPT)) unbind(tenant, user, row);
+    }
+
+    long tenant(String... additional) {
+        if (!AssistantAccess.has("ai:mcp:query") || !AssistantAccess.has(additional)) {
+            throw new BusinessException(403, "无权操作当前租户的 MCP 服务");
+        }
+        return TenantSkillScope.checkUser(tenants);
+    }
+
+    Row require(long tenant, long id, int revision) {
+        var row = services.find(tenant, id);
+        if (row == null) throw new BusinessException(404, "服务不存在");
+        if (row.revision() != revision) throw conflict();
+        return row;
+    }
+
+    boolean usable(long tenant, Row row) {
+        return properties.onlineAllowed() && !properties.reserved(tenant, row.code());
+    }
+
+    /** 服务与令牌不能跨租户、编码、地址或回调复用。密文损坏时不回退为明文或环境令牌。 */
+    String token(long tenant, Row row) {
+        String cipher = services.credential(tenant, row);
+        if (crypto.isEncrypted(cipher)) {
+            try {
+                String decoded = crypto.decrypt(cipher);
+                String prefix = identity(tenant, row);
+                if (decoded.startsWith(prefix) && McpProperties.validToken(decoded.substring(prefix.length()))) {
+                    return decoded.substring(prefix.length());
+                }
+            } catch (IllegalStateException invalid) {
+                throw new McpFailure(Reason.CREDENTIAL);
+            }
+        }
+        throw new McpFailure(Reason.CREDENTIAL);
+    }
+
+    private static String identity(long tenant, Row row) {
+        return "mcp:" + server(tenant, row).fingerprint() + ":";
+    }
+
+    static Server server(long tenant, Row row) {
+        return new Server(tenant, row.code(), row.name(), row.callbackId(), row.endpoint());
+    }
+
+    private static List<Tool> tools(Row row) {
+        return row.catalog() == null ? List.of() : List.of(AgentJson.readCommand(row.catalog(), Tool[].class));
+    }
+
+    private static List<String> grants(Row row) {
+        return List.of(AgentJson.readCommand(row.grants(), String[].class));
+    }
+
+    static Tool authorized(Row row, String name) {
+        if (!grants(row).contains(name)) return null;
+        return tools(row).stream().filter(Tool::allowed).filter(t -> t.name().equals(name)).findFirst().orElse(null);
+    }
+
+    /** 两种来源独立解析。预置地址只读环境令牌，在线地址只读对应行的加密凭据。 */
+    record Target(Server server, Row row, Tool receipt) {}
+
+    List<Option> options(long tenant) {
+        var result = new ArrayList<Option>();
+        properties.approved(tenant).forEach(s -> result.add(new Option(s.code(), s.name(), s.callbackId().toString(),
+                properties.token(s) != null, null, null)));
+        if (properties.onlineAllowed()) {
+            services.list(tenant).stream().filter(r -> eligible(tenant, r)).forEach(r -> result.add(
+                    new Option(r.code(), r.name(), r.callbackId().toString(), true, Long.toString(r.id()), r.revision())));
+        }
+        return result;
+    }
+
+    private boolean eligible(long tenant, Row row) {
+        return usable(tenant, row) && row.callbackId() != null && authorized(row, McpTools.RECEIPT) != null;
+    }
+
+    /** 选择回执服务时通过行锁保护编辑和撤权，避免确认框中看到的服务已经被同名新登记替换。 */
+    Target select(long tenant, Change change) {
+        var target = target(tenant, change.serviceCode(), true);
+        if (target == null) throw new BusinessException(403, "该服务未在当前租户授权回执查询");
+        var row = target.row();
+        if (row == null ? change.serviceId() != null || change.serviceRevision() != null
+                : !Long.toString(row.id()).equals(change.serviceId()) || !Integer.valueOf(row.revision()).equals(change.serviceRevision())) {
+            throw conflict();
+        }
+        return target;
+    }
+
+    Target bound(long tenant, Setting setting) {
+        if (setting.serviceCode() == null) return null;
+        Target target = target(tenant, setting.serviceCode(), false);
+        return target != null && fingerprint(target).equals(setting.bindingHash()) ? target : null;
+    }
+
+    static String fingerprint(Target target) {
+        if (target.row() == null) return target.server().fingerprint();
+        return managedHash(target.server().tenantId(), target.row());
+    }
+
+    private static String managedHash(long tenant, Row row) {
+        return DigestUtil.sha256Hex("managed|" + row.id() + "|" + server(tenant, row).fingerprint());
+    }
+
+    /** 预置服务可能后来占用相同编码，不能仅凭编码解除绑定。 */
+    private void unbind(long tenant, long user, Row original) {
+        services.unbind(tenant, user, original.code(), managedHash(tenant, original));
+    }
+
+    private Target target(long tenant, String code, boolean lock) {
+        if (properties.reserved(tenant, code)) {
+            return properties.approved(tenant).stream().filter(s -> code.equals(s.code()))
+                    .map(s -> new Target(s, null, null)).findFirst().orElse(null);
+        }
+        var row = lock ? services.lock(tenant, code) : services.byCode(tenant, code);
+        if (row == null || !row.code().equals(code) || !eligible(tenant, row)) return null;
+        return new Target(server(tenant, row), row, authorized(row, McpTools.RECEIPT));
+    }
+
+    String credential(Target target) {
+        return target.row() == null ? properties.token(target.server()) : token(target.server().tenantId(), target.row());
+    }
+
+    private static void check(int affected) {
+        if (affected != 1) throw conflict();
+    }
+
+    private static BusinessException conflict() {
+        return new BusinessException(409, "服务登记已变更，请刷新后再试");
+    }
+}

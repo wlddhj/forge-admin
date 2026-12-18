@@ -1,4 +1,4 @@
--- 6B 回执集成测试。无参数，仅在独立 H2 库创建设置和审计表。
+-- 6B 与 6B+ 集成测试。无参数，仅在独立 H2 库创建租户设置、服务和审计表。
 CREATE TABLE IF NOT EXISTS ai_mcp_setting (
     id bigint NOT NULL AUTO_INCREMENT,
     tenant_id bigint NOT NULL,
@@ -33,4 +33,27 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     PRIMARY KEY (id),
     UNIQUE KEY uk_mcp_request (tenant_id, request_key),
     KEY idx_mcp_recent (tenant_id, deleted, id)
+);
+
+-- 6B+ 租户服务、凭据及工具授权。
+CREATE TABLE IF NOT EXISTS ai_mcp_service (
+    id bigint NOT NULL AUTO_INCREMENT,
+    tenant_id bigint NOT NULL,
+    service_code varchar(32) NOT NULL,
+    display_name varchar(64) NOT NULL,
+    endpoint varchar(512) NOT NULL,
+    callback_id bigint DEFAULT NULL,
+    credential_cipher text DEFAULT NULL,
+    catalog_json text DEFAULT NULL,
+    grants_json varchar(512) NOT NULL DEFAULT '[]',
+    checked_at datetime DEFAULT NULL,
+    revision int NOT NULL DEFAULT 1,
+    create_by bigint DEFAULT NULL,
+    update_by bigint DEFAULT NULL,
+    create_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    deleted bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_mcp_service_code (tenant_id, service_code, deleted),
+    KEY idx_mcp_service_list (tenant_id, deleted, id)
 );

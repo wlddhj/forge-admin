@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手和 MCP 工具的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具和在线服务登记的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -81,11 +81,11 @@ DROP TABLE ai_agent_task, ai_agent_approval_resume, ai_agent_operation;
 ALTER TABLE ai_agent_todo DROP COLUMN approver_ids;
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
-DROP TABLE ai_mcp_call, ai_mcp_setting;
+DROP TABLE ai_mcp_service, ai_mcp_call, ai_mcp_setting;
 DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission LIKE 'ai:mcp:%');
 DELETE FROM sys_menu WHERE permission LIKE 'ai:mcp:%';
-DELETE FROM sys_dict_data WHERE dict_type='ai_mcp_result';
-DELETE FROM sys_dict_type WHERE dict_type='ai_mcp_result';
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_mcp_result', 'ai_mcp_tool');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_mcp_result', 'ai_mcp_tool');
 DROP TABLE ai_assistant_method_use, ai_assistant_setting;
 DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:assistant:query');
 DELETE FROM sys_menu WHERE permission='ai:assistant:query';
@@ -138,6 +138,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261218-ai-mcp-service.sql "$ai_migrations/V2026121803__ai_mcp_service.sql"
 cmp sql/upgrade-20261218-ai-mcp-tool.sql "$ai_migrations/V2026121802__ai_mcp_tool.sql"
 cmp sql/upgrade-20261218-ai-personal-assistant.sql "$ai_migrations/V2026121801__ai_personal_assistant.sql"
 cmp sql/upgrade-20261217-ai-experience-plus.sql "$ai_migrations/V2026121716__ai_experience_plus.sql"
@@ -161,7 +162,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
-        sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql; do
+        sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -185,12 +186,16 @@ for database in agent_fresh agent_upgrade; do
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=300"
     assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.route_path='/ai/application' AND m.permission='ai:application:query'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission='ai:application:query'"
-    # 6A 不继承任何应用偏好。同号运行和回复可各自选用，但同一轮不能重复附加。
+    # 6B / 6B+ 不自动开通外部服务，仅内置平台角色获得五项权限。
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_service'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_setting'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_call'
+    assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_tool' AND deleted=0"
     assert_sql "$database" 11 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_result'"
-    assert_sql "$database" '3:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission LIKE 'ai:mcp:%'"
+    assert_sql "$database" '调用成功' "SELECT dict_label FROM sys_dict_data WHERE dict_type='ai_mcp_result' AND dict_value='SUCCESS' AND deleted=0"
+    assert_sql "$database" '5:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission LIKE 'ai:mcp:%'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission LIKE 'ai:mcp:%'"
+    # 6A 不继承任何应用偏好。同号运行和回复可各自选用，但同一轮不能重复附加。
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_assistant_setting'
     sql "$database" -e "INSERT INTO ai_assistant_setting(tenant_id,user_id,target_key) VALUES(7,71,'agent:1'),(8,71,NULL);
         INSERT IGNORE INTO ai_assistant_method_use(tenant_id,user_id,method_id,method_epoch,run_id,reply_id)

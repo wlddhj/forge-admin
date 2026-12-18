@@ -14,12 +14,16 @@ public final class McpDtos {
     /** 内部投影。bindingHash 用于检测服务端登记变化，不包含令牌。 */
     public record Setting(String serviceCode, String bindingHash, int revision) {}
 
-    /** 只允许选择后端登记的服务，传空值停用，首次保存版本为零。 */
+    /** 只允许选择后端登记的服务，传空值停用，首次保存版本为零。在线服务须再核对服务主键及其版本。 */
     public record Change(@Pattern(regexp = "[A-Z][A-Z0-9_]{0,31}") String serviceCode,
-                         @NotNull @Min(0) Integer revision) {}
+                         @NotNull @Min(0) Integer revision, String serviceId, Integer serviceRevision) {
+        /** 保留仅有运维预置服务的旧调用。 */
+        public Change(String serviceCode, Integer revision) { this(serviceCode, revision, null, null); }
+    }
 
     /** 本租户可选的只读服务。凭据只显示是否就绪。 */
-    public record Option(String code, String name, String callbackId, boolean credentialReady) {}
+    public record Option(String code, String name, String callbackId, boolean credentialReady,
+                         String serviceId, Integer serviceRevision) {}
 
     /** 单次查询审计，不存业务参数、第三方文本或模型输入。 */
     public record Call(String toolCode, String serviceCode, String resultCode, Integer elapsedMs,

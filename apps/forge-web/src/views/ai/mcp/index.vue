@@ -2,13 +2,13 @@
   <div class="app-container mcp">
     <el-result v-if="ready && needsTenant" icon="info" title="请先切换到具体租户" />
     <template v-else-if="ready && active && canRead">
-      <section v-loading="loading" class="panel">
+      <McpServices :key="scope" :directory="directory" :loading="loading || saving" @refresh="reload" />
+      <section v-if="failed || profile?.serviceCode || profile?.options.length || !directory?.onlineAllowed" class="panel">
         <header>
           <strong>流程回调处理回执</strong>
           <el-tag v-if="profile" size="small" effect="plain" :type="profile.active ? 'success' : 'info'">
             {{ profile.active ? '已启用' : profile.serviceCode ? '接入不可用' : '未启用' }}
           </el-tag>
-          <el-button text :icon="Refresh" :disabled="loading || saving" @click="reload">刷新</el-button>
         </header>
         <p v-if="failed" class="warning">加载失败，请刷新后再试。</p>
         <template v-if="profile">
@@ -29,25 +29,22 @@
               {{ profile.active ? '更换服务' : '启用服务' }}
             </el-button>
           </div>
-          <p class="limits">
-            只读 · 每租户每 60 秒最多 {{ profile.perMinute }} 次 · 超时 {{ profile.timeoutSeconds }} 秒 ·
-            响应合计不超过 {{ profile.maxBytes / 1024 }} KiB
-          </p>
           <p>仅发送已投递报文的 SHA-256 指纹。回执供人工参考，不会自动重发回调或修改流程。</p>
         </template>
       </section>
       <section v-if="profile" class="panel">
-        <header><strong>最近调用</strong><span>本租户最近 20 次查询</span></header>
+        <header><strong>最近调用</strong><span>本租户最近 20 次测试与查询</span></header>
+        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。超时 {{ profile.timeoutSeconds }} 秒，响应合计最多 {{ profile.maxBytes / 1024 }} KiB。</p>
         <ul v-if="profile.calls.length">
           <li v-for="(call, index) in profile.calls" :key="index">
             <time>{{ formatDateTime(call.createTime, true) }}</time>
-            <span>{{ call.toolCode }}</span>
+            <span :title="call.toolCode">{{ toolName(call.toolCode) }}</span>
             <span>{{ call.serviceCode || '未登记服务' }}</span>
             <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="call.resultCode" />
             <span class="duration">{{ call.elapsedMs == null ? '—' : call.elapsedMs + ' ms' }}</span>
           </li>
         </ul>
-        <el-empty v-else description="暂无回执查询记录" :image-size="64" />
+        <el-empty v-else description="暂无真实调用记录" :image-size="64" />
       </section>
     </template>
   </div>
@@ -56,18 +53,20 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
-import { mcpApi, type McpOption, type McpProfile } from '@/api/ai/mcp'
+import { mcpApi, type McpDirectory, type McpOption, type McpProfile } from '@/api/ai/mcp'
 import DictValue from '@/components/DictValue.vue'
+import { useDict } from '@/composables/useDict'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/dateFormat'
+import McpServices from './components/McpServices.vue'
 
 defineOptions({ name: 'AiMcp' })
 
 const user = useUserStore()
+const { getDictLabel: toolName } = useDict(DICT_TYPE.AI_MCP_TOOL)
 const { enabled, loadIfNeeded } = useTenantConfig()
 const active = ref(true)
 const ready = ref(false)
@@ -75,6 +74,8 @@ const loading = ref(false)
 const saving = ref(false)
 const failed = ref(false)
 const profile = ref<McpProfile>()
+const directory = ref<McpDirectory>()
+const scope = computed(() => [user.tenantId, user.userInfo?.userId, user.userInfo?.permissions?.join(',')].join('/'))
 const selected = ref('')
 let currentRequest: AbortController | undefined
 
@@ -88,11 +89,11 @@ const canSave = computed(() => canManage.value && profile.value?.agentAllowed &&
 const hint = computed(() => {
   const value = profile.value
   if (!value) return ''
-  if (!value.enabled) return '部署环境尚未开启 MCP，请联系运维人员登记本租户的回执服务并开启接入。'
-  if (!value.options.length) return '本租户暂无有效的服务登记，请联系运维人员核对租户、回调编号和 HTTPS 地址。'
+  if (!value.enabled && directory.value?.onlineAllowed === false) return '部署环境尚未开启 MCP，当前不能查询外部回执。'
+  if (!value.options.length) return '尚无可选回执服务，请核对回调编号和工具授权。'
   if (!value.agentAllowed) return '请在智能体管理中检查「流程异常排查」是否启用，并核对租户工具授权中的「外部处理回执」。'
   if (value.options.every(item => !item.credentialReady) || current.value?.credentialReady === false) {
-    return '回执服务凭据尚未就绪，请联系运维人员配置本租户的独立令牌。'
+    return '回执服务凭据尚未就绪，请联系登记人员核对本租户的只读令牌。'
   }
   if (value.serviceCode && !value.active) return '原登记已变更或失效，请核对服务和回调编号后重新启用。'
   return ''
@@ -106,6 +107,7 @@ function label(item: McpOption) {
 function clear() {
   currentRequest?.abort()
   profile.value = undefined
+  directory.value = undefined
   selected.value = ''
   loading.value = saving.value = failed.value = false
 }
@@ -117,9 +119,13 @@ async function reload() {
   currentRequest = request
   loading.value = true
   try {
-    const result = await mcpApi.setting(request.signal)
+    const [settings, services] = await Promise.allSettled([
+      mcpApi.setting(request.signal), mcpApi.directory(request.signal)
+    ])
     if (request.signal.aborted) return
-    profile.value = result
+    if (services.status === 'fulfilled') directory.value = services.value
+    if (settings.status === 'fulfilled') profile.value = settings.value
+    else failed.value = true
     selected.value = current.value?.code || ''
   } catch {
     if (!request.signal.aborted) failed.value = true
@@ -143,7 +149,8 @@ async function change(code: string | null) {
     }).then(() => true, () => false)
     if (!confirmed || before !== profile.value || !canManage.value) return
     try {
-      await mcpApi.change(code, before.revision)
+      if (code && choice.value?.serviceId) await mcpApi.change(code, before.revision, choice.value)
+      else await mcpApi.change(code, before.revision)
       if (before === profile.value) ElMessage.success('回执服务已' + action)
     } finally {
       // 版本冲突或网络中断时也重新读取服务端状态。
@@ -156,7 +163,7 @@ async function change(code: string | null) {
   }
 }
 
-watch([() => user.tenantId, () => user.userInfo?.userId, needsTenant, canRead, canManage], reload, { flush: 'sync' })
+watch([scope, needsTenant, canRead, canManage], reload, { flush: 'sync' })
 onMounted(async () => {
   await loadIfNeeded()
   ready.value = true
@@ -184,8 +191,8 @@ header .el-button { margin-left: auto; }
 header > span:not(.el-tag), p, time, .duration { color: var(--el-text-color-secondary); font-size: 13px; }
 p { line-height: 1.6; margin: 8px 0 0; }
 .line, .el-alert { margin-top: 12px; }
+.line strong { overflow-wrap: anywhere; }
 .service { width: min(360px, 100%); }
-.limits { margin-top: 14px; color: var(--el-text-color-regular); }
 .warning { color: var(--el-color-danger); }
 ul { list-style: none; margin: 14px 0 0; padding: 0; }
 li { display: grid; grid-template-columns: 150px 1.5fr 1fr 140px 76px; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }

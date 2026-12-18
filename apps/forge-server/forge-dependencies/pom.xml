@@ -21,6 +21,7 @@
         <easyexcel.version>3.3.4</easyexcel.version>
         <openhtmltopdf.version>1.1.113</openhtmltopdf.version>
         <jsoup.version>1.21.1</jsoup.version>
+        <okhttp.version>4.12.0</okhttp.version>
         <jsqlparser.version>4.9</jsqlparser.version>
         <spring-ai.version>2.0.2</spring-ai.version>
         <langgraph4j.version>1.9.2</langgraph4j.version>
@@ -190,6 +191,12 @@
                 <version>${swagger-annotations.version}</version>
             </dependency>
 
+            <!-- OkHttp，在线 MCP 服务使用校验过的 DNS 结果 -->
+            <dependency>
+                <groupId>com.squareup.okhttp3</groupId>
+                <artifactId>okhttp</artifactId>
+                <version>${okhttp.version}</version>
+            </dependency>
             <!-- JSQLParser -->
             <dependency>
                 <groupId>com.github.jsqlparser</groupId>

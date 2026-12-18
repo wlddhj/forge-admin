@@ -1,14 +1,16 @@
 import { request } from '@/utils/request'
 
-/** 运维已登记的只读服务。业务账号不能读取地址或凭据。 */
+/** 可选的回执服务。在线服务需要携带登记主键和版本，预置服务这两项为空。 */
 export interface McpOption {
   code: string
   name: string
   callbackId: string
   credentialReady: boolean
+  serviceId?: string | null
+  serviceRevision?: number | null
 }
 
-/** 最近调用只返回工具、服务、结果分类、耗时及提交时间。 */
+/** 最近调用只返回工具、服务、结果分类、耗时及提交时间（秒）。 */
 export interface McpCall {
   toolCode: string
   serviceCode: string | null
@@ -34,11 +36,74 @@ export interface McpProfile {
 /** 服务端已校验的本地文案，缺少回执时不推断接收方状态。 */
 export interface McpReceipt { available: boolean; message: string }
 
+/** 远端工具经服务端核验后的本地说明。reason 非空表示仅展示，不可授权。 */
+export interface McpTool {
+  name: string
+  title: string
+  reason: string | null
+}
+
+/** 已保存的服务只在登记人员视图返回地址。最近发现时间为秒级时间戳。 */
+export interface McpService {
+  id: string
+  code: string
+  name: string
+  endpoint: string | null
+  callbackId: string | null
+  tools: McpTool[]
+  grants: string[]
+  checkedAt: number | null
+  revision: number
+}
+
+/** 运维显式停用时仍可查看、撤权和体验演示。 */
+export interface McpDirectory { onlineAllowed: boolean; services: McpService[] }
+
+/** 令牌仅在保存时提交，编辑留空表示保留同一地址的凭据。 */
+export interface McpSave {
+  code: string
+  name: string
+  endpoint: string
+  callbackId: string | null
+  token?: string
+  revision?: number
+}
+
+/** 连接测试和汇总查询仅展示后端固定格式的说明。 */
+export interface McpOutcome { success: boolean; message: string }
+
+const services = '/ai/mcp/services'
+
+/** 在线服务按登记编号和版本操作，真实请求不接受自由格式的工具参数。 */
 export const mcpApi = {
   /** 查询当前租户的接入和审计，不会请求接收方。 */
   setting: (signal?: AbortSignal) => request.get<McpProfile>('/ai/mcp/setting', { signal, silent: true }).then(r => r.data),
-  /** 仅保存服务编码和乐观锁版本。清空编码即停用。 */
-  change: (serviceCode: string | null, revision: number) => request.put('/ai/mcp/setting', { serviceCode, revision }),
+  /** 清空编码停用回执，在线服务同时核对选中时的版本。 */
+  change: (serviceCode: string | null, revision: number, choice?: McpOption) => request.put('/ai/mcp/setting', {
+    serviceCode, revision, serviceId: choice?.serviceId, serviceRevision: choice?.serviceRevision
+  }),
+  /** 列出当前租户的在线服务，不探测远端。 */
+  directory: (signal: AbortSignal) => request.get<McpDirectory>(services, { signal, silent: true }).then(r => r.data),
+  /** 创建或编辑。编辑将清除测试快照和授权。 */
+  save: (id: string | undefined, body: McpSave) => id
+    ? request.put(services + '/' + id, body) : request.post(services, body),
+  /** 删除服务及其凭据，保留调用审计。 */
+  remove: (row: McpService) => request.delete(services + '/' + row.id, { params: { revision: row.revision } }),
+  /** 使用后端凭据完成握手并发现工具，不做真实业务查询。 */
+  probe: (row: McpService, signal: AbortSignal) =>
+    request.post<McpOutcome>(services + '/' + row.id + '/probe', null, { signal, params: { revision: row.revision } }).then(r => r.data),
+  /** 完整替换指定服务的只读授权。空数组表示全部撤销。 */
+  grant: (row: McpService, tools: string[]) =>
+    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools }),
+  /** 手动查询服务当前版本中授权的无参业务汇总。 */
+  report: (row: McpService, name: string, signal: AbortSignal) =>
+    request.post<McpOutcome>(services + '/' + row.id + '/reports/' + encodeURIComponent(name), null,
+      { signal, params: { revision: row.revision } }).then(r => r.data),
+  /** 只加载内置演示目录，禁止传入地址和凭据。 */
+  demoTools: (signal: AbortSignal) => request.get<McpTool[]>(services + '/demo', { signal }).then(r => r.data),
+  /** 仅使用模拟数据试查。 */
+  demo: (name: string, signal: AbortSignal) =>
+    request.post<McpOutcome>(services + '/demo/' + encodeURIComponent(name), null, { signal }).then(r => r.data),
   /** 只允许用户手动提交两个本地编号。浏览器不接触 Webhook 报文或指纹。 */
   receipt: (instanceId: string, recordId: string, signal: AbortSignal) =>
     request.post<McpReceipt>('/ai/mcp/workflow-receipt', { instanceId, recordId }, { signal, silent: true }).then(r => r.data)

@@ -2,13 +2,18 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { McpProfile, McpReceipt } from '@/api/ai/mcp'
+import type { McpProfile, McpReceipt, McpService } from '@/api/ai/mcp'
 import Mcp from '../index.vue'
 import CallbackReceipt from '@/views/workflow/instance/components/CallbackReceipt.vue'
 
-const api = vi.hoisted(() => ({ setting: vi.fn(), change: vi.fn(), receipt: vi.fn() }))
+const api = vi.hoisted(() => ({ setting: vi.fn(), change: vi.fn(), receipt: vi.fn(), directory: vi.fn(), save: vi.fn(),
+  grant: vi.fn(), remove: vi.fn(), probe: vi.fn(), report: vi.fn(), demoTools: vi.fn(), demo: vi.fn() }))
 const permissions = ['ai:mcp:query', 'ai:mcp:manage', 'ai:mcp:use', 'workflow:instance:query', 'workflow:callback:query']
 const user = reactive({ tenantId: 7, userInfo: { userId: 71, permissions } })
+vi.mock('@/api/system', () => ({
+  getDictDataByType: async () => [{ dictValue: 'MCP_CALLBACK_RECEIPT', dictLabel: '流程回调处理回执' }]
+}))
+vi.mock('@/api/workflow/callback', () => ({ callbackApi: { page: vi.fn() } }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => user }))
 vi.mock('@/composables/useTenantConfig', () => ({
   useTenantConfig: () => ({ enabled: ref(true), loadIfNeeded: async () => {} })
@@ -23,6 +28,21 @@ const profile: McpProfile = {
   perMinute: 6, timeoutSeconds: 6, maxBytes: 65536
 }
 const global = { plugins: [ElementPlus] }
+const dialogs = { ...global, stubs: { teleport: true } }
+const registered: McpService = {
+  id: '9007199254740997', code: 'SUPPLY', name: '库存系统', endpoint: 'https://stock.example.com/mcp',
+  callbackId: null, revision: 3, checkedAt: 1797555030,
+  tools: [{ name: 'inventory_alert_summary', title: '库存预警', reason: null },
+    { name: 'update_order', title: '其他工具', reason: '存在写入风险' }],
+  grants: ['inventory_alert_summary']
+}
+
+async function online() {
+  user.userInfo.permissions = [...permissions, 'ai:mcp:register', 'ai:mcp:report']
+  api.directory.mockResolvedValue({ onlineAllowed: true, services: [registered] })
+  wrapper = mount(Mcp, { global: dialogs })
+  await flushPromises()
+}
 const props = { instanceId: '9007199254740998', recordId: '9007199254740999' }
 const confirmed = 'confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>
 let wrapper: VueWrapper
@@ -34,6 +54,7 @@ describe('租户 MCP 接入和流程回执', () => {
     user.tenantId = 7
     user.userInfo = { userId: 71, permissions }
     api.setting.mockResolvedValue(profile)
+    api.directory.mockResolvedValue({ onlineAllowed: false, services: [] })
   })
   afterEach(() => {
     wrapper?.unmount()
@@ -47,6 +68,7 @@ describe('租户 MCP 接入和流程回执', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('测试接收端 · 回调 #9007199254740997')
     expect(wrapper.text()).toContain('TIMEOUT')
+    expect(wrapper.get('[title="MCP_CALLBACK_RECEIPT"]').text()).toBe('流程回调处理回执')
     expect(button('停用')).toBeUndefined()
     expect(api.receipt).not.toHaveBeenCalled()
   })
@@ -106,5 +128,90 @@ describe('租户 MCP 接入和流程回执', () => {
     await button('查询接收方回执').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('本地投递结果不变')
+  })
+
+  it('即使没有开启外部连接，也能发现并试用内置示例', async () => {
+    api.demoTools.mockResolvedValue(registered.tools)
+    api.demo.mockResolvedValue({ success: true, message: '低库存商品 12 种' })
+    user.userInfo.permissions = ['ai:mcp:query']
+    wrapper = mount(Mcp, { global: dialogs })
+    await flushPromises()
+    expect(button('新增服务')).toBeUndefined()
+    await button('内置演示').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('存在写入风险')
+    expect(wrapper.findAll('button').filter(item => item.text() === '试查')).toHaveLength(1)
+    await button('试查').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('低库存商品 12 种')
+    expect(api.report).not.toHaveBeenCalled()
+    expect(api.probe).not.toHaveBeenCalled()
+  })
+
+  it('测试连接只发送登记版本，成功后刷新新工具及审计', async () => {
+    await online()
+    api.probe.mockResolvedValue({ success: true, message: '发现 2 个工具' })
+    api.directory.mockResolvedValue({ onlineAllowed: true, services: [{ ...registered, revision: 4 }] })
+    await button('测试连接').trigger('click')
+    await flushPromises()
+    expect(api.probe).toHaveBeenCalledWith(registered, expect.any(AbortSignal))
+    expect(api.report).not.toHaveBeenCalled()
+    expect(api.setting).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('发现 2 个工具')
+  })
+
+  it('声明不支持的工具不可选，撤销授权提交空清单及已读版本', async () => {
+    await online()
+    await button('工具授权').trigger('click')
+    await flushPromises()
+    const boxes = wrapper.findAll('input[type=checkbox]')
+    expect(boxes).toHaveLength(2)
+    expect(boxes[1].attributes('disabled')).toBeDefined()
+    await boxes[0].setValue(false)
+    await button('撤销全部授权').trigger('click')
+    await flushPromises()
+    expect(api.grant).toHaveBeenCalledWith(registered, [])
+  })
+
+  it('编辑不回显令牌，变更地址后不允许继续使用原凭据', async () => {
+    await online()
+    await button('编辑').trigger('click')
+    await flushPromises()
+    const password = wrapper.get('input[type=password]')
+    expect((password.element as HTMLInputElement).value).toBe('')
+    await wrapper.get('input[placeholder="https://orders.example.com/mcp"]').setValue('https://new.example.com/mcp')
+    await button('保存并重置授权').trigger('click')
+    await flushPromises()
+    expect(api.save).not.toHaveBeenCalled()
+    await password.setValue('local-test-token')
+    await button('保存并重置授权').trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(registered.id, expect.objectContaining({
+      endpoint: 'https://new.example.com/mcp', token: 'local-test-token', revision: 3
+    }))
+  })
+
+  it('切换租户时取消尚未完成的汇总查询', async () => {
+    await online()
+    let done!: (value: { success: boolean; message: string }) => void
+    api.report.mockImplementation(() => new Promise(resolve => { done = resolve }))
+    await button('查询库存预警').trigger('click')
+    user.tenantId = 0
+    await flushPromises()
+    expect(api.report.mock.calls[0][2].aborted).toBe(true)
+    done({ success: true, message: '原租户汇总' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('原租户汇总')
+  })
+
+  it('取消删除时不提交，确认后只删除选中版本', async () => {
+    await online()
+    vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValue(confirmed)
+    await button('删除').trigger('click')
+    await flushPromises()
+    expect(api.remove).not.toHaveBeenCalled()
+    await button('删除').trigger('click')
+    await flushPromises()
+    expect(api.remove).toHaveBeenCalledWith(registered)
   })
 })

@@ -80,6 +80,7 @@ export const DICT_TYPE = {
   AI_APPLICATION_CATEGORY: 'ai_application_category',
   AI_TASK_SOURCE: 'ai_task_source',
   AI_TASK_STATE: 'ai_task_state',
+  AI_MCP_TOOL: 'ai_mcp_tool',
   AI_MCP_RESULT: 'ai_mcp_result',
   AI_COST_STATE: 'ai_cost_state',
   AI_COST_USAGE: 'ai_cost_usage',

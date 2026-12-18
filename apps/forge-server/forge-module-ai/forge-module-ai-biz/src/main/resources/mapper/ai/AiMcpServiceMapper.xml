@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiMcpServiceMapper">
+    <sql id="view">
+        SELECT id, service_code AS code, display_name AS name, endpoint, callback_id, catalog_json AS catalog,
+               grants_json AS grants, checked_at, revision FROM ai_mcp_service
+        WHERE tenant_id = #{tenant} AND deleted = 0
+    </sql>
+    <select id="list" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
+        <include refid="view"/> ORDER BY id DESC
+    </select>
+    <select id="lock" flushCache="true" useCache="false" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
+        <include refid="view"/> AND service_code = #{code} FOR UPDATE
+    </select>
+    <!-- 远端调用前后可能复用同一 MyBatis 会话，强制读取当前版本并清理旧授权快照。 -->
+    <select id="find" flushCache="true" useCache="false" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
+        <include refid="view"/> AND id = #{id}
+    </select>
+    <select id="byCode" flushCache="true" useCache="false" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
+        <include refid="view"/> AND service_code = #{code}
+    </select>
+    <sql id="current">
+        WHERE tenant_id = #{tenant} AND id = #{row.id} AND revision = #{row.revision} AND deleted = 0
+    </sql>
+    <select id="credential" resultType="string">
+        SELECT credential_cipher FROM ai_mcp_service <include refid="current"/>
+    </select>
+    <insert id="create">
+        INSERT INTO ai_mcp_service (tenant_id, service_code, display_name, endpoint, callback_id,
+                                    credential_cipher, create_by, update_by)
+        VALUES (#{tenant}, #{row.code}, #{row.name}, #{row.endpoint}, #{row.callbackId}, #{cipher}, #{user}, #{user})
+    </insert>
+    <update id="edit">
+        UPDATE ai_mcp_service SET display_name = #{row.name}, endpoint = #{row.endpoint}, callback_id = #{row.callbackId},
+            credential_cipher = #{cipher}, catalog_json = NULL, checked_at = NULL, grants_json = '[]',
+            revision = revision + 1, update_by = #{user}
+        <include refid="current"/>
+    </update>
+    <update id="tools">
+        UPDATE ai_mcp_service SET grants_json = #{grants}, revision = revision + 1, update_by = #{user},
+            catalog_json = #{catalog}
+            <if test="tested">, checked_at = CURRENT_TIMESTAMP</if>
+        <include refid="current"/>
+    </update>
+    <update id="remove">
+        UPDATE ai_mcp_service SET deleted = id, credential_cipher = NULL, grants_json = '[]', catalog_json = NULL,
+            revision = revision + 1, update_by = #{user}
+        <include refid="current"/>
+    </update>
+    <insert id="ensureSetting">
+        INSERT IGNORE INTO ai_mcp_setting (tenant_id, create_by, update_by)
+        VALUES (#{tenant}, #{user}, #{user})
+    </insert>
+    <update id="unbind">
+        UPDATE ai_mcp_setting SET service_code = NULL, binding_hash = NULL, revision = revision + 1, update_by = #{user}
+        WHERE tenant_id = #{tenant} AND deleted = 0 AND service_code = #{code} AND binding_hash = #{hash}
+    </update>
+</mapper>
