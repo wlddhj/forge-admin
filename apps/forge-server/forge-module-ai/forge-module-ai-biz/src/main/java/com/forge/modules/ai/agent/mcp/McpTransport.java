@@ -32,7 +32,6 @@ final class McpTransport implements AutoCloseable {
     static final String VERSION = "2025-11-25";
     private final McpEndpoint endpoints = new McpEndpoint();
     private final OkHttpClient http = new OkHttpClient.Builder()
-            .connectionPool(new ConnectionPool(0, 1, TimeUnit.SECONDS))
             .proxy(Proxy.NO_PROXY).protocols(List.of(Protocol.HTTP_1_1))
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             // OkHttp 遇到 503 和 Retry-After: 0 仍可能重新提交 POST。禁止重发认证和业务请求。
@@ -43,11 +42,14 @@ final class McpTransport implements AutoCloseable {
             .connectTimeout(2, TimeUnit.SECONDS).build();
 
     /** 真实接入和离线演示共用协议解析，演示通道不持有地址或凭据。 */
-    interface Channel {
+    interface Channel extends AutoCloseable {
         String post(Map<String, Object> message);
 
         /** 真实请求在初始化成功后沿用服务端确认的受支持版本。 */
         default void negotiated(String version) {}
+
+        /** 真实通道在整个查询退出时释放连接，离线演示没有网络资源。 */
+        @Override default void close() {}
     }
 
     /** 一个独立通道覆盖本轮握手、发现和至多一次业务调用。 */
@@ -80,15 +82,23 @@ final class McpTransport implements AutoCloseable {
             // GitHub 的工具目录包含完整输出 Schema，限定官方 HTTPS 域名，其他地址保持 6B 配额。
             if (github) remaining = 512 * 1024;
             this.deadline = System.nanoTime() + timeout.toNanos();
+            // 初始化、通知、发现和查询在同一轮复用已建立的 TLS 连接，避免重复握手耗尽整轮时限。
+            // 每轮独占连接池，严禁跨调用、用户或租户复用连接，断开重连也只能使用本轮核验的地址。
+            var builder = http.newBuilder().connectionPool(new ConnectionPool(1, TIMEOUT_SECONDS, TimeUnit.SECONDS));
             if (managed) {
                 var addresses = endpoints.resolve(endpoint, deadline);
-                connection = http.newBuilder().dns(host -> {
+                builder.dns(host -> {
                     if (!host.equalsIgnoreCase(endpoint.getHost())) throw new UnknownHostException();
                     return addresses;
-                }).build();
-            } else {
-                connection = http;
+                });
             }
+            connection = builder.build();
+        }
+
+        /** 正常、超时、撤权、协议失败都立即释放本轮空闲连接。调度线程池仍由组件共享。 */
+        @Override
+        public void close() {
+            connection.connectionPool().evictAll();
         }
 
         /** 同一截止时间覆盖域名解析、握手、分块正文和业务查询。 */

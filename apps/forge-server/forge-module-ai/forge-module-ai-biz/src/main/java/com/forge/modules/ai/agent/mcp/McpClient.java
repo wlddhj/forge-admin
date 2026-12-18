@@ -25,22 +25,30 @@ class McpClient {
 
     /** 测试只握手和分页发现，绝不发送 tools/call。 */
     List<Tool> probe(Server server, String token) {
-        return discover(open(server, token, true), server.callbackId() != null, McpTools.github(URI.create(server.endpoint()))).tools();
+        try (var channel = open(server, token, true)) {
+            return discover(channel, server.callbackId() != null, McpTools.github(URI.create(server.endpoint()))).tools();
+        }
     }
 
     /** 预置服务保留专用回执的旧契约，不能意外扩展为汇总工具。 */
     Receipt lookup(Server server, String token, String digest, Runnable recheck) {
-        return receipt(open(server, token, false), null, digest, recheck);
+        try (var channel = open(server, token, false)) {
+            return receipt(channel, null, digest, recheck);
+        }
     }
 
     /** 在线服务使用经过 DNS 检查的连接和已授权版本。 */
     Receipt lookupManaged(Server server, String token, Tool expected, String digest, Runnable recheck) {
-        return receipt(open(server, token, true), expected, digest, recheck);
+        try (var channel = open(server, token, true)) {
+            return receipt(channel, expected, digest, recheck);
+        }
     }
 
     /** 业务汇总只支持已授权的固定无参工具。 */
     String report(Server server, String token, Tool expected, Runnable recheck) {
-        return report(open(server, token, true), expected, recheck);
+        try (var channel = open(server, token, true)) {
+            return report(channel, expected, recheck);
+        }
     }
 
     private Channel open(Server server, String token, boolean managed) {
@@ -49,10 +57,11 @@ class McpClient {
 
     /** 调试和 Agent 共用同一受限调用。真实参数在本地审核后提交，远端报错原文不可透传。 */
     String invoke(Server server, String token, Tool expected, Map<String, Object> args, Runnable recheck) {
-        var channel = open(server, token, true);
-        var listing = discover(channel, server.callbackId() != null, McpTools.github(URI.create(server.endpoint())));
-        var result = invoke(channel, listing, expected.name(), expected, args, recheck);
-        return McpResult.render(result, expected, token);
+        try (var channel = open(server, token, true)) {
+            var listing = discover(channel, server.callbackId() != null, McpTools.github(URI.create(server.endpoint())));
+            var result = invoke(channel, listing, expected.name(), expected, args, recheck);
+            return McpResult.render(result, expected, token);
+        }
     }
 
     /** 离线演示复用真实分页发现、调用校验和本地结果解析，但无网络地址和令牌。 */

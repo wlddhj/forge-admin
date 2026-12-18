@@ -189,6 +189,27 @@ describe('租户 MCP 接入和流程回执', () => {
     expect(api.trial).not.toHaveBeenCalled()
   })
 
+  it('回显示例仓库时提醒核对，换仓只保存明确填写的仓库并提示重新绑定', async () => {
+    const service = { ...github, tools: [{ ...github.tools[0], form: { ...github.tools[0].form!, repository: 'owner/repo' } }] }
+    api.directory.mockResolvedValue({ onlineAllowed: true, services: [service] })
+    const success = vi.spyOn(ElMessage, 'success')
+    wrapper = mount(Mcp, { global: dialogs })
+    await flushPromises()
+    await button('工具授权').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('owner/repo 是格式示例')
+    expect(button('保存授权').attributes('disabled')).toBeDefined()
+    expect(api.grant).not.toHaveBeenCalled()
+    await wrapper.get('input#mcp-repository').setValue('github/github-mcp-server')
+    expect(wrapper.text()).not.toContain('owner/repo 是格式示例')
+    expect(wrapper.text()).toContain('旧仓库的工具绑定将失效')
+    await button('保存授权').trigger('click')
+    await flushPromises()
+    expect(api.grant).toHaveBeenCalledWith(service, ['issue_read'], 'github/github-mcp-server')
+    expect(success).toHaveBeenCalledWith(expect.stringContaining('智能体管理 → 白名单'))
+    expect(api.trial).not.toHaveBeenCalled()
+  })
+
   it('试查使用授权版本与表单参数，省略空字段，结果按纯文本展示且切换租户即清除', async () => {
     user.userInfo.permissions = ['ai:mcp:query', 'ai:mcp:debug']
     api.directory.mockResolvedValue({ onlineAllowed: true, services: [github] })

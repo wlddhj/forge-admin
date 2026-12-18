@@ -20,6 +20,22 @@ import static org.mockito.Mockito.when;
 /** 校验团队在等待其他专家审批期间，对已完成报告的再次授权。 */
 class KnowledgeHistoryTest {
     @Test
+    void mcpSummaryOnlyGetsCurrentEvidenceAndNeverEchoesInternalCalls() {
+        String name = "mcp_issue_read_fixture";
+        var state = new AgentGraphState(Map.of(AgentGraphState.TOOL_HISTORY, List.of(
+                Map.of("tool", name, "args", Map.of("method", "get"), "status", "SUCCESS", "result", "ref-1"),
+                Map.of("tool", name, "args", Map.of("private", "value"), "status", "FAILED", "error", "内部错误"))));
+        var registry = mock(ToolRegistry.class);
+        when(registry.mcpEvidence(name, "ref-1")).thenReturn("已核验的 Issue 信息").thenReturn(null);
+        var active = KnowledgeHistory.read(state, registry);
+        assertEquals(List.of("已核验的 Issue 信息", "外部查询失败，未取得可用数据"), active.records());
+        assertTrue(active.otherEvidence());
+        var revoked = KnowledgeHistory.read(state, registry);
+        assertFalse(revoked.otherEvidence());
+        assertEquals(List.of("外部查询结果已失效，请勿据此作答", "外部查询失败，未取得可用数据"), revoked.records());
+    }
+
+    @Test
     void revokedCompletedReportIsRemovedBeforeSupervisorCanReadItAgain() {
         var ref = new DocumentSearchTool.Citation(17, "summary", 1, 2, "test-digest");
         var raw = AgentJson.write(new DocumentSearchTool.SearchResult(List.of(ref), false));

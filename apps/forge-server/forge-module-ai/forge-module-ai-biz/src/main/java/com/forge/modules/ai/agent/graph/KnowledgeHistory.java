@@ -32,15 +32,17 @@ record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence
         boolean searched = false;
         boolean other = false;
         for (Object item : history) {
-            if (item instanceof Map<?, ?> entry && entry.get("tool") instanceof String name
-                    && name.startsWith("mcp_") && "SUCCESS".equals(entry.get("status"))) {
-                var copy = new LinkedHashMap<Object, Object>(entry);
-                String data = registry.mcpEvidence(name, entry.get("result"));
-                copy.remove("args");
-                copy.put("result", data == null ? "外部查询结果已失效，请勿据此作答" : data);
-                if (data == null) copy.put("status", "FAILED");
-                else other = true;
-                records.add(copy);
+            if (item instanceof Map<?, ?> entry && entry.get("tool") instanceof String name && name.startsWith("mcp_")) {
+                // 外部工具只进入总结节点。工具编码含授权指纹，执行状态也不是 Issue 等业务数据的状态。
+                // 无论成功与否都不透传内部调用记录、模型参数或异常，原始记录仍供审批和审计使用。
+                boolean success = "SUCCESS".equals(entry.get("status"));
+                String data = success ? registry.mcpEvidence(name, entry.get("result")) : null;
+                if (data != null) {
+                    records.add(data);
+                    other = true;
+                } else {
+                    records.add(success ? "外部查询结果已失效，请勿据此作答" : "外部查询失败，未取得可用数据");
+                }
                 continue;
             }
             if (!(item instanceof Map<?, ?> row) || !DocumentSearchTool.CODE.equals(row.get("tool"))) {

@@ -756,10 +756,14 @@ forge:
 
 1. 进入 **AI 管理 → 智能体与自动化 → MCP 工具**，选定租户。已有 GitHub Issues 服务时直接点 **测试连接**。升级前发现的未适配项须重新发现，无需重新登记或编辑令牌。
 2. 新服务可点 **新增服务 → 填入 GitHub Issues 只读配置**。示例地址为 `https://api.githubcopilot.com/mcp/x/issues/readonly`，回调留空。使用仅允许读取测试仓库 Issues 的令牌，保存后点 **测试连接**。工具来自[GitHub 官方工具集](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)，平台会向官方域名附加 `X-MCP-Readonly` 请求头。测试不会读取 Issue。
-3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。填写一个允许访问的仓库，例如 `octocat/Hello-World`，不要填网址。保存后，后端为这个服务的每次查询填入固定的 `owner`、`repo`，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
+3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。只填写 GitHub 仓库网址中 `github.com/` 后的所有者和仓库名，例如 `github/github-mcp-server`。`owner/repo` 是格式示例，照填会查询名为 `owner/repo` 的仓库。保存后，后端为每次查询填入固定仓库，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
 4. 点 **试查工具**。列表首次可直接点 **开始试查**，也可以选择 `OPEN`、输入标签并按回车。每页默认 5 条，最多 20 条。切换到 **Issue 详情**，填入上一步返回的编号，选 `get` 查看详情或 `get_comments` 查看评论。试查消耗真实调用额度，结果不发给模型。
 5. 进入 **智能体管理 → 目标 Agent → 白名单**，核对服务编码和仓库，勾选需要的工具并保存。已有工具要继续使用时保留勾选。此操作需要 `ai:agent:query` 和 `ai:agent:tools`。只在使用 `conversational-assistant` 图的独立对话中开放。全局目录不列出外部服务，单个 Agent 的工具视图只返回本人当前可用的外部工具。
 6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。团队、BOT、定时任务和自动业务诊断不继承这项能力。
+
+**复查公开 Issue。** 如果授权仓库是 `github/github-mcp-server`，可先试查 **Issue 详情**，选择 `get` 并输入 `110`。再向 Agent 提问「请用 GitHub 只读工具查询 github/github-mcp-server 的 Issue #110，给出原始英文标题、编号、状态和标签，并用一句中文概括问题。」核对待办只读取这一条 Issue。批准后在「最近调用」中应新增一次 `issue_read` 对话查询，结果可与 [GitHub 页面](https://github.com/github/github-mcp-server/issues/110) 核对。详见[联调记录](ai-upgrade-plan.md#6c-github-真实联调记录)。
+
+**连接成功但查不到数据时**，先核对授权仓库和令牌的可读范围。测试连接只发现工具，不检查仓库。更换仓库后，进入 **智能体管理 → 白名单** 重新勾选新仓库的工具，再发起新对话。若最近调用显示超时，请确认后端已更新。握手、发现和查询在单轮内可复用同一连接，结束后释放，各轮仍独立计时，整轮网络等待上限为 6 秒。
 
 | 只读工具集 | 本期可授权的工具 | 查询范围 |
 | --- | --- | --- |

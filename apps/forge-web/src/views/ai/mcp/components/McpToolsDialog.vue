@@ -7,9 +7,14 @@
       <div v-if="github" class="repository">
         <label for="mcp-repository">授权仓库（必填）</label>
         <el-input id="mcp-repository" v-model.trim="repository" maxlength="140" :disabled="!canManage || saving || !online"
-          placeholder="owner/repo，例如 octocat/Hello-World" />
-        <span v-if="repository && !validRepository" class="warning">请填写所有者和仓库名，例如 octocat/Hello-World。不要粘贴完整网址。</span>
-        <p>本服务的 GitHub 工具仅能查询这个仓库。换仓库或撤销后重新授权，都要重新勾选 Agent 工具。</p>
+          placeholder="所有者/仓库名，例如 github/github-mcp-server" />
+        <span v-if="repository && !validRepository" class="warning">请只填 GitHub 仓库地址中 github.com/ 后的所有者和仓库名。</span>
+        <!-- 格式示例本身符合仓库命名规则。提醒核对已有授权和新输入，保留用户选择同名仓库的能力。 -->
+        <span v-else-if="repository.toLowerCase() === 'owner/repo'" role="alert" class="warning">
+          owner/repo 是格式示例。查询会按原样发往该仓库，请核对实际的所有者和仓库名。
+        </span>
+        <p v-if="switchingRepo" class="warning">保存后旧仓库的工具绑定将失效，请到「智能体管理 → 白名单」重新勾选新仓库的工具。</p>
+        <p v-else>本服务的 GitHub 工具仅能查询这个仓库。换仓库或撤销后重新授权，都要重新勾选 Agent 工具。</p>
       </div>
       <p v-if="!row.tools.length">连接成功，服务没有返回任何工具。</p>
       <el-checkbox-group v-model="checked" :disabled="!canManage || saving" aria-label="工具授权">
@@ -54,6 +59,8 @@ const repository = ref(original)
 const github = computed(() => props.row.tools.some(tool => tool.form?.github && checked.value.includes(tool.name)))
 const validRepository = computed(() => /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(repository.value)
   && !/\/\.{1,2}$/.test(repository.value))
+// 仓库参与后端工具编码的计算。仅在已有授权换仓时提醒重新绑定，首次授权和撤销不受影响。
+const switchingRepo = computed(() => github.value && !!original && validRepository.value && repository.value !== original)
 const changed = computed(() => {
   if (github.value && !validRepository.value) return false
   return (github.value && repository.value !== original) || checked.value.length !== props.row.grants.length
@@ -68,7 +75,8 @@ async function save() {
     if (github.value) await mcpApi.grant(props.row, checked.value, repository.value)
     else await mcpApi.grant(props.row, checked.value)
     if (disposed) return
-    ElMessage.success(checked.value.length ? '工具授权已更新' : '已撤销全部工具授权')
+    if (switchingRepo.value) ElMessage.success('仓库已更换，请到「智能体管理 → 白名单」重新勾选工具')
+    else ElMessage.success(checked.value.length ? '工具授权已更新' : '已撤销全部工具授权')
     visible.value = false
     emit('success')
   } catch {

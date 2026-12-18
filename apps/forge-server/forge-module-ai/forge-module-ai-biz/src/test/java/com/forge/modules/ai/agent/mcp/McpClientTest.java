@@ -50,6 +50,7 @@ class McpClientTest {
     private final McpTransport transport = new McpTransport();
     private final McpClient client = new McpClient(transport);
     private final List<JsonNode> requests = new CopyOnWriteArrayList<>();
+    private final List<Integer> clientPorts = new CopyOnWriteArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private HttpServer http;
     private Server service;
@@ -81,6 +82,7 @@ class McpClientTest {
             var body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             var request = AgentJson.readCommand(body, JsonNode.class);
             requests.add(request);
+            clientPorts.add(exchange.getRemoteAddress().getPort());
             String method = request.path("method").stringValue();
             if (!"POST".equals(exchange.getRequestMethod()) || !"Bearer fixture".equals(headers.getFirst("Authorization"))
                     || !headers.getFirst("Accept").contains("text/event-stream")
@@ -132,6 +134,16 @@ class McpClientTest {
         assertEquals(AgentJson.readCommand("""
                 {"name":"workflow_callback_receipt","arguments":{"payloadSha256":"%s"}}
                 """.formatted(DIGEST), JsonNode.class), requests.getLast().get("params"));
+    }
+
+    /** 环回服务支持长连接。同一轮四条消息共用一个 TCP 连接，下一轮即使地址相同也必须重建。 */
+    @Test
+    void reusesOnlyWithinOneMcpExchange() {
+        for (int i = 0; i < 2; i++) assertTrue(client.lookup(service, "fixture", DIGEST, () -> {}).available());
+        assertEquals(8, clientPorts.size());
+        assertEquals(1, clientPorts.subList(0, 4).stream().distinct().count());
+        assertEquals(1, clientPorts.subList(4, 8).stream().distinct().count());
+        assertEquals(2, clientPorts.stream().distinct().count());
     }
 
     @Test
@@ -195,9 +207,10 @@ class McpClientTest {
     @Test
     void deadlineIncludesStalledResponseBody() {
         stall = true;
-        var exchange = transport.new Exchange(URI.create(service.endpoint()), "fixture", Duration.ofMillis(250));
-        var failure = assertThrows(McpFailure.class, () -> exchange.post(Map.of("method", "initialize", "id", 1)));
-        assertEquals(Reason.TIMEOUT, failure.reason);
+        try (var exchange = transport.new Exchange(URI.create(service.endpoint()), "fixture", Duration.ofMillis(250))) {
+            var failure = assertThrows(McpFailure.class, () -> exchange.post(Map.of("method", "initialize", "id", 1)));
+            assertEquals(Reason.TIMEOUT, failure.reason);
+        }
     }
 
     @Test
