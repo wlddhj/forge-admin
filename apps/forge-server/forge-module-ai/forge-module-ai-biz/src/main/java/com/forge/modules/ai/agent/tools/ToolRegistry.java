@@ -407,7 +407,7 @@ public class ToolRegistry {
         };
     }
 
-    /** 混合调用整批提审。仅单工具、同会话、同版本的 GitHub 查询可以复用成功记录。 */
+    /** 混合调用整批提审。仅单工具、同会话、同版本且允许首次审批的仓库查询可以复用成功记录。 */
     public boolean requiresApproval(Collection<String> names) {
         for (String name : names) {
             var tool = tools.get(name);

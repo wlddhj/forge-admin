@@ -79,6 +79,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -323,7 +324,7 @@ class McpIntegrationTest {
                 {"name":"list_issues","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object",
                 "properties":{"owner":{"type":"string"},"repo":{"type":"string"},"perPage":{"type":"number"}},
                 "required":["owner","repo"]}}
-                """), false, true);
+                """), false, McpAdapters.resolve(only().endpoint()));
         when(remote.probe(any(), eq("test-token-seven"))).thenReturn(List.of(definition));
         assertTrue(admin.probe(id, 1).getData().success());
         assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, List.of("list_issues"))));
@@ -338,6 +339,7 @@ class McpIntegrationTest {
         long id = github();
         var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
         assertFalse(only().publicRead());
+        assertEquals("github", only().adapter());
         login(7, "ai:mcp:query", "ai:mcp:register");
         assertThrows(AccessDeniedException.class, () -> admin.grant(id, request));
         login(8, ALL);
@@ -347,7 +349,7 @@ class McpIntegrationTest {
         assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, List.of(), request.repository(), true)));
         assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, request.tools(), "owner/..", true)));
         verify(remote, times(0)).publicRepositoryId(any(), anyLong());
-        when(remote.publicRepositoryId(eq(request.repository()), anyLong())).thenAnswer(inv -> {
+        when(remote.publicRepositoryId(any(), anyLong())).thenAnswer(inv -> {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             throw new McpFailure(McpFailure.Reason.DENIED);
         }).thenReturn(321L);
@@ -372,6 +374,7 @@ class McpIntegrationTest {
         var blocked = assertThrows(BusinessException.class, () -> admin.grant(id, request));
         assertTrue(blocked.getMessage().contains("api.github.com"));
         assertTrue(blocked.getMessage().contains("Fake-IP"));
+        assertFalse(blocked.getMessage().contains("api.githubcopilot.com") || blocked.getMessage().contains("octocat"));
         assertTrue(assertThrows(BusinessException.class, () -> admin.grant(id, request)).getMessage().contains("限流"));
         assertEquals(3, only().revision());
         assertEquals(request.tools(), only().grants());
@@ -431,7 +434,7 @@ class McpIntegrationTest {
         long id = github();
         String code = registry.mcpDefinitions().getFirst().code();
         var caller = ToolExecutionContext.of(71L, 7L);
-        when(remote.publicRepositoryId(eq("octocat/Hello-World"), anyLong())).thenReturn(321L);
+        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
         admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
         jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
                 AgentJson.write(List.of(code)));
@@ -449,7 +452,8 @@ class McpIntegrationTest {
         });
         var out = (AgentToolOutput) run.execute(code, Map.of(), caller);
         assertTrue(run.mcpEvidence(code, AgentJson.write(out.modelData())).contains("公开仓库结果"));
-        verify(remote, times(3)).publicRepositoryId(eq("octocat/Hello-World"), anyLong());
+        verify(remote, times(3)).publicRepositoryId(argThat(target ->
+                "https://api.github.com/repos/octocat/Hello-World".equals(target.uri().toString())), anyLong());
         when(remote.publicRepositoryId(any(), anyLong())).thenReturn(999L, 321L)
                 .thenThrow(new McpFailure(McpFailure.Reason.DENIED), new McpFailure(McpFailure.Reason.TIMEOUT));
         assertEquals(403, assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller)).getCode());
@@ -457,9 +461,12 @@ class McpIntegrationTest {
         var revoked = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
         assertEquals(403, revoked.getCode());
         assertFalse(revoked.getMessage().contains("公开仓库结果"));
+        assertTrue(revoked.getMessage().contains("api.github.com"));
+        assertFalse(revoked.getMessage().contains("octocat"));
         assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
         assertEquals(2, calls.get());
-        assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        var timeout = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        assertTrue(timeout.getMessage().contains("api.github.com"));
         assertEquals("TIMEOUT", api.setting().getData().calls().getFirst().resultCode());
         assertEquals(2, calls.get());
     }

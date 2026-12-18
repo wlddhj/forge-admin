@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 class McpToolCallTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String URL = "https://api.githubcopilot.com/mcp/x/issues/readonly";
+    private static final McpAdapter GITHUB = McpAdapters.resolve(URL);
     private static final String ISSUES = """
             {"name":"list_issues","description":"远端说明不可信","annotations":{"readOnlyHint":true},
              "inputSchema":{"type":"object","required":["owner","repo"],"properties":{
@@ -48,46 +49,134 @@ class McpToolCallTest {
             """;
 
     private static Tool bound(String json) {
-        var item = McpTools.inspect(JSON.readTree(json), false, true);
+        var item = McpTools.inspect(JSON.readTree(json), false, GITHUB);
         assertTrue(item.allowed());
         var form = new Form(true, item.form().schema(), "octocat/Hello-World", "mcp_test");
         return new Tool(item.name(), item.title(), null, item.fingerprint(), form);
     }
 
+    /** 两种不同核验主机共用同一错误处理。提示不能引用服务地址、项目路径或第三方错误正文。 */
+    @Test
+    void diagnosticsUseOnlyTheHostOfTheActualVerificationRequest() {
+        var other = new McpAdapter.Verification(URI.create("https://verify.example.org/repositories/private-name"),
+                "application/json", metadata -> 42L);
+        for (var target : List.of(other, GITHUB.verification("org/private-name"))) {
+            var host = McpTransport.verificationRequest(target).url().host();
+            for (var reason : List.of(McpFailure.Reason.ADDRESS, McpFailure.Reason.LIMITED, McpFailure.Reason.TIMEOUT,
+                    McpFailure.Reason.DENIED, McpFailure.Reason.UNAVAILABLE, McpFailure.Reason.INVALID)) {
+                var failure = new McpFailure(reason).duringVerification(target);
+                assertEquals(reason, failure.reason);
+                String message = failure.verificationMessage();
+                assertTrue(message.contains(host));
+                assertFalse(message.contains("private-name") || message.contains("://") || message.contains("api.githubcopilot.com"));
+                if (target == other) assertFalse(message.contains("github"));
+            }
+        }
+        for (String url : List.of("http://verify.example.org/repos", "https://user@verify.example.org/repos",
+                "https://verify.example.org/repos?token=hidden", "https://127.0.0.1/repos")) {
+            assertThrows(McpFailure.class, () -> new McpAdapter.Verification(URI.create(url), "application/json", data -> 1L));
+        }
+    }
+
+    /** 只有精确匹配的受信地址可获得专用请求头、额度、仓库绑定及免审批资格。 */
+    @Test
+    void adapterResolutionSeparatesGenericServicesAndLegacySnapshots() {
+        assertEquals(GITHUB, McpAdapters.resolve("https://API.GITHUBCOPILOT.COM:443/mcp"));
+        assertEquals("github", GITHUB.id());
+        assertEquals(Map.of("X-MCP-Readonly", "true"), GITHUB.requestHeaders());
+        assertEquals(512 * 1024, GITHUB.maxResponseBytes());
+        var tool = bound(ISSUES);
+        for (String url : List.of("https://api.githubcopilot.com.test.org/mcp", "https://api.githubcopilot.com:8443/mcp",
+                "https://other.org/api.githubcopilot.com", "http://api.githubcopilot.com/mcp", "https://api.github.com/mcp")) {
+            var adapter = McpAdapters.resolve(url);
+            assertEquals("generic", adapter.id());
+            assertTrue(adapter.requestHeaders().isEmpty());
+            assertEquals(64 * 1024, adapter.maxResponseBytes());
+            assertEquals(6, adapter.defaultTimeoutSeconds());
+            assertFalse(adapter.accepts(tool));
+            assertFalse(adapter.supportsPublicRead(tool));
+            assertThrows(McpFailure.class, () -> adapter.verification("org/repo"));
+            assertThrows(BusinessException.class, () -> McpArguments.validate(adapter, tool, Map.of()));
+            assertFalse(McpTools.inspect(JSON.readTree(ISSUES), false, adapter).allowed());
+        }
+        var stale = new Tool(tool.name(), tool.title(), null, tool.fingerprint(),
+                new Form(false, tool.form().schema(), "org/repo", "old"));
+        assertFalse(GITHUB.accepts(stale));
+        assertFalse(GITHUB.supportsPublicRead(stale));
+    }
+
+    /** 新服务的元数据契约由自身定义，通用客户端只负责严格 JSON 和正整数编号检查。 */
+    @Test
+    void anotherProviderCanUseItsOwnMetadataContract() {
+        var transport = mock(McpTransport.class);
+        var client = new McpClient(transport);
+        var target = new McpAdapter.Verification(URI.create("https://verify.example.org/project/org/project"),
+                "application/json", data -> data.path("projectId").longValue());
+        when(transport.metadata(target, 123L)).thenReturn("{\"projectId\":12}", "{\"projectId\":0}", "null");
+        assertEquals(12L, client.publicRepositoryId(target, 123L));
+        assertThrows(McpFailure.class, () -> client.publicRepositoryId(target, 123L));
+        assertThrows(McpFailure.class, () -> client.publicRepositoryId(target, 123L));
+    }
+
+    /** 历史库内的表单结构和字段保持原样，新管理端的适配标识不能写入旧快照。 */
+    @Test
+    void legacyFormRetainsItsWireFormatAndCannotBeUsedAcrossAdapters() {
+        String stored = """
+                {"github":true,"schema":{"properties":{},"required":[]},"repository":"org/project","agentCode":"mcp_old"}
+                """;
+        var form = AgentJson.readCommand(stored, Form.class);
+        assertEquals(JSON.readTree(stored), JSON.readTree(AgentJson.write(form)));
+        var tool = new Tool("list_issues", "Issue 列表", null, "prior", form);
+        assertTrue(GITHUB.accepts(tool));
+        assertFalse(McpAdapters.GENERIC.accepts(tool));
+        assertFalse(McpAdapters.GENERIC.accepts(new Tool("list_tasks", "查询", null, "prior", form)));
+        assertFalse(form.bind(null, null).unscoped());
+    }
+
+    /** 通用服务保留自己的数据字段，也必须脱敏其他厂商的令牌。 */
+    @Test
+    void genericProjectionDoesNotInheritGitHubFieldsOrLeakTokens() {
+        var data = JSON.valueToTree(Map.of("structuredContent", Map.of("other", "ghp_example github_pat_example")));
+        var result = McpResult.render(data, McpAdapters.GENERIC, "fixture");
+        assertTrue(result.contains("other"));
+        assertFalse(result.contains("example"));
+        assertEquals("{}", McpResult.render(data, GITHUB, "fixture"));
+    }
+
     /** 核验请求与 MCP 通道分开构建。只发固定地址、公开仓库路径和四个非敏感头。 */
     @Test
     void repositoryLookupNeverIncludesMcpCredentialsOrArguments() {
-        var request = McpTransport.repositoryRequest("octocat/Hello-World");
+        var request = McpTransport.verificationRequest(GITHUB.verification("octocat/Hello-World"));
         assertEquals("GET", request.method());
         assertEquals("https://api.github.com/repos/octocat/Hello-World", request.url().toString());
         assertNull(request.body());
         assertEquals(Set.of("Accept", "Accept-Encoding", "User-Agent", "Cache-Control"), request.headers().names());
         for (String invalid : List.of("org/..", "org/repo?a=b", "org/repo/other", "other.example/path#part")) {
-            assertThrows(BusinessException.class, () -> McpTransport.repositoryRequest(invalid));
+            assertThrows(BusinessException.class, () -> GITHUB.verification(invalid));
         }
     }
 
     /** 拒绝跟随仓库重定向、过大响应和限流页面，避免用错误内容确认仓库公开。 */
     @Test
     void repositoryLookupRejectsRedirectsRateLimitsAndInvalidResponses() throws IOException {
-        var response = new Response.Builder().request(McpTransport.repositoryRequest("org/repo"))
+        var response = new Response.Builder().request(McpTransport.verificationRequest(GITHUB.verification("org/repo")))
                 .protocol(Protocol.HTTP_1_1).message("test").header("Content-Type", "application/json; charset=utf-8")
                 .body(ResponseBody.create("{}", null));
         for (int status : List.of(301, 307, 401, 403, 404, 500)) {
             assertEquals(McpFailure.Reason.DENIED, assertThrows(McpFailure.class,
-                    () -> McpTransport.readRepository(response.code(status).build())).reason);
+                    () -> McpTransport.readMetadata(response.code(status).build())).reason);
         }
         response.header("X-RateLimit-Remaining", "0");
         for (int status : List.of(403, 429)) {
             assertEquals(McpFailure.Reason.LIMITED, assertThrows(McpFailure.class,
-                    () -> McpTransport.readRepository(response.code(status).build())).reason);
+                    () -> McpTransport.readMetadata(response.code(status).build())).reason);
         }
-        assertEquals("{}", McpTransport.readRepository(response.code(200).build()));
+        assertEquals("{}", McpTransport.readMetadata(response.code(200).build()));
         response.header("Content-Type", "text/html").body(ResponseBody.create("{}", null));
-        assertThrows(McpFailure.class, () -> McpTransport.readRepository(response.build()));
+        assertThrows(McpFailure.class, () -> McpTransport.readMetadata(response.build()));
         response.header("Content-Type", "application/json").body(ResponseBody.create(" ".repeat(McpTransport.MAX_BYTES + 1), null));
         assertEquals(McpFailure.Reason.TOO_LARGE, assertThrows(McpFailure.class,
-                () -> McpTransport.readRepository(response.build())).reason);
+                () -> McpTransport.readMetadata(response.build())).reason);
     }
 
     /** 匿名响应必须同时匹配仓库名、编号和两项公开标记，拒绝缺项、类型强转及非官方服务。 */
@@ -95,24 +184,24 @@ class McpToolCallTest {
     void publicReadRequiresUnambiguousGitHubMetadata() {
         var transport = mock(McpTransport.class);
         var client = new McpClient(transport);
-        String repo = "octocat/Hello-World";
+        var target = GITHUB.verification("octocat/Hello-World");
         String valid = """
                 {"id":321,"full_name":"OctoCat/Hello-World","private":false,"visibility":"public"}
                 """;
-        when(transport.repositoryMetadata(repo, 123L)).thenReturn(valid);
-        assertEquals(321L, client.publicRepositoryId(repo, 123L));
+        when(transport.metadata(target, 123L)).thenReturn(valid);
+        assertEquals(321L, client.publicRepositoryId(target, 123L));
         for (String invalid : List.of("{}", "not-json", valid + "{}", valid.replace("321", "0"),
                 valid.replace("321", "\"321\""), valid.replace("321", "3.21"),
                 valid.replace("false", "true"), valid.replace("false", "\"false\""),
                 valid.replace("public", "internal"), valid.replace("visibility", "label"),
                 valid.replace("OctoCat", "transfer"), valid.replace("321", "321,\"id\":123"))) {
-            when(transport.repositoryMetadata(repo, 123L)).thenReturn(invalid);
-            assertThrows(McpFailure.class, () -> client.publicRepositoryId(repo, 123L));
+            when(transport.metadata(target, 123L)).thenReturn(invalid);
+            assertThrows(McpFailure.class, () -> client.publicRepositoryId(target, 123L));
         }
-        assertTrue(McpTools.githubRead(URL, bound(DETAIL)));
-        assertFalse(McpTools.githubRead("https://api.githubcopilot.com.example/mcp", bound(ISSUES)));
-        assertFalse(McpTools.githubRead("https://api.githubcopilot.com:444/mcp", bound(ISSUES)));
-        assertFalse(McpTools.githubRead(URL, new Tool("issue_write", "写入", null, "fake", bound(ISSUES).form())));
+        assertTrue(GITHUB.supportsPublicRead(bound(DETAIL)));
+        assertFalse(McpAdapters.resolve("https://api.githubcopilot.com.example/mcp").supportsPublicRead(bound(ISSUES)));
+        assertFalse(McpAdapters.resolve("https://api.githubcopilot.com:444/mcp").supportsPublicRead(bound(ISSUES)));
+        assertFalse(GITHUB.supportsPublicRead(new Tool("issue_write", "写入", null, "fake", bound(ISSUES).form())));
     }
 
     @Test
@@ -121,24 +210,24 @@ class McpToolCallTest {
         assertFalse(AgentJson.write(list).contains("远端说明"));
         assertFalse(AgentJson.write(list).contains("field_filters"));
         assertEquals(Map.of("owner", "octocat", "repo", "Hello-World", "labels", List.of("bug"), "perPage", 5),
-                McpArguments.validate(list, Map.of("labels", List.of("bug"))));
+                McpArguments.validate(GITHUB, list, Map.of("labels", List.of("bug"))));
         for (String invalid : List.of("repo", "owner", "url", "after2", "field_filters", "state", "labels")) {
-            assertThrows(BusinessException.class, () -> McpArguments.validate(list, Map.of(invalid, "invalid")));
+            assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, list, Map.of(invalid, "invalid")));
         }
         for (Object invalid : List.of(0, -2, 21, 1.5, "3", true, List.of(), Long.MAX_VALUE)) {
-            assertThrows(BusinessException.class, () -> McpArguments.validate(list, Map.of("perPage", invalid)));
+            assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, list, Map.of("perPage", invalid)));
         }
-        assertThrows(BusinessException.class, () -> McpArguments.validate(list, Map.of("labels", List.of(3))));
+        assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, list, Map.of("labels", List.of(3))));
         var detail = bound(DETAIL);
-        assertThrows(BusinessException.class, () -> McpArguments.validate(detail, Map.of("method", "get")));
-        assertThrows(BusinessException.class, () -> McpArguments.validate(detail, Map.of("method", "get_parent", "issue_number", 2)));
-        assertEquals(2, McpArguments.validate(detail, Map.of("method", "get", "issue_number", 2.0)).get("issue_number"));
+        assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, detail, Map.of("method", "get")));
+        assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, detail, Map.of("method", "get_parent", "issue_number", 2)));
+        assertEquals(2, McpArguments.validate(GITHUB, detail, Map.of("method", "get", "issue_number", 2.0)).get("issue_number"));
         assertTrue(bound(DETAIL.replace("issue_read", "pull_request_read").replace("issue_number", "pullNumber")).allowed());
         for (String name : List.of("list_pull_requests", "list_commits")) assertTrue(bound(ISSUES.replace("list_issues", name)).allowed());
-        assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("list_issues", "search_issues")), false, true).allowed());
-        assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("\"owner\",\"repo\"", "\"owner\",\"repo\",\"field_filters\"")), false, true).allowed());
-        assertFalse(McpTools.github(URI.create("https://api.githubcopilot.com.example.org/mcp")));
-        assertFalse(McpTools.inspect(JSON.readTree(DETAIL), false, false).allowed());
+        assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("list_issues", "search_issues")), false, GITHUB).allowed());
+        assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("\"owner\",\"repo\"", "\"owner\",\"repo\",\"field_filters\"")), false, GITHUB).allowed());
+        assertEquals(McpAdapters.GENERIC, McpAdapters.resolve("https://api.githubcopilot.com.example.org/mcp"));
+        assertFalse(McpTools.inspect(JSON.readTree(DETAIL), false, McpAdapters.GENERIC).allowed());
     }
 
     @Test
@@ -150,8 +239,8 @@ class McpToolCallTest {
                 """;
         var tool = McpTools.inspect(JSON.readTree(query), false);
         assertTrue(tool.allowed());
-        assertEquals(Map.of("all", false, "offset", 0), McpArguments.validate(tool, Map.of("all", false, "offset", 0)));
-        assertThrows(BusinessException.class, () -> McpArguments.validate(tool, Map.of("all", "false")));
+        assertEquals(Map.of("all", false, "offset", 0), McpArguments.validate(McpAdapters.GENERIC, tool, Map.of("all", false, "offset", 0)));
+        assertThrows(BusinessException.class, () -> McpArguments.validate(McpAdapters.GENERIC, tool, Map.of("all", "false")));
         for (String invalid : List.of(query.replace("all", "apiKey"), query.replace("all", "constructor"),
                 query.replace("integer", "object"), query.replace("query_count", "get_delete_task"),
                 query.replace("query_count", "write_issue"), query.replace("true", "false"),
@@ -173,7 +262,7 @@ class McpToolCallTest {
         var calls = new AtomicInteger();
         var checks = new AtomicInteger();
         var expected = bound(ISSUES);
-        var args = McpArguments.validate(expected, Map.of("state", "OPEN"));
+        var args = McpArguments.validate(GITHUB, expected, Map.of("state", "OPEN"));
         var demo = new McpDemo();
         McpTransport.Channel channel = new McpTransport.Channel() {
             @Override public void negotiated(String version) { assertEquals("2025-06-18", version); }
@@ -205,13 +294,12 @@ class McpToolCallTest {
 
     @Test
     void textJsonAndPlainTextAreLimitedAndResourcesAreNeverLoaded() {
-        var detail = bound(DETAIL);
         JsonNode response = JSON.valueToTree(Map.of("content", List.of(Map.of("type", "text",
                 "text", "{\"title\":\"Example\",\"authorization\":\"private\",\"unrelated\":\"hidden\"}"),
                 Map.of("type", "resource_link", "uri", "https://example.org"))));
-        assertEquals("{\"title\":\"Example\"}", McpResult.render(response, detail, "sample"));
+        assertEquals("{\"title\":\"Example\"}", McpResult.render(response, GITHUB, "sample"));
         JsonNode large = JSON.valueToTree(Map.of("content", List.of(Map.of("type", "text", "text", "a".repeat(5000)))));
-        assertTrue(McpResult.render(large, detail, "sample").contains("已截断"));
-        assertThrows(McpFailure.class, () -> McpResult.render(JSON.readTree("{\"content\":[]}"), detail, "sample"));
+        assertTrue(McpResult.render(large, GITHUB, "sample").contains("已截断"));
+        assertThrows(McpFailure.class, () -> McpResult.render(JSON.readTree("{\"content\":[]}"), GITHUB, "sample"));
     }
 }

@@ -3,9 +3,12 @@
     :width="isMobile ? '94%' : '540px'" append-to-body destroy-on-close
     :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="saving" @submit.prevent="submit">
-      <el-button v-if="!row" class="preset" type="primary" link :disabled="!!form.token" @click="githubIssues">
-        填入 GitHub Issues 只读配置
-      </el-button>
+      <template v-if="!row">
+        <el-button v-for="preset in mcpPresets" :key="preset.code" class="preset" type="primary" link
+          :disabled="!!form.token" @click="fillPreset(preset)">
+          填入 {{ preset.name }} 只读配置
+        </el-button>
+      </template>
       <el-form-item label="服务名称" prop="name">
         <el-input v-model="form.name" maxlength="64" placeholder="例如，订单处理中心" />
       </el-form-item>
@@ -59,6 +62,7 @@ import { mcpApi, type McpService } from '@/api/ai/mcp'
 import { callbackApi } from '@/api/workflow/callback'
 import { useResponsive } from '@/composables/useResponsive'
 import { hasPermission } from '@/directives/permission'
+import { mcpDefaultTimeout, mcpPresets, type McpPreset } from '../adapters'
 
 /** 每次打开新建实例，编辑只回显登记信息，组件销毁即清空令牌。 */
 const props = defineProps<{ modelValue: boolean; row?: McpService }>()
@@ -72,24 +76,14 @@ const form = reactive({
   token: '', callbackId: props.row?.callbackId ?? '', timeoutSeconds: props.row?.timeoutSeconds ?? undefined
 })
 // 仅填入公开地址。切换前不得携带此前为其他服务填写的令牌。
-function githubIssues() {
+function fillPreset(preset: McpPreset) {
   if (props.row || form.token) return
-  Object.assign(form, {
-    code: 'GITHUB_ISSUES', name: 'GitHub Issues',
-    endpoint: 'https://api.githubcopilot.com/mcp/x/issues/readonly', callbackId: ''
-  })
+  Object.assign(form, preset, { callbackId: '' })
   formRef.value?.clearValidate()
 }
 const needsToken = computed(() => !props.row || form.endpoint.trim() !== props.row.endpoint)
 /** 按正在填写的地址提示当前默认值。留空提交 null，实际时限由服务端判定。 */
-const defaultTimeout = computed(() => {
-  try {
-    const url = new URL(form.endpoint.trim())
-    return url.protocol === 'https:' && url.hostname === 'api.githubcopilot.com' ? 20 : 6
-  } catch {
-    return 6
-  }
-})
+const defaultTimeout = computed(() => mcpDefaultTimeout(form.endpoint))
 // 与服务端比对相同的登记字段。变更地址、凭据或回调时仍明确提示需要重新授权。
 const timeoutOnly = computed(() => {
   const row = props.row

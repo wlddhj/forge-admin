@@ -31,25 +31,25 @@
         <p v-if="!visibleTools.length" class="hint">没有匹配的只读工具，已选项保持不变。</p>
       </section>
       <p v-else>本次发现的工具均不可授权，请查看下方原因。</p>
-      <div v-if="github" class="repository">
+      <div v-if="scoped && scope" class="repository">
         <label for="mcp-repository">授权仓库<span class="required" aria-hidden="true">*</span></label>
         <el-input id="mcp-repository" v-model.trim="repository" maxlength="140" :disabled="!canManage || saving || !online"
-          :prefix-icon="FolderOpened" aria-required="true" placeholder="所有者/仓库名，例如 github/github-mcp-server" />
-        <span v-if="repository && !validRepository" class="warning">请只填 GitHub 仓库地址中 github.com/ 后的所有者和仓库名。</span>
+          :prefix-icon="FolderOpened" aria-required="true" :placeholder="scope.placeholder" />
+        <span v-if="repository && !validRepository" class="warning">{{ scope.hint }}</span>
         <!-- 格式示例本身符合仓库命名规则。提醒核对已有授权和新输入，保留用户选择同名仓库的能力。 -->
-        <span v-else-if="repository.toLowerCase() === 'owner/repo'" role="alert" class="warning">
-          owner/repo 是格式示例。查询会按原样发往该仓库，请核对实际的所有者和仓库名。
+        <span v-else-if="repository.toLowerCase() === scope.example" role="alert" class="warning">
+          {{ scope.example }} 是格式示例。查询会按原样发往该仓库，请核对实际的所有者和仓库名。
         </span>
         <p v-if="switchingRepo" class="warning">保存后旧仓库的工具绑定将失效，请到「智能体管理 → 白名单」重新勾选新仓库的工具。</p>
         <p v-else-if="validRepository" class="hint">仅查询此仓库。更换仓库或重新授权后需重新绑定。</p>
         <!-- 仅支持该开关的后端可申请免审批资格。切换仓库后需重新主动勾选。 -->
-        <template v-if="row.publicRead !== undefined">
+        <template v-if="scope.publicRead && row.publicRead !== undefined">
           <el-checkbox v-model="publicRead" class="public-read"
             :disabled="!editable || saving || !validRepository || (!online && !publicRead)">
             允许 Agent 对此公开仓库配置免审批
           </el-checkbox>
           <p v-if="reducingPublicRead" class="hint">仅撤销未选工具，无需联网。其余工具保留原绑定，免审批查询时仍会核验仓库。</p>
-          <p v-else-if="publicRead" class="hint">保存时将匿名向 GitHub 核验仓库。还需在「智能体管理 → 白名单」逐项选择免审批。核验失败时停止免审批查询。</p>
+          <p v-else-if="publicRead" class="hint">保存时将匿名向 {{ adapter?.name }} 核验仓库。还需在「智能体管理 → 白名单」逐项选择免审批。核验失败时停止免审批查询。</p>
           <p v-else-if="row.publicRead && !switchingRepo" class="warning">关闭后本服务的旧工具绑定将失效，需在 Agent 白名单重新勾选。</p>
           <p v-else class="hint">默认每次审批。私有仓库请保持关闭，仍可在 Agent 白名单选择首次审批。</p>
         </template>
@@ -92,6 +92,7 @@ import { ArrowDown, FolderOpened, InfoFilled, Lock, Search } from '@element-plus
 import { mcpApi, type McpService, type McpTool } from '@/api/ai/mcp'
 import { useResponsive } from '@/composables/useResponsive'
 import { hasPermission } from '@/directives/permission'
+import { mcpViewAdapter } from '../adapters'
 
 /** 提交已查看的服务版本、工具名称和适用的仓库，失效、未适配或疑似写工具始终不可选。 */
 const props = defineProps<{ modelValue: boolean; row: McpService; online: boolean }>()
@@ -101,7 +102,7 @@ const { isMobile } = useResponsive()
 const checked = ref([...props.row.grants])
 const canManage = computed(() => hasPermission('ai:mcp:manage'))
 const saving = ref(false)
-// 按后端返回的原因分组，不根据 GitHub 工具名猜测授权范围。已授权的工具排在前面，勾选时保持位置不变。
+// 按后端返回的原因分组，不根据工具名猜测授权范围。已授权的工具排在前面，勾选时保持位置不变。
 const available = computed(() => props.row.tools.filter(tool => !tool.reason)
   .sort((a, b) => Number(props.row.grants.includes(b.name)) - Number(props.row.grants.includes(a.name))))
 const editable = computed(() => canManage.value && !!props.row.checkedAt && available.value.length > 0)
@@ -124,21 +125,22 @@ const visibleTools = computed(() => {
 const revoking = computed(() => props.row.grants.length > 0 && !checked.value.length)
 const original = props.row.tools.find(tool => tool.form?.repository)?.form?.repository ?? ''
 const repository = ref(original)
-const github = computed(() => props.row.tools.some(tool => tool.form?.github && checked.value.includes(tool.name)))
+const adapter = computed(() => mcpViewAdapter(props.row))
+const scope = computed(() => adapter.value?.repository)
+const scoped = computed(() => props.row.tools.some(tool => scope.value?.applies(tool) && checked.value.includes(tool.name)))
 const publicRead = ref(props.row.publicRead === true)
-watch([repository, github], () => { publicRead.value = false })
-const validRepository = computed(() => /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(repository.value)
-  && !/\/\.{1,2}$/.test(repository.value))
+watch([repository, scoped], () => { publicRead.value = false })
+const validRepository = computed(() => !!scope.value?.valid(repository.value))
 // 仓库参与后端工具编码的计算。仅在已有授权换仓时提醒重新绑定，首次授权和撤销不受影响。
-const switchingRepo = computed(() => github.value && !!original && validRepository.value && repository.value !== original)
+const switchingRepo = computed(() => scoped.value && !!original && validRepository.value && repository.value !== original)
 // 同一仓库只减少已授权工具时，后端无需重新外呼，不提示已完成新的公开性核验。
-const reducingPublicRead = computed(() => publicRead.value && props.row.publicRead && github.value
+const reducingPublicRead = computed(() => publicRead.value && props.row.publicRead && scoped.value
   && repository.value === original && checked.value.length < props.row.grants.length
   && checked.value.every(name => props.row.grants.includes(name)))
 const changed = computed(() => {
-  if (github.value && !validRepository.value) return false
-  if (github.value && publicRead.value !== !!props.row.publicRead) return true
-  return (github.value && repository.value !== original) || checked.value.length !== props.row.grants.length
+  if (scoped.value && !validRepository.value) return false
+  if (scoped.value && publicRead.value !== !!props.row.publicRead) return true
+  return (scoped.value && repository.value !== original) || checked.value.length !== props.row.grants.length
     || checked.value.some(name => !props.row.grants.includes(name))
 })
 let disposed = false
@@ -147,9 +149,9 @@ async function save() {
   if (!editable.value || saving.value || !changed.value) return
   saving.value = true
   try {
-    if (github.value && props.row.publicRead !== undefined) {
+    if (scoped.value && scope.value?.publicRead && props.row.publicRead !== undefined) {
       await mcpApi.grant(props.row, checked.value, repository.value, publicRead.value)
-    } else if (github.value) await mcpApi.grant(props.row, checked.value, repository.value)
+    } else if (scoped.value) await mcpApi.grant(props.row, checked.value, repository.value)
     else await mcpApi.grant(props.row, checked.value)
     if (disposed) return
     if (switchingRepo.value) ElMessage.success('仓库已更换，请到「智能体管理 → 白名单」重新勾选工具')

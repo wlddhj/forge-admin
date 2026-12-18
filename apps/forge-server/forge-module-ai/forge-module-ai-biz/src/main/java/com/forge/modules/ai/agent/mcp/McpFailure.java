@@ -38,22 +38,42 @@ final class McpFailure extends RuntimeException {
 
     final Reason reason;
     final String timeoutDetail;
+    // 只保留匿名核验目标的主机名。登记地址、仓库路径、凭据和底层异常均不进入提示。
+    final String verificationHost;
 
     McpFailure(Reason reason) {
-        this(reason, null);
+        this(reason, null, null);
     }
 
-    private McpFailure(Reason reason, String timeoutDetail) {
+    private McpFailure(Reason reason, String timeoutDetail, String verificationHost) {
         super(reason.message);
         this.reason = reason;
         this.timeoutDetail = timeoutDetail;
+        this.verificationHost = verificationHost;
+    }
+
+    /** 域名直接取自本轮适配器生成的匿名核验地址，不使用 MCP 登记地址或远端错误文本。 */
+    McpFailure duringVerification(McpAdapter.Verification target) {
+        return new McpFailure(reason, timeoutDetail, target.uri().getHost());
+    }
+
+    /** 授权与执行复核共用本地提示，域名缺失时不推断服务商。 */
+    String verificationMessage() {
+        if (verificationHost == null) return reason.message;
+        return switch (reason) {
+            case ADDRESS -> verificationHost + " 解析到了非公网地址，请检查后端 DNS 或将此域名加入代理的 Fake-IP 排除列表";
+            case LIMITED -> verificationHost + " 仓库核验已限流，请稍后重试";
+            case TIMEOUT -> "访问 " + verificationHost + " 核验仓库超时，请稍后重试";
+            case UNAVAILABLE -> "无法访问仓库核验服务 " + verificationHost + "，请检查后端网络";
+            default -> "无法通过 " + verificationHost + " 确认该仓库公开，请核对仓库名和公开状态";
+        };
     }
 
     /** 区分本地等待超限和远端主动返回的超时，避免将网关超时误判为本地时限不足。 */
     static McpFailure timeout(Stage stage, long seconds, boolean remote) {
         String cause = remote ? "阶段收到远端超时响应" : "阶段超时";
         String limit = stage == Stage.DNS ? "解析上限" : "整轮限时";
-        return new McpFailure(Reason.TIMEOUT, stage.label + cause + "（" + limit + " " + seconds + " 秒）");
+        return new McpFailure(Reason.TIMEOUT, stage.label + cause + "（" + limit + " " + seconds + " 秒）", null);
     }
 
     static void require(boolean valid) {

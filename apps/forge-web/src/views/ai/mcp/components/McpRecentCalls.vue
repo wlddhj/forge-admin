@@ -14,7 +14,7 @@
                 <el-button text circle :icon="QuestionFilled" aria-label="查看调用限制" />
               </template>
               本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。各服务单独设置超时。
-              普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，GitHub 官方服务最多 512 KiB。
+              普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，{{ mcpResponseLimits }}。
             </el-popover>
           </div>
           <div v-if="services.size > 1 || results.size > 1" class="filters">
@@ -123,6 +123,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
+import { mcpResponseLimits } from '../adapters'
 
 /** 仅展示父页当前租户的调用快照。目录用于补充显示名称，历史服务已删除时仍展示原编码。 */
 const props = defineProps<{ profile: McpProfile; directory?: McpDirectory }>()

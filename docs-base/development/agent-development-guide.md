@@ -167,6 +167,16 @@ public Object execute(Map<String, Object> args) {
 
 部署后，在「AI 管理 → Agent 管理 → 工具目录」核对编码、参数 Schema 和审批要求。用已授权账号从实际入口触发查询，在「运行历史」检查工具调用和结果。通用工具还应测试无用户身份、越权数据和团队禁用工具的场景。
 
+### 4.3 接入新的 MCP 服务
+
+普通只读服务先按[在线服务授权流程](../modules/ai-module.md#229-通用-mcp-工具与-agent-集成)验证。通用适配器支持符合命名和参数限制的查询，保留每次强制审批。需要专用请求头、资源绑定、结果字段过滤或独立公开性核验时，参照 [GitHub 适配器](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/GitHubMcpAdapter.java) 实现专用规则。
+
+1. 在 [McpAdapter](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/McpAdapter.java) 所在包实现无状态适配器，在 [McpAdapters](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/McpAdapters.java) 注册官方 HTTPS 主机。按完整主机名匹配。服务名称、远端声明、工具名和前端传值均不能决定适配器。选用稳定的 `id()`，供管理端识别。
+2. 给出本地工具清单、允许的参数和结果字段。用 `McpArguments.compile` 收窄参数，授权资源由 `inject` 注入。保留通用权限、限流、超时、地址校验、脱敏和调用审计。新的专用工具名会从通用查询中排除，接入前检查与已有服务重名的情况。
+3. 限定仓库的首次审批需要实现 `repositoryRead` 及仓库校验。开放免审批还需明确实现 `supportsPublicRead` 和 `verification`。由适配器构造只读核验地址、媒体类型以及公开性与稳定编号的识别规则。通用层发起匿名 GET，发送工具参数前和收到结果后复查。错误提示只取核验目标的主机名。当前仓库契约要求稳定的正整数编号，无法满足时保留审批。
+4. 如需预设、仓库表单、字段顺序和示例，在[管理端适配配置](../../apps/forge-web/src/views/ai/mcp/adapters.ts)按同一标识登记。服务地址可能对当前用户隐藏，使用服务列表返回的 `adapter`。旧接口没有该标识时才兼容历史表单。
+5. 扩展 `McpToolCallTest` 和 `McpIntegrationTest`，覆盖相似域名、同名工具、旧快照、核验超时、身份变更、撤权和跨租户隔离。若核验接口与 MCP 地址不同，验证错误只显示实际核验域名。使用模拟服务测试异常响应。
+
 ## 5. 验证与自查
 
 在仓库根目录运行已有 Agent 回归测试。常规用例使用测试模型替身。开发通用 Tool 时可在测试列表加入 `DocumentSearchToolTest,TeamToolPolicyTest`，涉及工具审批恢复时加入 `AgentApprovalRecoveryIntegrationTest`。

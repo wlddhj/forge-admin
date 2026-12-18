@@ -58,6 +58,7 @@ export interface McpTool {
   title: string
   reason: string | null
   form?: {
+    /** 历史表单中的 GitHub 标记，不能用于申请服务端权限。 */
     github: boolean
     repository: string | null
     agentCode: string | null
@@ -74,6 +75,8 @@ export interface McpService {
   callbackId: string | null
   tools: McpTool[]
   grants: string[]
+  /** 服务端按登记地址确定的适配器标识。旧接口无此字段。 */
+  adapter?: string
   /** 服务已允许为公开仓库选择免审批。旧后端缺少本字段时隐藏开关。 */
   publicRead?: boolean
   checkedAt: number | null
@@ -126,7 +129,7 @@ export const mcpApi = {
   /** 完整替换只读授权。空数组撤销全部。publicRead 仅申请免审批资格，仓库身份由后端核验。 */
   grant: (row: McpService, tools: string[], repository?: string, publicRead?: boolean) =>
     request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository, publicRead }),
-  /** 手动试查已授权的工具。GitHub 仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
+  /** 手动试查已授权的工具。绑定仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
   trial: (row: McpService, name: string, args: Record<string, unknown>, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/trial', { revision: row.revision, name, arguments: args },
       { signal, timeout: mcpRequestTimeoutMs }).then(r => r.data),

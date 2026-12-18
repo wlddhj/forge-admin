@@ -15,11 +15,11 @@ const commits: McpTool = {
 }
 let wrapper: VueWrapper
 
-async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true, publicRead?: boolean) {
+async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true, publicRead?: boolean, adapter?: string) {
   permission.mockReturnValue(manage)
   const row: McpService = {
     id: '2', name: 'GitHub Repos', code: 'GITHUB_REPOS', checkedAt: 100, revision: 3,
-    endpoint: null, callbackId: null, tools, grants, publicRead
+    endpoint: null, callbackId: null, tools, grants, publicRead, adapter
   }
   wrapper = mount(McpToolsDialog, {
     props: { modelValue: true, row, online },
@@ -77,6 +77,19 @@ describe('MCP 工具授权弹窗', () => {
     expect(wrapper.get('.tool input').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.public-read input').attributes('disabled')).toBeDefined()
     expect(wrapper.get('.el-dialog__footer').text()).toBe('关闭')
+  })
+
+  it('根据后端适配标识显示仓库入口，登记地址只对登记人员可见', async () => {
+    const row = await openDialog([commits], [commits.name], true, true, false, 'github')
+    expect(row.endpoint).toBeNull()
+    expect(wrapper.find('#mcp-repository').exists()).toBe(true)
+    expect(wrapper.find('.public-read').exists()).toBe(true)
+  })
+
+  it.each(['generic', 'unknown'])('明确指定 %s 适配时不会从旧表单推断 GitHub 权限', async adapter => {
+    await openDialog([commits], [commits.name], true, true, false, adapter)
+    expect(wrapper.find('#mcp-repository').exists()).toBe(false)
+    expect(wrapper.find('.public-read').exists()).toBe(false)
   })
 
   it('公开仓库默认关闭，明确申请后核验失败保留表单供修改', async () => {

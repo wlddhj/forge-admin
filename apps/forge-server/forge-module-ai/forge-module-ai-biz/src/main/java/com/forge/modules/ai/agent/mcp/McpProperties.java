@@ -22,7 +22,6 @@ import java.util.Objects;
 @Setter
 public class McpProperties {
     static final int DEFAULT_TIMEOUT_SECONDS = 6;
-    private static final int GITHUB_TIMEOUT_SECONDS = 20;
 
     /** 空值保留在线登记入口，显式 false 是所有外部服务的紧急开关。 */
     private Boolean enabled;
@@ -57,10 +56,10 @@ public class McpProperties {
             this(tenantId, code, name, callbackId, endpoint, null);
         }
 
-        /** 整轮仅使用一个时限。只对官方 GitHub HTTPS 地址放宽默认值，调整时限不影响身份指纹。 */
+        /** 整轮仅使用一个时限。默认值由服务适配器决定，调整时限不影响身份指纹。 */
         int effectiveTimeoutSeconds() {
             if (timeoutSeconds != null) return Math.max(1, Math.min(McpDirectoryDtos.MAX_TIMEOUT_SECONDS, timeoutSeconds));
-            return McpTools.github(URI.create(endpoint)) ? GITHUB_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS;
+            return McpAdapters.resolve(endpoint).defaultTimeoutSeconds();
         }
 
         boolean valid() {

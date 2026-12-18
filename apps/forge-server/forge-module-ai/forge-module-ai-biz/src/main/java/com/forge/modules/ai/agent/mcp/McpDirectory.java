@@ -11,7 +11,6 @@ import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Directory;
-import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
@@ -49,7 +48,8 @@ public class McpDirectory {
         return new Directory(properties.onlineAllowed(), services.list(tenant).stream().map(row -> new Item(
                 Long.toString(row.id()), row.code(), row.name(), editor ? row.endpoint() : null,
                 Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision(),
-                row.timeoutSeconds(), server(tenant, row).effectiveTimeoutSeconds(), row.publicRepositoryId() != null)).toList());
+                row.timeoutSeconds(), server(tenant, row).effectiveTimeoutSeconds(), row.publicRepositoryId() != null,
+                McpAdapters.resolve(row.endpoint()).id())).toList());
     }
 
     /** 服务编码不可修改且不能覆盖运维登记。只写密文，改址必须提供新凭据。 */
@@ -109,7 +109,7 @@ public class McpDirectory {
     /** 只有原仓库严格缩小授权时才能沿用已核验的编号，不能用此方式增加工具或更换仓库。 */
     record GrantCheck(Row row, Long retainedRepositoryId) {}
 
-    /** 先检查授权范围再允许发起匿名核验，拒绝为其他服务、无效工具和过期版本查询 GitHub。 */
+    /** 先检查授权范围再允许发起匿名核验，拒绝为不支持的服务、无效工具和过期版本发起外呼。 */
     GrantCheck validateGrant(long tenant, long id, Grant input) {
         var row = require(tenant, id, input.revision());
         var catalog = tools(row);
@@ -122,12 +122,13 @@ public class McpDirectory {
         if (AgentJson.write(selected).length() > 512) throw new BusinessException("已选工具名称过长，请减少授权数量");
         if (!Boolean.TRUE.equals(input.publicRead())) return new GrantCheck(row, null);
         var requested = catalog.stream().filter(t -> selected.contains(t.name())).toList();
-        if (selected.isEmpty() || requested.stream().anyMatch(t -> !McpTools.githubRead(row.endpoint(), t))) {
-            throw new BusinessException(403, "仅可为官方 GitHub 仓库只读工具申请免审批");
+        var adapter = McpAdapters.resolve(row.endpoint());
+        if (selected.isEmpty() || requested.stream().anyMatch(t -> !adapter.supportsPublicRead(t))) {
+            throw new BusinessException(403, "该服务或所选工具不支持公开仓库免审批");
         }
-        var repo = McpArguments.repository(input.repository());
+        var repo = adapter.repository(input.repository());
         var previous = grants(row);
-        // 外呼停用或 GitHub 不可用时也必须能撤权。剩余工具下次执行仍需实时核验。
+        // 外呼停用或仓库核验服务不可用时也必须能撤权。剩余工具下次执行仍需实时核验。
         if (row.publicRepositoryId() != null && selected.size() < previous.size() && previous.containsAll(selected)
                 && requested.stream().allMatch(t -> repo.equals(t.form().repository()) && t.form().agentCode() != null)) {
             return new GrantCheck(row, row.publicRepositoryId());
@@ -145,7 +146,8 @@ public class McpDirectory {
                 || publicRepositoryId != null && publicRepositoryId <= 0) throw conflict();
         // 关闭资格或同名仓库重建时轮换工具编码，原白名单中的 NONE 不能在下次开启后自动恢复。
         boolean rotate = row.publicRepositoryId() != null && !row.publicRepositoryId().equals(publicRepositoryId);
-        var catalog = tools(row).stream().map(t -> bind(tenant, row, t, input.tools().contains(t.name()),
+        var adapter = McpAdapters.resolve(row.endpoint());
+        var catalog = tools(row).stream().map(t -> bind(tenant, row, adapter, t, input.tools().contains(t.name()),
                 input.repository(), rotate)).toList();
         persist(tenant, row, AgentJson.write(catalog), input.tools(), false, publicRepositoryId);
     }
@@ -171,24 +173,25 @@ public class McpDirectory {
     }
 
     /** 授权实例的工具编码与服务、首次授权版本及仓库绑定。撤权后重新勾选不会恢复旧 Agent 白名单。 */
-    private Tool bind(long tenant, Row row, Tool tool, boolean selected, String repository, boolean rotate) {
+    private Tool bind(long tenant, Row row, McpAdapter adapter, Tool tool, boolean selected, String repository, boolean rotate) {
         if (tool.form() == null) return tool;
         if (!selected) return unbound(tool);
         var form = tool.form();
-        String repo = form.github() ? McpArguments.repository(repository) : null;
+        if (!adapter.accepts(tool)) throw new BusinessException(403, "服务与工具契约不匹配，请重新测试连接");
+        String repo = adapter.repositoryRead(tool) ? adapter.repository(repository) : null;
         boolean same = form.agentCode() != null && Objects.equals(repo, form.repository());
         if (same && !rotate) return tool;
         if (!same && !usable(tenant, row)) throw new BusinessException(403, "服务停用期间只能撤销授权");
         String key = DigestUtil.sha256Hex(tenant + ":" + row.id() + ":" + row.revision() + ":" + tool.name()
                 + ":" + repo + ":" + tool.fingerprint()).substring(0, 20);
         String code = "mcp_" + tool.name().substring(0, Math.min(38, tool.name().length())) + "_" + key;
-        return new Tool(tool.name(), tool.title(), null, tool.fingerprint(), new Form(form.github(), form.schema(), repo, code));
+        return new Tool(tool.name(), tool.title(), null, tool.fingerprint(), form.bind(repo, code));
     }
 
     private static Tool unbound(Tool tool) {
         if (tool.form() == null) return tool;
         return new Tool(tool.name(), tool.title(), tool.reason(), tool.fingerprint(),
-                new Form(tool.form().github(), tool.form().schema(), null, null));
+                tool.form().bind(null, null));
     }
 
     private void persist(long tenant, Row row, String catalog, List<String> selected, boolean tested, Long publicRepositoryId) {

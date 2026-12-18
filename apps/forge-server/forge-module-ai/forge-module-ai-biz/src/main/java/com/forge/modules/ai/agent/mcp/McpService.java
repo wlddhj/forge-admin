@@ -139,13 +139,10 @@ public class McpService {
         if (Boolean.TRUE.equals(input.publicRead()) && repositoryId == null) {
             if (mapper.acquire(tenant, null, PER_MINUTE) != 1) throw new BusinessException("核验过于频繁，请稍后重试");
             try {
-                repositoryId = client.publicRepositoryId(input.repository(), Long.MAX_VALUE);
+                var adapter = McpAdapters.resolve(checked.row().endpoint());
+                repositoryId = verifyRepository(adapter, input.repository(), null, Long.MAX_VALUE);
             } catch (McpFailure unavailable) {
-                if (unavailable.reason == Reason.ADDRESS) {
-                    throw new BusinessException("api.github.com 解析到了非公网地址，请检查后端 DNS 或将此域名加入代理的 Fake-IP 排除列表");
-                }
-                if (unavailable.reason == Reason.LIMITED) throw new BusinessException("GitHub 仓库核验已限流，请稍后重试");
-                throw new BusinessException("无法确认该仓库公开。请核对仓库名、公开状态和 api.github.com 访问，或关闭免审批后保存");
+                throw new BusinessException(unavailable.verificationMessage());
             }
         }
         directory.grant(tenant, checked, input, repositoryId);
@@ -197,7 +194,8 @@ public class McpService {
 
     private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose,
                             boolean publicRead, Runnable recheck) {
-        var checked = McpArguments.validate(tool, args);
+        var adapter = McpAdapters.resolve(row.endpoint());
+        var checked = McpArguments.validate(adapter, tool, args);
         long user = UserContext.getCurrentUserId();
         return audit(tenant, purpose, row.code(), tool.name(), () -> {
             // 发现前、发送业务参数前、接收结果后分别重新读取，拒绝在途撤权、改址、换仓和跨身份结果。
@@ -213,7 +211,10 @@ public class McpService {
             // MCP 握手和发现不含业务参数。只在真实发送前与接收后匿名核验，避免列表浏览触发外呼。
             Runnable dispatch = publicRead ? () -> {
                 guard.run();
-                verifyPublicRepository(row, tool, deadline);
+                if (!adapter.supportsPublicRead(tool) || row.publicRepositoryId() == null || row.publicRepositoryId() <= 0) {
+                    throw new McpFailure(Reason.DENIED);
+                }
+                verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(), deadline);
                 guard.run();
             } : guard;
             String result = client.invoke(server, token, tool, checked, dispatch);
@@ -223,12 +224,15 @@ public class McpService {
         });
     }
 
-    /** 仓库同名重建也会改变编号，绝不把原免审批授权移交给新仓库。 */
-    private void verifyPublicRepository(Row row, Tool tool, long deadline) {
-        Long expected = row.publicRepositoryId();
-        if (expected == null || expected <= 0 || !McpTools.githubRead(row.endpoint(), tool)
-                || expected != client.publicRepositoryId(tool.form().repository(), deadline)) {
-            throw new McpFailure(Reason.DENIED);
+    /** 初次授权记录编号，执行时必须与原编号一致。失败提示与真实请求共用同一核验目标。 */
+    private long verifyRepository(McpAdapter adapter, String repository, Long expected, long deadline) {
+        var target = adapter.verification(repository);
+        try {
+            long id = client.publicRepositoryId(target, deadline);
+            if (expected != null && expected != id) throw new McpFailure(Reason.DENIED);
+            return id;
+        } catch (McpFailure failure) {
+            throw failure.duringVerification(target);
         }
     }
 
@@ -282,6 +286,8 @@ public class McpService {
         } catch (McpFailure failure) {
             result = failure.reason.name();
             timeoutDetail = failure.timeoutDetail;
+            // 匿名核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
+            if (failure.verificationHost != null) return missing(tool, failure.reason, failure.verificationMessage());
             if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + elapsedMs(start) + " 毫秒");
             return missing(tool, failure.reason);
         } catch (BusinessException denied) {
@@ -368,11 +374,15 @@ public class McpService {
     }
 
     private static Outcome missing(String tool, Reason reason) {
+        return missing(tool, reason, reason.message);
+    }
+
+    private static Outcome missing(String tool, Reason reason, String message) {
         // Agent 按 403 识别 ACCESS_DENIED。只传本地提示，审计仍由 finally 收尾，管理端试查沿用 Outcome。
         if (AGENT_CALL.equals(tool) && reason == Reason.DENIED) {
-            throw new BusinessException(403, reason.message + "。");
+            throw new BusinessException(403, message + "。");
         }
-        return missing(tool, reason.message);
+        return missing(tool, message);
     }
 
     private static Outcome missing(String tool, String detail) {

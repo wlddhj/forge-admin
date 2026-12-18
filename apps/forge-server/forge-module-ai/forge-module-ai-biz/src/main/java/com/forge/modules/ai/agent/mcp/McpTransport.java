@@ -57,16 +57,16 @@ final class McpTransport implements AutoCloseable {
         return new Exchange(endpoint, token, Duration.ofSeconds(timeoutSeconds), managed);
     }
 
-    /** 仅按仓库路径构造匿名 GET，不接受调用方指定的地址、MCP 凭据、会话或业务参数。 */
-    static Request repositoryRequest(String repository) {
-        return new Request.Builder().url("https://api.github.com/repos/" + McpArguments.repository(repository))
-                .header("Accept", "application/vnd.github+json").header("Accept-Encoding", "identity")
+    /** 从适配器生成的核验目标构造独立匿名 GET，不接收 MCP 凭据、会话或业务参数。 */
+    static Request verificationRequest(McpAdapter.Verification target) {
+        return new Request.Builder().url(target.uri().toString())
+                .header("Accept", target.accept()).header("Accept-Encoding", "identity")
                 .header("User-Agent", "Forge-MCP").header("Cache-Control", "no-cache").get().build();
     }
 
     /** 核验仓库公开性，只允许固定域名。在调用前后复核时不能延长原服务的总时限。 */
-    String repositoryMetadata(String repository, long deadline) {
-        var request = repositoryRequest(repository);
+    String metadata(McpAdapter.Verification target, long deadline) {
+        var request = verificationRequest(target);
         // 域名解析计入核验时限，独立连接池确保只使用这次校验通过的公网地址。
         var timeout = Duration.ofSeconds(5);
         long limit = Math.min(deadline, System.nanoTime() + timeout.toNanos());
@@ -77,7 +77,7 @@ final class McpTransport implements AutoCloseable {
             if (left <= 0) throw new McpFailure(Reason.TIMEOUT);
             call.timeout().timeout(left, TimeUnit.NANOSECONDS);
             try (var response = call.execute()) {
-                return readRepository(response);
+                return readMetadata(response);
             }
         } catch (CharacterCodingException invalid) {
             throw new McpFailure(Reason.INVALID);
@@ -91,7 +91,7 @@ final class McpTransport implements AutoCloseable {
     }
 
     /** 只接受完整的 JSON 成功响应。重定向可能指向其他仓库，限流和错误页也不能作为公开证明。 */
-    static String readRepository(Response response) throws IOException {
+    static String readMetadata(Response response) throws IOException {
         if (response.code() == 429 || response.code() == 403 && "0".equals(response.header("X-RateLimit-Remaining"))) {
             throw new McpFailure(Reason.LIMITED);
         }
@@ -127,9 +127,8 @@ final class McpTransport implements AutoCloseable {
         private final OkHttpClient connection;
         private String session;
         private String protocol = VERSION;
-        private final boolean github;
-
-        private int remaining = MAX_BYTES;
+        private final McpAdapter adapter;
+        private int remaining;
 
         @Override public void negotiated(String version) { protocol = version; }
 
@@ -140,9 +139,9 @@ final class McpTransport implements AutoCloseable {
         Exchange(URI endpoint, String token, Duration timeout, boolean managed) {
             this.endpoint = endpoint;
             this.token = token;
-            github = managed && McpTools.github(endpoint);
-            // GitHub 的工具目录包含完整输出 Schema，限定官方 HTTPS 域名，其他地址保持 6B 配额。
-            if (github) remaining = 512 * 1024;
+            // 只有在线登记的精确域名可应用专用协议设置，预置回执始终沿用通用限制。
+            adapter = managed ? McpAdapters.resolve(endpoint.toString()) : McpAdapters.GENERIC;
+            remaining = adapter.maxResponseBytes();
             this.timeout = timeout;
             this.deadline = System.nanoTime() + timeout.toNanos();
             // 初始化、通知、发现和查询在同一轮复用已建立的 TLS 连接，避免重复握手耗尽整轮时限。
@@ -167,7 +166,7 @@ final class McpTransport implements AutoCloseable {
                     .header("Accept", "application/json, text/event-stream").header("Accept-Encoding", "identity")
                     .post(RequestBody.create(AgentJson.write(message), MediaType.get("application/json")));
             if (!init) request.header("MCP-Protocol-Version", protocol);
-            if (github) request.header("X-MCP-Readonly", "true");
+            adapter.requestHeaders().forEach(request::header);
             if (session != null) request.header("Mcp-Session-Id", session);
             var call = connection.newCall(request.build());
             long left = deadline - System.nanoTime();

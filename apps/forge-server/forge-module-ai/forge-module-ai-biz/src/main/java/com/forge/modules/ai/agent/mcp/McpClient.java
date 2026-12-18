@@ -23,28 +23,23 @@ import java.util.Map;
 class McpClient {
     private final McpTransport transport;
 
-    /** 仅明确公开且全名相符的 GitHub 仓库返回稳定编号。不可用、转私有或响应含糊时拒绝免审批。 */
-    long publicRepositoryId(String repository, long deadline) {
+    /** 元数据须为严格 JSON，由适配器核对资源身份与公开状态，返回稳定的正整数编号。 */
+    long publicRepositoryId(McpAdapter.Verification target, long deadline) {
         try {
-            var data = AgentJson.readCommand(transport.repositoryMetadata(repository, deadline), JsonNode.class);
-            var id = data.path("id");
-            var hidden = data.path("private");
-            if (id.isIntegralNumber() && id.canConvertToLong() && id.longValue() > 0
-                    && repository.equalsIgnoreCase(data.path("full_name").stringValue())
-                    && hidden.isBoolean() && !hidden.booleanValue()
-                    && "public".equals(data.path("visibility").stringValue())) {
-                return id.longValue();
-            }
+            var data = AgentJson.readCommand(transport.metadata(target, deadline), JsonNode.class);
+            McpFailure.require(data != null && data.isObject());
+            long id = target.identify().applyAsLong(data);
+            McpFailure.require(id > 0);
+            return id;
         } catch (JacksonException invalid) {
             throw new McpFailure(Reason.INVALID);
         }
-        throw new McpFailure(Reason.DENIED);
     }
 
     /** 测试只握手和分页发现，绝不发送 tools/call。 */
     List<Tool> probe(Server server, String token) {
         try (var channel = open(server, token, true)) {
-            return discover(channel, server.callbackId() != null, McpTools.github(URI.create(server.endpoint()))).tools();
+            return discover(channel, server.callbackId() != null, McpAdapters.resolve(server.endpoint())).tools();
         }
     }
 
@@ -76,9 +71,11 @@ class McpClient {
     /** 调试和 Agent 共用同一受限调用。真实参数在本地审核后提交，远端报错原文不可透传。 */
     String invoke(Server server, String token, Tool expected, Map<String, Object> args, Runnable recheck) {
         try (var channel = open(server, token, true)) {
-            var listing = discover(channel, server.callbackId() != null, McpTools.github(URI.create(server.endpoint())));
+            var adapter = McpAdapters.resolve(server.endpoint());
+            McpFailure.require(adapter.accepts(expected));
+            var listing = discover(channel, server.callbackId() != null, adapter);
             var result = invoke(channel, listing, expected.name(), expected, args, recheck);
-            return McpResult.render(result, expected, token);
+            return McpResult.render(result, adapter, token);
         }
     }
 
@@ -131,10 +128,10 @@ class McpClient {
     private record Listing(List<Tool> tools, int nextId) {}
 
     private static Listing discover(Channel channel, boolean hasCallback) {
-        return discover(channel, hasCallback, false);
+        return discover(channel, hasCallback, McpAdapters.GENERIC);
     }
 
-    private static Listing discover(Channel channel, boolean hasCallback, boolean github) {
+    private static Listing discover(Channel channel, boolean hasCallback, McpAdapter adapter) {
         var init = request(channel, 1, "initialize", Map.of("protocolVersion", McpTransport.VERSION,
                 "capabilities", Map.of(), "clientInfo", Map.of("name", "forge-admin", "version", "1.0")));
         String version = init.path("protocolVersion").stringValue();
@@ -154,7 +151,7 @@ class McpClient {
             var list = result.path("tools");
             McpFailure.require(list.isArray() && tools.size() + list.size() <= 64);
             for (var entry : list) {
-                var tool = McpTools.inspect(entry, hasCallback, github);
+                var tool = McpTools.inspect(entry, hasCallback, adapter);
                 McpFailure.require(names.add(tool.name()));
                 tools.add(tool);
             }

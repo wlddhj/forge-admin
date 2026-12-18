@@ -8,7 +8,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -23,22 +22,7 @@ final class McpTools {
     private static final Map<String, String> TITLES = Map.of(
             RECEIPT, "流程回调处理回执", ORDERS, "订单积压", INVENTORY, "库存预警");
 
-    private static final Map<String, String> GITHUB = Map.of(
-            "list_issues", "Issue 列表", "issue_read", "Issue 详情",
-            "list_pull_requests", "拉取请求列表", "pull_request_read", "拉取请求详情", "list_commits", "提交记录");
-
     private McpTools() {}
-
-    /** GitHub 的仓库注入、响应额度与结果投影只适用于官方域名，拒绝相似域名。 */
-    static boolean github(URI uri) {
-        return "https".equals(uri.getScheme()) && "api.githubcopilot.com".equalsIgnoreCase(uri.getHost());
-    }
-
-    /** 平台审批下限只对官方地址和本地已适配的只读契约开放。通用服务不能凭同名、声明或仓库参数降低审批。 */
-    static boolean githubRead(String endpoint, Tool tool) {
-        return tool != null && tool.allowed() && tool.form() != null && tool.form().github()
-                && GITHUB.containsKey(tool.name()) && McpEndpoint.valid(endpoint) && github(URI.create(endpoint));
-    }
 
     static boolean report(String name) {
         return ORDERS.equals(name) || INVENTORY.equals(name);
@@ -46,14 +30,15 @@ final class McpTools {
 
     /** 快照仅保留安全名称、固定文案与约定指纹。描述、远端输入样例和错误原文不持久化。 */
     static Tool inspect(JsonNode definition, boolean hasCallback) {
-        return inspect(definition, hasCallback, false);
+        return inspect(definition, hasCallback, McpAdapters.GENERIC);
     }
 
     /** 只读提示只是必要条件。官方工具按本地清单接入，其他服务还须匹配查询命名、参数和人员授权。 */
-    static Tool inspect(JsonNode definition, boolean hasCallback, boolean github) {
+    static Tool inspect(JsonNode definition, boolean hasCallback, McpAdapter adapter) {
         var name = definition.path("name").stringValue();
         McpFailure.require(name != null && name.matches("[a-zA-Z0-9_.-]{1,128}"));
-        var title = github ? GITHUB.getOrDefault(name, "其他 GitHub 工具") : TITLES.getOrDefault(name, "其他工具");
+        boolean fixed = adapter == McpAdapters.GENERIC && TITLES.containsKey(name);
+        var title = fixed ? TITLES.get(name) : adapter.title(name);
         Form form = null;
         var annotations = definition.path("annotations");
         var readOnly = annotations.path("readOnlyHint");
@@ -63,17 +48,12 @@ final class McpTools {
         if (!readOnly.isBoolean() || !readOnly.booleanValue()
                 || destructive != null && (!destructive.isBoolean() || destructive.booleanValue())) {
             reason = "未明确声明只读或存在写入风险";
-        } else if (github && !GITHUB.containsKey(name)) {
-            reason = "暂未适配此 GitHub 工具，请选择仓库范围内的查询";
-        } else if (github || !TITLES.containsKey(name)) {
-            if (!github && (!name.matches("(get|list|read|search|query|lookup|find)_[a-z0-9_]{1,42}")
-                    || name.matches(".*_(delete|write|create|update|execute|run|remove|send|push|token|secret|password)(_|$).*")
-                    || GITHUB.containsKey(name))) {
-                reason = "不在支持的只读查询范围";
-            } else {
+        } else if (!fixed) {
+            reason = adapter.rejection(name);
+            if (reason == null) {
                 try {
-                    form = new Form(github, McpArguments.compile(schema, github), null, null);
-                    if (!github) title = name;
+                    form = adapter.form(schema);
+                    if (adapter == McpAdapters.GENERIC) title = name;
                 } catch (IllegalArgumentException invalid) {
                     reason = "参数结构暂不支持，请使用基础类型的平面参数";
                 }

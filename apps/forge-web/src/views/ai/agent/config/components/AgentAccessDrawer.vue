@@ -51,7 +51,7 @@
           MCP 仅供有调用权限的用户在独立对话中使用。查询参数会发往外部服务，结果会交给模型总结。
         </p>
         <p v-if="policy.candidates.some(item => item.approvalOptions?.includes('FIRST') && !item.approvalOptions.includes('NONE'))">
-          如需免审批，请先在「MCP 工具 → 工具授权」开启 GitHub 公开仓库免审批资格。
+          如需免审批，请先在「MCP 工具 → 工具授权」为支持的公开仓库开启免审批资格。
         </p>
         <el-alert v-if="usesPublicRead" type="warning" :closable="false" show-icon title="公开仓库查询将跳过人工待办"
           description="对有调用权限的用户，新会话也可直接外发查询参数。仓库转为私有或无法核验时，系统会停止免审批查询。" />
@@ -210,7 +210,7 @@ const save = async () => {
     if (policy.value) {
       const plan = codes.value.length ? '将允许 ' + codes.value.length + ' 个工具，其他工具将被禁用。' : '将禁用所有工具。'
       const notice = (usesFirst.value ? '首次审批通过并查询成功后，同一会话内可自动发送后续查询参数。' : '')
-        + (usesPublicRead.value ? '免审批的 GitHub 工具在新会话也可直接发送查询参数，无需人工确认。' : '')
+        + (usesPublicRead.value ? '免审批的仓库工具在新会话也可直接发送查询参数，无需人工确认。' : '')
       const confirmed = await ElMessageBox.confirm(plan + notice + '变更会影响当前租户的所有用户及待审批任务，已有首次审批将失效。', '更新租户白名单',
         { type: 'warning', confirmButtonText: '确认更新', cancelButtonText: '取消' }).then(() => true, () => false)
       if (!confirmed || current !== generation) return

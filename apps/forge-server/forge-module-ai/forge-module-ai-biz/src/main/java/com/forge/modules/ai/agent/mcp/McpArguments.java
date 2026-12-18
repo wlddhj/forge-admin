@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 
 /** 发现、网页表单、模型参数和真实调用共用一份收窄后的 Schema。不给远端正则、描述或默认值执行机会。 */
@@ -21,15 +22,17 @@ final class McpArguments {
             "$schema", "title", "description", "$defs", "definitions");
     private static final Set<String> FIELD = Set.of("type", "description", "title", "default", "examples",
             "minLength", "maxLength", "minimum", "maximum", "enum", "items", "minItems", "maxItems", "format");
-    private static final Set<String> GITHUB_FIELDS = Set.of("owner", "repo", "issue_number", "pullNumber", "method",
-            "state", "orderBy", "direction", "labels", "after", "page", "perPage", "sort", "since", "until",
-            "sha", "author", "path", "base", "head");
-    private static final Set<String> INTEGERS = Set.of("issue_number", "pullNumber", "page", "perPage");
     private static final Pattern SECRET = Pattern.compile("(?i).*(?:password|passwd|secret|credential|token|authorization|api[_-]?key|cookie|private[_-]?key).*");
     private McpArguments() {}
 
-    /** 仅接受常用平面字段。GitHub 的可选高级筛选项不纳入本地能力，必填项不能静默丢弃。 */
-    static Map<String, Object> compile(JsonNode input, boolean github) {
+    /** 通用查询只支持平面参数，不接受远端指定的默认值。 */
+    static Map<String, Object> compile(JsonNode input) {
+        return compile(input, Set.of(), Set.of(), (key, field) -> {});
+    }
+
+    /** 专用适配器可限定字段和收窄本地类型。被服务端绑定的字段不暴露给模型，无法识别的必填项不得丢弃。 */
+    static Map<String, Object> compile(JsonNode input, Set<String> allowed, Set<String> bound,
+                                       BiConsumer<String, Map<String, Object>> narrow) {
         expect("object".equals(input.path("type").stringValue()) && ROOT.containsAll(input.propertyNames()));
         var props = input.path("properties");
         expect((props.isMissingNode() || props.isObject()) && props.size() <= 32);
@@ -42,39 +45,36 @@ final class McpArguments {
             required.add(item.stringValue());
         }
         for (var key : props.propertyNames()) {
-            if (github && !GITHUB_FIELDS.contains(key) && !required.contains(key)) continue;
+            if (!allowed.isEmpty() && !allowed.contains(key)) {
+                expect(!required.contains(key));
+                continue;
+            }
             expect(key.matches("[a-zA-Z][a-zA-Z0-9_-]{0,47}") && !SECRET.matcher(key).matches()
                     && !Set.of("constructor", "prototype", "tostring", "valueof").contains(key.toLowerCase(Locale.ROOT)));
-            if (github) {
-                expect(GITHUB_FIELDS.contains(key));
-                if (key.equals("owner") || key.equals("repo")) {
-                    expect("string".equals(props.get(key).path("type").stringValue()));
-                    required.remove(key);
-                    continue;
-                }
+            if (bound.contains(key)) {
+                expect("string".equals(props.get(key).path("type").stringValue()));
+                required.remove(key);
+                continue;
             }
-            fields.put(key, field(props.get(key), github ? key : ""));
+            var rule = field(props.get(key));
+            narrow.accept(key, rule);
+            fields.put(key, rule);
         }
-        if (github) expect(props.has("owner") && props.has("repo"));
+        expect(props.propertyNames().containsAll(bound));
         expect(fields.size() <= 24);
         return Map.of("type", "object", "properties", fields, "required", required, "additionalProperties", false);
     }
 
-    private static Map<String, Object> field(JsonNode node, String githubKey) {
+    private static Map<String, Object> field(JsonNode node) {
         expect(node.isObject() && FIELD.containsAll(node.propertyNames()));
         String type = node.path("type").stringValue();
         expect(type != null && Set.of("string", "integer", "number", "boolean", "array").contains(type));
         var result = new LinkedHashMap<String, Object>();
-        if (INTEGERS.contains(githubKey)) {
-            expect("number".equals(type) || "integer".equals(type));
-            type = "integer";
-        }
-        if ("method".equals(githubKey)) expect("string".equals(type));
         result.put("type", type);
         if (type.equals("array")) {
             var items = node.path("items");
             expect("string".equals(items.path("type").stringValue()) && !node.has("enum"));
-            result.put("items", field(items, ""));
+            result.put("items", field(items));
             bounds(result, node, "minItems", "maxItems", 1, 12);
         } else if (type.equals("string")) {
             bounds(result, node, "minLength", "maxLength", 1, 512);
@@ -84,20 +84,14 @@ final class McpArguments {
                 expect(options.isArray() && options.size() <= 32);
                 for (var opt : options) {
                     expect(opt.isString() && opt.stringValue().matches("[a-zA-Z0-9_.:/-]{1,64}"));
-                    if (!"method".equals(githubKey) || Set.of("get", "get_comments", "get_labels", "get_reviews", "get_files", "get_commits").contains(opt.stringValue())) {
-                        choices.add(opt.stringValue());
-                    }
+                    choices.add(opt.stringValue());
                 }
                 expect(!choices.isEmpty());
                 result.put("enum", choices);
-            } else if ("method".equals(githubKey)) result.put("enum", List.of("get"));
+            }
         } else {
             expect(!node.has("enum"));
-            if (!type.equals("boolean")) {
-                bounds(result, node, "minimum", "maximum", INTEGERS.contains(githubKey) ? 1 : -1_000_000_000,
-                        "perPage".equals(githubKey) ? 20 : 1_000_000_000);
-                if ("perPage".equals(githubKey)) result.put("default", 5);
-            }
+            if (!type.equals("boolean")) bounds(result, node, "minimum", "maximum", -1_000_000_000, 1_000_000_000);
         }
         return result;
     }
@@ -115,13 +109,13 @@ final class McpArguments {
         field.put(max, high);
     }
 
-    private static void expect(boolean value) {
+    static void expect(boolean value) {
         if (!value) throw new IllegalArgumentException("暂不支持此工具的参数结构");
     }
 
-    /** 先独立校验，再由后端注入已授权仓库。任何额外字段（含 owner 和 repo）都不得透传。 */
-    static Map<String, Object> validate(Tool tool, Map<String, Object> args) {
-        if (tool.form() == null || args == null || args.size() > 24) throw invalid();
+    /** 先按登记地址核对工具和参数，再由适配器注入绑定范围。任何额外字段都不得透传。 */
+    static Map<String, Object> validate(McpAdapter adapter, Tool tool, Map<String, Object> args) {
+        if (!adapter.accepts(tool) || args == null || args.size() > 24) throw invalid();
         var form = tool.form();
         var schema = form.schema();
         var fields = (Map<?, ?>) schema.get("properties");
@@ -133,25 +127,18 @@ final class McpArguments {
             check(rule, value);
             safe.put(entry.getKey(), "integer".equals(rule.get("type")) ? ((Number) value).intValue() : value);
         }
-        if (form.github()) {
-            String repo = repository(form.repository());
-            safe.put("owner", repo.split("/")[0]);
-            safe.put("repo", repo.split("/")[1]);
-            if (fields.containsKey("perPage") && !safe.containsKey("perPage")) {
-                check((Map<?, ?>) fields.get("perPage"), 5);
-                safe.put("perPage", 5);
+        // 只补经本地适配器写入的默认值，并按同一份参数约束复核。
+        for (var entry : fields.entrySet()) {
+            String key = (String) entry.getKey();
+            var rule = (Map<?, ?>) entry.getValue();
+            if (!safe.containsKey(key) && rule.containsKey("default")) {
+                check(rule, rule.get("default"));
+                safe.put(key, rule.get("default"));
             }
         }
+        adapter.inject(form, safe);
         if (AgentJson.write(safe).length() > 4096) throw invalid();
         return safe;
-    }
-
-    static String repository(String value) {
-        if (value == null || !value.matches("[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9_.-]{1,100}")
-                || value.endsWith("/.") || value.endsWith("/..")) {
-            throw new BusinessException(400, "请填写授权仓库，格式为 owner/repo");
-        }
-        return value;
     }
 
     private static void check(Map<?, ?> field, Object value) {

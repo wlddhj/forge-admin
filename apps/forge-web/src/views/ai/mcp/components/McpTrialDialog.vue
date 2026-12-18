@@ -50,6 +50,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { mcpApi, type McpOutcome, type McpService } from '@/api/ai/mcp'
 import { useResponsive } from '@/composables/useResponsive'
 import { hasPermission } from '@/directives/permission'
+import { mcpViewAdapter } from '../adapters'
 
 /** 只使用已授权的服务快照。切换工具清空参数，关闭、撤权或换租户时取消未完成的查询。 */
 const props = defineProps<{ modelValue: boolean; row: McpService }>()
@@ -71,24 +72,22 @@ const result = ref<McpOutcome>()
 const resultArea = ref<HTMLElement>()
 const request = new AbortController()
 let submitted = false
-const labels: Record<string, string> = {
-  method: '读取内容', issue_number: 'Issue 编号', pullNumber: '拉取请求编号', state: '状态', labels: '标签',
-  orderBy: '排序字段', direction: '顺序', perPage: '每页数量（最多 20）', page: '页码', after: '下一页游标',
-  since: '起始时间', until: '截止时间', sha: '分支或提交', author: '提交人', path: '文件路径',
-  base: '目标分支', head: '来源分支', sort: '排序'
-}
-// 必填项和常用筛选靠前，避免用户进入列表查询时先遇到难以填写的下一页游标。
-const order = ['issue_number', 'pullNumber', 'method', 'state', 'perPage', 'labels', 'sha', 'author', 'path']
-const fields = computed(() => Object.entries(form.value?.schema.properties ?? {}).map(([key, field]) => ({
-  key, field, required: !!form.value?.schema.required.includes(key),
-  rank: form.value?.github && order.includes(key) ? order.indexOf(key) : order.length,
-  label: form.value?.github && labels[key] ? labels[key] + ' · ' + key : key
-})).sort((a, b) => Number(b.required) - Number(a.required) || a.rank - b.rank))
+// 仅使用本地适配器的字段提示，未知服务保留字段原名和契约顺序。
+const adapter = computed(() => mcpViewAdapter(props.row))
+const fields = computed(() => {
+  const order = adapter.value?.order ?? []
+  return Object.entries(form.value?.schema.properties ?? {}).map(([key, field]) => {
+    const label = adapter.value?.labels?.[key]
+    return {
+      key, field, required: !!form.value?.schema.required.includes(key),
+      rank: order.includes(key) ? order.indexOf(key) : order.length,
+      label: label ? label + ' · ' + key : key
+    }
+  }).sort((a, b) => Number(b.required) - Number(a.required) || a.rank - b.rank)
+})
 
 function placeholder(key: string, required: boolean) {
-  if (form.value?.github && key === 'after') return '首次查询留空，翻页时填 endCursor'
-  if (form.value?.github && ['since', 'until'].includes(key)) return '例如 2026-01-01T00:00:00Z'
-  return required ? '请输入' : '选填'
+  return adapter.value?.hints?.[key] ?? (required ? '请输入' : '选填')
 }
 
 function numericValue(key: string) {

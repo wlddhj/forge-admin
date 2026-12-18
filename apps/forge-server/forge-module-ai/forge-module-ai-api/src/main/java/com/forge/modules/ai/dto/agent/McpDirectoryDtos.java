@@ -52,8 +52,14 @@ public final class McpDirectoryDtos {
         @Override public String toString() { return "MCP 工具试查"; }
     }
 
-    /** 只保留支持的参数结构。仓库及 Agent 工具编码由服务端在明确授权后绑定，撤权即清空。 */
-    public record Form(boolean github, Map<String, Object> schema, String repository, String agentCode) {}
+    /** github 仅兼容已有快照和旧管理端。适配器按登记地址选择，不能依赖此标记授权。 */
+    public record Form(boolean github, Map<String, Object> schema, String repository, String agentCode) {
+        /** 通用查询不能接收旧版专用表单或已绑定仓库的参数快照。 */
+        public boolean unscoped() { return !github && repository == null; }
+
+        /** 只更新已授权资源与工具编码，撤权时两项均为空，保留原参数契约。 */
+        public Form bind(String resource, String code) { return new Form(github, schema, resource, code); }
+    }
 
     /** 供 Mapper 内部使用的服务快照。catalog 为发现结果，grants 为实际授权名称，均不含远端描述。publicRepositoryId 为空时禁止免审批。 */
     public record Row(long id, String code, String name, String endpoint, Long callbackId, String catalog,
@@ -70,10 +76,10 @@ public final class McpDirectoryDtos {
         public boolean allowed() { return reason == null; }
     }
 
-    /** 管理端投影。仅登记人员可见地址，任何人都不能查看令牌。publicRead 表示租户已开放免审批选项，调用时仍须复核。 */
+    /** 管理端投影。仅登记人员可见地址，任何人都不能查看令牌。adapter 为本地适配标识，publicRead 仅表示租户已开放免审批选项。 */
     public record Item(String id, String code, String name, String endpoint, String callbackId,
                        List<Tool> tools, List<String> grants, LocalDateTime checkedAt, int revision,
-                       Integer timeoutSeconds, int effectiveTimeoutSeconds, boolean publicRead) {}
+                       Integer timeoutSeconds, int effectiveTimeoutSeconds, boolean publicRead, String adapter) {}
 
     /** 仅包含当前租户在线登记的服务。onlineAllowed 为 false 时仍可管理登记、撤权和使用演示。 */
     public record Directory(boolean onlineAllowed, List<Item> services) {}

@@ -1148,7 +1148,7 @@ forge:
 
 | 方法 | 路径 | 额外权限与用途 |
 | --- | --- | --- |
-| GET | `/ai/mcp/services` | 返回 `onlineAllowed` 和本租户在线服务、工具及授权。`timeoutSeconds` 为自定义秒数，`effectiveTimeoutSeconds` 为当前生效秒数 |
+| GET | `/ai/mcp/services` | 返回 `onlineAllowed` 和本租户在线服务、工具及授权。服务的 `adapter` 由后端按登记域名确定，普通服务为 `generic`。`timeoutSeconds` 为自定义秒数，`effectiveTimeoutSeconds` 为当前生效秒数 |
 | POST | `/ai/mcp/services` | `ai:mcp:register`。提交 `code`、`name`、`endpoint`、`token` 和可选 `callbackId`、`timeoutSeconds`（1–60，空值使用默认值） |
 | PUT | `/ai/mcp/services/{id}` | `ai:mcp:register`。另带 `revision`，编码不可修改。`timeoutSeconds` 传 `null` 恢复默认，仅改超时保留授权 |
 | DELETE | `/ai/mcp/services/{id}?revision=…` | `ai:mcp:register`。删除指定版本的服务 |
