@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
+import { VxeColumn, VxeTable, VxeToolbar } from 'vxe-table'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { McpProfile, McpReceipt, McpService } from '@/api/ai/mcp'
 import Mcp from '../index.vue'
@@ -28,7 +29,7 @@ const profile: McpProfile = {
     timeoutDetail: '工具发现阶段超时（整轮限时 6 秒）', elapsedMs: 6000, createTime: 1797555030 }],
   perMinute: 6, timeoutSeconds: 6, maxBytes: 65536
 }
-const global = { plugins: [ElementPlus] }
+const global = { plugins: [ElementPlus], components: { VxeColumn, VxeTable, VxeToolbar } }
 const dialogs = { ...global, stubs: { teleport: true } }
 const registered: McpService = {
   id: '9007199254740997', code: 'SUPPLY', name: '库存系统', endpoint: 'https://stock.example.com/mcp',
@@ -85,6 +86,38 @@ describe('租户 MCP 接入和流程回执', () => {
     expect(wrapper.get('[title="MCP_CALLBACK_RECEIPT"]').text()).toBe('流程回调处理回执')
     expect(button('停用')).toBeUndefined()
     expect(api.receipt).not.toHaveBeenCalled()
+  })
+
+  it('最近调用按服务和结果交叉筛选，保留历史编码、零耗时和未知耗时，筛选不调用外部服务', async () => {
+    const call = profile.calls[0]
+    api.setting.mockResolvedValue({ ...profile, calls: [
+      { ...call, serviceCode: github.code, remoteTool: 'list_issues', elapsedMs: 0, resultCode: 'SUCCESS', timeoutDetail: null },
+      { ...call, serviceCode: null, elapsedMs: null, resultCode: 'PENDING', timeoutDetail: null },
+      call
+    ] })
+    api.directory.mockResolvedValue({ onlineAllowed: true, services: [github] })
+    wrapper = mount(Mcp, { global })
+    await flushPromises()
+    const recent = wrapper.get('.mcp-calls')
+    expect(recent.text()).toContain('GitHub Issues')
+    expect(recent.text()).toContain('未登记服务')
+    expect(recent.text()).toContain('ERP')
+    expect(recent.findAll('.duration').map(item => item.text())).toEqual(['0 ms', '—', '6000 ms'])
+    const [service, result] = recent.findAllComponents({ name: 'ElSelect' })
+    result.vm.$emit('update:modelValue', 'TIMEOUT')
+    await flushPromises()
+    expect(recent.findAll('.duration')).toHaveLength(1)
+    expect(recent.text()).not.toContain('未登记服务')
+    service.vm.$emit('update:modelValue', github.code)
+    await flushPromises()
+    expect(recent.text()).toContain('没有符合筛选条件的调用')
+    service.vm.$emit('update:modelValue', undefined)
+    await flushPromises()
+    expect(recent.get('.duration').text()).toBe('6000 ms')
+    expect(recent.text()).toContain('工具发现阶段超时')
+    expect(api.setting).toHaveBeenCalledTimes(1)
+    expect(api.probe).not.toHaveBeenCalled()
+    expect(api.trial).not.toHaveBeenCalled()
   })
 
   it('全局关闭后仍可明确确认停用，不用旧版本覆盖新登记', async () => {
@@ -220,7 +253,8 @@ describe('租户 MCP 接入和流程回执', () => {
     api.setting.mockResolvedValue({ ...profile, calls: [{ ...profile.calls[0], toolCode: 'MCP_TRIAL', remoteTool: 'issue_read' }] })
     wrapper = mount(Mcp, { global })
     await flushPromises()
-    expect(wrapper.get('[title="MCP_TRIAL"]').text()).toContain('issue_read')
+    expect(wrapper.get('[title="MCP_TRIAL"]').text()).toContain('MCP_TRIAL')
+    expect(wrapper.get('.mcp-calls').text()).toContain('issue_read')
     await button('试查工具').trigger('click')
     await flushPromises()
     expect(document.body.textContent).toContain('octocat/Hello-World')

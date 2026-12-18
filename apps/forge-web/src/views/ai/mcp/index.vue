@@ -33,21 +33,7 @@
           <p>仅发送已投递报文的 SHA-256 指纹。回执供人工参考，不会自动重发回调或修改流程。</p>
         </template>
       </section>
-      <section v-if="profile" class="panel">
-        <header><strong>最近调用</strong><span>本租户最近 20 次测试与查询</span></header>
-        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。各服务单独设置超时。普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，GitHub 官方服务最多 512 KiB。</p>
-        <ul v-if="profile.calls.length">
-          <li v-for="(call, index) in profile.calls" :key="index">
-            <time>{{ formatDateTime(call.createTime, true) }}</time>
-            <span :title="call.toolCode">{{ toolName(call.toolCode) }}<code v-if="call.remoteTool"> · {{ call.remoteTool }}</code></span>
-            <span>{{ call.serviceCode || '未登记服务' }}</span>
-            <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="call.resultCode" />
-            <span class="duration">{{ call.elapsedMs == null ? '—' : call.elapsedMs + ' ms' }}</span>
-            <span v-if="call.timeoutDetail" class="timeout-detail">{{ call.timeoutDetail }}</span>
-          </li>
-        </ul>
-        <el-empty v-else description="暂无真实调用记录" :image-size="64" />
-      </section>
+      <McpRecentCalls v-if="profile" :key="'calls/' + scope" :profile="profile" :directory="directory" />
     </template>
   </div>
 </template>
@@ -56,19 +42,15 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { mcpApi, type McpDirectory, type McpOption, type McpProfile } from '@/api/ai/mcp'
-import DictValue from '@/components/DictValue.vue'
-import { useDict } from '@/composables/useDict'
 import { useTenantConfig } from '@/composables/useTenantConfig'
-import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import { useUserStore } from '@/stores/user'
-import { formatDateTime } from '@/utils/dateFormat'
+import McpRecentCalls from './components/McpRecentCalls.vue'
 import McpServices from './components/McpServices.vue'
 
 defineOptions({ name: 'AiMcp' })
 
 const user = useUserStore()
-const { getDictLabel: toolName } = useDict(DICT_TYPE.AI_MCP_TOOL)
 const { enabled, loadIfNeeded } = useTenantConfig()
 const active = ref(true)
 const ready = ref(false)
@@ -186,23 +168,16 @@ onBeforeUnmount(leave)
 </script>
 
 <style scoped>
-.mcp { display: flex; flex-direction: column; gap: 14px; overflow: auto; font-size: 14px; color: var(--el-text-color-primary); }
+.mcp { display: flex; flex-direction: column; gap: 12px; overflow: auto; font-size: 14px; color: var(--el-text-color-primary); }
+.mcp > * { flex-shrink: 0; min-width: 0; }
 .panel { padding: 16px 18px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
 header, .line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 header .el-button { margin-left: auto; }
-header > span:not(.el-tag), p, time, .duration { color: var(--el-text-color-secondary); font-size: 13px; }
+header > span:not(.el-tag), p { color: var(--el-text-color-secondary); font-size: 13px; }
 p { line-height: 1.6; margin: 8px 0 0; }
 .line, .el-alert { margin-top: 12px; }
 .line strong { overflow-wrap: anywhere; }
 .service { width: min(360px, 100%); }
 .warning { color: var(--el-color-danger); }
-ul { list-style: none; margin: 14px 0 0; padding: 0; }
-li { display: grid; grid-template-columns: 150px 1.5fr 1fr 140px 76px; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }
-.timeout-detail { grid-column: 1 / -1; width: 100%; font-size: 13px; color: var(--el-text-color-secondary); }
-.duration { text-align: right; font-variant-numeric: tabular-nums; }
-@media (max-width: 1050px) {
-  li { display: flex; flex-wrap: wrap; }
-  time { width: 100%; }
-  .duration { margin-left: auto; }
-}
+@media (max-width: 640px) { .panel { padding: 12px; } }
 </style>

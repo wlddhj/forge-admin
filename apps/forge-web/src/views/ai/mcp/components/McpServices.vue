@@ -1,6 +1,7 @@
 <template>
   <section class="service-panel">
     <header>
+      <el-icon :size="17" aria-hidden="true"><Connection /></el-icon>
       <strong>在线服务</strong>
       <span v-if="directory" class="meta">{{ directory.services.length }} 个</span>
       <div class="actions">
@@ -24,13 +25,26 @@
     </div>
     <template v-else>
       <article v-for="row in directory.services" :key="row.id">
-        <div class="line">
-          <strong>{{ row.name }}</strong>
-          <code>{{ row.code }}</code>
-          <el-tag size="small" effect="plain" :type="row.grants.length ? 'success' : 'info'">
-            {{ !row.checkedAt ? '待测试' : '已授权 ' + row.grants.length + ' / ' + row.tools.length }}
-          </el-tag>
-          <div class="actions">
+        <div class="service-row">
+          <div class="identity">
+            <div class="line">
+              <strong>{{ row.name }}</strong>
+              <code>{{ row.code }}</code>
+              <el-tag size="small" effect="plain" :type="row.grants.length ? 'success' : 'info'">
+                {{ !row.checkedAt ? '待测试' : '已授权 ' + row.grants.length + ' / ' + row.tools.length }}
+              </el-tag>
+            </div>
+            <div v-if="row.endpoint || row.callbackId" class="meta line">
+              <span v-if="row.endpoint" class="endpoint" :title="row.endpoint">{{ row.endpoint }}</span>
+              <span v-if="row.callbackId">回调 #{{ row.callbackId }}</span>
+            </div>
+          </div>
+          <div class="settings meta">
+            <span v-if="row.effectiveTimeoutSeconds">整轮超时 {{ row.effectiveTimeoutSeconds }} 秒{{ row.timeoutSeconds == null ? '（默认）' : '' }}</span>
+            <span v-if="row.checkedAt">最近发现 {{ formatDateTime(row.checkedAt, true) }}</span>
+            <span v-else>测试连接后可查看工具列表</span>
+          </div>
+          <div class="actions service-actions">
             <el-button v-if="canRegister" type="primary" link :disabled="busy || !directory.onlineAllowed"
               :loading="pending === row.id + '/probe'" @click="invoke(row)">
               测试连接
@@ -42,18 +56,11 @@
               type="primary" link :disabled="busy || !directory.onlineAllowed" @click="openTrial(row)">
               试查工具
             </el-button>
-            <template v-if="canRegister">
-              <el-button type="primary" link :disabled="busy" @click="edit(row)">编辑</el-button>
+            <span v-if="canRegister" class="admin-actions">
+              <el-button link :disabled="busy" @click="edit(row)">编辑</el-button>
               <el-button type="danger" link :disabled="busy" @click="remove(row)">删除</el-button>
-            </template>
+            </span>
           </div>
-        </div>
-        <div class="meta line">
-          <span v-if="row.endpoint">{{ row.endpoint }}</span>
-          <span v-if="row.effectiveTimeoutSeconds">整轮超时 {{ row.effectiveTimeoutSeconds }} 秒{{ row.timeoutSeconds == null ? '（默认）' : '' }}</span>
-          <span v-if="row.callbackId">回调 #{{ row.callbackId }}</span>
-          <span v-if="row.checkedAt">最近发现 {{ formatDateTime(row.checkedAt, true) }}</span>
-          <span v-else>测试连接后可查看工具列表</span>
         </div>
         <div v-if="canReport && reports(row).length" class="queries line">
           <el-button v-for="tool in reports(row)" :key="tool.name" size="small" plain :disabled="busy || !directory.onlineAllowed"
@@ -168,19 +175,38 @@ onBeforeUnmount(() => request.abort())
 </script>
 
 <style scoped>
-.service-panel { padding: 14px 18px; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); }
-header, .line, .actions, .empty { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.actions { margin-left: auto; gap: 12px; }
+.service-panel { padding: 12px 18px 0; border: 1px solid var(--el-border-color-light); border-radius: 8px; background: var(--el-bg-color); container-type: inline-size; }
+header, .line, .actions, .empty, .admin-actions { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+header { padding-bottom: 12px; }
+header > .el-icon { color: var(--el-color-primary); }
+.actions { margin-left: auto; }
+.service-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(210px, 1fr) minmax(334px, 1fr); align-items: center; gap: 8px 18px; }
+.settings { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
+.endpoint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-actions { padding-left: 10px; border-left: 1px solid var(--el-border-color); }
 .el-button + .el-button { margin-left: 0; }
-.empty { align-items: flex-start; flex-wrap: nowrap; margin-top: 14px; padding: 16px; background: var(--el-fill-color-lighter); border-radius: 6px; }
+.empty { align-items: flex-start; flex-wrap: nowrap; padding: 16px; background: var(--el-fill-color-lighter); border-radius: 6px; }
 .empty .el-icon { color: var(--el-color-primary); flex-shrink: 0; }
 .empty p, .meta, code { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
-.empty p, .meta.line { margin-top: 5px; }
-article { border-top: 1px solid var(--el-border-color-lighter); margin-top: 14px; padding-top: 14px; overflow-wrap: anywhere; }
-.notice, .queries { margin-top: 10px; }
+.empty p, .meta.line { margin-top: 4px; }
+.service-panel > .meta, .service-panel > .notice, .empty { margin-bottom: 12px; }
+article { border-top: 1px solid var(--el-border-color-lighter); padding: 11px 0; overflow-wrap: anywhere; }
+article .notice, .queries { margin-top: 10px; }
+@container (max-width: 940px) {
+  .service-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .settings { display: flex; gap: 4px 16px; flex-wrap: wrap; }
+  .service-actions { margin: 4px 0 0; }
+  .service-actions:empty { display: none; }
+}
 @media (max-width: 640px) {
-  .service-panel { padding: 12px; }
-  .actions { margin-left: 0; gap: 8px; width: 100%; }
-  .actions .el-button { padding-inline: 4px; }
+  .service-panel { padding: 10px 12px 0; }
+  .actions { margin-left: 0; gap: 6px; width: 100%; }
+  .actions .el-button { padding-inline: 2px; }
+  .admin-actions { gap: 5px; padding-left: 7px; }
+  header .actions .el-button:not(.is-text) { padding-inline: 9px; }
+}
+@container (max-width: 315px) {
+  .service-actions, .admin-actions { gap: 3px; }
+  .service-actions .el-button { font-size: 13px; padding-inline: 1px; }
 }
 </style>
