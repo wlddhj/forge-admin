@@ -60,6 +60,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Agent 执行器：流式运行 / 中断（人工确认）/ 恢复，步骤事件推送与落库
@@ -808,7 +809,8 @@ public class AgentGraphRunner {
     }
 
     /**
-     * 多轮记忆：同会话最近 N 次成功 run 的「问/答」摘要（决策/调度提示词注入，追问不重复执行已完成的查询）。
+     * 为决策和调度模型构建同一用户、同一会话最近 N 次成功运行中可复用的问答摘要。
+     * 仅筛选模型输入，保留用户可见的完整运行记录和审批凭据。
      * 定时任务等无会话场景（conversationId=null）不注入；查询失败静默跳过（不影响主流程）。
      */
     String buildConversationMemory(Long conversationId, Long userId) {
@@ -817,7 +819,7 @@ public class AgentGraphRunner {
         }
         try {
             List<AiAgentRun> runs = runMapper.selectList(
-                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<AiAgentRun>()
+                    new LambdaQueryWrapper<AiAgentRun>()
                             .eq(AiAgentRun::getConversationId, conversationId)
                             .eq(AiAgentRun::getUserId, userId)
                             .eq(AiAgentRun::getStatus, AiAgentRun.STATUS_SUCCEEDED)
@@ -827,14 +829,16 @@ public class AgentGraphRunner {
             if (runs.isEmpty()) {
                 return null;
             }
-            // 历史回答或问题可能包含已撤权的文档内容。跨轮次不自动注入曾检索文档的问答，
-            // 用户如需继续引用，必须按本次 Agent 的有效权限重新取证。
+            // 文档和 MCP 的问题、回答都可能包含已撤权的内容。首次审批只允许复用授权，
+            // 后续查询仍须按本轮权限重新取证。按历史工具编码判断，以覆盖已撤销或换仓的工具。
             var ids = runs.stream().map(AiAgentRun::getId).filter(Objects::nonNull).toList();
             if (!ids.isEmpty()) {
                 var sensitive = runStepMapper.selectList(new LambdaQueryWrapper<>(AiAgentRunStep.class)
-                        .select(AiAgentRunStep::getRunId).in(AiAgentRunStep::getRunId, ids)
-                        .eq(AiAgentRunStep::getToolName, DocumentSearchTool.CODE))
-                        .stream().map(AiAgentRunStep::getRunId).toList();
+                                .select(AiAgentRunStep::getRunId, AiAgentRunStep::getToolName)
+                                .in(AiAgentRunStep::getRunId, ids).isNotNull(AiAgentRunStep::getToolName))
+                        .stream().filter(step -> DocumentSearchTool.CODE.equals(step.getToolName())
+                                || step.getToolName().startsWith("mcp_"))
+                        .map(AiAgentRunStep::getRunId).collect(Collectors.toSet());
                 // 使用过长期记忆或个人方法的回答也可能复述正文。即使退出或删除后也不能通过短期历史重新带入。
                 var referenced = memories.referenced(ids, true);
                 runs = runs.stream().filter(item -> !sensitive.contains(item.getId()) && !referenced.contains(item.getId())).toList();

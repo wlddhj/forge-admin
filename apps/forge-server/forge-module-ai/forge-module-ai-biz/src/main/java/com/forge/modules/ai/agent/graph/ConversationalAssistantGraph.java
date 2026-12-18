@@ -422,7 +422,7 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
                 .map(String::valueOf).orElse("");
         String rendered = promptBudgeter.renderMemory(memory);
         if (!rendered.isBlank()) {
-            sb.append("先前对话结论（同会话历史，供参考，勿重复执行已完成的查询）：\n")
+            sb.append("先前对话结论（仅供参考。用户明确要求查询外部数据时，须按当前授权重新查询，不得用历史回答代替本轮结果）：\n")
                     .append(rendered).append('\n');
         }
     }

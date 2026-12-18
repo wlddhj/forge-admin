@@ -102,6 +102,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessException;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
@@ -137,6 +138,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** 真实审批事务、数据库队列及 LangGraph4j 检查点，模拟在不同位置重启。 */
@@ -903,6 +906,36 @@ class AgentApprovalRecoveryIntegrationTest {
 
     private AiAgentRun chat(long conversation) {
         return runner.runStream(config, conversation, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    /** 工具重新绑定后必须重新提审，旧问题与回答只供用户查看，不能交给下一轮决策模型。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rebindDoesNotExposePreviousMcpExchangeToDecisionModel(boolean github) {
+        String code = configureMcp(github, github ? "FIRST" : null);
+        String question = "请读取外部工单编号 201";
+        var first = runner.runStream(config, 101L, USER, "CONVERSATION", question, null, event -> {});
+        var todo = pending(first.getId());
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "确认查询"));
+        worker().recover();
+        assertEquals("SUCCEEDED", runs.selectById(first.getId()).getStatus());
+
+        access.updateTools(config.getId(), new ToolUpdate(1, List.of(), Map.of()));
+        access.updateTools(config.getId(), new ToolUpdate(2, List.of(code),
+                Map.of(code, github ? "FIRST" : "REQUIRED")));
+        var retry = chat(101L);
+        assertEquals("WAITING_APPROVAL", retry.getStatus());
+        assertNotNull(pending(retry.getId()));
+        assertEquals(1, toolCalls.get());
+
+        var requests = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llm, times(2)).chatForDecision(requests.capture(), any(), any(), any());
+        String prompt = requests.getAllValues().getLast().getContent();
+        var history = inbox.getRun(first.getId());
+        assertEquals(question, history.getInputSummary());
+        assertTrue(history.getFinalAnswer().contains("核验完成"));
+        assertFalse(prompt.contains(question));
+        assertFalse(prompt.contains("核验完成"));
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -22,10 +23,13 @@ import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -97,20 +101,28 @@ class ConversationMemoryTest {
         assertTrue(memory.contains("…"));
     }
 
-    @Test
-    void 检索文档的历史回答不能绕过本轮授权() {
-        // 模拟 Mapper 仍需表元数据，才能解析只查询 run_id 的 Lambda 投影。
+    @ParameterizedTest
+    @ValueSource(strings = {DocumentSearchTool.CODE, "mcp_issue_read_old"})
+    void 排除文档和MCP整轮问答并保留普通工具问答(String toolName) {
+        // 模拟 Mapper 仍需表元数据，才能解析运行编号与工具编码的 Lambda 投影。
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), AiAgentRunStep.class);
         var sensitive = run("查询绑定资料", "原文片段");
         sensitive.setId(22L);
         var plain = run("普通问题", "普通回答");
         plain.setId(23L);
         var step = new AiAgentRunStep();
-        step.setRunId(22L);
+        step.setRunId(sensitive.getId());
+        step.setToolName(toolName);
+        var local = new AiAgentRunStep();
+        local.setRunId(plain.getId());
+        local.setToolName("inventory_query");
         when(runMapper.selectList(any())).thenReturn(List.of(plain, sensitive));
-        when(steps.selectList(any())).thenReturn(List.of(step));
+        when(steps.selectList(any())).thenReturn(List.of(step, local));
+
         String memory = runner.buildConversationMemory(9L, 1L);
-        assertTrue(memory.contains("普通回答") && !memory.contains("原文片段") && !memory.contains("查询绑定资料"));
+        assertTrue(memory.contains("普通问题") && memory.contains("普通回答"));
+        assertFalse(memory.contains("查询绑定资料"));
+        assertFalse(memory.contains("原文片段"));
     }
 
     @Test
