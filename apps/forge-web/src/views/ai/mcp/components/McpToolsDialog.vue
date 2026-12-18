@@ -48,8 +48,20 @@
             :disabled="!editable || saving || !validRepository || (!online && !publicRead)">
             允许 Agent 对此公开仓库配置免审批
           </el-checkbox>
-          <p v-if="reducingPublicRead" class="hint">仅撤销未选工具，无需联网。其余工具保留原绑定，免审批查询时仍会核验仓库。</p>
-          <p v-else-if="publicRead" class="hint">保存时将匿名向 {{ adapter?.name }} 核验仓库。还需在「智能体管理 → 白名单」逐项选择免审批。核验失败时停止免审批查询。</p>
+          <!-- 接收域名由服务端提供。单独确认跨域发送令牌，不随免审批开关默认勾选。 -->
+          <div v-if="publicRead && canAuthenticate" class="verification">
+            <el-checkbox v-model="authenticated" class="verification-token"
+              :disabled="!editable || saving || (!online && !row.authenticatedVerification)">
+              使用已登记的令牌核验仓库
+            </el-checkbox>
+            <p class="hint">勾选后将向 <strong>{{ row.verificationHost }}</strong> 发送此服务的令牌，使用认证额度。请确认令牌可读取仓库元数据。</p>
+          </div>
+          <p v-if="withdrawingToken" class="hint">取消令牌核验无需联网。后续免审批查询将使用匿名额度，已有工具绑定保留。</p>
+          <p v-else-if="reducingPublicRead" class="hint">仅撤销未选工具，无需联网。其余工具保留原绑定，免审批查询时仍会核验仓库。</p>
+          <p v-else-if="publicRead" class="hint">
+            <template v-if="!authenticated">保存时将匿名向 {{ adapter?.name }} 核验仓库，共享出口 IP 的额度。</template>
+            还需在「智能体管理 → 白名单」逐项选择免审批。核验失败时停止免审批查询。
+          </p>
           <p v-else-if="row.publicRead && !switchingRepo" class="warning">关闭后本服务的旧工具绑定将失效，需在 Agent 白名单重新勾选。</p>
           <p v-else class="hint">默认每次审批。私有仓库请保持关闭，仍可在 Agent 白名单选择首次审批。</p>
         </template>
@@ -129,17 +141,24 @@ const adapter = computed(() => mcpViewAdapter(props.row))
 const scope = computed(() => adapter.value?.repository)
 const scoped = computed(() => props.row.tools.some(tool => scope.value?.applies(tool) && checked.value.includes(tool.name)))
 const publicRead = ref(props.row.publicRead === true)
+const canAuthenticate = computed(() => !!props.row.verificationHost && props.row.authenticatedVerification !== undefined)
+const authenticated = ref(canAuthenticate.value && publicRead.value && props.row.authenticatedVerification === true)
+// 换仓、撤销全部工具或取消免审批后，必须再次确认令牌用途。
 watch([repository, scoped], () => { publicRead.value = false })
+watch(publicRead, enabled => { if (!enabled) authenticated.value = false })
 const validRepository = computed(() => !!scope.value?.valid(repository.value))
 // 仓库参与后端工具编码的计算。仅在已有授权换仓时提醒重新绑定，首次授权和撤销不受影响。
 const switchingRepo = computed(() => scoped.value && !!original && validRepository.value && repository.value !== original)
-// 同一仓库只减少已授权工具时，后端无需重新外呼，不提示已完成新的公开性核验。
-const reducingPublicRead = computed(() => publicRead.value && props.row.publicRead && scoped.value
-  && repository.value === original && checked.value.length < props.row.grants.length
-  && checked.value.every(name => props.row.grants.includes(name)))
+// 同仓库仅撤权时不请求远端。即便减少工具，新勾选令牌核验仍须联网验证。
+const sameScope = computed(() => publicRead.value && props.row.publicRead && scoped.value
+  && repository.value === original && checked.value.every(name => props.row.grants.includes(name)))
+const withdrawingToken = computed(() => sameScope.value && props.row.authenticatedVerification && !authenticated.value)
+const reducingPublicRead = computed(() => sameScope.value && checked.value.length < props.row.grants.length
+  && authenticated.value === !!props.row.authenticatedVerification)
 const changed = computed(() => {
   if (scoped.value && !validRepository.value) return false
   if (scoped.value && publicRead.value !== !!props.row.publicRead) return true
+  if (scoped.value && publicRead.value && canAuthenticate.value && authenticated.value !== props.row.authenticatedVerification) return true
   return (scoped.value && repository.value !== original) || checked.value.length !== props.row.grants.length
     || checked.value.some(name => !props.row.grants.includes(name))
 })
@@ -150,17 +169,20 @@ async function save() {
   saving.value = true
   try {
     if (scoped.value && scope.value?.publicRead && props.row.publicRead !== undefined) {
-      await mcpApi.grant(props.row, checked.value, repository.value, publicRead.value)
+      if (canAuthenticate.value) {
+        await mcpApi.grant(props.row, checked.value, repository.value, publicRead.value, publicRead.value && authenticated.value)
+      } else await mcpApi.grant(props.row, checked.value, repository.value, publicRead.value)
     } else if (scoped.value) await mcpApi.grant(props.row, checked.value, repository.value)
     else await mcpApi.grant(props.row, checked.value)
     if (disposed) return
     if (switchingRepo.value) ElMessage.success('仓库已更换，请到「智能体管理 → 白名单」重新勾选工具')
+    else if (withdrawingToken.value) ElMessage.success('已改用匿名核验，保留原工具绑定')
     else if (publicRead.value && !reducingPublicRead.value) ElMessage.success('公开仓库已核验，可到「智能体管理 → 白名单」逐项选择免审批')
     else ElMessage.success(checked.value.length ? '工具授权已更新' : '已撤销全部工具授权')
     visible.value = false
     emit('success')
   } catch {
-    // 匿名核验失败时保留工具和仓库，方便纠正仓库名或主动关闭免审批后重试。
+    // 核验失败时保留工具和仓库，方便修改认证方式或仓库名后重试。
     if (disposed || publicRead.value) return
     visible.value = false
     emit('refresh')
@@ -188,6 +210,9 @@ onBeforeUnmount(() => { disposed = true })
 .dialog-title span { overflow: hidden; text-overflow: ellipsis; }
 .content, .section, .repository, .tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .content { gap: 16px; line-height: 1.5; }
+.verification { padding: 4px 12px 10px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); }
+.verification .hint { margin: 0; }
+.verification strong { color: var(--el-text-color-regular); }
 .heading { display: flex; align-items: center; justify-content: space-between; }
 .heading strong, .repository label { color: var(--el-text-color-primary); font-weight: 600; }
 .count, .hint, .warning { font-size: 13px; }

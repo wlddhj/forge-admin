@@ -11,10 +11,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** GitHub 官方只读服务。MCP 地址和匿名仓库元数据接口分开，后者永远不接收 MCP 令牌。 */
+/** GitHub 官方只读服务。仓库元数据接口独立于 MCP 地址，只有授权人明确同意后才能复用该服务令牌。 */
 final class GitHubMcpAdapter extends McpAdapter {
     static final String HOST = "api.githubcopilot.com";
-    private static final String REPOSITORIES = "https://api.github.com/repos/";
+    private static final URI REPOSITORIES = URI.create("https://api.github.com/repos/");
     private static final Map<String, String> TITLES = Map.of(
             "list_issues", "Issue 列表", "issue_read", "Issue 详情",
             "list_pull_requests", "拉取请求列表", "pull_request_read", "拉取请求详情", "list_commits", "提交记录");
@@ -92,9 +92,12 @@ final class GitHubMcpAdapter extends McpAdapter {
         arguments.put("repo", parts[1]);
     }
 
+    @Override String verificationHost() { return REPOSITORIES.getHost(); }
+
     @Override Verification verification(String repository) {
         String repo = repository(repository);
-        return new Verification(URI.create(REPOSITORIES + repo), "application/vnd.github+json", data -> identify(repo, data));
+        return new Verification(REPOSITORIES.resolve(repo), "application/vnd.github+json",
+                data -> identify(repo, data), verificationHost());
     }
 
     /** 明确校验仓库全名、两个公开标记和正整数编号。不可用、同名重建或转私有不能继承原授权。 */

@@ -50,12 +50,25 @@ class McpAdapter {
 
     /** 只有明确实现公开性核验的仓库工具才有资格开放免审批。 */
     boolean supportsPublicRead(Tool tool) { return false; }
+    /** 明确允许接收服务令牌的核验域名，空值表示只能匿名核验。 */
+    String verificationHost() { return null; }
+
     Verification verification(String repository) { throw new McpFailure(McpFailure.Reason.DENIED); }
 
-    /** 只由受信适配器构造，匿名 GET 的路径、媒体类型及响应识别规则来自同一处。 */
-    record Verification(URI uri, String accept, ToLongFunction<JsonNode> identify) {
+    /**
+     * 核验地址与识别规则由本地适配器构造。credentialHost 是允许接收服务令牌的固定域名，
+     * 默认只准匿名。目标不保存令牌，也不从远端声明、登记地址或仓库输入推断凭据接收方。
+     */
+    record Verification(URI uri, String accept, ToLongFunction<JsonNode> identify, String credentialHost) {
+        Verification(URI uri, String accept, ToLongFunction<JsonNode> identify) {
+            this(uri, accept, identify, null);
+        }
+
         Verification {
-            if (uri == null || !McpEndpoint.valid(uri.toString())) throw new McpFailure(McpFailure.Reason.DENIED);
+            if (uri == null || !McpEndpoint.valid(uri.toString())
+                    || credentialHost != null && !credentialHost.equals(uri.getHost())) {
+                throw new McpFailure(McpFailure.Reason.DENIED);
+            }
         }
     }
 

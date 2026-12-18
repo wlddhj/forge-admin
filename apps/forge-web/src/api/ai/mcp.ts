@@ -79,6 +79,10 @@ export interface McpService {
   adapter?: string
   /** 服务已允许为公开仓库选择免审批。旧后端缺少本字段时隐藏开关。 */
   publicRead?: boolean
+  /** 允许在公开仓库核验时复用当前服务令牌。旧后端缺少此字段时隐藏选项。 */
+  authenticatedVerification?: boolean
+  /** 由受信适配器指定的核验令牌接收域名，仅用于展示，不能随授权请求提交。 */
+  verificationHost?: string | null
   checkedAt: number | null
   revision: number
   /** 空值表示自动选择服务默认时限，实际秒数由后端计算。 */
@@ -126,9 +130,11 @@ export const mcpApi = {
   probe: (row: McpService, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/probe', null,
       { signal, timeout: mcpRequestTimeoutMs, params: { revision: row.revision } }).then(r => r.data),
-  /** 完整替换只读授权。空数组撤销全部。publicRead 仅申请免审批资格，仓库身份由后端核验。 */
-  grant: (row: McpService, tools: string[], repository?: string, publicRead?: boolean) =>
-    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository, publicRead }),
+  /** 完整替换只读授权。空数组撤销全部。认证核验仅提交授权人的选择，令牌和目标地址均由后端确定。 */
+  grant: (row: McpService, tools: string[], repository?: string, publicRead?: boolean, authenticatedVerification?: boolean) =>
+    request.put(services + '/' + row.id + '/grants', {
+      revision: row.revision, tools, repository, publicRead, authenticatedVerification
+    }),
   /** 手动试查已授权的工具。绑定仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
   trial: (row: McpService, name: string, args: Record<string, unknown>, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/trial', { revision: row.revision, name, arguments: args },

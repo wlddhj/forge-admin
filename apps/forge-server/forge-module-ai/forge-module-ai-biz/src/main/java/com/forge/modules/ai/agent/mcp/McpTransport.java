@@ -20,7 +20,11 @@ import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -57,16 +61,20 @@ final class McpTransport implements AutoCloseable {
         return new Exchange(endpoint, token, Duration.ofSeconds(timeoutSeconds), managed);
     }
 
-    /** 从适配器生成的核验目标构造独立匿名 GET，不接收 MCP 凭据、会话或业务参数。 */
-    static Request verificationRequest(McpAdapter.Verification target) {
-        return new Request.Builder().url(target.uri().toString())
+    /** 独立 GET 不携带 MCP 会话、业务参数或扩展头。只有本地适配器与服务授权都允许时才发送令牌。 */
+    static Request verificationRequest(McpAdapter.Verification target, String token) {
+        var request = new Request.Builder().url(target.uri().toString())
                 .header("Accept", target.accept()).header("Accept-Encoding", "identity")
                 .header("User-Agent", "Forge-MCP").header("Cache-Control", "no-cache").get().build();
+        if (token == null) return request;
+        if (!request.url().host().equals(target.credentialHost())) throw new McpFailure(Reason.DENIED);
+        if (!McpProperties.validToken(token)) throw new McpFailure(Reason.CREDENTIAL);
+        return request.newBuilder().header("Authorization", "Bearer " + token).build();
     }
 
     /** 核验仓库公开性，只允许固定域名。在调用前后复核时不能延长原服务的总时限。 */
-    String metadata(McpAdapter.Verification target, long deadline) {
-        var request = verificationRequest(target);
+    String metadata(McpAdapter.Verification target, String token, long deadline) {
+        var request = verificationRequest(target, token);
         // 域名解析计入核验时限，独立连接池确保只使用这次校验通过的公网地址。
         var timeout = Duration.ofSeconds(5);
         long limit = Math.min(deadline, System.nanoTime() + timeout.toNanos());
@@ -92,8 +100,13 @@ final class McpTransport implements AutoCloseable {
 
     /** 只接受完整的 JSON 成功响应。重定向可能指向其他仓库，限流和错误页也不能作为公开证明。 */
     static String readMetadata(Response response) throws IOException {
-        if (response.code() == 429 || response.code() == 403 && "0".equals(response.header("X-RateLimit-Remaining"))) {
-            throw new McpFailure(Reason.LIMITED);
+        if (response.code() == 429 || response.code() == 403
+                && ("0".equals(response.header("X-RateLimit-Remaining")) || response.header("Retry-After") != null)) {
+            throw McpFailure.limited(retryAt(response, Instant.now()));
+        }
+        // 令牌无效或权限不足时停止，不用匿名请求重试。资源不存在或不可见仍按无法核实处理。
+        if ((response.code() == 401 || response.code() == 403) && response.request().header("Authorization") != null) {
+            throw new McpFailure(Reason.CREDENTIAL);
         }
         if (response.code() != 200) throw new McpFailure(Reason.DENIED);
         var body = response.body();
@@ -102,6 +115,26 @@ final class McpTransport implements AutoCloseable {
         byte[] bytes = body.byteStream().readNBytes(MAX_BYTES + 1);
         if (bytes.length > MAX_BYTES) throw new McpFailure(Reason.TOO_LARGE);
         return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    /** 优先使用 Retry-After 的秒数或 HTTP 日期。主限流才采用配额重置时间，忽略过期和异常值。 */
+    static Instant retryAt(Response response, Instant now) {
+        String retry = response.header("Retry-After");
+        if (retry != null) {
+            try {
+                Instant at = retry.matches("[0-9]{1,10}") ? now.plusSeconds(Long.parseLong(retry))
+                        : ZonedDateTime.parse(retry, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
+                if (at.isAfter(now) && !at.isAfter(now.plus(Duration.ofDays(1)))) return at;
+            } catch (DateTimeException ignored) {
+                // 不可信响应头仅用于提示，不回显原文，不触发自动重试。
+            }
+        }
+        String reset = response.header("X-RateLimit-Reset");
+        if ("0".equals(response.header("X-RateLimit-Remaining")) && reset != null && reset.matches("[0-9]{1,10}")) {
+            Instant at = Instant.ofEpochSecond(Long.parseLong(reset));
+            if (at.isAfter(now) && !at.isAfter(now.plus(Duration.ofDays(1)))) return at;
+        }
+        return null;
     }
 
     /** 各轮复用 HTTP 客户端的安全设置，连接和 DNS 结果只在本轮使用。 */

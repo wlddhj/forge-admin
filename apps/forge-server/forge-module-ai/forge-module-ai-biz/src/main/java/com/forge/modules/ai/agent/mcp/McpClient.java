@@ -23,10 +23,10 @@ import java.util.Map;
 class McpClient {
     private final McpTransport transport;
 
-    /** 元数据须为严格 JSON，由适配器核对资源身份与公开状态，返回稳定的正整数编号。 */
-    long publicRepositoryId(McpAdapter.Verification target, long deadline) {
+    /** 令牌为空时匿名。两种身份都须由适配器核对公开状态及稳定编号，认证成功本身不证明仓库公开。 */
+    long publicRepositoryId(McpAdapter.Verification target, String token, long deadline) {
         try {
-            var data = AgentJson.readCommand(transport.metadata(target, deadline), JsonNode.class);
+            var data = AgentJson.readCommand(transport.metadata(target, token, deadline), JsonNode.class);
             McpFailure.require(data != null && data.isObject());
             long id = target.identify().applyAsLong(data);
             McpFailure.require(id > 0);

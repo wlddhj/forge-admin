@@ -15,11 +15,13 @@ const commits: McpTool = {
 }
 let wrapper: VueWrapper
 
-async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true, publicRead?: boolean, adapter?: string) {
+async function openDialog(tools: McpTool[], grants: string[], manage = true, online = true,
+  publicRead?: boolean, adapter?: string, authenticatedVerification?: boolean) {
   permission.mockReturnValue(manage)
   const row: McpService = {
     id: '2', name: 'GitHub Repos', code: 'GITHUB_REPOS', checkedAt: 100, revision: 3,
-    endpoint: null, callbackId: null, tools, grants, publicRead, adapter
+    endpoint: null, callbackId: null, tools, grants, publicRead, adapter, authenticatedVerification,
+    verificationHost: authenticatedVerification === undefined ? undefined : 'api.github.com'
   }
   wrapper = mount(McpToolsDialog, {
     props: { modelValue: true, row, online },
@@ -98,6 +100,7 @@ describe('MCP 工具授权弹窗', () => {
     expect((box.element as HTMLInputElement).checked).toBe(false)
     await box.setValue(true)
     expect(wrapper.text()).toContain('匿名向 GitHub 核验仓库')
+    expect(wrapper.find('.verification-token').exists()).toBe(false)
     grant.mockRejectedValueOnce(new Error('暂时无法核验'))
     await wrapper.get('.el-button--primary').trigger('click')
     await flushPromises()
@@ -110,6 +113,56 @@ describe('MCP 工具授权弹窗', () => {
     await wrapper.get('.el-button--primary').trigger('click')
     await flushPromises()
     expect(grant).toHaveBeenLastCalledWith(row, [commits.name], 'octocat/Hello-World', false)
+  })
+
+  it('单独启用认证核验需主动同意，失败后保留输入，再次保存只提交开关', async () => {
+    const row = await openDialog([commits], [commits.name], true, true, true, 'github', false)
+    const token = wrapper.get('.verification-token input')
+    expect((token.element as HTMLInputElement).checked).toBe(false)
+    expect(wrapper.get('.el-button--primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('api.github.com')
+    await token.setValue(true)
+    expect(wrapper.text()).not.toContain('匿名向 GitHub')
+    grant.mockRejectedValueOnce(new Error('凭据被拒绝'))
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('success')).toBeUndefined()
+    expect((token.element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenLastCalledWith(row, [commits.name], 'github/github-mcp-server', true, true)
+    expect(wrapper.emitted('success')).toHaveLength(1)
+  })
+
+  it('换仓和取消公开资格都不会自动恢复令牌许可', async () => {
+    const row = await openDialog([commits], [commits.name], true, true, true, 'github', true)
+    expect((wrapper.get('.verification-token input').element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get('.public-read input').setValue(false)
+    expect(wrapper.find('.verification-token').exists()).toBe(false)
+    await wrapper.get('.public-read input').setValue(true)
+    expect((wrapper.get('.verification-token input').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('.verification-token input').setValue(true)
+    await wrapper.get('#mcp-repository').setValue('another/repo')
+    expect(wrapper.find('.verification-token').exists()).toBe(false)
+    await wrapper.get('.public-read input').setValue(true)
+    expect((wrapper.get('.verification-token input').element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenCalledWith(row, [commits.name], 'another/repo', true, false)
+  })
+
+  it('外呼停用仍可单独撤回令牌许可，保留公开仓库资格', async () => {
+    const row = await openDialog([commits], [commits.name], true, false, true, 'github', true)
+    await wrapper.get('.verification-token input').setValue(false)
+    expect(wrapper.text()).toContain('取消令牌核验无需联网')
+    await wrapper.get('.el-button--primary').trigger('click')
+    await flushPromises()
+    expect(grant).toHaveBeenCalledWith(row, [commits.name], 'github/github-mcp-server', true, false)
+  })
+
+  it.each([[false, true], [true, false]])('授权人权限为 %s、外呼开启为 %s 时禁止新增令牌许可', async (manage, online) => {
+    await openDialog([commits], [commits.name], manage, online, true, 'github', false)
+    expect(wrapper.get('.verification-token input').attributes('disabled')).toBeDefined()
   })
 
   it('服务停用后可只撤销部分工具，保留原仓库其他工具的免审批资格', async () => {

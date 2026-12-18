@@ -36,10 +36,11 @@ public interface AiMcpServiceMapper {
     int edit(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row,
              @Param("cipher") String cipher);
 
-    /** 按服务版本原子更新工具、授权及后端核验的公开仓库编号，撤销时一并清空。 */
+    /** 按服务版本原子更新工具、授权、公开仓库编号及核验方式，撤销时一并清空。 */
     int tools(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row,
               @Param("catalog") String catalog, @Param("grants") String grants, @Param("tested") boolean tested,
-              @Param("publicRepositoryId") Long publicRepositoryId);
+              @Param("publicRepositoryId") Long publicRepositoryId,
+              @Param("authenticatedVerification") boolean authenticatedVerification);
 
     /** 逻辑删除时一并销毁令牌和工具快照。 */
     int remove(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row);

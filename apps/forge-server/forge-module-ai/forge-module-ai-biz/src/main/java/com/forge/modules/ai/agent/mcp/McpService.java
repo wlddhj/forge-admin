@@ -140,7 +140,9 @@ public class McpService {
             if (mapper.acquire(tenant, null, PER_MINUTE) != 1) throw new BusinessException("核验过于频繁，请稍后重试");
             try {
                 var adapter = McpAdapters.resolve(checked.row().endpoint());
-                repositoryId = verifyRepository(adapter, input.repository(), null, Long.MAX_VALUE);
+                // 只在本次明确申请时读取同租户、同版本的加密凭据。仅认证方式变动不影响已有工具绑定。
+                String token = checked.authenticatedVerification() ? directory.token(tenant, checked.row()) : null;
+                repositoryId = verifyRepository(adapter, input.repository(), null, token, Long.MAX_VALUE);
             } catch (McpFailure unavailable) {
                 throw new BusinessException(unavailable.verificationMessage());
             }
@@ -208,13 +210,14 @@ public class McpService {
             var server = McpDirectory.server(tenant, row);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(server.effectiveTimeoutSeconds());
             String token = acquire(tenant, row);
-            // MCP 握手和发现不含业务参数。只在真实发送前与接收后匿名核验，避免列表浏览触发外呼。
+            // MCP 握手和发现不含业务参数。只在真实发送前与接收后按授权快照核验，避免列表浏览触发外呼。
             Runnable dispatch = publicRead ? () -> {
                 guard.run();
                 if (!adapter.supportsPublicRead(tool) || row.publicRepositoryId() == null || row.publicRepositoryId() <= 0) {
                     throw new McpFailure(Reason.DENIED);
                 }
-                verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(), deadline);
+                verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(),
+                        row.authenticatedVerification() ? token : null, deadline);
                 guard.run();
             } : guard;
             String result = client.invoke(server, token, tool, checked, dispatch);
@@ -225,14 +228,18 @@ public class McpService {
     }
 
     /** 初次授权记录编号，执行时必须与原编号一致。失败提示与真实请求共用同一核验目标。 */
-    private long verifyRepository(McpAdapter adapter, String repository, Long expected, long deadline) {
+    private long verifyRepository(McpAdapter adapter, String repository, Long expected, String token, long deadline) {
         var target = adapter.verification(repository);
         try {
-            long id = client.publicRepositoryId(target, deadline);
+            // 目标必须与管理端展示的令牌接收域名一致，不能由后续适配器临时换址。
+            if (token != null && !target.uri().getHost().equals(adapter.verificationHost())) {
+                throw new McpFailure(Reason.DENIED);
+            }
+            long id = client.publicRepositoryId(target, token, deadline);
             if (expected != null && expected != id) throw new McpFailure(Reason.DENIED);
             return id;
         } catch (McpFailure failure) {
-            throw failure.duringVerification(target);
+            throw failure.duringVerification(target, token != null);
         }
     }
 
@@ -286,7 +293,7 @@ public class McpService {
         } catch (McpFailure failure) {
             result = failure.reason.name();
             timeoutDetail = failure.timeoutDetail;
-            // 匿名核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
+            // 仓库核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
             if (failure.verificationHost != null) return missing(tool, failure.reason, failure.verificationMessage());
             if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + elapsedMs(start) + " 毫秒");
             return missing(tool, failure.reason);

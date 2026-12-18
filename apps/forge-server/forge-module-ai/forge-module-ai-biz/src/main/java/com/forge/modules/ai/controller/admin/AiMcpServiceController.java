@@ -92,7 +92,7 @@ public class AiMcpServiceController {
         return Result.success(service.probe(id, revision));
     }
 
-    /** 替换本服务的只读授权，空列表撤销。仅明确开启公开仓库免审批资格时发起匿名核验。 */
+    /** 替换本服务的只读授权，空列表撤销。申请公开仓库免审批时默认匿名核验，仅在明确授权后复用服务令牌。 */
     @PutMapping("/{id}/grants")
     @PreAuthorize(VIEW + " and hasAuthority('ai:mcp:manage')")
     @Operation(summary = "设置 MCP 只读工具授权")

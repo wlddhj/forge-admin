@@ -45,6 +45,8 @@ import com.forge.modules.ai.service.AiAgentConfigService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
@@ -81,6 +83,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -334,10 +337,12 @@ class McpIntegrationTest {
     }
 
     /** 真实授权事务和角色校验。未开启、错误服务、失效版本或私有仓库不得打开免审批。 */
-    @Test
-    void publicGrantVerifiesOutsideTransactionAndCannotCrossServiceOrTenant() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publicGrantVerifiesOutsideTransactionAndCannotCrossServiceOrTenant(boolean authenticated) {
+        String expectedToken = authenticated ? "test-token-seven" : null;
         long id = github();
-        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
+        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true, authenticated);
         assertFalse(only().publicRead());
         assertEquals("github", only().adapter());
         login(7, "ai:mcp:query", "ai:mcp:register");
@@ -345,11 +350,11 @@ class McpIntegrationTest {
         login(8, ALL);
         assertThrows(BusinessException.class, () -> admin.grant(id, request));
         login(7, ALL);
-        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, request.tools(), request.repository(), true)));
-        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, List.of(), request.repository(), true)));
-        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, request.tools(), "owner/..", true)));
-        verify(remote, times(0)).publicRepositoryId(any(), anyLong());
-        when(remote.publicRepositoryId(any(), anyLong())).thenAnswer(inv -> {
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, request.tools(), request.repository(), true, authenticated)));
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, List.of(), request.repository(), true, authenticated)));
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, request.tools(), "owner/..", true, authenticated)));
+        verify(remote, times(0)).publicRepositoryId(any(), any(), anyLong());
+        when(remote.publicRepositoryId(any(), eq(expectedToken), anyLong())).thenAnswer(inv -> {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
             throw new McpFailure(McpFailure.Reason.DENIED);
         }).thenReturn(321L);
@@ -358,18 +363,20 @@ class McpIntegrationTest {
         assertEquals(3, only().revision());
         tx.executeWithoutResult(ignored -> admin.grant(id, request));
         assertTrue(only().publicRead());
+        assertEquals(authenticated, only().authenticatedVerification());
         assertEquals(4, only().revision());
         assertEquals(List.of("ALWAYS", "FIRST", "NONE"), registry.mcpCandidates().getFirst().approvalOptions());
         assertEquals(321L, jdbc.queryForObject("select public_repository_id from ai_mcp_service", Long.class));
         assertTrue(admin.probe(id, 4).getData().success());
         assertTrue(only().publicRead());
+        assertEquals(authenticated, only().authenticatedVerification());
     }
 
     @Test
     void publicVerificationExplainsBlockedDnsAndRateLimitWithoutChangingGrants() {
         long id = github();
         var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
-        when(remote.publicRepositoryId(any(), anyLong())).thenThrow(new McpFailure(McpFailure.Reason.ADDRESS))
+        when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenThrow(new McpFailure(McpFailure.Reason.ADDRESS))
                 .thenThrow(new McpFailure(McpFailure.Reason.LIMITED));
         var blocked = assertThrows(BusinessException.class, () -> admin.grant(id, request));
         assertTrue(blocked.getMessage().contains("api.github.com"));
@@ -379,6 +386,71 @@ class McpIntegrationTest {
         assertEquals(3, only().revision());
         assertEquals(request.tools(), only().grants());
         assertFalse(only().publicRead());
+    }
+
+    /** 切换核验方式需要管理员明确同意，失败不降级、不改版本，取消复用无需联网。 */
+    @Test
+    void tokenVerificationIsExplicitAndCanBeWithdrawnOfflineWithoutRotatingBindings() {
+        long id = github();
+        assertEquals("api.github.com", only().verificationHost());
+        var code = registry.mcpDefinitions().getFirst().code();
+        var tools = List.of("list_issues");
+        String repo = "octocat/Hello-World";
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(3, tools, repo, false, true)));
+        when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, tools, repo, true));
+        assertFalse(only().authenticatedVerification());
+        var enable = new Grant(4, tools, repo, true, true);
+        when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong()))
+                .thenThrow(new McpFailure(McpFailure.Reason.CREDENTIAL)).thenReturn(321L);
+        var denied = assertThrows(BusinessException.class, () -> admin.grant(id, enable));
+        assertTrue(denied.getMessage().contains("api.github.com") && denied.getMessage().contains("令牌"));
+        assertFalse(denied.getMessage().contains("test-token-seven"));
+        assertFalse(only().authenticatedVerification());
+        assertTrue(only().publicRead());
+        assertEquals(4, only().revision());
+        admin.grant(id, enable);
+        assertTrue(only().authenticatedVerification());
+        assertFalse(AgentJson.write(only()).contains("test-token-seven"));
+        assertEquals(code, registry.mcpDefinitions().getFirst().code());
+        properties.setEnabled(false);
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(5, tools, "org/another", true, false)));
+        admin.grant(id, new Grant(5, tools, repo, true, false));
+        assertFalse(only().authenticatedVerification());
+        assertTrue(only().publicRead());
+        assertEquals(code, only().tools().getFirst().form().agentCode());
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(6, tools, repo, true, true)));
+        verify(remote, times(1)).publicRepositoryId(any(), isNull(), anyLong());
+        verify(remote, times(2)).publicRepositoryId(any(), eq("test-token-seven"), anyLong());
+    }
+
+    /** 发现与单独调整超时保留授权，更换令牌、取消资格或失去最后一个工具清空发送许可。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"rotate", "disable", "revoke", "discovery", "remove"})
+    void verificationConsentFollowsServiceAndGrantedTools(String change) {
+        long id = github();
+        var tools = List.of("list_issues");
+        String repo = "octocat/Hello-World";
+        when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, tools, repo, true, true));
+        assertTrue(admin.probe(id, 4).getData().success());
+        String endpoint = only().endpoint();
+        admin.edit(id, new Save("GITHUB", "GitHub Issues", endpoint, null, null, 5, 13));
+        assertTrue(only().authenticatedVerification());
+        switch (change) {
+            case "rotate" -> admin.edit(id, new Save("GITHUB", "GitHub Issues", endpoint, null, "changed", 6));
+            case "disable" -> admin.grant(id, new Grant(6, tools, repo, false, false));
+            case "revoke" -> admin.grant(id, new Grant(6, List.of()));
+            case "remove" -> admin.remove(id, 6);
+            case "discovery" -> {
+                when(remote.probe(any(), any())).thenReturn(List.of(REJECTED));
+                assertTrue(admin.probe(id, 6).getData().success());
+            }
+            default -> throw new AssertionError(change);
+        }
+        assertEquals(0, jdbc.queryForObject("select is_verification_authenticated from ai_mcp_service where id=?", Integer.class, id));
+        assertNull(jdbc.queryForObject("select public_repository_id from ai_mcp_service where id=?", Long.class, id));
+        verify(remote, times(1)).publicRepositoryId(any(), any(), anyLong());
     }
 
     /** 只撤销部分工具无需联网，不能夹带换仓、增加工具或改变保留工具的绑定。 */
@@ -391,19 +463,20 @@ class McpIntegrationTest {
         var commits = new Tool("list_commits", "提交记录", null, "commits", issues.form());
         when(remote.probe(any(), any())).thenReturn(List.of(issues, commits));
         assertTrue(admin.probe(id, 3).getData().success());
-        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
+        when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(321L);
         String repo = "octocat/Hello-World";
         var both = List.of(issues.name(), commits.name());
         admin.grant(id, new Grant(4, both, repo, true));
         var binding = only().tools().getFirst().form().agentCode();
         properties.setEnabled(false);
         assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(5, List.of(issues.name()), "a/b", true)));
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(5, List.of(issues.name()), repo, true, true)));
         admin.grant(id, new Grant(5, List.of(issues.name()), repo, true));
         assertTrue(only().publicRead());
         assertEquals(List.of(issues.name()), only().grants());
         assertEquals(binding, only().tools().getFirst().form().agentCode());
         assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(6, both, repo, true)));
-        verify(remote, times(1)).publicRepositoryId(any(), anyLong());
+        verify(remote, times(1)).publicRepositoryId(any(), isNull(), anyLong());
     }
 
     @Test
@@ -411,31 +484,39 @@ class McpIntegrationTest {
         long id = prepareOnline();
         assertThrows(BusinessException.class, () -> admin.grant(id,
                 new Grant(2, List.of(ORDERS.name()), "octocat/Hello-World", true)));
-        verify(remote, times(0)).publicRepositoryId(any(), anyLong());
+        assertThrows(BusinessException.class, () -> admin.grant(id,
+                new Grant(2, List.of(ORDERS.name()), "octocat/Hello-World", true, true)));
+        assertNull(only().verificationHost());
+        verify(remote, times(0)).publicRepositoryId(any(), any(), anyLong());
         assertFalse(only().publicRead());
     }
 
-    @Test
-    void publicVerificationCannotOverwriteConcurrentRevocation() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publicVerificationCannotOverwriteConcurrentRevocation(boolean authenticated) {
+        String expectedToken = authenticated ? "test-token-seven" : null;
         long id = github();
-        when(remote.publicRepositoryId(any(), anyLong())).thenAnswer(inv -> {
+        when(remote.publicRepositoryId(any(), eq(expectedToken), anyLong())).thenAnswer(inv -> {
             admin.grant(id, new Grant(3, List.of()));
             return 321L;
         });
-        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true);
+        var request = new Grant(3, List.of("list_issues"), "octocat/Hello-World", true, authenticated);
         assertEquals(409, assertThrows(BusinessException.class, () -> admin.grant(id, request)).getCode());
         assertTrue(only().grants().isEmpty());
         assertFalse(only().publicRead());
+        assertFalse(only().authenticatedVerification());
     }
 
     /** 验证开启后仍需独立选择，执行前复查公开性，仓库同名重建和在途转私有均不得交出结果。 */
-    @Test
-    void publicReadChecksCurrentIdentityBeforeDispatchAndAfterResponse() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void publicReadChecksCurrentIdentityBeforeDispatchAndAfterResponse(boolean authenticated) {
+        String expectedToken = authenticated ? "test-token-seven" : null;
         long id = github();
         String code = registry.mcpDefinitions().getFirst().code();
         var caller = ToolExecutionContext.of(71L, 7L);
-        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
-        admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
+        when(remote.publicRepositoryId(any(), eq(expectedToken), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true, authenticated));
         jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
                 AgentJson.write(List.of(code)));
         assertTrue(registry.interactiveRun(caller, false).forAgent(61L, null, caller).requiresApproval(List.of(code)));
@@ -453,8 +534,8 @@ class McpIntegrationTest {
         var out = (AgentToolOutput) run.execute(code, Map.of(), caller);
         assertTrue(run.mcpEvidence(code, AgentJson.write(out.modelData())).contains("公开仓库结果"));
         verify(remote, times(3)).publicRepositoryId(argThat(target ->
-                "https://api.github.com/repos/octocat/Hello-World".equals(target.uri().toString())), anyLong());
-        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(999L, 321L)
+                "https://api.github.com/repos/octocat/Hello-World".equals(target.uri().toString())), eq(expectedToken), anyLong());
+        when(remote.publicRepositoryId(any(), eq(expectedToken), anyLong())).thenReturn(999L, 321L)
                 .thenThrow(new McpFailure(McpFailure.Reason.DENIED), new McpFailure(McpFailure.Reason.TIMEOUT));
         assertEquals(403, assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller)).getCode());
         assertEquals(1, calls.get());
@@ -471,12 +552,54 @@ class McpIntegrationTest {
         assertEquals(2, calls.get());
     }
 
+    /** 复用许可在业务外呼期间被撤销，旧请求不能再使用令牌核验，也不能保留结果。 */
+    @Test
+    void withdrawingTokenWhileQueryRunsBlocksPostCheckAndDropsResult() {
+        long id = github();
+        String repo = "octocat/Hello-World";
+        var tools = List.of("list_issues");
+        var caller = ToolExecutionContext.of(71L, 7L);
+        when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, tools, repo, true, true));
+        var code = registry.mcpDefinitions().getFirst().code();
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,approval_json,revision) values(7,61,0,?,?,1)",
+                AgentJson.write(List.of(code)), AgentJson.write(new AgentAccessPolicy.Settings(Map.of(code, "NONE"))));
+        var run = registry.interactiveRun(caller, false).forAgent(61L, null, caller, 91L);
+        when(remote.invoke(any(), eq("test-token-seven"), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            admin.grant(id, new Grant(4, tools, repo, true, false));
+            return "在途结果";
+        });
+        var rejected = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        assertEquals(403, rejected.getCode());
+        assertFalse(rejected.getMessage().contains("在途结果"));
+        assertFalse(only().authenticatedVerification());
+        assertTrue(only().publicRead());
+        assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
+        verify(remote, times(2)).publicRepositoryId(any(), eq("test-token-seven"), anyLong());
+        verify(remote, times(0)).publicRepositoryId(any(), isNull(), anyLong());
+    }
+
+    /** 人工试查继续携带 MCP 凭据，只在 Agent 免审批分支执行公开性核验。 */
+    @Test
+    void authorizedTrialDoesNotSpendRepositoryVerificationQuota() {
+        long id = github();
+        when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong())).thenReturn(321L);
+        admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true, true));
+        when(remote.invoke(any(), eq("test-token-seven"), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            return "issue";
+        });
+        assertTrue(admin.trial(id, new Trial(4, "list_issues", Map.of("perPage", 1))).getData().success());
+        verify(remote, times(1)).publicRepositoryId(any(), any(), anyLong());
+    }
+
     /** 即使停止外呼也可关闭资格。恢复后原工具编码和已保存的免审批策略全部失效。 */
     @Test
     void revokingAndReenablingPublicReadRequiresFreshAgentBinding() {
         long id = github();
         var caller = ToolExecutionContext.of(71L, 7L);
-        when(remote.publicRepositoryId(any(), anyLong())).thenReturn(321L);
+        when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(321L);
         admin.grant(id, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
         String old = registry.mcpDefinitions().getFirst().code();
         jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,approval_json,revision) values(7,61,0,?,?,1)",
@@ -486,7 +609,7 @@ class McpIntegrationTest {
         properties.setEnabled(false);
         admin.grant(id, new Grant(4, List.of("list_issues"), "octocat/Hello-World", false));
         assertFalse(only().publicRead());
-        verify(remote, times(1)).publicRepositoryId(any(), anyLong());
+        verify(remote, times(1)).publicRepositoryId(any(), isNull(), anyLong());
         properties.setEnabled(true);
         admin.grant(id, new Grant(5, List.of("list_issues"), "octocat/Hello-World", true));
         assertFalse(old.equals(registry.mcpDefinitions().getFirst().code()));

@@ -45,11 +45,13 @@ public class McpDirectory {
     public Directory list() {
         long tenant = tenant();
         boolean editor = AssistantAccess.has("ai:mcp:register");
-        return new Directory(properties.onlineAllowed(), services.list(tenant).stream().map(row -> new Item(
-                Long.toString(row.id()), row.code(), row.name(), editor ? row.endpoint() : null,
-                Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision(),
-                row.timeoutSeconds(), server(tenant, row).effectiveTimeoutSeconds(), row.publicRepositoryId() != null,
-                McpAdapters.resolve(row.endpoint()).id())).toList());
+        return new Directory(properties.onlineAllowed(), services.list(tenant).stream().map(row -> {
+            var adapter = McpAdapters.resolve(row.endpoint());
+            return new Item(Long.toString(row.id()), row.code(), row.name(), editor ? row.endpoint() : null,
+                    Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision(),
+                    row.timeoutSeconds(), server(tenant, row).effectiveTimeoutSeconds(), row.publicRepositoryId() != null,
+                    adapter.id(), row.authenticatedVerification(), adapter.verificationHost());
+        }).toList());
     }
 
     /** 服务编码不可修改且不能覆盖运维登记。只写密文，改址必须提供新凭据。 */
@@ -80,7 +82,7 @@ public class McpDirectory {
         }
         if (!McpProperties.validToken(token)) throw new BusinessException("请填写有效的只读令牌，无需 Bearer 前缀");
         var row = new Row(id == null ? 0 : id, input.code(), input.name().strip(), input.endpoint(), input.callbackId(),
-                null, null, null, old == null ? 0 : old.revision(), input.timeoutSeconds(), null);
+                null, null, null, old == null ? 0 : old.revision(), input.timeoutSeconds(), null, false);
         String cipher = crypto.encrypt(identity(tenant, row) + token);
         if (old == null) {
             try {
@@ -106,10 +108,10 @@ public class McpDirectory {
         unbind(tenant, user, row);
     }
 
-    /** 只有原仓库严格缩小授权时才能沿用已核验的编号，不能用此方式增加工具或更换仓库。 */
-    record GrantCheck(Row row, Long retainedRepositoryId) {}
+    /** 锁定本轮申请的核验方式。仅减少原仓库授权时可沿用已核验编号，不能借此增加工具或复用令牌。 */
+    record GrantCheck(Row row, Long retainedRepositoryId, boolean authenticatedVerification) {}
 
-    /** 先检查授权范围再允许发起匿名核验，拒绝为不支持的服务、无效工具和过期版本发起外呼。 */
+    /** 先检查授权范围再允许发起仓库核验，拒绝为不支持的服务、无效工具和过期版本发起外呼。 */
     GrantCheck validateGrant(long tenant, long id, Grant input) {
         var row = require(tenant, id, input.revision());
         var catalog = tools(row);
@@ -120,21 +122,30 @@ public class McpDirectory {
             throw new BusinessException(403, "请仅选择当前服务已发现且允许使用的工具");
         }
         if (AgentJson.write(selected).length() > 512) throw new BusinessException("已选工具名称过长，请减少授权数量");
-        if (!Boolean.TRUE.equals(input.publicRead())) return new GrantCheck(row, null);
+        boolean authenticated = Boolean.TRUE.equals(input.authenticatedVerification());
+        if (!Boolean.TRUE.equals(input.publicRead())) {
+            if (authenticated) throw new BusinessException(400, "仅在申请公开仓库免审批时可选择认证核验");
+            return new GrantCheck(row, null, false);
+        }
         var requested = catalog.stream().filter(t -> selected.contains(t.name())).toList();
         var adapter = McpAdapters.resolve(row.endpoint());
         if (selected.isEmpty() || requested.stream().anyMatch(t -> !adapter.supportsPublicRead(t))) {
             throw new BusinessException(403, "该服务或所选工具不支持公开仓库免审批");
         }
+        if (authenticated && adapter.verificationHost() == null) {
+            throw new BusinessException(403, "该服务不支持使用令牌核验仓库");
+        }
         var repo = adapter.repository(input.repository());
         var previous = grants(row);
-        // 外呼停用或仓库核验服务不可用时也必须能撤权。剩余工具下次执行仍需实时核验。
-        if (row.publicRepositoryId() != null && selected.size() < previous.size() && previous.containsAll(selected)
+        // 取消令牌复用或仅缩小原授权不能依赖网络。新启用认证即使减少了工具，也必须先核验凭据。
+        boolean withdrawToken = row.authenticatedVerification() && !authenticated;
+        boolean fewerTools = selected.size() < previous.size() && authenticated == row.authenticatedVerification();
+        if (row.publicRepositoryId() != null && (withdrawToken || fewerTools) && previous.containsAll(selected)
                 && requested.stream().allMatch(t -> repo.equals(t.form().repository()) && t.form().agentCode() != null)) {
-            return new GrantCheck(row, row.publicRepositoryId());
+            return new GrantCheck(row, row.publicRepositoryId(), authenticated);
         }
         if (!usable(tenant, row)) throw new BusinessException(403, "服务停用期间只能撤销授权");
-        return new GrantCheck(row, null);
+        return new GrantCheck(row, null, authenticated);
     }
 
     /** 仅提交服务端核验结果。外呼结束后重新校验租户、权限和原版本，防止核验期间被换仓或撤权。 */
@@ -149,7 +160,7 @@ public class McpDirectory {
         var adapter = McpAdapters.resolve(row.endpoint());
         var catalog = tools(row).stream().map(t -> bind(tenant, row, adapter, t, input.tools().contains(t.name()),
                 input.repository(), rotate)).toList();
-        persist(tenant, row, AgentJson.write(catalog), input.tools(), false, publicRepositoryId);
+        persist(tenant, row, AgentJson.write(catalog), input.tools(), false, publicRepositoryId, checked.authenticatedVerification());
     }
 
     /** 仅接收内部测试产生的安全快照。保留名称和契约均未改变的原授权，绝不自动授权新工具。 */
@@ -169,7 +180,8 @@ public class McpDirectory {
             } else catalog.add(tool);
         }
         // 重新发现只保留契约不变的已授权工具。最后一个授权失效时一并关闭免审批资格。
-        persist(tenant, row, AgentJson.write(catalog), retained, true, retained.isEmpty() ? null : row.publicRepositoryId());
+        persist(tenant, row, AgentJson.write(catalog), retained, true,
+                retained.isEmpty() ? null : row.publicRepositoryId(), row.authenticatedVerification());
     }
 
     /** 授权实例的工具编码与服务、首次授权版本及仓库绑定。撤权后重新勾选不会恢复旧 Agent 白名单。 */
@@ -194,10 +206,13 @@ public class McpDirectory {
                 tool.form().bind(null, null));
     }
 
-    private void persist(long tenant, Row row, String catalog, List<String> selected, boolean tested, Long publicRepositoryId) {
+    /** 编号与许可按同一服务版本写入。最后一个工具失效或关闭免审批时，不能留下跨域发送凭据的许可。 */
+    private void persist(long tenant, Row row, String catalog, List<String> selected, boolean tested,
+                         Long publicRepositoryId, boolean authenticatedVerification) {
         long user = UserContext.getCurrentUserId();
         if (catalog.getBytes(StandardCharsets.UTF_8).length > 65535) throw new McpFailure(Reason.TOO_LARGE);
-        check(services.tools(tenant, user, row, catalog, AgentJson.write(selected), tested, publicRepositoryId));
+        check(services.tools(tenant, user, row, catalog, AgentJson.write(selected), tested, publicRepositoryId,
+                publicRepositoryId != null && authenticatedVerification));
         if (!selected.contains(McpTools.RECEIPT)) unbind(tenant, user, row);
     }
 

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS ai_mcp_service (
     checked_at datetime DEFAULT NULL,
     timeout_seconds int DEFAULT NULL,
     public_repository_id bigint DEFAULT NULL,
+    is_verification_authenticated tinyint NOT NULL DEFAULT 0,
     revision int NOT NULL DEFAULT 1,
     create_by bigint DEFAULT NULL,
     update_by bigint DEFAULT NULL,

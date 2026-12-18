@@ -34,10 +34,18 @@ public final class McpDirectoryDtos {
         @Override public String toString() { return "MCP 服务登记"; }
     }
 
-    /** 仅接受已测试的只读工具。publicRead 只申请资格，仓库编号由服务端核验。旧请求默认关闭。 */
+    /**
+     * 仅接受已测试的只读工具。publicRead 申请免审批资格，仓库编号由服务端核验。
+     * authenticatedVerification 仅在授权人明确同意向适配器指定的核验服务复用令牌时为真，省略时匿名。
+     */
     public record Grant(@NotNull @Positive Integer revision, @NotNull @Size(max = 64)
                         List<@NotNull @Pattern(regexp = "[a-zA-Z0-9_.-]{1,128}") String> tools,
-                        @Size(max = 140) String repository, Boolean publicRead) {
+                        @Size(max = 140) String repository, Boolean publicRead, Boolean authenticatedVerification) {
+        /** 兼容 6D+ 的匿名仓库核验。 */
+        public Grant(Integer revision, List<String> tools, String repository, Boolean publicRead) {
+            this(revision, tools, repository, publicRead, false);
+        }
+
         /** 未明确申请免审批的仓库保留原审批下限。 */
         public Grant(Integer revision, List<String> tools, String repository) { this(revision, tools, repository, false); }
 
@@ -61,9 +69,10 @@ public final class McpDirectoryDtos {
         public Form bind(String resource, String code) { return new Form(github, schema, resource, code); }
     }
 
-    /** 供 Mapper 内部使用的服务快照。catalog 为发现结果，grants 为实际授权名称，均不含远端描述。publicRepositoryId 为空时禁止免审批。 */
+    /** 供 Mapper 内部使用的服务快照。catalog 为发现结果，grants 为实际授权名称，均不含远端描述。publicRepositoryId 为空时禁止免审批，authenticatedVerification 仅记录复用许可。 */
     public record Row(long id, String code, String name, String endpoint, Long callbackId, String catalog,
-                      String grants, LocalDateTime checkedAt, int revision, Integer timeoutSeconds, Long publicRepositoryId) {}
+                      String grants, LocalDateTime checkedAt, int revision, Integer timeoutSeconds, Long publicRepositoryId,
+                      boolean authenticatedVerification) {}
 
     /** 经过校验的名称、本地用途、不可授权原因和契约指纹。reason 非空时禁止勾选。 */
     public record Tool(String name, String title, String reason, String fingerprint, Form form) {
@@ -76,10 +85,15 @@ public final class McpDirectoryDtos {
         public boolean allowed() { return reason == null; }
     }
 
-    /** 管理端投影。仅登记人员可见地址，任何人都不能查看令牌。adapter 为本地适配标识，publicRead 仅表示租户已开放免审批选项。 */
+    /**
+     * 管理端投影。仅登记人员可见登记地址，任何人都不能查看令牌。adapter 为本地适配标识。
+     * publicRead 表示免审批资格，authenticatedVerification 表示已授权复用令牌核验。
+     * verificationHost 是由本地适配器指定的令牌接收域名，为空时不能申请认证核验。
+     */
     public record Item(String id, String code, String name, String endpoint, String callbackId,
                        List<Tool> tools, List<String> grants, LocalDateTime checkedAt, int revision,
-                       Integer timeoutSeconds, int effectiveTimeoutSeconds, boolean publicRead, String adapter) {}
+                       Integer timeoutSeconds, int effectiveTimeoutSeconds, boolean publicRead, String adapter,
+                       boolean authenticatedVerification, String verificationHost) {}
 
     /** 仅包含当前租户在线登记的服务。onlineAllowed 为 false 时仍可管理登记、撤权和使用演示。 */
     public record Directory(boolean onlineAllowed, List<Item> services) {}

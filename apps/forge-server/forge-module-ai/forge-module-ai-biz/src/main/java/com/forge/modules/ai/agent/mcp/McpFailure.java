@@ -1,5 +1,9 @@
 package com.forge.modules.ai.agent.mcp;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+
 /** 失败信息和落库分类只取本地枚举，底层网络异常可能包含 URL 或报文，不向调用者透传。 */
 final class McpFailure extends RuntimeException {
     enum Reason {
@@ -36,25 +40,37 @@ final class McpFailure extends RuntimeException {
         }
     }
 
+    private static final DateTimeFormatter RETRY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+            .withZone(ZoneId.of("Asia/Shanghai"));
+
     final Reason reason;
     final String timeoutDetail;
-    // 只保留匿名核验目标的主机名。登记地址、仓库路径、凭据和底层异常均不进入提示。
+    // 核验提示仅使用目标主机名、认证方式和解析后的时间，不保存原始响应、凭据或仓库路径。
     final String verificationHost;
+    private final boolean authenticated;
+    private final Instant retryAt;
 
     McpFailure(Reason reason) {
-        this(reason, null, null);
+        this(reason, null, null, false, null);
     }
 
-    private McpFailure(Reason reason, String timeoutDetail, String verificationHost) {
+    private McpFailure(Reason reason, String timeoutDetail, String verificationHost, boolean authenticated, Instant retryAt) {
         super(reason.message);
         this.reason = reason;
         this.timeoutDetail = timeoutDetail;
         this.verificationHost = verificationHost;
+        this.authenticated = authenticated;
+        this.retryAt = retryAt;
     }
 
-    /** 域名直接取自本轮适配器生成的匿名核验地址，不使用 MCP 登记地址或远端错误文本。 */
-    McpFailure duringVerification(McpAdapter.Verification target) {
-        return new McpFailure(reason, timeoutDetail, target.uri().getHost());
+    /** 没有可信重试时间时仍保留限流分类。 */
+    static McpFailure limited(Instant retryAt) {
+        return new McpFailure(Reason.LIMITED, null, null, false, retryAt);
+    }
+
+    /** 域名直接取自本轮适配器生成的核验地址，不使用 MCP 登记地址或远端错误文本。 */
+    McpFailure duringVerification(McpAdapter.Verification target, boolean authenticated) {
+        return new McpFailure(reason, timeoutDetail, target.uri().getHost(), authenticated, retryAt);
     }
 
     /** 授权与执行复核共用本地提示，域名缺失时不推断服务商。 */
@@ -62,7 +78,9 @@ final class McpFailure extends RuntimeException {
         if (verificationHost == null) return reason.message;
         return switch (reason) {
             case ADDRESS -> verificationHost + " 解析到了非公网地址，请检查后端 DNS 或将此域名加入代理的 Fake-IP 排除列表";
-            case LIMITED -> verificationHost + " 仓库核验已限流，请稍后重试";
+            case LIMITED -> verificationHost + (authenticated ? " 认证" : " 匿名") + "仓库核验已限流，"
+                    + (retryAt == null ? "请稍后重试" : "请于北京时间 " + RETRY_TIME.format(retryAt) + " 后重试");
+            case CREDENTIAL -> verificationHost + " 拒绝了认证核验，请检查服务令牌是否有效并允许读取仓库元数据";
             case TIMEOUT -> "访问 " + verificationHost + " 核验仓库超时，请稍后重试";
             case UNAVAILABLE -> "无法访问仓库核验服务 " + verificationHost + "，请检查后端网络";
             default -> "无法通过 " + verificationHost + " 确认该仓库公开，请核对仓库名和公开状态";
@@ -73,7 +91,7 @@ final class McpFailure extends RuntimeException {
     static McpFailure timeout(Stage stage, long seconds, boolean remote) {
         String cause = remote ? "阶段收到远端超时响应" : "阶段超时";
         String limit = stage == Stage.DNS ? "解析上限" : "整轮限时";
-        return new McpFailure(Reason.TIMEOUT, stage.label + cause + "（" + limit + " " + seconds + " 秒）", null);
+        return new McpFailure(Reason.TIMEOUT, stage.label + cause + "（" + limit + " " + seconds + " 秒）", null, false, null);
     }
 
     static void require(boolean valid) {
