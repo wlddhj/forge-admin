@@ -10,13 +10,14 @@ export interface McpOption {
   serviceRevision?: number | null
 }
 
-/** 最近调用只返回工具、服务、结果分类、耗时及提交时间（秒）。 */
+/** 最近调用只返回工具、服务、结果分类、本地超时说明、耗时及提交时间（秒）。 */
 export interface McpCall {
   toolCode: string
   remoteTool?: string | null
   serviceCode: string | null
   resultCode: string
   elapsedMs: number | null
+  timeoutDetail?: string | null
   createTime: number
 }
 
@@ -75,6 +76,9 @@ export interface McpService {
   grants: string[]
   checkedAt: number | null
   revision: number
+  /** 空值表示自动选择服务默认时限，实际秒数由后端计算。 */
+  timeoutSeconds?: number | null
+  effectiveTimeoutSeconds?: number
 }
 
 /** 运维显式停用时仍可查看、撤权和体验演示。 */
@@ -88,12 +92,15 @@ export interface McpSave {
   callbackId: string | null
   token?: string
   revision?: number
+  timeoutSeconds?: number | null
 }
 
 /** 连接测试及调用结果只展示服务端处理后的纯文本。 */
 export interface McpOutcome { success: boolean; message: string }
 
 const services = '/ai/mcp/services'
+// 仅真实 MCP 请求需覆盖最长 60 秒的整轮时限，并为本地校验、审计和网络往返留出余量。
+const mcpRequestTimeoutMs = 70_000
 
 /** 在线服务按登记编号和版本操作，真实请求不接受自由格式的工具参数。 */
 export const mcpApi = {
@@ -105,25 +112,26 @@ export const mcpApi = {
   }),
   /** 列出当前租户的在线服务，不探测远端。 */
   directory: (signal: AbortSignal) => request.get<McpDirectory>(services, { signal, silent: true }).then(r => r.data),
-  /** 创建或编辑。编辑将清除测试快照和授权。 */
+  /** 创建或编辑。仅调整超时时保留原测试快照和授权。 */
   save: (id: string | undefined, body: McpSave) => id
     ? request.put(services + '/' + id, body) : request.post(services, body),
   /** 删除服务及其凭据，保留调用审计。 */
   remove: (row: McpService) => request.delete(services + '/' + row.id, { params: { revision: row.revision } }),
   /** 使用后端凭据完成握手并发现工具，不做真实业务查询。 */
   probe: (row: McpService, signal: AbortSignal) =>
-    request.post<McpOutcome>(services + '/' + row.id + '/probe', null, { signal, params: { revision: row.revision } }).then(r => r.data),
+    request.post<McpOutcome>(services + '/' + row.id + '/probe', null,
+      { signal, timeout: mcpRequestTimeoutMs, params: { revision: row.revision } }).then(r => r.data),
   /** 完整替换指定服务的只读授权。空数组表示全部撤销。 */
   grant: (row: McpService, tools: string[], repository?: string) =>
     request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository }),
   /** 手动试查已授权的工具。GitHub 仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
   trial: (row: McpService, name: string, args: Record<string, unknown>, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/trial', { revision: row.revision, name, arguments: args },
-      { signal }).then(r => r.data),
+      { signal, timeout: mcpRequestTimeoutMs }).then(r => r.data),
   /** 手动查询服务当前版本中授权的无参业务汇总。 */
   report: (row: McpService, name: string, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/reports/' + encodeURIComponent(name), null,
-      { signal, params: { revision: row.revision } }).then(r => r.data),
+      { signal, timeout: mcpRequestTimeoutMs, params: { revision: row.revision } }).then(r => r.data),
   /** 只加载内置演示目录，禁止传入地址和凭据。 */
   demoTools: (signal: AbortSignal) => request.get<McpTool[]>(services + '/demo', { signal }).then(r => r.data),
   /** 仅使用模拟数据试查。 */
@@ -131,5 +139,6 @@ export const mcpApi = {
     request.post<McpOutcome>(services + '/demo/' + encodeURIComponent(name), null, { signal }).then(r => r.data),
   /** 只允许用户手动提交两个本地编号。浏览器不接触 Webhook 报文或指纹。 */
   receipt: (instanceId: string, recordId: string, signal: AbortSignal) =>
-    request.post<McpReceipt>('/ai/mcp/workflow-receipt', { instanceId, recordId }, { signal, silent: true }).then(r => r.data)
+    request.post<McpReceipt>('/ai/mcp/workflow-receipt', { instanceId, recordId },
+      { signal, silent: true, timeout: mcpRequestTimeoutMs }).then(r => r.data)
 }

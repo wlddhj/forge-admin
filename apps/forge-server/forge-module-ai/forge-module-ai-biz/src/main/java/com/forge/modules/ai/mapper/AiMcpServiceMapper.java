@@ -28,6 +28,10 @@ public interface AiMcpServiceMapper {
     int create(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row,
                @Param("cipher") String cipher);
 
+    /** 按租户、服务和版本单独调整时限，保留凭据、发现结果和授权。 */
+    int updateTimeout(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row,
+                      @Param("timeoutSeconds") Integer timeoutSeconds);
+
     /** 修改服务后废弃测试结果与授权，凭据始终重新绑定。 */
     int edit(@Param("tenant") long tenant, @Param("user") long user, @Param("row") Row row,
              @Param("cipher") String cipher);

@@ -18,11 +18,42 @@ final class McpFailure extends RuntimeException {
         Reason(String message) { this.message = message; }
     }
 
+    /** 仅根据本地协议步骤选择提示，不在审计中拼接远端文本、地址或业务参数。 */
+    enum Stage {
+        DNS("域名解析"), INIT("初始化"), NOTIFY("初始化通知"), LIST("工具发现"), CALL("工具调用"), HTTP("网络请求");
+
+        final String label;
+        Stage(String label) { this.label = label; }
+
+        static Stage of(Object method) {
+            return switch (String.valueOf(method)) {
+                case "initialize" -> INIT;
+                case "notifications/initialized" -> NOTIFY;
+                case "tools/list" -> LIST;
+                case "tools/call" -> CALL;
+                default -> HTTP;
+            };
+        }
+    }
+
     final Reason reason;
+    final String timeoutDetail;
 
     McpFailure(Reason reason) {
+        this(reason, null);
+    }
+
+    private McpFailure(Reason reason, String timeoutDetail) {
         super(reason.message);
         this.reason = reason;
+        this.timeoutDetail = timeoutDetail;
+    }
+
+    /** 区分本地等待超限和远端主动返回的超时，避免将网关超时误判为本地时限不足。 */
+    static McpFailure timeout(Stage stage, long seconds, boolean remote) {
+        String cause = remote ? "阶段收到远端超时响应" : "阶段超时";
+        String limit = stage == Stage.DNS ? "解析上限" : "整轮限时";
+        return new McpFailure(Reason.TIMEOUT, stage.label + cause + "（" + limit + " " + seconds + " 秒）");
     }
 
     static void require(boolean valid) {

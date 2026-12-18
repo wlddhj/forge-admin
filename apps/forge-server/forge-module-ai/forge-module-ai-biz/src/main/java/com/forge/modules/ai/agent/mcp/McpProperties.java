@@ -1,8 +1,10 @@
 package com.forge.modules.ai.agent.mcp;
 
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
@@ -19,6 +21,9 @@ import java.util.Objects;
 @Getter
 @Setter
 public class McpProperties {
+    static final int DEFAULT_TIMEOUT_SECONDS = 6;
+    private static final int GITHUB_TIMEOUT_SECONDS = 20;
+
     /** 空值保留在线登记入口，显式 false 是所有外部服务的紧急开关。 */
     private Boolean enabled;
     private List<Server> servers = List.of();
@@ -35,9 +40,31 @@ public class McpProperties {
                 .anyMatch(s -> Long.valueOf(tenant).equals(s.tenantId()) && code.equals(s.code()));
     }
 
+    /** 空值跟随默认策略，显式配置必须落在管理端和预置服务共享的范围内。 */
+    static boolean validTimeout(Integer seconds) {
+        return seconds == null || seconds >= 1 && seconds <= McpDirectoryDtos.MAX_TIMEOUT_SECONDS;
+    }
+
     /** 每个编码在租户内唯一，只能查指定回调订阅。此类型不包含密钥，不能作为接口响应。 */
-    public record Server(Long tenantId, String code, String name, Long callbackId, String endpoint) {
+    public record Server(Long tenantId, String code, String name, Long callbackId, String endpoint,
+                         Integer timeoutSeconds) {
+        /** 预置配置的 timeout-seconds 可选。 */
+        @ConstructorBinding
+        public Server {}
+
+        /** 兼容原有未指定时限的预置服务。 */
+        public Server(Long tenantId, String code, String name, Long callbackId, String endpoint) {
+            this(tenantId, code, name, callbackId, endpoint, null);
+        }
+
+        /** 整轮仅使用一个时限。只对官方 GitHub HTTPS 地址放宽默认值，调整时限不影响身份指纹。 */
+        int effectiveTimeoutSeconds() {
+            if (timeoutSeconds != null) return Math.max(1, Math.min(McpDirectoryDtos.MAX_TIMEOUT_SECONDS, timeoutSeconds));
+            return McpTools.github(URI.create(endpoint)) ? GITHUB_TIMEOUT_SECONDS : DEFAULT_TIMEOUT_SECONDS;
+        }
+
         boolean valid() {
+            if (!validTimeout(timeoutSeconds)) return false;
             if (code == null || !code.matches("[A-Z][A-Z0-9_]{0,31}") || name == null || name.isBlank()
                     || name.length() > 64 || callbackId == null || callbackId < 1 || endpoint == null) return false;
             try {

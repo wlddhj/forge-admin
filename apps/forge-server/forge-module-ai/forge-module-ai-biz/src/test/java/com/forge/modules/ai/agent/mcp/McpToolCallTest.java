@@ -94,7 +94,7 @@ class McpToolCallTest {
         String legacy = """
                 [{"name":"order_backlog_summary","title":"订单积压","reason":null,"fingerprint":"old"}]
                 """;
-        var old = new Row(1, "ERP", "ERP", "https://example.org/mcp", null, legacy, "[]", null, 1);
+        var old = new Row(1, "ERP", "ERP", "https://example.org/mcp", null, legacy, "[]", null, 1, null);
         assertEquals(new Tool(McpTools.ORDERS, "订单积压", null, "old"), McpDirectory.tools(old).getFirst());
     }
 
@@ -124,7 +124,7 @@ class McpToolCallTest {
                 return AgentJson.write(Map.of("jsonrpc", "2.0", "id", message.get("id"), "result", result));
             }
         };
-        when(transport.connect(eq(URI.create(URL)), eq("fixture-key"), eq(true))).thenReturn(channel);
+        when(transport.connect(eq(URI.create(URL)), eq("fixture-key"), eq(true), eq(20))).thenReturn(channel);
         var changed = bound(ISSUES.replace("CLOSED", "CLOSED_2"));
         assertThrows(McpFailure.class, () -> client.invoke(server, "fixture-key", changed, args, checks::incrementAndGet));
         assertEquals(0, checks.get());

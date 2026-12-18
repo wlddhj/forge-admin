@@ -68,7 +68,8 @@ public class McpService {
         boolean granted = agentId(tenant) != null;
         return new Profile(properties.isEnabled() || !options.isEmpty(), row.serviceCode(), row.revision(),
                 target != null && granted && ready(target), granted, options, mapper.recent(tenant),
-                PER_MINUTE, McpTransport.TIMEOUT_SECONDS, McpTransport.MAX_BYTES);
+                PER_MINUTE, target == null ? McpProperties.DEFAULT_TIMEOUT_SECONDS : target.server().effectiveTimeoutSeconds(),
+                McpTransport.MAX_BYTES);
     }
 
     private boolean ready(McpDirectory.Target target) {
@@ -229,12 +230,15 @@ public class McpService {
         long start = System.nanoTime();
         if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service, remoteTool) != 1) throw auditError();
         String result = Reason.UNAVAILABLE.name();
+        String timeoutDetail = null;
         try {
             Outcome outcome = work.get();
             result = outcome.success() ? "SUCCESS" : "NOT_FOUND";
             return outcome;
         } catch (McpFailure failure) {
             result = failure.reason.name();
+            timeoutDetail = failure.timeoutDetail;
+            if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + elapsedMs(start) + " 毫秒");
             return missing(tool, failure.reason);
         } catch (BusinessException denied) {
             result = Reason.DENIED.name();
@@ -243,9 +247,12 @@ public class McpService {
             log.warn("MCP 请求未完成 requestKey={} type={}", key, failure.getClass().getSimpleName());
             return missing(tool, Reason.UNAVAILABLE);
         } finally {
-            int elapsed = (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
-            if (mapper.finishCall(tenant, key, result, elapsed) != 1) throw auditError();
+            if (mapper.finishCall(tenant, key, result, elapsedMs(start), timeoutDetail) != 1) throw auditError();
         }
+    }
+
+    private static int elapsedMs(long start) {
+        return (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
     }
 
     private Receipt execute(long tenant, long user, long instance, long record, Setting setting) {
@@ -317,7 +324,11 @@ public class McpService {
     }
 
     private static Outcome missing(String tool, Reason reason) {
-        String message = reason.message + "。";
+        return missing(tool, reason.message);
+    }
+
+    private static Outcome missing(String tool, String detail) {
+        String message = detail + "。";
         if (TOOL.equals(tool)) message = "未取得接收方回执。" + message + "本地投递结果不变。";
         return new Outcome(false, message);
     }

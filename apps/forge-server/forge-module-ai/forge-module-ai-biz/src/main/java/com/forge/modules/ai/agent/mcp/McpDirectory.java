@@ -48,7 +48,8 @@ public class McpDirectory {
         boolean editor = AssistantAccess.has("ai:mcp:register");
         return new Directory(properties.onlineAllowed(), services.list(tenant).stream().map(row -> new Item(
                 Long.toString(row.id()), row.code(), row.name(), editor ? row.endpoint() : null,
-                Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision())).toList());
+                Objects.toString(row.callbackId(), null), tools(row), grants(row), row.checkedAt(), row.revision(),
+                row.timeoutSeconds(), server(tenant, row).effectiveTimeoutSeconds())).toList());
     }
 
     /** 服务编码不可修改且不能覆盖运维登记。只写密文，改址必须提供新凭据。 */
@@ -57,6 +58,7 @@ public class McpDirectory {
         long tenant = tenant("ai:mcp:register");
         long user = UserContext.getCurrentUserId();
         if (properties.reserved(tenant, input.code())) throw new BusinessException("该编码已由部署环境保留");
+        if (!McpProperties.validTimeout(input.timeoutSeconds())) throw new BusinessException("整轮调用超时须为 1 至 60 秒");
         if (!McpEndpoint.valid(input.endpoint())) throw new BusinessException("请输入公网 HTTPS 域名地址，仅支持 443 端口，不含账户、查询串或片段");
         if (id == null && input.revision() != null || id != null && input.revision() == null) throw conflict();
         var old = id == null ? null : require(tenant, id, input.revision());
@@ -64,6 +66,12 @@ public class McpDirectory {
         String token = input.token();
         if (old != null && (token == null || token.isEmpty())) {
             if (!old.endpoint().equals(input.endpoint())) throw new BusinessException("更换地址时必须重新填写令牌");
+            // 只调时限不改变服务身份，无须解密令牌或清空已验证的工具、仓库和回执绑定。
+            if (old.name().equals(input.name().strip()) && Objects.equals(old.callbackId(), input.callbackId())
+                    && !Objects.equals(old.timeoutSeconds(), input.timeoutSeconds())) {
+                check(services.updateTimeout(tenant, user, old, input.timeoutSeconds()));
+                return;
+            }
             try {
                 token = token(tenant, old);
             } catch (McpFailure failure) {
@@ -72,7 +80,7 @@ public class McpDirectory {
         }
         if (!McpProperties.validToken(token)) throw new BusinessException("请填写有效的只读令牌，无需 Bearer 前缀");
         var row = new Row(id == null ? 0 : id, input.code(), input.name().strip(), input.endpoint(), input.callbackId(),
-                null, null, null, old == null ? 0 : old.revision());
+                null, null, null, old == null ? 0 : old.revision(), input.timeoutSeconds());
         String cipher = crypto.encrypt(identity(tenant, row) + token);
         if (old == null) {
             try {
@@ -200,7 +208,7 @@ public class McpDirectory {
     }
 
     static Server server(long tenant, Row row) {
-        return new Server(tenant, row.code(), row.name(), row.callbackId(), row.endpoint());
+        return new Server(tenant, row.code(), row.name(), row.callbackId(), row.endpoint(), row.timeoutSeconds());
     }
 
     /** 6B+ 版本的快照没有参数表单，旧授权不能凭升级变成动态工具。 */

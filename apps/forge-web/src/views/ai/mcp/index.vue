@@ -16,6 +16,7 @@
           <div v-if="profile.serviceCode" class="line">
             <span>当前登记</span>
             <strong>{{ current ? label(current) : profile.serviceCode }}</strong>
+            <span v-if="profile.active">整轮超时 {{ profile.timeoutSeconds }} 秒</span>
             <el-button v-if="canManage" link type="danger" :disabled="saving" @click="change(null)">停用</el-button>
           </div>
           <el-alert v-if="hint" :title="hint" :closable="false" :type="profile.serviceCode ? 'warning' : 'info'" show-icon />
@@ -34,7 +35,7 @@
       </section>
       <section v-if="profile" class="panel">
         <header><strong>最近调用</strong><span>本租户最近 20 次测试与查询</span></header>
-        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。超时 {{ profile.timeoutSeconds }} 秒，普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，GitHub 官方服务最多 512 KiB。</p>
+        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。各服务单独设置超时。普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，GitHub 官方服务最多 512 KiB。</p>
         <ul v-if="profile.calls.length">
           <li v-for="(call, index) in profile.calls" :key="index">
             <time>{{ formatDateTime(call.createTime, true) }}</time>
@@ -42,6 +43,7 @@
             <span>{{ call.serviceCode || '未登记服务' }}</span>
             <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="call.resultCode" />
             <span class="duration">{{ call.elapsedMs == null ? '—' : call.elapsedMs + ' ms' }}</span>
+            <span v-if="call.timeoutDetail" class="timeout-detail">{{ call.timeoutDetail }}</span>
           </li>
         </ul>
         <el-empty v-else description="暂无真实调用记录" :image-size="64" />
@@ -196,6 +198,7 @@ p { line-height: 1.6; margin: 8px 0 0; }
 .warning { color: var(--el-color-danger); }
 ul { list-style: none; margin: 14px 0 0; padding: 0; }
 li { display: grid; grid-template-columns: 150px 1.5fr 1fr 140px 76px; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }
+.timeout-detail { grid-column: 1 / -1; width: 100%; font-size: 13px; color: var(--el-text-color-secondary); }
 .duration { text-align: right; font-variant-numeric: tabular-nums; }
 @media (max-width: 1050px) {
   li { display: flex; flex-wrap: wrap; }

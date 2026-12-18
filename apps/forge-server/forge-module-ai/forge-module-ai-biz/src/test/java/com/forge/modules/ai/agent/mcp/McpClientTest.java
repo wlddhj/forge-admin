@@ -210,7 +210,36 @@ class McpClientTest {
         try (var exchange = transport.new Exchange(URI.create(service.endpoint()), "fixture", Duration.ofMillis(250))) {
             var failure = assertThrows(McpFailure.class, () -> exchange.post(Map.of("method", "initialize", "id", 1)));
             assertEquals(Reason.TIMEOUT, failure.reason);
+            assertTrue(failure.timeoutDetail.startsWith("初始化阶段超时"));
         }
+    }
+
+    /** 整轮时限耗尽后不能再给下一个请求分配完整时限，业务参数也不能发出。 */
+    @Test
+    void deadlineIsSharedByDiscoveryAndToolCall() {
+        var limited = new Server(7L, "TEST", "回执", 11L, service.endpoint(), 1);
+        var failure = assertThrows(McpFailure.class, () -> client.lookup(limited, "fixture", DIGEST,
+                () -> {
+                    try {
+                        Thread.sleep(1050);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                }));
+        assertEquals(Reason.TIMEOUT, failure.reason);
+        assertEquals("工具调用阶段超时（整轮限时 1 秒）", failure.timeoutDetail);
+        assertEquals(3, requests.size());
+        assertFalse(requests.toString().contains(DIGEST));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {408, 504})
+    void remoteGatewayTimeoutIsDistinguishedFromLocalDeadline(int code) {
+        status = code;
+        var failure = assertThrows(McpFailure.class, () -> client.lookup(service, "fixture", DIGEST, () -> {}));
+        assertEquals(Reason.TIMEOUT, failure.reason);
+        assertEquals("初始化阶段收到远端超时响应（整轮限时 6 秒）", failure.timeoutDetail);
     }
 
     @Test
@@ -229,6 +258,27 @@ class McpClientTest {
                 "https://host/mcp#token", "https://*.example/mcp", "file:///tmp/mcp")) {
             assertFalse(new Server(7L, "TEST", "回执", 11L, url).valid());
         }
+    }
+
+    @Test
+    void presetTimeoutBindsToOneServiceAndDoesNotChangeItsIdentity() {
+        var source = new MapConfigurationPropertySource(Map.of(
+                "forge.ai.mcp.enabled", true,
+                "forge.ai.mcp.servers[0].code", "RECEIVER",
+                "forge.ai.mcp.servers[0].name", "业务回执",
+                "forge.ai.mcp.servers[0].tenant-id", "7",
+                "forge.ai.mcp.servers[0].callback-id", "11",
+                "forge.ai.mcp.servers[0].endpoint", "https://receipts.example/mcp",
+                "forge.ai.mcp.servers[0].timeout-seconds", "45"));
+        var config = new Binder(source).bind("forge.ai.mcp", Bindable.of(McpProperties.class)).get();
+        var bound = config.approved(7L).getFirst();
+        assertEquals(45, bound.effectiveTimeoutSeconds());
+        var old = new Server(7L, "RECEIVER", "业务回执", 11L, bound.endpoint());
+        assertEquals(old.fingerprint(), bound.fingerprint());
+        assertEquals(6, old.effectiveTimeoutSeconds());
+        assertEquals(6, new Server(7L, "GITHUB", "GitHub", 11L,
+                "https://api.githubcopilot.com.example.com/mcp").effectiveTimeoutSeconds());
+        assertFalse(new Server(7L, "RECEIVER", "业务回执", 11L, bound.endpoint(), 61).valid());
     }
 
     @Test

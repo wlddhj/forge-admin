@@ -24,21 +24,22 @@ vi.mock('@/components/DictValue.vue', () => ({ default: { props: ['value'], temp
 const profile: McpProfile = {
   enabled: true, active: true, serviceCode: 'ERP', agentAllowed: true, revision: 3,
   options: [{ code: 'ERP', name: '测试接收端', callbackId: '9007199254740997', credentialReady: true }],
-  calls: [{ toolCode: 'MCP_CALLBACK_RECEIPT', serviceCode: 'ERP', resultCode: 'TIMEOUT', elapsedMs: 6000, createTime: 1797555030 }],
+  calls: [{ toolCode: 'MCP_CALLBACK_RECEIPT', serviceCode: 'ERP', resultCode: 'TIMEOUT',
+    timeoutDetail: '工具发现阶段超时（整轮限时 6 秒）', elapsedMs: 6000, createTime: 1797555030 }],
   perMinute: 6, timeoutSeconds: 6, maxBytes: 65536
 }
 const global = { plugins: [ElementPlus] }
 const dialogs = { ...global, stubs: { teleport: true } }
 const registered: McpService = {
   id: '9007199254740997', code: 'SUPPLY', name: '库存系统', endpoint: 'https://stock.example.com/mcp',
-  callbackId: null, revision: 3, checkedAt: 1797555030,
+  callbackId: null, revision: 3, checkedAt: 1797555030, timeoutSeconds: null, effectiveTimeoutSeconds: 6,
   tools: [{ name: 'inventory_alert_summary', title: '库存预警', reason: null },
     { name: 'update_order', title: '其他工具', reason: '存在写入风险' }],
   grants: ['inventory_alert_summary']
 }
 
 const github: McpService = {
-  ...registered, code: 'GITHUB_ISSUES', name: 'GitHub Issues', endpoint: null, grants: ['issue_read'],
+  ...registered, code: 'GITHUB_ISSUES', name: 'GitHub Issues', endpoint: null, effectiveTimeoutSeconds: 20, grants: ['issue_read'],
   tools: [{ name: 'issue_read', title: 'Issue 详情', reason: null, form: {
     github: true, repository: 'octocat/Hello-World', agentCode: 'mcp_issue_read_sample',
     schema: { required: ['issue_number'], properties: {
@@ -48,9 +49,9 @@ const github: McpService = {
   } }]
 }
 
-async function online() {
+async function online(row: McpService = registered) {
   user.userInfo.permissions = [...permissions, 'ai:mcp:register', 'ai:mcp:report']
-  api.directory.mockResolvedValue({ onlineAllowed: true, services: [registered] })
+  api.directory.mockResolvedValue({ onlineAllowed: true, services: [row] })
   wrapper = mount(Mcp, { global: dialogs })
   await flushPromises()
 }
@@ -79,6 +80,8 @@ describe('租户 MCP 接入和流程回执', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('测试接收端 · 回调 #9007199254740997')
     expect(wrapper.text()).toContain('TIMEOUT')
+    expect(wrapper.text()).toContain('工具发现阶段超时（整轮限时 6 秒）')
+    expect(wrapper.text()).toContain('6000 ms')
     expect(wrapper.get('[title="MCP_CALLBACK_RECEIPT"]').text()).toBe('流程回调处理回执')
     expect(button('停用')).toBeUndefined()
     expect(api.receipt).not.toHaveBeenCalled()
@@ -248,6 +251,38 @@ describe('租户 MCP 接入和流程回执', () => {
     await button('撤销全部授权').trigger('click')
     await flushPromises()
     expect(api.grant).toHaveBeenCalledWith(registered, [])
+  })
+
+  it('单独调整超时时沿用授权和凭据，提交时携带已读版本', async () => {
+    await online()
+    expect(wrapper.text()).toContain('整轮超时 6 秒（默认）')
+    await button('编辑').trigger('click')
+    await flushPromises()
+    const timeout = wrapper.get('input[placeholder="默认 6 秒"]')
+    await timeout.setValue('40')
+    await timeout.trigger('change')
+    await flushPromises()
+    expect(wrapper.text()).toContain('保留测试结果、工具授权、仓库和回执绑定')
+    expect(button('保存并重置授权')).toBeUndefined()
+    await button('保存超时设置').trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(registered.id, expect.objectContaining({
+      timeoutSeconds: 40, token: undefined, endpoint: registered.endpoint, revision: 3
+    }))
+  })
+
+  it('恢复默认清除自定义值，GitHub 地址提示 20 秒', async () => {
+    await online({ ...github, endpoint: 'https://api.githubcopilot.com/mcp/x/issues/readonly',
+      timeoutSeconds: 45, effectiveTimeoutSeconds: 45 })
+    expect(wrapper.text()).toContain('整轮超时 45 秒')
+    await button('编辑').trigger('click')
+    await flushPromises()
+    await button('恢复默认').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('留空默认 20 秒')
+    await button('保存超时设置').trigger('click')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(github.id, expect.objectContaining({ timeoutSeconds: null, revision: 3 }))
   })
 
   it('编辑不回显令牌，变更地址后不允许继续使用原凭据', async () => {

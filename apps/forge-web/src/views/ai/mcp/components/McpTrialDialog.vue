@@ -30,7 +30,10 @@
         </el-form-item>
       </div>
     </el-form>
-    <p>试查将按上述参数访问真实服务，消耗租户调用额度。请勿填写令牌或敏感信息。试查结果仅在此展示，不会发送给模型。</p>
+    <p>
+      <span v-if="row.effectiveTimeoutSeconds">整轮超时 {{ row.effectiveTimeoutSeconds }} 秒。</span>
+      试查会访问真实服务并消耗租户调用额度。请勿填写令牌或敏感信息。结果仅在此展示，不会发送给模型。
+    </p>
     <div v-if="result" ref="resultArea" class="result" aria-live="polite">
       <strong>{{ result.success ? '查询结果 · 外部数据，仅供参考' : '查询未完成' }}</strong>
       <pre>{{ display }}</pre>

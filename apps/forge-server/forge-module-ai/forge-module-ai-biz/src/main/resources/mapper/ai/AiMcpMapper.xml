@@ -30,11 +30,11 @@
         VALUES (#{tenant}, #{user}, #{key}, #{tool}, #{remoteTool}, #{code}, 'PENDING', #{user}, #{user})
     </insert>
     <update id="finishCall">
-        UPDATE ai_mcp_call SET result_code = #{result}, elapsed_ms = #{elapsed}
+        UPDATE ai_mcp_call SET result_code = #{result}, elapsed_ms = #{elapsed}, timeout_detail = #{timeoutDetail}
         WHERE tenant_id = #{tenant} AND request_key = #{key} AND result_code = 'PENDING' AND deleted = 0
     </update>
     <select id="recent" resultType="com.forge.modules.ai.dto.agent.McpDtos$Call">
-        SELECT tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time FROM ai_mcp_call
+        SELECT tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time, timeout_detail FROM ai_mcp_call
         WHERE tenant_id = #{tenant} AND deleted = 0 ORDER BY id DESC LIMIT 20
     </select>
 </mapper>

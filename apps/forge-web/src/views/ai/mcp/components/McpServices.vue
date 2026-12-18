@@ -50,6 +50,7 @@
         </div>
         <div class="meta line">
           <span v-if="row.endpoint">{{ row.endpoint }}</span>
+          <span v-if="row.effectiveTimeoutSeconds">整轮超时 {{ row.effectiveTimeoutSeconds }} 秒{{ row.timeoutSeconds == null ? '（默认）' : '' }}</span>
           <span v-if="row.callbackId">回调 #{{ row.callbackId }}</span>
           <span v-if="row.checkedAt">最近发现 {{ formatDateTime(row.checkedAt, true) }}</span>
           <span v-else>测试连接后可查看工具列表</span>

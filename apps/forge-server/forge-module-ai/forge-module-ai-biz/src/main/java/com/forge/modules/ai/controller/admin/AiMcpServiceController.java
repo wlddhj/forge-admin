@@ -60,7 +60,7 @@ public class AiMcpServiceController {
         return Result.success();
     }
 
-    /** 编辑后必须重新测试并授权，不复用旧工具快照。 */
+    /** 仅调整超时保留原授权，其他编辑须重新测试并授权。 */
     @PutMapping("/{id}")
     @PreAuthorize(REGISTER)
     @Operation(summary = "编辑 MCP 服务")

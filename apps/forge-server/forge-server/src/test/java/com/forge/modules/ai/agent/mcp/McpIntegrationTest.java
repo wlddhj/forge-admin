@@ -329,6 +329,50 @@ class McpIntegrationTest {
         return id;
     }
 
+    /** 存量 GitHub 服务默认放宽时限。调节和还原都不应丢失仓库或生成新的 Agent 工具编码。 */
+    @Test
+    void githubTimeoutRetainsGrantsAndReportsOnlyLocalDiagnostics() {
+        long id = github();
+        var before = only();
+        assertNull(before.timeoutSeconds());
+        assertEquals(20, before.effectiveTimeoutSeconds());
+        var edit = new Save(before.code(), before.name(), before.endpoint(), null, null, before.revision(), 35);
+        login(7, "ai:mcp:query", "ai:mcp:manage");
+        assertThrows(AccessDeniedException.class, () -> admin.edit(id, edit));
+        login(8, ALL);
+        assertThrows(BusinessException.class, () -> admin.edit(id, edit));
+        login(7, ALL);
+        admin.edit(id, edit);
+        assertThrows(BusinessException.class, () -> admin.edit(id, edit));
+        var after = only();
+        assertEquals(35, after.timeoutSeconds());
+        assertEquals(35, after.effectiveTimeoutSeconds());
+        assertEquals(before.grants(), after.grants());
+        assertEquals(before.tools(), after.tools());
+        assertEquals(before.checkedAt(), after.checkedAt());
+        assertEquals(4, after.revision());
+        when(remote.invoke(any(), eq("test-token-seven"), any(), any(), any())).thenAnswer(inv -> {
+            var server = inv.<Server>getArgument(0);
+            assertEquals(35, server.effectiveTimeoutSeconds());
+            throw McpFailure.timeout(McpFailure.Stage.CALL, server.effectiveTimeoutSeconds(), false);
+        });
+        var result = admin.trial(id, new Trial(4, "list_issues", Map.of())).getData();
+        assertFalse(result.success());
+        var call = api.setting().getData().calls().getFirst();
+        assertEquals("TIMEOUT", call.resultCode());
+        assertEquals("工具调用阶段超时（整轮限时 35 秒）", call.timeoutDetail());
+        assertTrue(result.message().contains(call.timeoutDetail()));
+        assertTrue(result.message().contains("毫秒"));
+        assertTrue(call.elapsedMs() >= 0);
+        assertFalse(AgentJson.write(call).contains("test-token-seven"));
+        assertFalse(AgentJson.write(call).contains("octocat"));
+        admin.edit(id, new Save(before.code(), before.name(), before.endpoint(), null, null, 4, null));
+        assertEquals(20, only().effectiveTimeoutSeconds());
+        assertNull(only().timeoutSeconds());
+        assertEquals(before.tools(), only().tools());
+        assertEquals(call, api.setting().getData().calls().getFirst());
+    }
+
     @Test
     void trialUsesTheGrantedRepositoryOnlyAndChecksRevocationAfterCall() {
         long id = github();
@@ -464,6 +508,35 @@ class McpIntegrationTest {
         assertFalse(admin.probe(Long.parseLong(only().id()), 1).getData().success());
         assertEquals("CREDENTIAL", api.setting().getData().calls().getFirst().resultCode());
         verifyNoInteractions(remote);
+    }
+
+    /** 仅调整超时保持已启用回执和密文不变。变更地址等其他字段仍走清空授权的路径。 */
+    @Test
+    void changingOnlyTimeoutKeepsReceiptAndQuota() {
+        long id = prepareOnline();
+        assertEquals(6, only().effectiveTimeoutSeconds());
+        api.change(new Change("ORDERS", api.setting().getData().revision(), Long.toString(id), 3));
+        var cipher = jdbc.queryForObject("select credential_cipher from ai_mcp_service where id=?", String.class, id);
+        var count = jdbc.queryForObject("select call_count from ai_mcp_setting where tenant_id=7", Integer.class);
+        for (int invalid : List.of(0, 61, -1)) {
+            assertThrows(BusinessException.class,
+                    () -> admin.edit(id, new Save("ORDERS", "订单", ADDRESS, 11L, null, 3, invalid)));
+        }
+        admin.edit(id, new Save("ORDERS", "订单", ADDRESS, 11L, null, 3, 60));
+        assertTrue(api.setting().getData().active());
+        assertEquals(60, api.setting().getData().timeoutSeconds());
+        assertEquals(cipher, jdbc.queryForObject("select credential_cipher from ai_mcp_service where id=?", String.class, id));
+        assertEquals(count, jdbc.queryForObject("select call_count from ai_mcp_setting where tenant_id=7", Integer.class));
+        when(remote.lookupManaged(any(), eq("test-token-seven"), eq(RECEIPT), eq(DIGEST), any())).thenAnswer(inv -> {
+            assertEquals(60, inv.<Server>getArgument(0).effectiveTimeoutSeconds());
+            return new Receipt(true, "已处理");
+        });
+        assertTrue(api.receipt(REQUEST).getData().available());
+        assertNull(api.setting().getData().calls().getFirst().timeoutDetail());
+        admin.edit(id, new Save("ORDERS", "新地址", "https://new.example.com/mcp", 11L, "rotated", 4, 1));
+        assertEquals(1, only().effectiveTimeoutSeconds());
+        assertTrue(only().grants().isEmpty());
+        assertFalse(api.setting().getData().active());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.mcp;
 
 import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
+import com.forge.modules.ai.agent.mcp.McpFailure.Stage;
 
 import java.net.InetAddress;
 import java.net.URI;
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeoutException;
 
 /** 仅在线登记入口使用。解析结果全部通过后直接交给本次 TLS 连接，域名仍用于证书校验。 */
 final class McpEndpoint implements AutoCloseable {
+    private static final int DNS_TIMEOUT_SECONDS = 2;
     // 解析线程只收域名，无登录或租户状态。系统 DNS 不可中断时限制挂起的线程数。
     private final ThreadPoolExecutor resolver = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
             new SynchronousQueue<>(), Thread.ofPlatform().daemon().name("mcp-resolve-", 0).factory());
@@ -41,16 +43,17 @@ final class McpEndpoint implements AutoCloseable {
     List<InetAddress> resolve(URI uri, long deadline) {
         if (!valid(uri.toString())) throw new McpFailure(Reason.DENIED);
         try {
+            long remaining = Math.max(0L, deadline - System.nanoTime());
+            long budget = Math.min(remaining, TimeUnit.SECONDS.toNanos(DNS_TIMEOUT_SECONDS));
             var future = resolver.submit(() -> InetAddress.getAllByName(uri.getHost()));
             try {
-                var resolved = List.of(future.get(Math.min(deadline - System.nanoTime(),
-                        TimeUnit.SECONDS.toNanos(2)), TimeUnit.NANOSECONDS));
+                var resolved = List.of(future.get(budget, TimeUnit.NANOSECONDS));
                 if (resolved.isEmpty() || !resolved.stream().allMatch(McpEndpoint::isPublic)) {
                     throw new McpFailure(Reason.ADDRESS);
                 }
                 return resolved;
             } catch (TimeoutException timeout) {
-                throw new McpFailure(Reason.TIMEOUT);
+                throw McpFailure.timeout(Stage.DNS, Math.ceilDiv(budget, TimeUnit.SECONDS.toNanos(1)), false);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new McpFailure(Reason.UNAVAILABLE);

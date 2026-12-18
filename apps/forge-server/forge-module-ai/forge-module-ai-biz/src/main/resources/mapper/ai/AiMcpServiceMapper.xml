@@ -3,7 +3,7 @@
 <mapper namespace="com.forge.modules.ai.mapper.AiMcpServiceMapper">
     <sql id="view">
         SELECT id, service_code AS code, display_name AS name, endpoint, callback_id, catalog_json AS catalog,
-               grants_json AS grants, checked_at, revision FROM ai_mcp_service
+               grants_json AS grants, checked_at, revision, timeout_seconds FROM ai_mcp_service
         WHERE tenant_id = #{tenant} AND deleted = 0
     </sql>
     <select id="list" resultType="com.forge.modules.ai.dto.agent.McpDirectoryDtos$Row">
@@ -27,12 +27,18 @@
     </select>
     <insert id="create">
         INSERT INTO ai_mcp_service (tenant_id, service_code, display_name, endpoint, callback_id,
-                                    credential_cipher, create_by, update_by)
-        VALUES (#{tenant}, #{row.code}, #{row.name}, #{row.endpoint}, #{row.callbackId}, #{cipher}, #{user}, #{user})
+                                    timeout_seconds, credential_cipher, create_by, update_by)
+        VALUES (#{tenant}, #{row.code}, #{row.name}, #{row.endpoint}, #{row.callbackId},
+                #{row.timeoutSeconds}, #{cipher}, #{user}, #{user})
     </insert>
+    <!-- 仅调整时限仍须递增版本，避免并发编辑覆盖配置。 -->
+    <update id="updateTimeout">
+        UPDATE ai_mcp_service SET timeout_seconds = #{timeoutSeconds}, revision = revision + 1, update_by = #{user}
+        <include refid="current"/>
+    </update>
     <update id="edit">
         UPDATE ai_mcp_service SET display_name = #{row.name}, endpoint = #{row.endpoint}, callback_id = #{row.callbackId},
-            credential_cipher = #{cipher}, catalog_json = NULL, checked_at = NULL, grants_json = '[]',
+            timeout_seconds = #{row.timeoutSeconds}, credential_cipher = #{cipher}, catalog_json = NULL, checked_at = NULL, grants_json = '[]',
             revision = revision + 1, update_by = #{user}
         <include refid="current"/>
     </update>

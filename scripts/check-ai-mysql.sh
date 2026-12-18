@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务登记和 Agent 调用的权限及数据保留。
+# 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -138,6 +138,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261218-ai-mcp-timeout.sql "$ai_migrations/V2026121805__ai_mcp_timeout.sql"
 cmp sql/upgrade-20261218-ai-mcp-agent.sql "$ai_migrations/V2026121804__ai_mcp_agent.sql"
 cmp sql/upgrade-20261218-ai-mcp-service.sql "$ai_migrations/V2026121803__ai_mcp_service.sql"
 cmp sql/upgrade-20261218-ai-mcp-tool.sql "$ai_migrations/V2026121802__ai_mcp_tool.sql"
@@ -163,7 +164,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-menu-groups.sql sql/upgrade-20261217-ai-memory-reply.sql sql/upgrade-20261217-ai-application.sql \
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
-        sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql; do
+        sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -192,6 +193,8 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_setting'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_call'
     assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND COLUMN_NAME='remote_tool' AND IS_NULLABLE='YES'"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND COLUMN_NAME='timeout_detail' AND IS_NULLABLE='YES'"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_service' AND COLUMN_NAME='timeout_seconds' AND IS_NULLABLE='YES'"
     assert_sql "$database" 6 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_tool' AND deleted=0"
     assert_sql "$database" 13 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_result'"
     assert_sql "$database" '调用成功' "SELECT dict_label FROM sys_dict_data WHERE dict_type='ai_mcp_result' AND dict_value='SUCCESS' AND deleted=0"

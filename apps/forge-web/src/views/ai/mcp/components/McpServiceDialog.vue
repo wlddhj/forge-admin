@@ -16,6 +16,14 @@
         <el-input v-model="form.endpoint" maxlength="512" placeholder="https://orders.example.com/mcp" />
         <small>填写接收方提供的公网 HTTPS 地址，使用 443 端口。地址中不能包含凭据或查询参数。</small>
       </el-form-item>
+      <el-form-item label="整轮调用超时（秒）" prop="timeoutSeconds">
+        <div class="timeout">
+          <el-input-number v-model="form.timeoutSeconds" :min="1" :max="60" :precision="0" controls-position="right"
+            :placeholder="'默认 ' + defaultTimeout + ' 秒'" aria-label="整轮调用超时（秒）" />
+          <el-button v-if="form.timeoutSeconds != null" type="primary" link @click="form.timeoutSeconds = undefined">恢复默认</el-button>
+        </div>
+        <small>可设 1–60 秒，留空默认 {{ defaultTimeout }} 秒。初始化、工具发现和查询共用这段时间。</small>
+      </el-form-item>
       <el-form-item label="只读令牌" prop="token" :required="needsToken">
         <el-input v-model="form.token" type="password" show-password autocomplete="new-password" maxlength="4096"
           :placeholder="needsToken ? '填写令牌，无需 Bearer 前缀' : '留空保留原凭据'" />
@@ -30,12 +38,16 @@
         <el-input v-else v-model="form.callbackId" maxlength="19" placeholder="流程管理中的业务回调编号" />
         <small>只有查询流程处理回执时才需要关联。订单积压、库存预警可留空。</small>
       </el-form-item>
-      <el-alert v-if="row" type="warning" :closable="false" show-icon
+      <el-alert v-if="timeoutOnly" type="info" :closable="false" show-icon
+        title="仅调整超时，保留测试结果、工具授权、仓库和回执绑定。" />
+      <el-alert v-else-if="row" type="warning" :closable="false" show-icon
         title="保存后将停用本服务的工具和回执绑定，需要重新测试并授权。" />
     </el-form>
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="needsToken && !form.token" @click="submit">{{ row ? '保存并重置授权' : '保存服务' }}</el-button>
+      <el-button type="primary" :loading="saving" :disabled="needsToken && !form.token" @click="submit">
+        {{ timeoutOnly ? '保存超时设置' : row ? '保存并重置授权' : '保存服务' }}
+      </el-button>
     </template>
   </el-dialog>
 </template>
@@ -57,7 +69,7 @@ const canList = computed(() => hasPermission('workflow:callback:list'))
 const formRef = ref<FormInstance>()
 const form = reactive({
   name: props.row?.name ?? '', code: props.row?.code ?? '', endpoint: props.row?.endpoint ?? '',
-  token: '', callbackId: props.row?.callbackId ?? ''
+  token: '', callbackId: props.row?.callbackId ?? '', timeoutSeconds: props.row?.timeoutSeconds ?? undefined
 })
 // 仅填入公开地址。切换前不得携带此前为其他服务填写的令牌。
 function githubIssues() {
@@ -69,6 +81,22 @@ function githubIssues() {
   formRef.value?.clearValidate()
 }
 const needsToken = computed(() => !props.row || form.endpoint.trim() !== props.row.endpoint)
+/** 按正在填写的地址提示当前默认值。留空提交 null，实际时限由服务端判定。 */
+const defaultTimeout = computed(() => {
+  try {
+    const url = new URL(form.endpoint.trim())
+    return url.protocol === 'https:' && url.hostname === 'api.githubcopilot.com' ? 20 : 6
+  } catch {
+    return 6
+  }
+})
+// 与服务端比对相同的登记字段。变更地址、凭据或回调时仍明确提示需要重新授权。
+const timeoutOnly = computed(() => {
+  const row = props.row
+  return !!row && !needsToken.value && !form.token && form.code === row.code && form.name.trim() === row.name
+    && (form.callbackId || null) === (row.callbackId ?? null)
+    && (form.timeoutSeconds ?? null) !== (row.timeoutSeconds ?? null)
+})
 const rules: FormRules = {
   name: [{ required: true, whitespace: true, message: '请输入服务名称' }],
   code: [{ required: true, pattern: /^[A-Z][A-Z0-9_]{0,31}$/, message: '请以大写字母开头，仅用大写字母、数字和下划线' }],
@@ -106,10 +134,11 @@ async function submit() {
   try {
     await mcpApi.save(props.row?.id, {
       name: form.name.trim(), code: form.code, endpoint: form.endpoint.trim(),
+      timeoutSeconds: form.timeoutSeconds ?? null,
       callbackId: form.callbackId || null, token: form.token || undefined, revision: props.row?.revision
     })
     if (disposed) return
-    ElMessage.success('服务已保存，请测试连接并授权工具')
+    ElMessage.success(timeoutOnly.value ? '超时设置已保存，原有授权保持不变' : '服务已保存，请测试连接并授权工具')
     visible.value = false
     emit('success')
   } catch {
@@ -129,6 +158,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .preset { margin-bottom: 12px; }
+.timeout { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: 100%; }
 small { display: block; color: var(--el-text-color-secondary); line-height: 1.55; margin-top: 4px; }
 .el-select { width: 100%; }
 </style>

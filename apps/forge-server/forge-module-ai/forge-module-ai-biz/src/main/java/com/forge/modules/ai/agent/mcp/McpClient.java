@@ -52,7 +52,7 @@ class McpClient {
     }
 
     private Channel open(Server server, String token, boolean managed) {
-        return transport.connect(URI.create(server.endpoint()), token, managed);
+        return transport.connect(URI.create(server.endpoint()), token, managed, server.effectiveTimeoutSeconds());
     }
 
     /** 调试和 Agent 共用同一受限调用。真实参数在本地审核后提交，远端报错原文不可透传。 */

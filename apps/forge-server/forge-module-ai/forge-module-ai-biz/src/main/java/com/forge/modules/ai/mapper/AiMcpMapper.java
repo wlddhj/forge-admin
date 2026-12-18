@@ -28,9 +28,9 @@ public interface AiMcpMapper {
     int beginCall(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
                   @Param("tool") String tool, @Param("code") String code, @Param("remoteTool") String remoteTool);
 
-    /** 仅完成本租户尚未结束的这一次调用。 */
+    /** 仅完成本租户尚未结束的这一次调用，超时详情只写本地生成的阶段和时限。 */
     int finishCall(@Param("tenant") long tenant, @Param("key") String key, @Param("result") String result,
-                   @Param("elapsed") int elapsed);
+                   @Param("elapsed") int elapsed, @Param("timeoutDetail") String timeoutDetail);
 
     /** 按提交次序查看最近二十次查询。 */
     List<Call> recent(@Param("tenant") long tenant);

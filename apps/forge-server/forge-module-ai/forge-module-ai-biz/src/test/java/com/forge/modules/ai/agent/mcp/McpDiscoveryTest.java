@@ -74,7 +74,7 @@ class McpDiscoveryTest {
             sent.add(message);
             return backend.post(message);
         };
-        when(network.connect(eq(URI.create(server.endpoint())), eq("secret"), eq(true))).thenReturn(channel);
+        when(network.connect(eq(URI.create(server.endpoint())), eq("secret"), eq(true), eq(6))).thenReturn(channel);
         var catalog = client.probe(server, "secret");
         assertEquals(4, catalog.size());
         assertEquals(List.of("initialize", "notifications/initialized", "tools/list", "tools/list"),
@@ -113,7 +113,7 @@ class McpDiscoveryTest {
             return AgentJson.write(Map.of("jsonrpc", "2.0", "id", message.get("id"),
                     "result", Map.of("tools", List.of(), "nextCursor", "same-cursor")));
         };
-        when(network.connect(any(), any(), eq(true))).thenReturn(repeated);
+        when(network.connect(any(), any(), eq(true), eq(6))).thenReturn(repeated);
         assertThrows(McpFailure.class, () -> client.probe(server, "secret"));
         var json = JsonMapper.builder().build();
         for (String invalid : List.of("{\"pending\":1,\"overdue\":2}", "{\"pending\":-1,\"overdue\":0}",
