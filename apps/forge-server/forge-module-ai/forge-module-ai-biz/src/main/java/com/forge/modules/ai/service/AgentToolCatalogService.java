@@ -7,6 +7,7 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
+import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -72,21 +73,24 @@ public class AgentToolCatalogService {
         }
         Source source = source(config);
         Long tenant = registry.selectedTenant();
-        var declared = codes(config, source);
+        var declared = declared(config, source);
         // 目录保留停用项方便排查，但可用标记必须与租户白名单和当前人的知识授权一致。
         Set<String> available;
         if (source == Source.CONVERSATION && tenant != null) {
             var caller = ToolExecutionContext.of(UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
-            var entry = ConversationalAssistantGraph.isBuiltInAssistant(config)
-                    ? registry.assistantRun(caller) : registry.legacyRun(caller);
-            available = entry.forAgent(id, null, caller).availableTools(null).stream()
-                    .map(AgentTool::name).collect(Collectors.toSet());
+            var entry = interactive(config, source)
+                    ? registry.interactiveRun(caller, ConversationalAssistantGraph.isBuiltInAssistant(config))
+                    : registry.legacyRun(caller);
+            var visible = entry.forAgent(id, null, caller).availableTools(null);
+            // 普通目录查询不能暴露其他仓库。完整外部候选只在具有工具管理权限的白名单接口展示。
+            visible.stream().filter(tool -> tool instanceof McpAgentTool).map(AgentTool::definition).forEach(declared::add);
+            available = visible.stream().map(AgentTool::name).collect(Collectors.toSet());
         } else {
             var policy = tenant == null ? List.<String>of() : registry.tenantCodes(tenant, id);
             available = candidates(config).stream().map(Candidate::code)
                     .filter(code -> policy == null || policy.contains(code)).collect(Collectors.toSet());
         }
-        var tools = declared.stream().map(definitions::get)
+        var tools = declared.stream()
                 .map(tool -> item(tool, available.contains(tool.code()), List.of())).toList();
         return new AgentToolsResponse(config.getAgentCode(), config.getAgentName(), enabled(config), source, tools,
                 source == Source.BUSINESS_CONFIG ? available.stream().sorted().toList() : List.of());
@@ -99,8 +103,21 @@ public class AgentToolCatalogService {
             return AgentBusinessSettings.from(config, json).tools().stream().sorted()
                     .map(code -> new Candidate(code, code, AgentToolDefinition.Risk.RESTRICTED, false)).toList();
         }
-        return codes(config, source).stream().map(definitions::get)
+        var candidates = declared(config, source);
+        if (interactive(config, source)) candidates.addAll(registry.mcpDefinitions());
+        return candidates.stream()
                 .map(t -> new Candidate(t.code(), t.title(), t.risk(), t.requiresApproval())).toList();
+    }
+
+    private static boolean interactive(AiAgentConfig config, Source source) {
+        return source == Source.CONVERSATION && ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey());
+    }
+
+    /** 仅复制本地声明。平台全局列表不跨租户展示外部服务。 */
+    private List<AgentToolDefinition> declared(AiAgentConfig config, Source source) {
+        var result = new ArrayList<AgentToolDefinition>();
+        codes(config, source).forEach(code -> result.add(definitions.get(code)));
+        return result;
     }
 
     private Set<String> availableConversationCodes() {

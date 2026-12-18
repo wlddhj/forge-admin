@@ -104,7 +104,9 @@ public class AgentAccessPolicy {
 
     private List<String> filter(long tenant, long agent, Long teamId, Set<String> candidates) {
         var policy = codes(find(tenant, agent, 0));
-        var allowed = candidates.stream().filter(c -> policy == null || policy.contains(c)).sorted().toList();
+        // MCP 必须逐个明确授权，默认继承及团队角色都不能打开外部访问。
+        var allowed = candidates.stream().filter(c -> !c.startsWith("mcp_") || policy != null && teamId == null)
+                .filter(c -> policy == null || policy.contains(c)).sorted().toList();
         if (teamId == null || allowed.isEmpty()) return allowed;
         var member = members.selectOne(new LambdaQueryWrapper<AiAgentTeamMember>()
                 .eq(AiAgentTeamMember::getTenantId, tenant).eq(AiAgentTeamMember::getTeamId, teamId)

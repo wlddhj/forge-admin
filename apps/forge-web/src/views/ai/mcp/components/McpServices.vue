@@ -38,6 +38,10 @@
             <el-button v-if="row.checkedAt" type="primary" link :disabled="busy" @click="openTools(row)">
               {{ canManage ? '工具授权' : '查看工具' }}
             </el-button>
+            <el-button v-if="canDebug && row.tools.some(t => t.form && !t.reason && row.grants.includes(t.name))"
+              type="primary" link :disabled="busy || !directory.onlineAllowed" @click="openTrial(row)">
+              试查工具
+            </el-button>
             <template v-if="canRegister">
               <el-button type="primary" link :disabled="busy" @click="edit(row)">编辑</el-button>
               <el-button type="danger" link :disabled="busy" @click="remove(row)">删除</el-button>
@@ -64,6 +68,7 @@
     <McpServiceDialog v-if="editing" v-model="editing" :row="selected" @success="refresh" />
     <McpToolsDialog v-if="granting && selected" v-model="granting" :row="selected"
       :online="!!directory?.onlineAllowed" @success="refresh" @refresh="refresh" />
+    <McpTrialDialog v-if="trial && selected" v-model="trial" :row="selected" @refresh="refresh" />
     <McpDemoDialog v-if="demo" v-model="demo" />
   </section>
 </template>
@@ -77,6 +82,7 @@ import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import McpDemoDialog from './McpDemoDialog.vue'
 import McpServiceDialog from './McpServiceDialog.vue'
+import McpTrialDialog from './McpTrialDialog.vue'
 import McpToolsDialog from './McpToolsDialog.vue'
 
 /** 面板随租户和身份重建。操作完成后通知父页同时刷新回执绑定、服务目录和审计。 */
@@ -85,6 +91,8 @@ const emit = defineEmits<{ refresh: [] }>()
 const canRegister = computed(() => hasPermission('ai:mcp:register'))
 const canManage = computed(() => hasPermission('ai:mcp:manage'))
 const canReport = computed(() => hasPermission('ai:mcp:report'))
+const canDebug = computed(() => hasPermission('ai:mcp:debug'))
+const trial = ref(false)
 const editing = ref(false)
 const granting = ref(false)
 const demo = ref(false)
@@ -105,6 +113,10 @@ function refresh() {
 function edit(row?: McpService) {
   selected.value = row
   editing.value = true
+}
+function openTrial(row: McpService) {
+  selected.value = row
+  trial.value = true
 }
 function openTools(row: McpService) {
   selected.value = row

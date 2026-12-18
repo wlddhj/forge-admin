@@ -47,6 +47,9 @@
           <el-button link type="danger" :disabled="saving || !codes.length" @click="codes = []">全部关闭</el-button>
         </div>
         <p v-if="!policy.revision">当前沿用入口范围。首次保存后，只允许勾选的工具，新注册的工具默认关闭。</p>
+        <p v-if="policy.candidates.some(item => item.code.startsWith('mcp_'))">
+          MCP 工具默认关闭，仅供独立对话使用。发起人须有「在 Agent 中调用 MCP 工具」权限，每次调用都需人工审批，查询结果会发送给对话模型。
+        </p>
         <p v-if="!policy.candidates.length">该 Agent 没有声明可用工具。</p>
         <el-checkbox-group v-model="codes" :disabled="saving" aria-label="租户工具白名单">
           <div v-for="item in policy.candidates" :key="item.code" class="entry">

@@ -2,6 +2,8 @@ package com.forge.modules.ai.agent.tools;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.assistant.AssistantAccess;
+import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
@@ -34,6 +36,37 @@ public class ToolRegistry {
     private final ToolExecutionContext assistantCaller;
     private final AgentAccessPolicy policy;
     private final AgentAccessPolicy.Scope scope;
+
+    private McpAgentTool.Provider mcp;
+
+    /** 仅容器根目录持有提供者，派生目录不能再次扩张工具范围。 */
+    @Autowired
+    public void setMcpProvider(McpAgentTool.Provider provider) {
+        this.mcp = provider;
+    }
+
+    /** 租户配置候选来自本地授权快照，不把实例挂到全局工具目录。 */
+    public List<AgentToolDefinition> mcpDefinitions() {
+        if (mcp == null || selectedTenant() == null) return List.of();
+        return mcp.current().stream().map(AgentTool::definition).toList();
+    }
+
+    /** 仅供独立对话入口。恢复发起人的最新角色，之后仍须按 Agent 白名单逐项收窄。 */
+    public ToolRegistry interactiveRun(ToolExecutionContext caller, boolean assistant) {
+        var base = assistant ? assistantRun(caller) : legacyRun(caller);
+        if (mcp == null || assistantAccess == null || policy == null || !caller.hasUser() || caller.source() != null) {
+            return base;
+        }
+        var active = new ArrayList<AgentTool>(base.tools.values());
+        try {
+            active.addAll(assistantAccess.asCaller(caller, () -> AssistantAccess.has("ai:mcp:invoke")
+                    ? mcp.current() : List.<McpAgentTool>of()));
+        } catch (BusinessException denied) {
+            if (!Integer.valueOf(403).equals(denied.getCode())) throw denied;
+            return base;
+        }
+        return new ToolRegistry(active, aiMetrics, assistantAccess, base.assistantCaller, policy, null);
+    }
 
     /** 测试便捷构造(无指标) */
     public ToolRegistry(List<AgentTool> toolList) {
@@ -168,6 +201,13 @@ public class ToolRegistry {
         return scope == null ? null : scope.agent();
     }
 
+    /** 审批中断和从检查点重建的待办均展示本地服务与仓库，不依赖模型解释参数去向。 */
+    public String approvalLabel(String name) {
+        if (!(tools.get(name) instanceof McpAgentTool external)) return name;
+        return external.definition().title() + "（" + name + "）"
+                + "\n批准后将向该服务发送查询参数，处理后的结果会发给总结模型。";
+    }
+
     /** 查询当前工具的风险，未知工具不推测风险级别。 */
     public AgentToolDefinition.Risk risk(String name) {
         var tool = tools.get(name);
@@ -181,12 +221,26 @@ public class ToolRegistry {
             policy.check(scope, name, caller);
             if (requiresCaller(get(name))) {
                 assistantAccess.asCaller(scope.caller(), () -> {
+                    if (get(name) instanceof McpAgentTool external) external.check();
                     if (get(name) instanceof AssistantReadTool assistant && !assistant.allowed()) {
                         throw new BusinessException(403, "当前工具权限已失效");
                     }
                     return true;
                 });
             }
+        }
+    }
+
+    /** 模型读取外部证据前复核用户、租户、工具绑定和服务版本。跨进程失去引用时不自动重查。 */
+    public String mcpEvidence(String name, Object reference) {
+        if (scope == null || !(tools.get(name) instanceof McpAgentTool external)) return null;
+        try {
+            return AgentApprovalQueue.withTenant(scope.caller().tenantId(), () -> {
+                checkReplay(name, scope.caller());
+                return external.evidence(reference);
+            });
+        } catch (RuntimeException unavailable) {
+            return null;
         }
     }
 
@@ -220,6 +274,12 @@ public class ToolRegistry {
 
     private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
         var ids = scope == null ? List.<Long>of() : policy.check(scope, tool.name(), context);
+        if (tool instanceof McpAgentTool external) {
+            if (scope == null || scope.teamId() != null || !requiresCaller(tool)) {
+                throw new BusinessException(403, "MCP 工具仅限已授权的独立对话");
+            }
+            return assistantAccess.asCaller(scope.caller(), () -> external.read(args, () -> checkReplay(tool.name(), context)));
+        }
         if (tool instanceof DocumentSearchTool search) {
             if (scope == null) throw new BusinessException(403, "当前 Agent 未绑定个人知识库");
             return search.search(args, context, scope.tenant(), ids);

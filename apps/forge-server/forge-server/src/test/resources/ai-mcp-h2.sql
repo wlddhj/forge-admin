@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     user_id bigint NOT NULL,
     request_key char(36) NOT NULL,
     tool_code varchar(64) NOT NULL,
+    remote_tool varchar(128) DEFAULT NULL,
     service_code varchar(32) DEFAULT NULL,
     result_code varchar(24) NOT NULL,
     elapsed_ms int DEFAULT NULL,

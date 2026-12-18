@@ -7,7 +7,7 @@ import Mcp from '../index.vue'
 import CallbackReceipt from '@/views/workflow/instance/components/CallbackReceipt.vue'
 
 const api = vi.hoisted(() => ({ setting: vi.fn(), change: vi.fn(), receipt: vi.fn(), directory: vi.fn(), save: vi.fn(),
-  grant: vi.fn(), remove: vi.fn(), probe: vi.fn(), report: vi.fn(), demoTools: vi.fn(), demo: vi.fn() }))
+  trial: vi.fn(), grant: vi.fn(), remove: vi.fn(), probe: vi.fn(), report: vi.fn(), demoTools: vi.fn(), demo: vi.fn() }))
 const permissions = ['ai:mcp:query', 'ai:mcp:manage', 'ai:mcp:use', 'workflow:instance:query', 'workflow:callback:query']
 const user = reactive({ tenantId: 7, userInfo: { userId: 71, permissions } })
 vi.mock('@/api/system', () => ({
@@ -35,6 +35,17 @@ const registered: McpService = {
   tools: [{ name: 'inventory_alert_summary', title: '库存预警', reason: null },
     { name: 'update_order', title: '其他工具', reason: '存在写入风险' }],
   grants: ['inventory_alert_summary']
+}
+
+const github: McpService = {
+  ...registered, code: 'GITHUB_ISSUES', name: 'GitHub Issues', endpoint: null, grants: ['issue_read'],
+  tools: [{ name: 'issue_read', title: 'Issue 详情', reason: null, form: {
+    github: true, repository: 'octocat/Hello-World', agentCode: 'mcp_issue_read_sample',
+    schema: { required: ['issue_number'], properties: {
+      issue_number: { type: 'integer', minimum: 1 }, perPage: { type: 'integer', default: 5, maximum: 20 },
+      state: { type: 'string', enum: ['OPEN', 'CLOSED'] }, labels: { type: 'array', items: { type: 'string' } }
+    } }
+  } }]
 }
 
 async function online() {
@@ -158,6 +169,51 @@ describe('租户 MCP 接入和流程回执', () => {
     expect(api.report).not.toHaveBeenCalled()
     expect(api.setting).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).toContain('发现 2 个工具')
+  })
+
+  it('GitHub 动态工具授权须绑定仓库，管理权限不包含试查', async () => {
+    const service = { ...github, grants: [], tools: [{ ...github.tools[0],
+      form: { ...github.tools[0].form!, repository: null, agentCode: null } }] }
+    api.directory.mockResolvedValue({ onlineAllowed: true, services: [service] })
+    wrapper = mount(Mcp, { global: dialogs })
+    await flushPromises()
+    expect(button('试查工具')).toBeUndefined()
+    await button('工具授权').trigger('click')
+    await flushPromises()
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    expect(button('保存授权').attributes('disabled')).toBeDefined()
+    await wrapper.get('input#mcp-repository').setValue('octocat/Hello-World')
+    await button('保存授权').trigger('click')
+    await flushPromises()
+    expect(api.grant).toHaveBeenCalledWith(service, ['issue_read'], 'octocat/Hello-World')
+    expect(api.trial).not.toHaveBeenCalled()
+  })
+
+  it('试查使用授权版本与表单参数，省略空字段，结果按纯文本展示且切换租户即清除', async () => {
+    user.userInfo.permissions = ['ai:mcp:query', 'ai:mcp:debug']
+    api.directory.mockResolvedValue({ onlineAllowed: true, services: [github] })
+    api.trial.mockResolvedValue({ success: true, message: '<b>测试 Issue</b>' })
+    api.setting.mockResolvedValue({ ...profile, calls: [{ ...profile.calls[0], toolCode: 'MCP_TRIAL', remoteTool: 'issue_read' }] })
+    wrapper = mount(Mcp, { global })
+    await flushPromises()
+    expect(wrapper.get('[title="MCP_TRIAL"]').text()).toContain('issue_read')
+    await button('试查工具').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('octocat/Hello-World')
+    const submit = () => Array.from(document.body.querySelectorAll('button')).find(el => el.textContent?.trim() === '开始试查')!
+    expect(submit().disabled).toBe(true)
+    const input = wrapper.findAllComponents({ name: 'ElInputNumber' })[0]
+    input.vm.$emit('update:modelValue', 42)
+    await flushPromises()
+    submit().click()
+    await flushPromises()
+    expect(api.trial).toHaveBeenCalledWith(github, 'issue_read', { issue_number: 42, perPage: 5 }, expect.any(AbortSignal))
+    expect(document.body.querySelector('pre')?.textContent).toBe('<b>测试 Issue</b>')
+    expect(document.body.querySelector('pre b')).toBeNull()
+    user.tenantId = 8
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('测试 Issue')
+    expect(api.trial.mock.calls[0][3].aborted).toBe(true)
   })
 
   it('声明不支持的工具不可选，撤销授权提交空清单及已读版本', async () => {

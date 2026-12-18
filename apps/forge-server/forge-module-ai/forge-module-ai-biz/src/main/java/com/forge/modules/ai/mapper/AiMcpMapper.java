@@ -24,9 +24,9 @@ public interface AiMcpMapper {
     /** 租户所有真实请求共享预算，回执另传启用版本，测试与汇总传空。 */
     int acquire(@Param("tenant") long tenant, @Param("revision") Integer revision, @Param("quota") int quota);
 
-    /** 外部通信前先登记调用，审计不可用时禁止出站。 */
+    /** 外部通信前先登记调用。动态调用只记已授权的远端工具名，审计不可用时禁止出站。 */
     int beginCall(@Param("tenant") long tenant, @Param("user") long user, @Param("key") String key,
-                  @Param("tool") String tool, @Param("code") String code);
+                  @Param("tool") String tool, @Param("code") String code, @Param("remoteTool") String remoteTool);
 
     /** 仅完成本租户尚未结束的这一次调用。 */
     int finishCall(@Param("tenant") long tenant, @Param("key") String key, @Param("result") String result,

@@ -13,6 +13,7 @@ export interface McpOption {
 /** 最近调用只返回工具、服务、结果分类、耗时及提交时间（秒）。 */
 export interface McpCall {
   toolCode: string
+  remoteTool?: string | null
   serviceCode: string | null
   resultCode: string
   elapsedMs: number | null
@@ -36,11 +37,31 @@ export interface McpProfile {
 /** 服务端已校验的本地文案，缺少回执时不推断接收方状态。 */
 export interface McpReceipt { available: boolean; message: string }
 
+/** 服务端收窄后的平面字段。不会把远端说明、正则或脚本交给页面执行。 */
+export interface McpField {
+  type: 'string' | 'boolean' | 'integer' | 'number' | 'array'
+  enum?: string[]
+  minimum?: number
+  maximum?: number
+  minLength?: number
+  maxLength?: number
+  minItems?: number
+  maxItems?: number
+  items?: McpField
+  default?: number
+}
+
 /** 远端工具经服务端核验后的本地说明。reason 非空表示仅展示，不可授权。 */
 export interface McpTool {
   name: string
   title: string
   reason: string | null
+  form?: {
+    github: boolean
+    repository: string | null
+    agentCode: string | null
+    schema: { properties: Record<string, McpField>; required: string[] }
+  } | null
 }
 
 /** 已保存的服务只在登记人员视图返回地址。最近发现时间为秒级时间戳。 */
@@ -69,7 +90,7 @@ export interface McpSave {
   revision?: number
 }
 
-/** 连接测试和汇总查询仅展示后端固定格式的说明。 */
+/** 连接测试及调用结果只展示服务端处理后的纯文本。 */
 export interface McpOutcome { success: boolean; message: string }
 
 const services = '/ai/mcp/services'
@@ -93,8 +114,12 @@ export const mcpApi = {
   probe: (row: McpService, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/probe', null, { signal, params: { revision: row.revision } }).then(r => r.data),
   /** 完整替换指定服务的只读授权。空数组表示全部撤销。 */
-  grant: (row: McpService, tools: string[]) =>
-    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools }),
+  grant: (row: McpService, tools: string[], repository?: string) =>
+    request.put(services + '/' + row.id + '/grants', { revision: row.revision, tools, repository }),
+  /** 手动试查已授权的工具。GitHub 仓库从服务授权读取，浏览器不传入仓库、令牌或地址。 */
+  trial: (row: McpService, name: string, args: Record<string, unknown>, signal: AbortSignal) =>
+    request.post<McpOutcome>(services + '/' + row.id + '/trial', { revision: row.revision, name, arguments: args },
+      { signal }).then(r => r.data),
   /** 手动查询服务当前版本中授权的无参业务汇总。 */
   report: (row: McpService, name: string, signal: AbortSignal) =>
     request.post<McpOutcome>(services + '/' + row.id + '/reports/' + encodeURIComponent(name), null,

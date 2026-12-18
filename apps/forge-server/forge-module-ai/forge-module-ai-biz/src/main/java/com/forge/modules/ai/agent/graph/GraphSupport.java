@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.graph;
 
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,6 +26,11 @@ final class GraphSupport {
      * （含"决策信息缺失"分支——团队版漂移已合并回此处）
      */
     static String describePendingCalls(AgentGraphState state, ObjectMapper objectMapper) {
+        return describePendingCalls(state, objectMapper, null);
+    }
+
+    /** MCP 的运行编码包含授权指纹。审批时同时展示本地服务和固定仓库，方便核对参数的实际去向。 */
+    static String describePendingCalls(AgentGraphState state, ObjectMapper objectMapper, ToolRegistry registry) {
         Object decisionObj = state.value(AgentGraphState.DECISION).orElse(null);
         if (!(decisionObj instanceof Map<?, ?> decision)) {
             return "（决策信息缺失）";
@@ -36,7 +42,8 @@ final class GraphSupport {
         StringBuilder sb = new StringBuilder();
         for (Object call : calls) {
             if (call instanceof Map<?, ?> c) {
-                sb.append("工具: ").append(c.get("tool"));
+                String name = String.valueOf(c.get("tool"));
+                sb.append("工具: ").append(registry == null ? name : registry.approvalLabel(name));
                 Object args = c.get("args");
                 if (args != null) {
                     try {

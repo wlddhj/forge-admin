@@ -9,6 +9,7 @@ import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Outcome;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Save;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Trial;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -109,6 +110,14 @@ public class AiMcpServiceController {
     public Result<Outcome> report(@PathVariable @Positive long id, @RequestParam @Positive int revision,
                                   @PathVariable String name) {
         return Result.success(service.report(id, revision, name));
+    }
+
+    /** 按已授权工具的本地参数约定进行一次只读试查，不保存外部参数和响应。 */
+    @PostMapping("/{id}/trial")
+    @PreAuthorize(VIEW + " and hasAuthority('ai:mcp:debug')")
+    @Operation(summary = "试查已授权的 MCP 只读工具")
+    public Result<Outcome> trial(@PathVariable @Positive long id, @Valid @RequestBody Trial input) {
+        return Result.success(service.trial(id, input));
     }
 
     /** 查看内置演示服务的只读和被拦截工具。 */

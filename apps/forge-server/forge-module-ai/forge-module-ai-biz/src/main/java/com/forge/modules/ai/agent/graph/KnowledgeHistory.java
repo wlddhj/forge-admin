@@ -13,9 +13,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-/** 构造仅供本次模型请求读取的工具历史。原始状态和审批凭据始终只保留文档坐标。 */
+/** 构造仅供本次模型请求读取的工具历史。原始状态和审批凭据仅保留文档坐标或外部证据引用。 */
 record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence, List<String> labels) {
     private static final Pattern LABEL = Pattern.compile("\\[D\\d+:[a-zA-Z]+:\\d+-\\d+]");
+
+    /** 外部工具调用无论成功或失败都结束本轮工具规划，防止外部文本驱动新的调用。 */
+    static boolean hasExternal(AgentGraphState state) {
+        List<?> history = state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of());
+        return history.stream().anyMatch(item -> item instanceof Map<?, ?> row
+                && row.get("tool") instanceof String name && name.startsWith("mcp_"));
+    }
 
     /** 原生协议、JSON 回退和强制总结都从原始引用重新读取。失效引用及旧版片段不可降级为原文。 */
     static KnowledgeHistory read(AgentGraphState state, ToolRegistry registry) {
@@ -25,6 +32,17 @@ record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence
         boolean searched = false;
         boolean other = false;
         for (Object item : history) {
+            if (item instanceof Map<?, ?> entry && entry.get("tool") instanceof String name
+                    && name.startsWith("mcp_") && "SUCCESS".equals(entry.get("status"))) {
+                var copy = new LinkedHashMap<Object, Object>(entry);
+                String data = registry.mcpEvidence(name, entry.get("result"));
+                copy.remove("args");
+                copy.put("result", data == null ? "外部查询结果已失效，请勿据此作答" : data);
+                if (data == null) copy.put("status", "FAILED");
+                else other = true;
+                records.add(copy);
+                continue;
+            }
             if (!(item instanceof Map<?, ?> row) || !DocumentSearchTool.CODE.equals(row.get("tool"))) {
                 records.add(item);
                 if (item instanceof Map<?, ?> entry && "SUCCESS".equals(entry.get("status"))) other = true;

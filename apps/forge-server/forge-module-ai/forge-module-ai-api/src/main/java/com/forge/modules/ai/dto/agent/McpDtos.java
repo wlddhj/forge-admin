@@ -25,8 +25,8 @@ public final class McpDtos {
     public record Option(String code, String name, String callbackId, boolean credentialReady,
                          String serviceId, Integer serviceRevision) {}
 
-    /** 单次查询审计，不存业务参数、第三方文本或模型输入。 */
-    public record Call(String toolCode, String serviceCode, String resultCode, Integer elapsedMs,
+    /** 单次查询审计，动态调用另含工具名。不存业务参数、第三方文本或模型输入。 */
+    public record Call(String toolCode, String remoteTool, String serviceCode, String resultCode, Integer elapsedMs,
                        LocalDateTime createTime) {}
 
     /** 区分部署开关、租户登记与实际可用性。agentAllowed 单独表示当前业务 Agent 的授权。 */

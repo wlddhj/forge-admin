@@ -34,11 +34,11 @@
       </section>
       <section v-if="profile" class="panel">
         <header><strong>最近调用</strong><span>本租户最近 20 次测试与查询</span></header>
-        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。超时 {{ profile.timeoutSeconds }} 秒，响应合计最多 {{ profile.maxBytes / 1024 }} KiB。</p>
+        <p>本租户的测试与查询共享每 60 秒 {{ profile.perMinute }} 次额度。超时 {{ profile.timeoutSeconds }} 秒，普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，GitHub 官方服务最多 512 KiB。</p>
         <ul v-if="profile.calls.length">
           <li v-for="(call, index) in profile.calls" :key="index">
             <time>{{ formatDateTime(call.createTime, true) }}</time>
-            <span :title="call.toolCode">{{ toolName(call.toolCode) }}</span>
+            <span :title="call.toolCode">{{ toolName(call.toolCode) }}<code v-if="call.remoteTool"> · {{ call.remoteTool }}</code></span>
             <span>{{ call.serviceCode || '未登记服务' }}</span>
             <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="call.resultCode" />
             <span class="duration">{{ call.elapsedMs == null ? '—' : call.elapsedMs + ' ms' }}</span>

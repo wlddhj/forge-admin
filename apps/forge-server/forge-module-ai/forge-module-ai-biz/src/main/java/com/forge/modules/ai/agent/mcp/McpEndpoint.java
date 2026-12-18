@@ -46,7 +46,7 @@ final class McpEndpoint implements AutoCloseable {
                 var resolved = List.of(future.get(Math.min(deadline - System.nanoTime(),
                         TimeUnit.SECONDS.toNanos(2)), TimeUnit.NANOSECONDS));
                 if (resolved.isEmpty() || !resolved.stream().allMatch(McpEndpoint::isPublic)) {
-                    throw new McpFailure(Reason.DENIED);
+                    throw new McpFailure(Reason.ADDRESS);
                 }
                 return resolved;
             } catch (TimeoutException timeout) {

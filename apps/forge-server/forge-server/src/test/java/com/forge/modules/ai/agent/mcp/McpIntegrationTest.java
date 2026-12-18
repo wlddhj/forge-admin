@@ -15,11 +15,15 @@ import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
+import com.forge.modules.ai.agent.tools.AssistantToolAccess;
+import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.controller.admin.AiMcpController;
 import com.forge.modules.ai.controller.admin.AiMcpServiceController;
@@ -27,12 +31,16 @@ import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Save;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Trial;
 import com.forge.modules.ai.dto.agent.McpDtos.Change;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
+import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiMcpMapper;
 import com.forge.modules.ai.mapper.AiMcpServiceMapper;
+import com.forge.modules.ai.service.AgentToolCatalogService;
+import com.forge.modules.ai.service.AiAgentConfigService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,6 +63,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -62,6 +72,7 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -81,12 +92,14 @@ class McpIntegrationTest {
     private static final Server OTHER = new Server(8L, "ERP", "另一个租户", 19L, "https://other.example/mcp");
     private static final String DIGEST = "a".repeat(64);
     private static final String[] ALL = {"ai:mcp:query", "ai:mcp:manage", "ai:mcp:use", "ai:mcp:register", "ai:mcp:report",
-            "workflow:instance:query", "workflow:callback:query"};
+            "ai:mcp:debug", "ai:mcp:invoke", "ai:agent:run", "workflow:instance:query", "workflow:callback:query"};
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
     private AiMcpController api;
     private AiMcpServiceController admin;
+    private ToolRegistry registry;
+    private AgentCatalog catalog;
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
 
@@ -115,12 +128,15 @@ class McpIntegrationTest {
         session.getConfiguration().addMapper(AiAgentAccessMapper.class);
         var configs = session.getMapper(AiAgentConfigMapper.class);
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, null, tenants, null);
-        var registry = new ToolRegistry(List.of(), null, null, policy);
+        // 仅替代后台用户加载，权限判断仍使用随登录切换的真实 Spring Security 上下文。
+        var identity = mock(AssistantToolAccess.class);
+        when(identity.asCaller(any(), any())).thenAnswer(inv -> inv.<Supplier<?>>getArgument(1).get());
+        registry = new ToolRegistry(List.of(), null, identity, policy);
         var definition = mock(AgentDefinition.class);
         when(definition.spec()).thenReturn(new AgentDefinition.Spec(McpReceiptSource.AGENT_CODE, "诊断",
                 McpReceiptSource.SOURCE, "workflow-instance", "排查", List.of(McpReceiptSource.TOOL), 2, 1, 35));
         var json = JsonMapper.builder().build();
-        var catalog = new AgentCatalog(List.of(definition), configs, json);
+        catalog = new AgentCatalog(List.of(definition), configs, json);
         login(7, ALL);
         catalog.run(null);
         var beans = new StaticListableBeanFactory();
@@ -140,6 +156,8 @@ class McpIntegrationTest {
                 new CryptoUtils("test-mcp-local-only")));
         var service = transactional(new McpService(tenants, properties, session.getMapper(AiMcpMapper.class), configs,
                 catalog, registry, beans.getBeanProvider(McpReceiptSource.class), remote, json, directory));
+        beans.addBean("mcpService", service);
+        registry.setMcpProvider(new McpAgentTool.Provider(directory, tenants, beans.getBeanProvider(McpService.class)));
         var controller = new ProxyFactory(new AiMcpController(service));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiMcpController) controller.getProxy();
@@ -292,6 +310,120 @@ class McpIntegrationTest {
 
     private Item only() {
         return admin.list().getData().services().getFirst();
+    }
+
+    private long github() {
+        admin.create(new Save("GITHUB", "GitHub Issues", "https://api.githubcopilot.com/mcp/x/issues/readonly",
+                null, "test-token-seven", null));
+        long id = Long.parseLong(only().id());
+        var definition = McpTools.inspect(JsonMapper.builder().build().readTree("""
+                {"name":"list_issues","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object",
+                "properties":{"owner":{"type":"string"},"repo":{"type":"string"},"perPage":{"type":"number"}},
+                "required":["owner","repo"]}}
+                """), false, true);
+        when(remote.probe(any(), eq("test-token-seven"))).thenReturn(List.of(definition));
+        assertTrue(admin.probe(id, 1).getData().success());
+        assertThrows(BusinessException.class, () -> admin.grant(id, new Grant(2, List.of("list_issues"))));
+        assertThrows(BusinessException.class, () -> admin.trial(id, new Trial(2, "list_issues", Map.of())));
+        admin.grant(id, new Grant(2, List.of("list_issues"), "octocat/Hello-World"));
+        return id;
+    }
+
+    @Test
+    void trialUsesTheGrantedRepositoryOnlyAndChecksRevocationAfterCall() {
+        long id = github();
+        var input = new Trial(3, "list_issues", Map.of());
+        assertThrows(BusinessException.class, () -> admin.trial(id, new Trial(3, "list_issues", Map.of("repo", "other"))));
+        login(7, "ai:mcp:query", "ai:mcp:manage", "ai:mcp:invoke");
+        assertThrows(AccessDeniedException.class, () -> admin.trial(id, input));
+        login(8, ALL);
+        assertThrows(BusinessException.class, () -> admin.trial(id, input));
+        assertTrue(registry.mcpDefinitions().isEmpty());
+        login(7, "ai:mcp:query", "ai:mcp:debug");
+        when(remote.invoke(any(), eq("test-token-seven"), any(), any(), any())).thenAnswer(inv -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertEquals(Map.of("owner", "octocat", "repo", "Hello-World", "perPage", 5), inv.getArgument(3));
+            inv.<Runnable>getArgument(4).run();
+            return "Issue #42";
+        });
+        tx.executeWithoutResult(status -> assertEquals("Issue #42", admin.trial(id, input).getData().message()));
+        assertEquals("MCP_TRIAL", api.setting().getData().calls().getFirst().toolCode());
+        login(7, ALL);
+        when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            admin.grant(id, new Grant(3, List.of()));
+            return "撤权前的结果";
+        });
+        var stopped = admin.trial(id, input).getData();
+        assertFalse(stopped.success());
+        assertFalse(stopped.message().contains("撤权前"));
+    }
+
+    @Test
+    void explicitAgentGrantRequiresIndividualInvocationAndRevocationInvalidatesReceipts() {
+        long id = github();
+        String code = registry.mcpDefinitions().getFirst().code();
+        var user = ToolExecutionContext.of(71L, 7L);
+        assertTrue(registry.interactiveRun(user, true).forAgent(61L, null, user).availableTools(null).isEmpty());
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
+                AgentJson.write(List.of(code)));
+        assertFalse(registry.legacyRun(user).forAgent(61L, null, user).isAllowed(code, null));
+        assertFalse(registry.interactiveRun(user, true).forAgent(61L, 1L, user).isAllowed(code, null));
+        login(7, "ai:agent:run", "ai:mcp:debug");
+        assertFalse(registry.interactiveRun(user, false).forAgent(61L, null, user).isAllowed(code, null));
+        login(7, "ai:agent:run", "ai:mcp:invoke");
+        var run = registry.interactiveRun(user, true).forAgent(61L, null, user);
+        assertTrue(run.hasHighRisk(List.of(code)));
+        assertFalse(run.describeTools().contains("test-token-seven"));
+        assertTrue(run.describeTools().contains("octocat/Hello-World"));
+        when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            return "Issue #71";
+        });
+        var output = (AgentToolOutput) run.execute(code, Map.of("perPage", 3), user);
+        String receipt = AgentJson.write(output.modelData());
+        assertFalse(receipt.contains("Issue #71"));
+        assertTrue(run.mcpEvidence(code, receipt).contains("Issue #71"));
+        assertNull(registry.interactiveRun(user, true).forAgent(61L, null, user).mcpEvidence(code, receipt));
+        login(7, "ai:agent:run");
+        assertNull(run.mcpEvidence(code, receipt));
+        login(7, ALL);
+        var audit = api.setting().getData().calls().getFirst();
+        assertEquals("MCP_AGENT", audit.toolCode());
+        assertEquals("list_issues", audit.remoteTool());
+        assertTrue(admin.probe(id, 3).getData().success());
+        assertEquals(code, registry.mcpDefinitions().getFirst().code());
+        admin.grant(id, new Grant(4, List.of()));
+        assertThrows(BusinessException.class, () -> run.checkReplay(code, user));
+        assertNull(run.mcpEvidence(code, receipt));
+        admin.grant(id, new Grant(5, List.of("list_issues"), "octocat/Hello-World"));
+        String next = registry.mcpDefinitions().getFirst().code();
+        assertFalse(code.equals(next));
+        assertTrue(registry.interactiveRun(user, true).forAgent(61L, null, user).availableTools(null).isEmpty());
+        admin.grant(id, new Grant(6, List.of("list_issues"), "octocat/example"));
+        assertFalse(next.equals(registry.mcpDefinitions().getFirst().code()));
+        verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void agentDirectoryDoesNotRevealOtherRepositoriesToReaders() {
+        github();
+        var config = new AiAgentConfig();
+        config.setId(61L);
+        config.setGraphKey(ConversationalAssistantGraph.GRAPH_KEY);
+        config.setAgentCode("chat-test");
+        var agents = mock(AiAgentConfigService.class);
+        when(agents.getById(61L)).thenReturn(config);
+        var views = new AgentToolCatalogService(registry, catalog, agents, JsonMapper.builder().build());
+        String code = views.candidates(config).getFirst().code();
+        assertTrue(views.get(61L).tools().isEmpty());
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
+                AgentJson.write(List.of(code)));
+        login(7, "ai:agent:query", "ai:agent:run");
+        assertTrue(views.get(61L).tools().isEmpty());
+        login(7, "ai:agent:query", "ai:agent:run", "ai:mcp:invoke");
+        assertEquals(code, views.get(61L).tools().getFirst().definition().code());
+        assertFalse(AgentJson.write(views.list()).contains("octocat"));
     }
 
     private long prepareOnline() {

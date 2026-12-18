@@ -114,7 +114,8 @@ public class AgentCapabilityService {
             if (!settings.sources().contains(spec.source())) issues.add("配置与业务定义的调用来源不一致");
             sources = List.of(spec.source());
         }
-        var active = business || globalOnly ? null : conversationTools(id, assistant, scheduled);
+        var active = business || globalOnly ? null : conversationTools(id, assistant, scheduled,
+                !scheduled && ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey()));
         int documentCount = active == null ? 0 : active.documentCount();
         var allowed = business && !globalOnly ? tools.tenantCodes(tenant, id) : null;
         List<Tool> available = business ? candidates(spec, settings).stream()
@@ -205,9 +206,9 @@ public class AgentCapabilityService {
         return List.copyOf(result);
     }
 
-    private ToolRegistry conversationTools(long id, boolean assistant, boolean scheduled) {
+    private ToolRegistry conversationTools(long id, boolean assistant, boolean scheduled, boolean interactive) {
         var scope = ToolExecutionContext.of(scheduled ? 0L : UserContext.getCurrentUserId(), TenantContextHolder.getTenantId());
-        var active = assistant ? tools.assistantRun(scope) : tools.legacyRun(scope);
+        var active = interactive ? tools.interactiveRun(scope, assistant) : tools.legacyRun(scope);
         return active.forAgent(id, null, scope);
     }
 

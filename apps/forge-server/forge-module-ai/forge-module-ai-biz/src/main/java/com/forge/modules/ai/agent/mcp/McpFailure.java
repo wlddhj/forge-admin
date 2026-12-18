@@ -4,7 +4,9 @@ package com.forge.modules.ai.agent.mcp;
 final class McpFailure extends RuntimeException {
     enum Reason {
         DISABLED("接入已关闭或服务登记已变更"),
-        DENIED("请核对服务地址、操作权限、工具授权和业务范围"),
+        DENIED("请核对操作权限、工具授权和业务范围"),
+        ADDRESS("服务域名解析到非公网地址，已阻止连接。请检查后端 DNS 和代理的 Fake-IP 排除规则，包括域名别名"),
+        REMOTE_ERROR("远端工具未完成查询，请核对参数、仓库名称和令牌读取权限"),
         LIMITED("查询过于频繁，请稍后再试"),
         CREDENTIAL("服务凭据缺失、过期或被拒绝，请联系运维人员"),
         TIMEOUT("接收方响应超时"),

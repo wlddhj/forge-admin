@@ -16,7 +16,7 @@ public final class AgentAccessDtos {
     /** 兼容业务配置只知道工具编码，不声明可信的业务参数。 */
     public record Candidate(String code, String title, Risk risk, boolean requiresApproval) {}
 
-    /** revision 为零时沿用原入口候选范围，首次保存后只开放明确选中的编码。 */
+    /** 未配置时继承入口原有工具，MCP 始终需要明确勾选。保存后只开放选中的编码。 */
     public record Policy(int revision, List<Candidate> candidates, List<String> codes) {}
 
     /** 传入读取时的版本和完整白名单，空数组关闭全部工具。 */

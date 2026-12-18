@@ -30,6 +30,7 @@ import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
+import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.AssistantToolAccess;
@@ -823,6 +824,60 @@ class AgentApprovalRecoveryIntegrationTest {
         assertEquals(1, toolCalls.get());
         assertFalse(prompts.getLast().contains("仅供核验"));
         assertTrue(prompts.getLast().contains(DocumentSearchTool.MISSING));
+    }
+
+    /** 复用生产审批图和恢复队列，模拟 MCP 工具与模型两个外部边界。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"approve", "revoke", "reject"})
+    void mcpRequiresExplicitBindingAndApprovalBeforeSingleReadAndSummary(String mode) {
+        String code = "mcp_list_issues_12ab";
+        var provider = mock(McpAgentTool.Provider.class);
+        var tool = mock(McpAgentTool.class);
+        when(tool.name()).thenReturn(code);
+        when(tool.definition()).thenReturn(new AgentToolDefinition(code, "GITHUB · Issue 列表 · octocat/Hello-World",
+                "MCP", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true, "只读查询", AgentToolDefinition.objectSchema(Map.of())));
+        when(tool.highRisk()).thenReturn(true);
+        when(tool.effect()).thenReturn(Effect.READ);
+        when(tool.read(any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(1).run();
+            toolCalls.incrementAndGet();
+            return new AgentToolOutput(Map.of("ref", "test-ref"), null, "已查询");
+        });
+        when(tool.evidence(any())).thenReturn("合成外部正文");
+        when(provider.current()).thenReturn(List.of(tool));
+        tools.setMcpProvider(provider);
+        doAnswer(call -> {
+            SecurityContextHolder.getContext().setAuthentication(
+                    new TestingAuthenticationToken("caller", null, "ai:agent:run", "ai:mcp:invoke"));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+        var policy = access.tools(config.getId());
+        assertTrue(policy.candidates().stream().anyMatch(candidate -> candidate.code().equals(code)));
+        assertFalse(policy.codes().contains(code));
+        access.updateTools(config.getId(), new ToolUpdate(0, List.of(code)));
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            decisions.incrementAndGet();
+            return response("""
+                    {"action":"tool","calls":[{"tool":"mcp_list_issues_12ab","args":{}}]}
+                    """);
+        });
+        when(llm.stream(any(), any())).thenAnswer(inv -> {
+            prompts.add(inv.<ChatRequest>getArgument(0).getContent());
+            return reactor.core.publisher.Flux.just("{\"content\":\"核验完成\"}");
+        });
+        var waiting = start(false);
+        var todo = pending(waiting.getId());
+        assertTrue(todo.getContent().contains("octocat/Hello-World"));
+        assertEquals(0, toolCalls.get());
+        if ("revoke".equals(mode)) access.updateTools(config.getId(), new ToolUpdate(1, List.of()));
+        transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), !"reject".equals(mode), "确认"));
+        worker().recover();
+        assertEquals("SUCCEEDED", runs.selectById(waiting.getId()).getStatus());
+        assertEquals(1, decisions.get());
+        assertEquals("approve".equals(mode) ? 1 : 0, toolCalls.get());
+        assertEquals("approve".equals(mode), prompts.stream().anyMatch(prompt -> prompt.contains("合成外部正文")));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_checkpoint WHERE run_id=? AND state LIKE '%合成外部正文%'",
+                Integer.class, waiting.getId()));
     }
 
     @ParameterizedTest

@@ -11,6 +11,7 @@ import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Directory;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
@@ -21,10 +22,12 @@ import com.forge.modules.ai.dto.agent.McpDtos.Option;
 import com.forge.modules.ai.dto.agent.McpDtos.Setting;
 import com.forge.modules.ai.mapper.AiMcpServiceMapper;
 import lombok.RequiredArgsConstructor;
+import tools.jackson.core.JacksonException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -106,7 +109,9 @@ public class McpDirectory {
                 || !selected.isEmpty() && (!usable(tenant, row) && !grants(row).containsAll(selected))) {
             throw new BusinessException(403, "请仅选择当前服务已发现且允许使用的工具");
         }
-        persist(tenant, row, row.catalog(), selected, false);
+        if (AgentJson.write(selected).length() > 512) throw new BusinessException("已选工具名称过长，请减少授权数量");
+        var catalog = tools(row).stream().map(t -> bind(tenant, row, t, selected.contains(t.name()), input.repository())).toList();
+        persist(tenant, row, AgentJson.write(catalog), selected, false);
     }
 
     /** 仅接收内部测试产生的安全快照。保留名称和契约均未改变的原授权，绝不自动授权新工具。 */
@@ -115,13 +120,42 @@ public class McpDirectory {
         if (tenant != tenant("ai:mcp:register") || !usable(tenant, row)) throw conflict();
         var previous = tools(row);
         var granted = grants(row);
-        var retained = discovered.stream().filter(Tool::allowed).filter(previous::contains)
-                .map(Tool::name).filter(granted::contains).toList();
-        persist(tenant, row, AgentJson.write(discovered), retained, true);
+        var retained = new ArrayList<String>();
+        var catalog = new ArrayList<Tool>();
+        for (var tool : discovered) {
+            var prior = previous.stream().filter(t -> t.name().equals(tool.name())).findFirst().orElse(null);
+            if (tool.allowed() && prior != null && prior.allowed() && granted.contains(tool.name())
+                    && unbound(prior).equals(tool)) {
+                retained.add(tool.name());
+                catalog.add(prior);
+            } else catalog.add(tool);
+        }
+        persist(tenant, row, AgentJson.write(catalog), retained, true);
+    }
+
+    /** 授权实例的工具编码与服务、首次授权版本及仓库绑定。撤权后重新勾选不会恢复旧 Agent 白名单。 */
+    private Tool bind(long tenant, Row row, Tool tool, boolean selected, String repository) {
+        if (tool.form() == null) return tool;
+        if (!selected) return unbound(tool);
+        var form = tool.form();
+        String repo = form.github() ? McpArguments.repository(repository) : null;
+        if (form.agentCode() != null && Objects.equals(repo, form.repository())) return tool;
+        if (!usable(tenant, row)) throw new BusinessException(403, "服务停用期间只能撤销授权");
+        String key = DigestUtil.sha256Hex(tenant + ":" + row.id() + ":" + row.revision() + ":" + tool.name()
+                + ":" + repo + ":" + tool.fingerprint()).substring(0, 20);
+        String code = "mcp_" + tool.name().substring(0, Math.min(38, tool.name().length())) + "_" + key;
+        return new Tool(tool.name(), tool.title(), null, tool.fingerprint(), new Form(form.github(), form.schema(), repo, code));
+    }
+
+    private static Tool unbound(Tool tool) {
+        if (tool.form() == null) return tool;
+        return new Tool(tool.name(), tool.title(), tool.reason(), tool.fingerprint(),
+                new Form(tool.form().github(), tool.form().schema(), null, null));
     }
 
     private void persist(long tenant, Row row, String catalog, List<String> selected, boolean tested) {
         long user = UserContext.getCurrentUserId();
+        if (catalog.getBytes(StandardCharsets.UTF_8).length > 65535) throw new McpFailure(Reason.TOO_LARGE);
         check(services.tools(tenant, user, row, catalog, AgentJson.write(selected), tested));
         if (!selected.contains(McpTools.RECEIPT)) unbind(tenant, user, row);
     }
@@ -169,11 +203,27 @@ public class McpDirectory {
         return new Server(tenant, row.code(), row.name(), row.callbackId(), row.endpoint());
     }
 
-    private static List<Tool> tools(Row row) {
-        return row.catalog() == null ? List.of() : List.of(AgentJson.readCommand(row.catalog(), Tool[].class));
+    /** 6B+ 版本的快照没有参数表单，旧授权不能凭升级变成动态工具。 */
+    private record LegacyTool(String name, String title, String reason, String fingerprint) {}
+
+    static List<Tool> tools(Row row) {
+        if (row.catalog() == null) return List.of();
+        try {
+            return List.of(AgentJson.readCommand(row.catalog(), Tool[].class));
+        } catch (JacksonException missingForm) {
+            // 严格反序列化旧格式。未知字段或混合格式仍会失败，不能绕过当前授权。
+            return List.of(AgentJson.readCommand(row.catalog(), LegacyTool[].class)).stream()
+                    .map(t -> new Tool(t.name(), t.title(), t.reason(), t.fingerprint())).toList();
+        }
     }
 
-    private static List<String> grants(Row row) {
+    /** 只取可用的授权快照，供租户白名单和对话目录使用。 */
+    List<Row> available(long tenant) {
+        if (!properties.onlineAllowed()) return List.of();
+        return services.list(tenant).stream().filter(row -> usable(tenant, row)).toList();
+    }
+
+    static List<String> grants(Row row) {
         return List.of(AgentJson.readCommand(row.grants(), String[].class));
     }
 

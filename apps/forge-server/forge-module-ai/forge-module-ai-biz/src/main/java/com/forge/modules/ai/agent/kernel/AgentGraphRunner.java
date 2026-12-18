@@ -447,8 +447,11 @@ public class AgentGraphRunner {
                 && ConversationalAssistantGraph.isBuiltInAssistant(agentConfig);
         var caller = business == null ? ToolExecutionContext.of(run.getUserId(), TenantContextHolder.getTenantId())
                 : business.request.scope();
-        var candidates = business != null ? business.tools : assistantChat
-                ? toolRegistry.assistantRun(caller) : toolRegistry.legacyRun(caller);
+        // 审批恢复与首次运行共用入口，团队、租户调度和业务触发不能继承个人 MCP 权限。
+        boolean interactive = business == null && team == null && "CONVERSATION".equals(run.getTriggerType())
+                && caller.hasUser() && ConversationalAssistantGraph.GRAPH_KEY.equals(agentConfig.getGraphKey());
+        var candidates = business != null ? business.tools : interactive
+                ? toolRegistry.interactiveRun(caller, assistantChat) : toolRegistry.legacyRun(caller);
         // 团队按成员分别收窄，禁止把任何专家的文档共享给其他专家。
         var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller) : candidates;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
@@ -627,7 +630,7 @@ public class AgentGraphRunner {
             throw new BusinessException("找不到待确认的工具检查点");
         }
         return pauseForApproval(run, config, saver, stepRecorder, lease, emitter,
-                buildTodoContent(run.getId(), config, saver, stepRecorder));
+                buildTodoContent(run.getId(), config, saver, stepRecorder, activeTools));
     }
 
     /** 外层审批结论仅写入一次。后续重启从最新节点继续，不重新授予下一轮工具。 */
@@ -847,11 +850,11 @@ public class AgentGraphRunner {
      * 兜底待办内容：依次尝试 checkpoint 状态 → 缓冲/落库的最近决策步骤输出，提取待执行的高危工具调用明细
      */
     private String buildTodoContent(Long runId, RunnableConfig config, MysqlCheckpointSaver saver,
-                                    StepRecorder stepRecorder) {
+                                    StepRecorder stepRecorder, ToolRegistry activeTools) {
         try {
             var checkpoint = saver.get(config);
             if (checkpoint.isPresent()) {
-                String fromState = formatCalls(checkpoint.get().getState().get(AgentGraphState.DECISION));
+                String fromState = formatCalls(checkpoint.get().getState().get(AgentGraphState.DECISION), activeTools);
                 if (fromState != null) {
                     return fromState;
                 }
@@ -861,7 +864,7 @@ public class AgentGraphRunner {
         }
         // 缓冲优先（中断路径刚 flush 过则缓冲已空，转 DB）
         String decisionOutput = stepRecorder.latestDecisionOutput();
-        String fromBuffer = formatDecisionOutput(decisionOutput);
+        String fromBuffer = formatDecisionOutput(decisionOutput, activeTools);
         if (fromBuffer != null) {
             return fromBuffer;
         }
@@ -876,7 +879,7 @@ public class AgentGraphRunner {
             if (!steps.isEmpty()) {
                 String modelOutput = objectMapper.readTree(steps.get(0).getStepOutput())
                         .path("output").asText("");
-                String fromStep = formatCalls(parseDecisionJson(modelOutput));
+                String fromStep = formatCalls(parseDecisionJson(modelOutput), activeTools);
                 if (fromStep != null) {
                     return fromStep;
                 }
@@ -893,7 +896,7 @@ public class AgentGraphRunner {
     /**
      * 从决策对象（{"action":"tool","calls":[...]}）格式化调用明细；非工具决策返回 null
      */
-    private String formatCalls(Object decisionObj) {
+    private String formatCalls(Object decisionObj, ToolRegistry activeTools) {
         if (!(decisionObj instanceof Map<?, ?> decision)) {
             return null;
         }
@@ -911,9 +914,11 @@ public class AgentGraphRunner {
         StringBuilder sb = new StringBuilder("Agent 判定需要执行高危工具，请人工确认：\n");
         for (Object call : calls) {
             if (call instanceof Map<?, ?> c) {
-                sb.append("工具: ").append(c.get("tool"));
+                String name = String.valueOf(c.get("tool"));
+                sb.append("工具: ").append(activeTools.approvalLabel(name));
                 if (c.get("args") != null) {
-                    sb.append("\n参数: ").append(c.get("args"));
+                    sb.append("\n参数: ").append(name.startsWith("mcp_")
+                            ? objectMapper.writeValueAsString(c.get("args")) : c.get("args"));
                 }
                 sb.append("\n\n");
             }
@@ -944,13 +949,13 @@ public class AgentGraphRunner {
     /**
      * 从步骤落库 JSON（{"output":"..."}）提取决策并格式化调用明细，失败返回 null
      */
-    private String formatDecisionOutput(String stepOutputJson) {
+    private String formatDecisionOutput(String stepOutputJson, ToolRegistry activeTools) {
         if (stepOutputJson == null || stepOutputJson.isBlank()) {
             return null;
         }
         try {
             String modelOutput = objectMapper.readTree(stepOutputJson).path("output").asText("");
-            return formatCalls(parseDecisionJson(modelOutput));
+            return formatCalls(parseDecisionJson(modelOutput), activeTools);
         } catch (Exception e) {
             return null;
         }

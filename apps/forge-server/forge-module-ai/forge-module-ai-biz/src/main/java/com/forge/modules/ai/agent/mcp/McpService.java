@@ -17,6 +17,7 @@ import com.forge.modules.ai.api.agent.ScopedReadTool;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Outcome;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Trial;
 import com.forge.modules.ai.dto.agent.McpDtos.Change;
 import com.forge.modules.ai.dto.agent.McpDtos.Profile;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
@@ -40,7 +41,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
-/** 租户 MCP 连接测试、汇总与单次回执查询。真实请求共享限流和审计，演示不接触真实资源。 */
+/** 租户 MCP 连接测试、汇总、流程回执、试查与对话调用。真实请求共享限流和审计，演示不接触真实资源。 */
 @Service
 @RequiredArgsConstructor
 @Slf4j
@@ -150,6 +151,51 @@ public class McpService {
         });
     }
 
+    /** 试查和对话执行分权。试查不能选择服务地址、身份、模型或任意远端工具。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Outcome trial(long id, Trial trial) {
+        long tenant = directory.tenant("ai:mcp:debug");
+        var row = directory.require(tenant, id, trial.revision());
+        var tool = McpDirectory.authorized(row, trial.name());
+        if (tool == null || tool.form() == null) throw new BusinessException(403, "请先授权此只读工具");
+        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", () -> directory.tenant("ai:mcp:debug"));
+    }
+
+    /** 仅由单次运行绑定的工具调用，绑定校验由注册表按原始调用人恢复，不能借管理员的调试权限执行。 */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Runnable recheck) {
+        long tenant = tenant("ai:agent:run", "ai:mcp:invoke");
+        return dynamic(tenant, snapshot, tool, args, "MCP_AGENT", recheck);
+    }
+
+    private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose, Runnable recheck) {
+        var checked = McpArguments.validate(tool, args);
+        long user = UserContext.getCurrentUserId();
+        return audit(tenant, purpose, row.code(), tool.name(), () -> {
+            // 发现前、发送业务参数前、接收结果后分别重新读取，拒绝在途撤权、改址、换仓和跨身份结果。
+            Runnable guard = () -> {
+                verify(tenant, row, tool);
+                if (user != UserContext.getCurrentUserId()) throw new McpFailure(Reason.DENIED);
+                recheck.run();
+            };
+            guard.run();
+            String token = acquire(tenant, row);
+            String result = client.invoke(McpDirectory.server(tenant, row), token, tool, checked, guard);
+            guard.run();
+            McpFailure.require(result != null && !result.isBlank());
+            return new Outcome(true, result);
+        });
+    }
+
+    /** 模型读回本轮证据或复用审批凭据时也必须持有同一个仍有效的工具授权。 */
+    void verify(long tenant, Row row, Tool tool) {
+        if (tenant != TenantSkillScope.checkUser(tenants) || !directory.usable(tenant, row)
+                || !row.equals(directory.require(tenant, row.id(), row.revision()))
+                || !tool.equals(McpDirectory.authorized(row, tool.name()))) {
+            throw new BusinessException(403, "MCP 服务或工具授权已变化");
+        }
+    }
+
     /** 内置演示只使用内存中的构造样本，不消耗真实服务配额。 */
     public List<Tool> demoTools() {
         directory.tenant();
@@ -175,9 +221,13 @@ public class McpService {
 
     /** 先持久化最小审计。原始异常可能包含请求头或报文，只向用户返回本地分类。 */
     private Outcome audit(long tenant, String tool, String service, Supplier<Outcome> work) {
+        return audit(tenant, tool, service, null, work);
+    }
+
+    private Outcome audit(long tenant, String tool, String service, String remoteTool, Supplier<Outcome> work) {
         String key = UUID.randomUUID().toString();
         long start = System.nanoTime();
-        if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service) != 1) throw auditError();
+        if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service, remoteTool) != 1) throw auditError();
         String result = Reason.UNAVAILABLE.name();
         try {
             Outcome outcome = work.get();

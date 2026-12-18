@@ -46,7 +46,10 @@ public class AgentAccessService {
         var row = policy.find(tenant, agent, 0);
         var codes = policy.codes(row);
         var ceiling = candidates.stream().map(Candidate::code).toList();
-        return new Policy(revision(row), candidates, codes == null ? ceiling : codes.stream().filter(ceiling::contains).toList());
+        // 与运行时一致，第一次打开授权抽屉时不预选任何外部工具。
+        var selected = codes == null ? ceiling.stream().filter(c -> !c.startsWith("mcp_")).toList()
+                : codes.stream().filter(ceiling::contains).toList();
+        return new Policy(revision(row), candidates, selected);
     }
 
     /** 仅允许选择该入口由代码或业务白名单声明的编码，不能借此注册工具。 */

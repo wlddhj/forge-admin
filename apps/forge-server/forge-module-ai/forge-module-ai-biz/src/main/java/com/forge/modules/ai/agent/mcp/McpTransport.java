@@ -45,6 +45,9 @@ final class McpTransport implements AutoCloseable {
     /** 真实接入和离线演示共用协议解析，演示通道不持有地址或凭据。 */
     interface Channel {
         String post(Map<String, Object> message);
+
+        /** 真实请求在初始化成功后沿用服务端确认的受支持版本。 */
+        default void negotiated(String version) {}
     }
 
     /** 一个独立通道覆盖本轮握手、发现和至多一次业务调用。 */
@@ -59,7 +62,12 @@ final class McpTransport implements AutoCloseable {
         private final long deadline;
         private final OkHttpClient connection;
         private String session;
+        private String protocol = VERSION;
+        private final boolean github;
+
         private int remaining = MAX_BYTES;
+
+        @Override public void negotiated(String version) { protocol = version; }
 
         Exchange(URI endpoint, String token, Duration timeout) {
             this(endpoint, token, timeout, false);
@@ -68,6 +76,9 @@ final class McpTransport implements AutoCloseable {
         Exchange(URI endpoint, String token, Duration timeout, boolean managed) {
             this.endpoint = endpoint;
             this.token = token;
+            github = managed && McpTools.github(endpoint);
+            // GitHub 的工具目录包含完整输出 Schema，限定官方 HTTPS 域名，其他地址保持 6B 配额。
+            if (github) remaining = 512 * 1024;
             this.deadline = System.nanoTime() + timeout.toNanos();
             if (managed) {
                 var addresses = endpoints.resolve(endpoint, deadline);
@@ -88,7 +99,8 @@ final class McpTransport implements AutoCloseable {
                     .header("Authorization", "Bearer " + token)
                     .header("Accept", "application/json, text/event-stream").header("Accept-Encoding", "identity")
                     .post(RequestBody.create(AgentJson.write(message), MediaType.get("application/json")));
-            if (!init) request.header("MCP-Protocol-Version", VERSION);
+            if (!init) request.header("MCP-Protocol-Version", protocol);
+            if (github) request.header("X-MCP-Readonly", "true");
             if (session != null) request.header("Mcp-Session-Id", session);
             var call = connection.newCall(request.build());
             long left = deadline - System.nanoTime();
@@ -143,7 +155,7 @@ final class McpTransport implements AutoCloseable {
                 McpFailure.require(!ended);
                 data.append(line.substring(5)).append('\n');
             } else {
-                McpFailure.require(line.startsWith(":") || line.startsWith("id:") || "event: message".equals(line));
+                McpFailure.require(line.startsWith(":") || line.startsWith("id:") || "event: message".equals(line) || "event:message".equals(line));
             }
         }
         McpFailure.require(ended);

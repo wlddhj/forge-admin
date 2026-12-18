@@ -3,6 +3,9 @@
     :width="isMobile ? '94%' : '540px'" append-to-body destroy-on-close
     :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="saving" @submit.prevent="submit">
+      <el-button v-if="!row" class="preset" type="primary" link :disabled="!!form.token" @click="githubIssues">
+        填入 GitHub Issues 只读配置
+      </el-button>
       <el-form-item label="服务名称" prop="name">
         <el-input v-model="form.name" maxlength="64" placeholder="例如，订单处理中心" />
       </el-form-item>
@@ -56,6 +59,15 @@ const form = reactive({
   name: props.row?.name ?? '', code: props.row?.code ?? '', endpoint: props.row?.endpoint ?? '',
   token: '', callbackId: props.row?.callbackId ?? ''
 })
+// 仅填入公开地址。切换前不得携带此前为其他服务填写的令牌。
+function githubIssues() {
+  if (props.row || form.token) return
+  Object.assign(form, {
+    code: 'GITHUB_ISSUES', name: 'GitHub Issues',
+    endpoint: 'https://api.githubcopilot.com/mcp/x/issues/readonly', callbackId: ''
+  })
+  formRef.value?.clearValidate()
+}
 const needsToken = computed(() => !props.row || form.endpoint.trim() !== props.row.endpoint)
 const rules: FormRules = {
   name: [{ required: true, whitespace: true, message: '请输入服务名称' }],
@@ -116,6 +128,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.preset { margin-bottom: 12px; }
 small { display: block; color: var(--el-text-color-secondary); line-height: 1.55; margin-top: 4px; }
 .el-select { width: 100%; }
 </style>
