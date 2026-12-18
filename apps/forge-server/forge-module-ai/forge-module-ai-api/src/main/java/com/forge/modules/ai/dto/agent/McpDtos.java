@@ -25,8 +25,8 @@ public final class McpDtos {
     public record Option(String code, String name, String callbackId, boolean credentialReady,
                          String serviceId, Integer serviceRevision) {}
 
-    /** 单次查询审计，超时详情只使用本地阶段与时限。不存业务参数、第三方文本或模型输入。 */
-    public record Call(String toolCode, String remoteTool, String serviceCode, String resultCode, Integer elapsedMs,
+    /** 单次查询审计，id 为十进制字符串，超时详情只使用本地阶段与时限。不存业务参数、第三方文本或模型输入。 */
+    public record Call(String id, String toolCode, String remoteTool, String serviceCode, String resultCode, Integer elapsedMs,
                        LocalDateTime createTime, String timeoutDetail) {}
 
     /** 区分部署开关、租户登记与实际可用性。timeoutSeconds 是当前回执服务的整轮时限。 */

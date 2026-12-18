@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     id bigint NOT NULL AUTO_INCREMENT,
     tenant_id bigint NOT NULL,
     user_id bigint NOT NULL,
+    run_id bigint DEFAULT NULL,
+    trace_json text,
     request_key char(36) NOT NULL,
     tool_code varchar(64) NOT NULL,
     remote_tool varchar(128) DEFAULT NULL,
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     deleted tinyint NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     UNIQUE KEY uk_mcp_request (tenant_id, request_key),
+    KEY idx_mcp_run (tenant_id, deleted, run_id, id),
     KEY idx_mcp_recent (tenant_id, deleted, id)
 );
 

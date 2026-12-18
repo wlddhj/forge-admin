@@ -4,6 +4,7 @@ import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.agent.mcp.McpTransport.Channel;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
 import lombok.RequiredArgsConstructor;
@@ -65,6 +66,7 @@ class McpClient {
     }
 
     private Channel open(Server server, String token, boolean managed) {
+        McpTrace.enter(Phase.CONNECT);
         return transport.connect(URI.create(server.endpoint()), token, managed, server.effectiveTimeoutSeconds());
     }
 
@@ -114,11 +116,14 @@ class McpClient {
         McpFailure.require(listing.tools().stream().anyMatch(t -> name.equals(t.name()) && t.allowed()
                 && (expected == null || t.fingerprint().equals(expected.fingerprint()))));
         // 握手和目录可能耗时，发送业务参数前再次核对权限、登记版本和资源范围。
+        McpTrace.enter(Phase.CHECK);
         recheck.run();
+        McpTrace.enter(Phase.CALL);
         var result = request(channel, listing.nextId(), "tools/call", Map.of("name", name, "arguments", args));
         if (expected != null && expected.form() != null && result.path("isError").asBoolean(false)) {
             throw new McpFailure(Reason.REMOTE_ERROR);
         }
+        McpTrace.enter(Phase.RESULT);
         McpFailure.require(result.path("content").isArray() && (!result.has("isError")
                 || result.get("isError").isBoolean() && !result.get("isError").booleanValue()));
         return result;
@@ -132,6 +137,7 @@ class McpClient {
     }
 
     private static Listing discover(Channel channel, boolean hasCallback, McpAdapter adapter) {
+        McpTrace.enter(Phase.INIT);
         var init = request(channel, 1, "initialize", Map.of("protocolVersion", McpTransport.VERSION,
                 "capabilities", Map.of(), "clientInfo", Map.of("name", "forge-admin", "version", "1.0")));
         String version = init.path("protocolVersion").stringValue();
@@ -141,6 +147,7 @@ class McpClient {
                 && init.path("serverInfo").path("version").isString());
         channel.negotiated(version);
         channel.post(Map.of("jsonrpc", "2.0", "method", "notifications/initialized"));
+        McpTrace.enter(Phase.LIST);
         var tools = new ArrayList<Tool>();
         var names = new HashSet<String>();
         var cursors = new HashSet<String>();

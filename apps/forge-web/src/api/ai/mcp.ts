@@ -1,4 +1,4 @@
-import { request } from '@/utils/request'
+import { request, type PageResult } from '@/utils/request'
 
 /** 可选的回执服务。在线服务需要携带登记主键和版本，预置服务这两项为空。 */
 export interface McpOption {
@@ -10,8 +10,9 @@ export interface McpOption {
   serviceRevision?: number | null
 }
 
-/** 最近调用只返回工具、服务、结果分类、本地超时说明、耗时及提交时间（秒）。 */
+/** 本地最小审计。历史接口可能缺少编号，时间为 Unix 秒，耗时为毫秒。 */
 export interface McpCall {
+  id?: string
   toolCode: string
   remoteTool?: string | null
   serviceCode: string | null
@@ -19,6 +20,36 @@ export interface McpCall {
   elapsedMs: number | null
   timeoutDetail?: string | null
   createTime: number
+}
+
+/** 调用历史筛选。时间为本地起止时间（含边界），运行编号只用于收窄已有权限。 */
+export interface McpCallQuery {
+  pageNum: number
+  pageSize: number
+  serviceCode?: string
+  tool?: string
+  resultCode?: string
+  startTime?: string
+  endTime?: string
+  runId?: string
+}
+
+/** 本地诊断。未知外发、核验或审批状态保持为空，禁止用当前配置推断。 */
+export interface McpCallDetail {
+  call: McpCall
+  runId?: string | null
+  /** 可见关联运行的当前 Agent 名称。 */
+  agentName?: string | null
+  /** 原工具绑定依然有效时，由当前租户授权目录提供展示名和仓库。 */
+  toolTitle?: string | null
+  repository?: string | null
+  approvalMode?: string | null
+  approved?: boolean | null
+  authenticated?: boolean | null
+  attempted?: boolean | null
+  responded?: boolean | null
+  steps: { title: string; elapsedMs: number }[]
+  advice?: string | null
 }
 
 /** 部署开关、租户选择和 Agent 授权分别生效。 */
@@ -113,6 +144,12 @@ const mcpRequestTimeoutMs = 70_000
 
 /** 在线服务按登记编号和版本操作，真实请求不接受自由格式的工具参数。 */
 export const mcpApi = {
+  /** 按条件读取本租户审计，每次请求只查询本地数据。 */
+  calls: (params: McpCallQuery, signal?: AbortSignal) =>
+    request.get<PageResult<McpCall>>('/ai/mcp/calls', { params, signal, silent: true }).then(r => r.data),
+  /** 按审计主键读取本次调用的阶段和建议，关联运行还需独立授权。 */
+  call: (id: string, signal?: AbortSignal) =>
+    request.get<McpCallDetail>(`/ai/mcp/calls/${id}`, { signal, silent: true }).then(r => r.data),
   /** 查询当前租户的接入和审计，不会请求接收方。 */
   setting: (signal?: AbortSignal) => request.get<McpProfile>('/ai/mcp/setting', { signal, silent: true }).then(r => r.data),
   /** 清空编码停用回执，在线服务同时核对选中时的版本。 */

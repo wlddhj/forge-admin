@@ -3,6 +3,8 @@ package com.forge.modules.ai.agent.mcp;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Trace;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -118,6 +120,27 @@ class McpClientTest {
             }
             if (streaming) response = "event: message\ndata: " + response.replace("\n", "") + "\n\n";
             out.write(response.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /** 环回 HTTP 实测业务请求的边界，握手和发现不能算作已发起查询。 */
+    @Test
+    void tracesOnlyBusinessDispatchAndRestoresIndependentTimers() {
+        try (var blocked = new McpTrace()) {
+            assertThrows(McpFailure.class, () -> client.lookup(service, "fixture", DIGEST,
+                    () -> { throw new McpFailure(Reason.DENIED); }));
+            try (var sent = new McpTrace()) {
+                client.lookup(service, "fixture", DIGEST, () -> {});
+                int elapsed = sent.elapsed();
+                var success = AgentJson.readCommand(sent.snapshot(null, elapsed), Trace.class);
+                assertTrue(success.attempted() && success.responded());
+                assertEquals(elapsed, success.spans().stream().mapToInt(s -> s.elapsedMs()).sum());
+                assertEquals(List.of(Phase.PREPARE, Phase.CONNECT, Phase.INIT, Phase.LIST, Phase.CHECK, Phase.CALL,
+                        Phase.RESULT), success.spans().stream().map(s -> s.phase()).toList());
+            }
+            var denied = AgentJson.readCommand(blocked.snapshot(null, blocked.elapsed()), Trace.class);
+            assertFalse(denied.attempted());
+            assertEquals(Phase.CHECK, denied.spans().getLast().phase());
         }
     }
 

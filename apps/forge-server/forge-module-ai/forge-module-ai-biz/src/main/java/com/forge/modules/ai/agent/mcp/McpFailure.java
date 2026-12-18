@@ -50,6 +50,9 @@ final class McpFailure extends RuntimeException {
     private final boolean authenticated;
     private final Instant retryAt;
 
+    /** 只持久化已经解析的限流重试秒数，不能记录远端响应头。 */
+    Long retryEpochSecond() { return retryAt == null ? null : retryAt.getEpochSecond(); }
+
     McpFailure(Reason reason) {
         this(reason, null, null, false, null);
     }

@@ -9,11 +9,14 @@ import com.forge.modules.ai.agent.kernel.AgentBusinessSettings;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.mcp.McpFailure.Reason;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
+import com.forge.modules.ai.agent.tools.ToolApprovals;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.api.agent.ScopedReadTool;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Outcome;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
@@ -40,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** 租户 MCP 连接测试、汇总、流程回执、试查与对话调用。真实请求共享限流和审计，演示不接触真实资源。 */
@@ -124,6 +128,7 @@ public class McpService {
         return audit(tenant, "MCP_DISCOVERY", row.code(), () -> {
             String token = acquire(tenant, row);
             var list = client.probe(McpDirectory.server(tenant, row), token);
+            McpTrace.enter(Phase.SAVE);
             directory.discovered(tenant, row, list);
             long allowed = list.stream().filter(Tool::allowed).count();
             return new Outcome(true, "连接成功，发现 " + list.size() + " 个工具，其中 " + allowed + " 个可授权。");
@@ -168,6 +173,7 @@ public class McpService {
                 }
             };
             String result = client.report(McpDirectory.server(tenant, row), token, tool, check);
+            McpTrace.enter(Phase.RECHECK);
             check.run();
             McpFailure.require(result != null && !result.isBlank());
             return new Outcome(true, result);
@@ -181,7 +187,7 @@ public class McpService {
         var row = directory.require(tenant, id, trial.revision());
         var tool = McpDirectory.authorized(row, trial.name());
         if (tool == null || tool.form() == null) throw new BusinessException(403, "请先授权此只读工具");
-        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", false, () -> directory.tenant("ai:mcp:debug"));
+        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", null, () -> directory.tenant("ai:mcp:debug"));
     }
 
     /**
@@ -189,17 +195,19 @@ public class McpService {
      * 在途授权检查失败时丢弃外部结果并抛出 403，让工具步骤与 MCP 审计保留相同的拒绝原因。
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, boolean publicRead, Runnable recheck) {
+    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Origin origin, Runnable recheck) {
         long tenant = tenant("ai:agent:run", "ai:mcp:invoke");
-        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, publicRead, recheck);
+        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, origin, recheck);
     }
 
     private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose,
-                            boolean publicRead, Runnable recheck) {
+                            Origin origin, Runnable recheck) {
         var adapter = McpAdapters.resolve(row.endpoint());
         var checked = McpArguments.validate(adapter, tool, args);
         long user = UserContext.getCurrentUserId();
-        return audit(tenant, purpose, row.code(), tool.name(), () -> {
+        boolean publicRead = origin != null && ToolApprovals.NONE.equals(origin.approvalMode());
+        return audit(tenant, purpose, row.code(), tool.name(), origin, () -> {
+            McpTrace.bind(tool.form().agentCode());
             // 发现前、发送业务参数前、接收结果后分别重新读取，拒绝在途撤权、改址、换仓和跨身份结果。
             Runnable guard = () -> {
                 verify(tenant, row, tool);
@@ -211,17 +219,22 @@ public class McpService {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(server.effectiveTimeoutSeconds());
             String token = acquire(tenant, row);
             // MCP 握手和发现不含业务参数。只在真实发送前与接收后按授权快照核验，避免列表浏览触发外呼。
-            Runnable dispatch = publicRead ? () -> {
+            // 使用同一套校验逻辑，明确区分发出业务请求前和收到结果后，不能根据最终状态倒推。
+            Consumer<Boolean> dispatch = after -> {
+                McpTrace.enter(after ? Phase.RECHECK : Phase.CHECK);
                 guard.run();
+                if (!publicRead) return;
                 if (!adapter.supportsPublicRead(tool) || row.publicRepositoryId() == null || row.publicRepositoryId() <= 0) {
                     throw new McpFailure(Reason.DENIED);
                 }
+                McpTrace.verify(after, row.authenticatedVerification());
                 verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(),
                         row.authenticatedVerification() ? token : null, deadline);
+                McpTrace.enter(after ? Phase.DELIVER_CHECK : Phase.SEND_CHECK);
                 guard.run();
-            } : guard;
-            String result = client.invoke(server, token, tool, checked, dispatch);
-            dispatch.run();
+            };
+            String result = client.invoke(server, token, tool, checked, () -> dispatch.accept(false));
+            dispatch.accept(true);
             McpFailure.require(result != null && !result.isBlank());
             return new Outcome(true, result);
         });
@@ -277,13 +290,19 @@ public class McpService {
 
     /** 先持久化最小审计。原始异常可能包含请求头或报文，只向用户返回本地分类。 */
     private Outcome audit(long tenant, String tool, String service, Supplier<Outcome> work) {
-        return audit(tenant, tool, service, null, work);
+        return audit(tenant, tool, service, null, null, work);
     }
 
-    private Outcome audit(long tenant, String tool, String service, String remoteTool, Supplier<Outcome> work) {
+    private Outcome audit(long tenant, String tool, String service, String remoteTool, Origin origin, Supplier<Outcome> work) {
         String key = UUID.randomUUID().toString();
-        long start = System.nanoTime();
-        if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service, remoteTool) != 1) throw auditError();
+        try (var trace = new McpTrace()) {
+            if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service, remoteTool,
+                    origin == null ? null : origin.runId()) != 1) throw auditError();
+            return audited(tenant, key, tool, origin, work, trace);
+        }
+    }
+
+    private Outcome audited(long tenant, String key, String tool, Origin origin, Supplier<Outcome> work, McpTrace trace) {
         String result = Reason.UNAVAILABLE.name();
         String timeoutDetail = null;
         try {
@@ -293,9 +312,10 @@ public class McpService {
         } catch (McpFailure failure) {
             result = failure.reason.name();
             timeoutDetail = failure.timeoutDetail;
+            trace.limitedUntil(failure.retryEpochSecond());
             // 仓库核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
             if (failure.verificationHost != null) return missing(tool, failure.reason, failure.verificationMessage());
-            if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + elapsedMs(start) + " 毫秒");
+            if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + trace.elapsed() + " 毫秒");
             return missing(tool, failure.reason);
         } catch (BusinessException denied) {
             result = Reason.DENIED.name();
@@ -304,12 +324,11 @@ public class McpService {
             log.warn("MCP 请求未完成 requestKey={} type={}", key, failure.getClass().getSimpleName());
             return missing(tool, Reason.UNAVAILABLE);
         } finally {
-            if (mapper.finishCall(tenant, key, result, elapsedMs(start), timeoutDetail) != 1) throw auditError();
+            int elapsed = trace.elapsed();
+            if (mapper.finishCall(tenant, key, result, elapsed, timeoutDetail, trace.snapshot(origin, elapsed)) != 1) {
+                throw auditError();
+            }
         }
-    }
-
-    private static int elapsedMs(long start) {
-        return (int) Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
     }
 
     private Receipt execute(long tenant, long user, long instance, long record, Setting setting) {
@@ -345,6 +364,7 @@ public class McpService {
         var tools = registry.businessRun(List.of(lookup)).forAgent(agent, null, scope);
         var output = (AgentToolOutput) tools.execute(TOOL, Map.of(), scope);
         // 调用途中停用、撤权或出现新投递时，丢弃已返回的旧回执。
+        McpTrace.enter(Phase.RECHECK);
         recheck.run();
         return (Receipt) output.value();
     }

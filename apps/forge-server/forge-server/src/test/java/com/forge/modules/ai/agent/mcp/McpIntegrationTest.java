@@ -25,8 +25,10 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
+import com.forge.modules.ai.controller.admin.AiMcpCallController;
 import com.forge.modules.ai.controller.admin.AiMcpController;
 import com.forge.modules.ai.controller.admin.AiMcpServiceController;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Query;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Item;
@@ -59,12 +61,14 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -91,6 +95,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 使用生产租户、数据权限、事务、工具策略与方法权限，外部边界用模拟端替代。 */
 class McpIntegrationTest {
@@ -103,6 +109,7 @@ class McpIntegrationTest {
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
+    private AiMcpCallController history;
     private AiMcpController api;
     private AiMcpServiceController admin;
     private ToolRegistry registry;
@@ -165,6 +172,10 @@ class McpIntegrationTest {
                 catalog, registry, beans.getBeanProvider(McpReceiptSource.class), remote, json, directory));
         beans.addBean("mcpService", service);
         registry.setMcpProvider(new McpAgentTool.Provider(directory, tenants, beans.getBeanProvider(McpService.class)));
+        var diagnostics = new ProxyFactory(new AiMcpCallController(new McpCallHistory(tenants,
+                session.getMapper(AiMcpMapper.class), session.getMapper(AiMcpServiceMapper.class))));
+        diagnostics.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        history = (AiMcpCallController) diagnostics.getProxy();
         var controller = new ProxyFactory(new AiMcpController(service));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiMcpController) controller.getProxy();
@@ -227,6 +238,110 @@ class McpIntegrationTest {
         verify(remote).lookup(any(), any(), any(), any());
     }
 
+    /** 真实 MVC 绑定时间和页码。客户端追加租户或用户参数不能改变受控的查询范围。 */
+    @Test
+    void historyBindsLocalDatesAndNeverAcceptsIdentityFromRequest() throws Exception {
+        jdbc.update("INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code,create_time) VALUES"
+                + "(7,71,'own','MCP_AGENT','SUCCESS','2026-12-18 23:59:59'),"
+                + "(8,72,'other','MCP_TRIAL','SUCCESS','2026-12-18 19:00:00'),"
+                + "(7,71,'later','MCP_TRIAL','SUCCESS','2026-12-19 00:00:00')");
+        var mvc = MockMvcBuilders.standaloneSetup(history).build();
+        var result = mvc.perform(get("/ai/mcp/calls").param("pageNum", "1").param("pageSize", "20")
+                .param("startTime", "2026-12-18 00:00:00").param("endTime", "2026-12-18 23:59:59")
+                .param("tenantId", "8").param("userId", "72"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        var data = new JsonMapper().readTree(result).path("data");
+        assertEquals(1, data.path("total").asInt());
+        assertEquals("MCP_AGENT", data.path("list").get(0).path("toolCode").stringValue());
+        assertFalse(result.contains("requestKey") || result.contains("runId") || result.contains("userId"));
+        mvc.perform(get("/ai/mcp/calls").param("pageNum", "0").param("pageSize", "1001"))
+                .andExpect(status().isBadRequest());
+    }
+
+    /** 条件在数据库中作用于全部历史，未记录阶段的旧调用和失去终态的调用均不得推断发送状态。 */
+    @Test
+    void traceHistoryFiltersBeyondRecentWithTenantAndLegacyBoundaries() {
+        var start = LocalDateTime.of(2026, 12, 18, 8, 0);
+        for (int i = 0; i < 26; i++) {
+            jdbc.update("INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,service_code,remote_tool,result_code,"
+                    + "create_time,deleted) VALUES(?,71,?,'MCP_TRIAL','GH','list_issues',?,?,?)",
+                    i == 1 ? 8 : 7, UUID.randomUUID().toString(), i == 3 ? "PENDING" : "SUCCESS",
+                    start.plusSeconds(i), i == 2 ? 1 : 0);
+        }
+        var first = history.page(new Query(1, 20, null, null, null, null, null, null)).getData();
+        assertEquals(24L, first.getTotal());
+        assertEquals(20, first.getList().size());
+        var query = new Query(2, 1, "GH", "list_issues", "SUCCESS", start, start.plusSeconds(4), null);
+        var last = history.page(query).getData();
+        assertEquals(2L, last.getTotal());
+        var row = last.getList().getFirst();
+        assertEquals(start, row.createTime());
+        var detail = history.detail(Long.parseLong(row.id())).getData();
+        assertNull(detail.attempted());
+        assertTrue(detail.steps().isEmpty());
+        jdbc.update("UPDATE ai_mcp_call SET trace_json=? WHERE id=?", "{invalid-private-data}", row.id());
+        var incompatible = history.detail(Long.parseLong(row.id())).getData();
+        assertTrue(incompatible.steps().isEmpty());
+        assertFalse(AgentJson.write(incompatible).contains("invalid-private-data"));
+        var pending = history.page(new Query(1, 5, null, "MCP_TRIAL", "PENDING", null, null, null)).getData();
+        var unknown = history.detail(Long.parseLong(pending.getList().getFirst().id())).getData();
+        assertNull(unknown.responded());
+        assertTrue(unknown.advice().contains("避免重复提交"));
+        assertEquals(400, assertThrows(BusinessException.class, () -> history.page(new Query(1, 5, null,
+                null, null, start.plusDays(1), start, null))).getCode());
+        login(8, ALL);
+        assertEquals(404, assertThrows(BusinessException.class, () -> history.detail(Long.parseLong(row.id()))).getCode());
+        assertEquals(1L, history.page(query).getData().getTotal());
+        login(7, "ai:mcp:invoke");
+        assertThrows(AccessDeniedException.class, () -> history.page(query));
+        assertThrows(AccessDeniedException.class, () -> history.detail(1));
+    }
+
+    /** 核验限流与本地配额分开处理，不保存核验目标或原始响应头。 */
+    @Test
+    void limitedVerificationUsesLocalAdviceAndNoBusinessDispatch() {
+        String snapshot;
+        try (var trace = new McpTrace()) {
+            McpTrace.verify(false, true);
+            trace.limitedUntil(1800000000L);
+            snapshot = trace.snapshot(null, trace.elapsed());
+        }
+        jdbc.update("INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code,trace_json)"
+                + " VALUES(7,71,'quota','MCP_AGENT','LIMITED',?)", snapshot);
+        var detail = history.detail(1).getData();
+        assertTrue(detail.authenticated());
+        assertFalse(detail.attempted());
+        assertTrue(detail.advice().contains("仓库核验已限流"));
+        assertTrue(detail.advice().contains("北京时间"));
+    }
+
+    /** 只有当前租户内可读的运行才允许相互定位，删除运行后不删除租户的最小审计。 */
+    @Test
+    void requiresBothPermissionsAndRunOwnershipToLinkInEitherDirection() {
+        jdbc.update("INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES (91,71,7),(92,72,7),(93,71,8)");
+        for (int id : List.of(91,91,92,93)) {
+            jdbc.update("INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code,run_id)"
+                    + " VALUES(7,71,?,'MCP_AGENT','SUCCESS',?)", UUID.randomUUID().toString(), id);
+        }
+        var query = new Query(1, 20, null, null, null, null, null, 91L);
+        assertNull(history.detail(1).getData().runId());
+        assertEquals(404, assertThrows(BusinessException.class, () -> history.page(query)).getCode());
+        login(7, "ai:mcp:query", "ai:agent:query");
+        jdbc.update("UPDATE ai_agent_run SET agent_id=(SELECT MIN(id) FROM ai_agent_config) WHERE id=91");
+        assertEquals("91", history.detail(1).getData().runId());
+        assertEquals("诊断", history.detail(1).getData().agentName());
+        assertEquals(2, history.page(query).getData().getList().size());
+        assertNull(history.detail(3).getData().runId());
+        assertNull(history.detail(4).getData().runId());
+        for (long other : List.of(92L, 93L, 94L)) {
+            var hidden = new Query(1, 20, null, null, null, null, null, other);
+            assertEquals(404, assertThrows(BusinessException.class, () -> history.page(hidden)).getCode());
+        }
+        jdbc.update("UPDATE ai_agent_run SET deleted=1 WHERE id=91");
+        assertNull(history.detail(1).getData().runId());
+        assertEquals(404, assertThrows(BusinessException.class, () -> history.page(query)).getCode());
+    }
+
     @Test
     void fixedWindowPersistsAcrossDisableAndReenable() {
         api.change(new Change("ERP", 0));
@@ -235,6 +350,9 @@ class McpIntegrationTest {
         api.change(new Change("ERP", 2));
         assertFalse(api.receipt(REQUEST).getData().available());
         assertEquals("LIMITED", api.setting().getData().calls().getFirst().resultCode());
+        var limited = history.detail(Long.parseLong(api.setting().getData().calls().getFirst().id())).getData();
+        assertEquals(false, limited.attempted());
+        assertTrue(limited.advice().contains("共享调用额度"));
         jdbc.update("update ai_mcp_setting set window_start=TIMESTAMPADD(SECOND,-61,CURRENT_TIMESTAMP)");
         assertTrue(api.receipt(REQUEST).getData().available());
         assertEquals(1, jdbc.queryForObject("select call_count from ai_mcp_setting", Integer.class));
@@ -529,9 +647,22 @@ class McpIntegrationTest {
         when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
             inv.<Runnable>getArgument(4).run();
             calls.incrementAndGet();
+            McpTrace.dispatch(false);
+            McpTrace.dispatch(true);
             return "公开仓库结果";
         });
-        var out = (AgentToolOutput) run.execute(code, Map.of(), caller);
+        jdbc.update("INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES(101,71,7)");
+        var out = (AgentToolOutput) run.execute(code, Map.of(), caller, false, 101L);
+        var auditId = Long.parseLong(api.setting().getData().calls().getFirst().id());
+        var trace = history.detail(auditId).getData();
+        assertEquals("NONE", trace.approvalMode());
+        assertEquals("octocat/Hello-World", trace.repository());
+        assertEquals(authenticated, trace.authenticated());
+        assertEquals(true, trace.responded());
+        assertTrue(trace.steps().stream().anyMatch(s -> s.title().equals("返回后仓库核验")));
+        assertEquals(101L, jdbc.queryForObject("SELECT run_id FROM ai_mcp_call WHERE id=?", Long.class, auditId));
+        String snapshot = jdbc.queryForObject("SELECT trace_json FROM ai_mcp_call WHERE id=?", String.class, auditId);
+        assertFalse(snapshot.contains("octocat") || snapshot.contains("test-token") || snapshot.contains("公开仓库结果"));
         assertTrue(run.mcpEvidence(code, AgentJson.write(out.modelData())).contains("公开仓库结果"));
         verify(remote, times(3)).publicRepositoryId(argThat(target ->
                 "https://api.github.com/repos/octocat/Hello-World".equals(target.uri().toString())), eq(expectedToken), anyLong());
@@ -542,6 +673,9 @@ class McpIntegrationTest {
         var revoked = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
         assertEquals(403, revoked.getCode());
         assertFalse(revoked.getMessage().contains("公开仓库结果"));
+        var denied = history.detail(Long.parseLong(api.setting().getData().calls().getFirst().id())).getData();
+        assertTrue(denied.advice().contains("结果已丢弃"));
+        assertTrue(denied.attempted());
         assertTrue(revoked.getMessage().contains("api.github.com"));
         assertFalse(revoked.getMessage().contains("octocat"));
         assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
@@ -550,6 +684,8 @@ class McpIntegrationTest {
         assertTrue(timeout.getMessage().contains("api.github.com"));
         assertEquals("TIMEOUT", api.setting().getData().calls().getFirst().resultCode());
         assertEquals(2, calls.get());
+        admin.grant(id, new Grant(4, List.of("list_issues"), "github/github-mcp-server", false, false));
+        assertNull(history.detail(auditId).getData().repository());
     }
 
     /** 复用许可在业务外呼期间被撤销，旧请求不能再使用令牌核验，也不能保留结果。 */

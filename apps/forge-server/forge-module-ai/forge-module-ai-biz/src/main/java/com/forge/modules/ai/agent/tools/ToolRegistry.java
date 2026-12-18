@@ -12,6 +12,7 @@ import com.forge.modules.ai.api.agent.AssistantReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.Candidate;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -276,17 +277,22 @@ public class ToolRegistry {
 
     /** approved 只能由图内本轮审批状态提供，不能来自模型参数。直接调用与断点恢复都须过执行前检查。 */
     public Object execute(String name, Map<String, Object> args, ToolExecutionContext context, boolean approved) {
+        return execute(name, args, context, approved, null);
+    }
+
+    /** 图内调用传本轮运行主键，只用于关联审计，不能代替原调用人、审批或授权校验。 */
+    public Object execute(String name, Map<String, Object> args, ToolExecutionContext context, boolean approved, Long runId) {
         AgentTool tool = get(name);
         if (tool.effect() == Effect.WRITE) {
             throw new BusinessException("业务写工具必须通过审批命令执行");
         }
         if (!approved && requiresApproval(List.of(name))) throw new BusinessException(403, "当前工具需要人工审批");
         if (aiMetrics == null) {
-            return invoke(tool, args, context);
+            return invoke(tool, args, context, approved, runId);
         }
         long start = System.currentTimeMillis();
         try {
-            Object result = invoke(tool, args, context);
+            Object result = invoke(tool, args, context, approved, runId);
             aiMetrics.toolCall(name, true, System.currentTimeMillis() - start);
             return result;
         } catch (RuntimeException e) {
@@ -295,15 +301,16 @@ public class ToolRegistry {
         }
     }
 
-    private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context) {
+    private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context,
+                          boolean approved, Long runId) {
         var ids = scope == null ? List.<Long>of() : policy.check(scope, tool.name(), context);
         if (tool instanceof McpAgentTool external) {
             if (scope == null || scope.teamId() != null || !requiresCaller(tool)) {
                 throw new BusinessException(403, "MCP 工具仅限已授权的独立对话");
             }
-            boolean publicRead = ToolApprovals.NONE.equals(approvalMode(tool));
+            var origin = new Origin(runId, approvalMode(tool), approved);
             return assistantAccess.asCaller(scope.caller(),
-                    () -> external.read(args, publicRead, () -> checkReplay(tool.name(), context)));
+                    () -> external.read(args, origin, () -> checkReplay(tool.name(), context)));
         }
         if (tool instanceof DocumentSearchTool search) {
             if (scope == null) throw new BusinessException(403, "当前 Agent 未绑定个人知识库");

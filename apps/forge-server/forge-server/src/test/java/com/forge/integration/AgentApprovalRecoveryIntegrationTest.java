@@ -40,6 +40,7 @@ import com.forge.modules.ai.controller.admin.AgentAccessController;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -135,7 +136,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -879,7 +879,11 @@ class AgentApprovalRecoveryIntegrationTest {
                 "MCP", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true, "只读查询", AgentToolDefinition.objectSchema(Map.of())));
         when(tool.highRisk()).thenReturn(true);
         when(tool.effect()).thenReturn(Effect.READ);
-        when(tool.read(any(), anyBoolean(), any())).thenAnswer(inv -> {
+        when(tool.read(any(), any(Origin.class), any())).thenAnswer(inv -> {
+            // 审批恢复也必须保留本轮真实运行编号，不复用前一轮的调用来源。
+            Origin origin = inv.getArgument(1);
+            assertNotNull(origin.runId());
+            assertNotNull(runs.selectById(origin.runId()));
             inv.<Runnable>getArgument(2).run();
             toolCalls.incrementAndGet();
             return new AgentToolOutput(Map.of("ref", "test-ref"), null, "已查询");

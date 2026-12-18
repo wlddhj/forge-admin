@@ -8,6 +8,9 @@
       <div v-if="visible && run.triggerType === 'CONVERSATION' && run.status === 'SUCCEEDED' && run.finalAnswer && run.userId">
         <ExperienceAction :run-id="run.id" :owner-id="run.userId" />
       </div>
+      <div v-if="canTrace" class="mcp-link">
+        <el-button type="primary" link @click="history = true">MCP 调用记录</el-button>
+      </div>
       <div v-if="canImport">
         <el-button type="primary" link @click="importing = true">加入评测集</el-button>
         <DatasetDialog v-if="importing" v-model="importing" :source-run-id="String(run.id)" />
@@ -66,6 +69,7 @@
       </el-timeline-item>
     </el-timeline>
     <el-empty v-else description="无步骤记录" />
+    <McpHistoryDrawer v-if="history && canTrace && run" v-model="history" :run-id="String(run.id)" />
   </el-drawer>
 </template>
 
@@ -76,6 +80,7 @@ import { useResponsive } from '@/composables/useResponsive'
 import { hasPermission } from '@/directives/permission'
 import DatasetDialog from '@/views/ai/evaluation/components/DatasetDialog.vue'
 import ExperienceAction from '@/views/ai/components/ExperienceAction.vue'
+import McpHistoryDrawer from '@/views/ai/mcp/components/McpHistoryDrawer.vue'
 import AgentCitations from './AgentCitations.vue'
 import { ref, computed } from 'vue'
 import { getAgentRun, getAgentSteps } from '@/api/ai/agent'
@@ -88,6 +93,10 @@ const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
 const importing = ref(false)
+const history = ref(false)
+// 独立对话只允许查看本轮调用，历史抽屉不允许移除运行条件。
+const canTrace = computed(() => visible.value && run.value?.triggerType === 'CONVERSATION' && !run.value.teamId
+  && hasPermission('ai:mcp:query') && hasPermission('ai:agent:query'))
 // 仅业务运行终态提供入口。点击后和保存前均由后端按原编号重新鉴权，不将运行正文传给编辑器。
 const canImport = computed(() => visible.value && run.value?.triggerType === 'BUSINESS' && !!run.value.agentId
   && ['SUCCEEDED', 'INVALID_OUTPUT', 'FAILED'].includes(run.value.status)
@@ -127,6 +136,7 @@ let requestId = 0
 /** 详情与步骤均通过授权后再展示。快速切换运行编号时不混用两次请求的结果。 */
 const open = async (target: AgentRun | number | string) => {
   importing.value = false
+  history.value = false
   const current = ++requestId
   const id = typeof target === 'object' ? target.id : target
   try {
@@ -260,6 +270,7 @@ const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动',
   color: var(--el-text-color-secondary);
 }
 
+.mcp-link .el-button { padding-inline: 0; }
 .run-summary {
   margin-bottom: 16px;
   padding: 10px 12px;

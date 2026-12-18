@@ -17,7 +17,7 @@
               普通服务响应合计最多 {{ profile.maxBytes / 1024 }} KiB，{{ mcpResponseLimits }}。
             </el-popover>
           </div>
-          <div v-if="services.size > 1 || results.size > 1" class="filters">
+          <div class="filters">
             <el-select v-if="services.size > 1" v-model="service" clearable placeholder="全部服务" aria-label="筛选调用服务">
               <el-option v-for="[key, name] in services" :key="key" :value="key" :label="name" :title="key" />
             </el-select>
@@ -26,6 +26,7 @@
                 <span>{{ resultName(key) }}</span><span class="option-count">{{ count }}</span>
               </el-option>
             </el-select>
+            <el-button plain type="primary" @click="history = true">全部记录</el-button>
           </div>
         </div>
       </template>
@@ -47,6 +48,7 @@
           <div class="pair meta">
             <time>{{ formatDateTime(call.createTime, true) }}</time>
             <span>{{ call.duration }}</span>
+            <el-button v-if="call.id" type="primary" link @click="inspect(call.id)">诊断</el-button>
           </div>
         </li>
       </ul>
@@ -105,12 +107,20 @@
           </span>
         </template>
       </vxe-column>
+      <vxe-column v-if="calls.some(row => row.id)" title="操作" width="68" align="center" fixed="right">
+        <template #default="{ row }">
+          <el-button v-if="row.id" type="primary" link @click.stop="inspect(row.id)">诊断</el-button>
+        </template>
+      </vxe-column>
     </vxe-table>
+    <McpHistoryDrawer v-if="history" v-model="history" :directory="directory" :recent="profile.calls" @run="openRun" />
+    <McpTraceDrawer v-if="tracing && callId" v-model="tracing" :call-id="callId" @run="openRun" />
+    <RunDetailDrawer v-if="runMounted" ref="runDrawer" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { Clock, InfoFilled, QuestionFilled } from '@element-plus/icons-vue'
 import { useElementSize } from '@vueuse/core'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
@@ -123,12 +133,31 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
+import RunDetailDrawer from '@/views/ai/agent/run/components/RunDetailDrawer.vue'
 import { mcpResponseLimits } from '../adapters'
+import McpHistoryDrawer from './McpHistoryDrawer.vue'
+import McpTraceDrawer from './McpTraceDrawer.vue'
 
 /** 仅展示父页当前租户的调用快照。目录用于补充显示名称，历史服务已删除时仍展示原编码。 */
 const props = defineProps<{ profile: McpProfile; directory?: McpDirectory }>()
 const { getDictLabel: toolName } = useDict(DICT_TYPE.AI_MCP_TOOL)
 const { getDictLabel: resultName } = useDict(DICT_TYPE.AI_MCP_RESULT)
+const history = ref(false)
+const tracing = ref(false)
+const callId = ref<string>()
+const runMounted = ref(false)
+const runDrawer = ref<InstanceType<typeof RunDetailDrawer>>()
+function inspect(id: string) {
+  callId.value = id
+  tracing.value = true
+}
+// 只有服务端确认可见时才会收到运行编号。原运行抽屉按编号再查一次，绝不使用审计摘要代替运行授权。
+async function openRun(id: string) {
+  runMounted.value = true
+  await nextTick()
+  await runDrawer.value?.open(id)
+}
+
 const service = ref<string>()
 const result = ref<string>()
 const panel = ref<HTMLElement>()
@@ -234,6 +263,8 @@ time { color: var(--el-text-color-regular); }
 @container (max-width: 680px) {
   .bar { flex-direction: column; align-items: stretch; gap: 6px; }
   .filters .el-select { flex: 1; min-width: 0; }
+  .filters { flex-wrap: wrap; }
+  .filters .el-button { padding-inline: 8px; }
 }
 @media (max-width: 640px) {
   .mcp-calls { padding: 8px 12px 12px; }

@@ -26,15 +26,47 @@
           AND (call_count &lt; #{quota} OR TIMESTAMPADD(SECOND, 60, window_start) &lt;= CURRENT_TIMESTAMP)
     </update>
     <insert id="beginCall">
-        INSERT INTO ai_mcp_call (tenant_id, user_id, request_key, tool_code, remote_tool, service_code, result_code, create_by, update_by)
-        VALUES (#{tenant}, #{user}, #{key}, #{tool}, #{remoteTool}, #{code}, 'PENDING', #{user}, #{user})
+        INSERT INTO ai_mcp_call (tenant_id, user_id, request_key, tool_code, remote_tool, service_code, result_code, create_by, update_by, run_id)
+        VALUES (#{tenant}, #{user}, #{key}, #{tool}, #{remoteTool}, #{code}, 'PENDING', #{user}, #{user}, #{runId})
     </insert>
     <update id="finishCall">
-        UPDATE ai_mcp_call SET result_code = #{result}, elapsed_ms = #{elapsed}, timeout_detail = #{timeoutDetail}
+        UPDATE ai_mcp_call SET result_code = #{result}, elapsed_ms = #{elapsed}, timeout_detail = #{timeoutDetail},
+            trace_json = #{trace}
         WHERE tenant_id = #{tenant} AND request_key = #{key} AND result_code = 'PENDING' AND deleted = 0
     </update>
+    <sql id="summary">
+        id, tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time, timeout_detail
+    </sql>
     <select id="recent" resultType="com.forge.modules.ai.dto.agent.McpDtos$Call">
-        SELECT tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time, timeout_detail FROM ai_mcp_call
+        SELECT <include refid="summary"/> FROM ai_mcp_call
         WHERE tenant_id = #{tenant} AND deleted = 0 ORDER BY id DESC LIMIT 20
+    </select>
+    <!-- 运行条件只缩小本租户范围，工具名不做通配符替换。 -->
+    <sql id="filters">
+        WHERE tenant_id = #{tenant} AND deleted = 0
+        <if test="q.runId != null">AND run_id = #{q.runId} AND tool_code = 'MCP_AGENT'</if>
+        <if test="q.serviceCode != null">AND service_code = #{q.serviceCode}</if>
+        <if test="q.tool != null">AND (tool_code = #{q.tool} OR remote_tool = #{q.tool})</if>
+        <if test="q.resultCode != null">AND result_code = #{q.resultCode}</if>
+        <if test="q.startTime != null">AND create_time &gt;= #{q.startTime}</if>
+        <if test="q.endTime != null">AND create_time &lt;= #{q.endTime}</if>
+    </sql>
+    <select id="countCalls" resultType="long">
+        SELECT COUNT(*) FROM ai_mcp_call <include refid="filters"/>
+    </select>
+    <select id="calls" resultType="com.forge.modules.ai.dto.agent.McpDtos$Call">
+        SELECT <include refid="summary"/> FROM ai_mcp_call <include refid="filters"/>
+        ORDER BY id DESC LIMIT #{q.pageSize} OFFSET #{offset}
+    </select>
+    <select id="call" resultType="com.forge.modules.ai.dto.agent.McpCallDtos$Stored">
+        SELECT <include refid="summary"/>, run_id, trace_json FROM ai_mcp_call
+        WHERE tenant_id = #{tenant} AND id = #{id} AND deleted = 0
+    </select>
+    <!-- Agent 配置为平台目录。配置删除后保留原运行的归属校验，不再显示名称。 -->
+    <select id="conversation" resultType="com.forge.modules.ai.dto.agent.McpCallDtos$RunLink">
+        SELECT r.user_id, a.agent_name FROM ai_agent_run r
+        LEFT JOIN ai_agent_config a ON a.id = r.agent_id AND a.deleted = 0
+        WHERE r.tenant_id = #{tenant} AND r.id = #{runId} AND r.deleted = 0
+          AND r.trigger_type = 'CONVERSATION' AND r.team_id IS NULL AND r.user_id &gt; 0
     </select>
 </mapper>

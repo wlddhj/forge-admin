@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
+# 6E 检查运行索引、旧审计空值兼容及重复升级保留追踪数据。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
 set -euo pipefail
@@ -142,6 +143,7 @@ sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
 cmp sql/upgrade-20261218-ai-mcp-timeout.sql "$ai_migrations/V2026121805__ai_mcp_timeout.sql"
+cmp sql/upgrade-20261218-ai-mcp-trace.sql "$ai_migrations/V2026121809__ai_mcp_trace.sql"
 cmp sql/upgrade-20261218-ai-mcp-verification-auth.sql "$ai_migrations/V2026121808__ai_mcp_verification_auth.sql"
 cmp sql/upgrade-20261218-ai-mcp-public-read.sql "$ai_migrations/V2026121807__ai_mcp_public_read.sql"
 cmp sql/upgrade-20261218-ai-tool-approval.sql "$ai_migrations/V2026121806__ai_tool_approval.sql"
@@ -171,7 +173,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -199,6 +201,13 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_service'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_setting'
     assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_mcp_call'
+    assert_sql "$database" 4 "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND INDEX_NAME='idx_mcp_run'"
+    sql "$database" -e "INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code) VALUES(7,71,'legacy-trace','MCP_AGENT','SUCCESS')"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE run_id IS NULL AND trace_json IS NULL"
+    sql "$database" -e "UPDATE ai_mcp_call SET run_id=101, trace_json='{}' WHERE request_key='legacy-trace'"
+    sql "$database" < "$ai_migrations/V2026121809__ai_mcp_trace.sql"
+    assert_sql "$database" 101 "SELECT run_id FROM ai_mcp_call WHERE request_key='legacy-trace' AND trace_json='{}'"
+    sql "$database" -e "DELETE FROM ai_mcp_call WHERE request_key='legacy-trace'"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND COLUMN_NAME='remote_tool' AND IS_NULLABLE='YES'"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND COLUMN_NAME='timeout_detail' AND IS_NULLABLE='YES'"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_service' AND COLUMN_NAME='timeout_seconds' AND IS_NULLABLE='YES'"

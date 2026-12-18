@@ -205,10 +205,13 @@ final class McpTransport implements AutoCloseable {
             long left = deadline - System.nanoTime();
             if (left <= 0) throw McpFailure.timeout(stage, timeout.toSeconds(), false);
             call.timeout().timeout(left, TimeUnit.NANOSECONDS);
+            // HTTP 执行前标记尝试，收到响应头才标记应答。超时或断连不能推断远端是否处理。
+            if (stage == Stage.CALL) McpTrace.dispatch(false);
             try (Response response = call.execute()) {
+                if (stage == Stage.CALL) McpTrace.dispatch(true);
                 int status = response.code();
                 if (status == 401 || status == 403) throw new McpFailure(Reason.CREDENTIAL);
-                if (status == 429) throw new McpFailure(Reason.LIMITED);
+                if (status == 429) throw McpFailure.limited(retryAt(response, Instant.now()));
                 if (status == 408 || status == 504) throw McpFailure.timeout(stage, timeout.toSeconds(), true);
                 if (status >= 300) throw new McpFailure(Reason.UNAVAILABLE);
                 var body = response.body();

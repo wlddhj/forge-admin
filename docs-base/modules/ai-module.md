@@ -766,7 +766,7 @@ forge:
 
 **复查公开 Issue。** 如果授权仓库是 `github/github-mcp-server`，可先试查 **Issue 详情**，选择 `get` 并输入 `110`。再向 Agent 提问「请用 GitHub 只读工具查询 github/github-mcp-server 的 Issue #110，给出原始英文标题、编号、状态和标签，并用一句中文概括问题。」核对待办只读取这一条 Issue。批准后在「最近调用」中应新增一次 `issue_read` 对话查询，结果可与 [GitHub 页面](https://github.com/github/github-mcp-server/issues/110) 核对。详见[联调记录](ai-upgrade-plan.md#6c-github-真实联调记录)。
 
-**审批后如何判断是否执行。** 打开原对话查看工具步骤，再到 **MCP 工具 → 最近调用** 核对同一服务、时间和远端工具，区分「Agent 调用」与「工具试查」。跨节点审批时，原页面通过轮询更新状态，结束后补齐缺失步骤。运行显示已完成时，仍需检查回答是否说明查询失败或已驳回。
+**审批后如何判断是否执行。** 从 **运行历史 → 步骤明细 → MCP 调用记录** 查看本轮实际登记的请求，点击[诊断](#233-mcp-调用追踪与诊断)核对发起和应答状态。跨节点审批时，原页面通过轮询更新状态，结束后补齐缺失步骤。运行显示已完成时，仍需检查回答是否说明查询失败或已驳回。
 
 | 情况 | 对话与调用记录 |
 | --- | --- |
@@ -840,6 +840,26 @@ forge:
 
 **错误处理**　核验报告令牌被拒绝时，核对令牌有效期和元数据读取权限。遇到限流时，按提示中的北京时间重试。后端优先读取 `Retry-After`，主额度耗尽时还会读取 `X-RateLimit-Reset`。缺少可用时间时提示稍后重试。认证失败不会自动改用匿名身份，匿名失败也不自动发送令牌。详见 [GitHub REST API 限流说明](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)。
 
+### 2.33 MCP 调用追踪与诊断
+
+**从哪里查**
+
+- 打开 **MCP 工具 → 最近调用**，点击一条记录右侧的 **诊断**。最近 20 条可以就地筛选。点 **全部记录** 查询更早的调用，按日期、服务编码、调用类型或远端工具名、结果筛选。已删除服务可输入原编码后按回车确认。
+- 在 **运行历史 → 步骤明细 → MCP 调用记录** 查看同一独立对话运行的全部匹配记录。运行范围固定，重置只清空其他条件。若没有记录，先核对是否尚待审批、被驳回、在登记前遭到拦截或发生在升级之前。
+- 有权读取运行时，调用诊断显示可点击的运行编号和当前 Agent 名称。只有原工具授权标识仍匹配，才从当前目录补充工具名和目标仓库。换仓、撤权再授权或重建同名服务后，历史记录保留原服务编码和远端工具名。
+
+**如何判断查询进展**
+
+| 工具查询状态 | 说明 |
+| --- | --- |
+| 仅测试连接 | 只握手与发现工具，无业务查询 |
+| 未发起工具查询 | 本次没有进入 `tools/call` 的 HTTP 执行，握手或仓库核验可能已经联网 |
+| 已尝试发送，未确认远端是否收到 | 已发起请求，尚未取得响应头。请先核对远端，避免重复提交 |
+| 已收到远端响应 | 还需要检查结果分类。远端可能报错，返回后撤权或仓库核验失败也会丢弃结果 |
+| 无法确认是否发起 | 历史记录或缺少有效终态快照。待确认记录可刷新，禁止据此推断已成功或未发出 |
+
+阶段按执行顺序展示，单位为毫秒。条形长度以本次最耗时的阶段为基准，失败时标出停止阶段。计时从登记调用开始，不包含此前的人工等待或之后的模型总结。仓库核验方式只显示实际进入的核验路径。限流有可信的恢复时间时显示北京时间。查询和刷新均只读本地审计，不重试、不计入外部额度。
+
 ## 3. 前端页面
 
 「AI 管理」下有五个直接入口，其他页面按用途分组。目录随可见页面显示，原有链接和首页收藏继续使用原页面编号和路径。
@@ -855,7 +875,7 @@ forge:
 | 智能体与自动化 | 智能体团队 | `views/ai/agent-team` | 角色技能绑定、Supervisor 提示词和模型、轮次上限、成员职责和工具白名单 |
 | 智能体与自动化 | 定时任务 | `views/ai/agent/job` | 单 Agent 或团队的 Cron、启停、异步提交、执行记录、取消、失败重试和运行详情 |
 | 智能体与自动化 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试、草稿提审、汇报规则和收发记录 |
-| 智能体与自动化 | MCP 工具 | `views/ai/mcp` | 内置演示、在线登记、测试连接、工具授权、GitHub 试查、业务汇总、回执绑定与最近调用 |
+| 智能体与自动化 | MCP 工具 | `views/ai/mcp` | 内置演示、在线登记、测试连接、工具授权、GitHub 试查、业务汇总、回执绑定、历史调用与分阶段诊断 |
 | 知识与技能 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 知识与技能 | 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、经验审阅与合并、贡献授权、版本效果和引用调整 |
 | 知识与技能 | 平台技能 | `views/ai/skill` | 平台经验审阅、工作稿、对照试跑、审核、发布、按版本授权、引用管理和操作记录 |
@@ -1150,6 +1170,8 @@ forge:
 | 方法 | 路径 | 权限和用途 |
 | --- | --- | --- |
 | GET | `/ai/mcp/setting` | `ai:mcp:query`。查询本租户允许的服务、当前登记、Agent 授权、限制和最近审计 |
+| GET | `/ai/mcp/calls` | `ai:mcp:query`。必填 `pageNum` 和 `pageSize`（1 至 1000），可按 `serviceCode`、`tool`、`resultCode` 和本地时间 `startTime`、`endTime`（`yyyy-MM-dd HH:mm:ss`，含边界）筛选。`runId` 另需 `ai:agent:query` 和对应个人运行可见权 |
+| GET | `/ai/mcp/calls/{id}` | `ai:mcp:query`。按本租户审计编号查询，未授权或已删除的关联运行不返回编号及名称。无效的追踪快照降级为原摘要 |
 | PUT | `/ai/mcp/setting` | `ai:mcp:query` 和 `ai:mcp:manage`。提交 `serviceCode` 和已读 `revision`，尚无设置行时版本为 0。选择在线服务时还需原样提交选项的 `serviceId` 和 `serviceRevision`。编码为 null 时停用，旧版本不能覆盖新设置 |
 | POST | `/ai/mcp/workflow-receipt` | `ai:mcp:use`、`workflow:instance:query`、`workflow:callback:query` 及流程诊断资格。请求仅接受两个正整数字符串，如 `{"instanceId":"41","recordId":"51"}`。返回 `available` 和本地说明 `message` |
 
@@ -1213,7 +1235,7 @@ ai:
 | `ai_assistant_method_use` | 单轮方法引用 | 每次运行或普通回复只关联一份方法，不保存方法正文。移除后仍用于历史过滤 |
 | `ai_mcp_setting` | 租户回执服务 | 租户唯一，记录服务编码、绑定指纹、版本和限流窗口。停用保留窗口 |
 | `ai_mcp_service` | 在线 MCP 服务 | 租户内活动编码唯一，保存 HTTPS 地址、可选超时秒数、可选回调、加密令牌、发现快照、授权清单与版本。`public_repository_id` 仅保存服务端核验过的 GitHub 仓库编号，空值关闭免审批。`is_verification_authenticated` 默认 0，仅保存复用许可 |
-| `ai_mcp_call` | MCP 测试与查询审计 | 按租户和随机请求编号标识调用。记录操作人、调用类型、动态工具名、服务、耗时、超时阶段及时限和结果分类，不存地址、令牌、参数或响应 |
+| `ai_mcp_call` | MCP 测试与查询审计 | 按租户和随机请求编号标识调用。记录操作人、调用类型、工具名、服务编码、耗时、超时详情和结果分类。`run_id` 关联独立对话，`trace_json` 保存本地阶段耗时、授权标识和执行标志。不保存仓库路径、地址、令牌、参数或响应 |
 | `ai_application_preference` | 本人应用收藏与最近使用 | `tenant_id`、`user_id`、`app_key` 唯一，`favorite_time` 和 `visit_time` 独立。通用 SQL 目录禁止读取 |
 | `ai_chat_conversation` | 对话会话 | `conversation_id`（业务ID）、`user_id`、`model_id`、`title`、`summary`、`total_messages`、`total_tokens`、`total_cost`、`last_message_time` |
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
@@ -1313,6 +1335,8 @@ ai:
 **5B-2 成本与预算**　已有 5B-1.2 库先备份，部署后端前执行[成本与预算增量脚本](../../sql/upgrade-20261217-ai-cost-budget.sql)或等价的 `V2026121715__ai_cost_budget.sql`。新库使用最新的 `sql/init.sql` 和 `sql/init-ai.sql`。新增模型计价生效时间和三张租户表，不回填历史调用。新权限默认仅授予内置平台角色。所有节点更新后刷新菜单、字典和权限缓存，按需给套餐和角色分配[相关权限](#416-成本与预算)，重新登录。先核对单价、窗口和真实账单，再逐步启用硬限额。降级前关闭硬限额，暂停新请求和调度，处理在途记录并保留账本。旧节点不能执行金额限制。
 
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
+
+**6E MCP 调用追踪与诊断**　完成 6D++ 后备份旧库，执行[调用追踪增量脚本](../../sql/upgrade-20261218-ai-mcp-trace.sql)或 `V2026121809__ai_mcp_trace.sql`。新库直接使用最新 `sql/init-ai.sql`。先迁移，再统一升级后端和管理端。旧记录不回填，不新增菜单或权限。回退时保留新增列、索引和既有审计。
 
 **6D++ GitHub MCP 认证核验**　完成 6D+ 后备份旧库，执行[认证核验增量脚本](../../sql/upgrade-20261218-ai-mcp-verification-auth.sql)或对应的 `V2026121808__ai_mcp_verification_auth.sql`，新库使用最新 `sql/init-ai.sql`。旧服务继续匿名。统一升级后端节点和管理端后再逐服务授权。回退应用前先取消所有复用许可并等待在途查询结束，保留新增列和历史审计。
 

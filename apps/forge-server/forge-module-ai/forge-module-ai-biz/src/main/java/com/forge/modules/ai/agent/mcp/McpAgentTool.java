@@ -8,6 +8,7 @@ import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import lombok.RequiredArgsConstructor;
@@ -89,9 +90,9 @@ public final class McpAgentTool implements AgentTool {
         throw new BusinessException(403, "MCP 工具需要已授权的对话上下文");
     }
 
-    /** publicRead 只取注册表的有效策略，不接受模型传值。调用前后复核调用人、授权与仓库。 */
-    public AgentToolOutput read(Map<String, Object> args, boolean publicRead, Runnable recheck) {
-        var result = service.runTool(row, tool, args, publicRead, recheck);
+    /** 运行编号与审批方式只取注册表的执行上下文，不接受模型传值。调用前后复核调用人、授权与仓库。 */
+    public AgentToolOutput read(Map<String, Object> args, Origin origin, Runnable recheck) {
+        var result = service.runTool(row, tool, args, origin, recheck);
         if (!result.success()) throw new BusinessException(result.message());
         String key = UUID.randomUUID().toString();
         evidence.put(key, result.message());

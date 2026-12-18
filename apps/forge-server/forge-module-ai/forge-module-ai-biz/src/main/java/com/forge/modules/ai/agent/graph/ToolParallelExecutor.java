@@ -202,7 +202,7 @@ public class ToolParallelExecutor {
                 details.put("approvalMode", mode);
                 details.put("approved", invocation.approved());
             }
-            Object raw = registry.execute(tool, args, context, invocation.approved());
+            Object raw = registry.execute(tool, args, context, invocation.approved(), ctx.getRunId());
             if (business && !(raw instanceof AgentToolOutput)) {
                 throw new IllegalStateException("业务工具需要返回结构化结果");
             }
