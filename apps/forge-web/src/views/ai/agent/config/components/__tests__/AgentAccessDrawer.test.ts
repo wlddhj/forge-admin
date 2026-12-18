@@ -101,6 +101,40 @@ describe('Agent 知识与工具授权', () => {
     wrapper.unmount()
   })
 
+  it('工具按来源分组，展开标识不改变授权，勾选后按原始编码保存', async () => {
+    const code = 'mcp_issue_read_4e99c1ddc496d6e54299'
+    api.tools.mockResolvedValue({
+      revision: 8, codes: ['document_search'], approvals: { document_search: 'NONE' },
+      candidates: [
+        { code, title: 'GITHUB_ISSUES · Issue 详情 · github/github-mcp-server', risk: 'HIGH',
+          requiresApproval: true, approvalOptions: ['ALWAYS', 'FIRST'] },
+        { code: 'document_search', title: '文档检索', risk: 'RESTRICTED',
+          requiresApproval: false, approvalOptions: ['NONE', 'ALWAYS'] }
+      ]
+    })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const wrapper = open('tools')
+    await flushPromises()
+    const save = wrapper.findAll('button').find(b => b.text() === '保存白名单')!
+    expect(wrapper.get('section[aria-label="内置工具"] .tool-name').text()).toBe('文档检索')
+    const mcp = wrapper.get('section[aria-label="MCP 工具"]')
+    expect(mcp.get('.tool-name').text()).toBe('Issue 详情')
+    expect(mcp.get('.source').text()).toBe('GITHUB_ISSUES · github/github-mcp-server')
+    expect(mcp.find('code').exists()).toBe(false)
+    wrapper.getComponent({ name: 'ElSwitch' }).vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(mcp.get('code').text()).toBe(code)
+    expect(save.attributes('disabled')).toBeDefined()
+    await mcp.get('input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.get('.selection').text()).toContain('2 / 2')
+    await save.trigger('click')
+    await flushPromises()
+    expect(api.updateTools).toHaveBeenCalledWith(11, 8, ['document_search', code],
+      { document_search: 'NONE', [code]: 'ALWAYS' })
+    wrapper.unmount()
+  })
+
   it('只展示平台允许的策略，修改策略即可保存，禁用的工具不提交策略', async () => {
     api.tools.mockResolvedValue({
       revision: 6, codes: ['sql_query', 'mcp_issue_read'], approvals: { sql_query: 'REQUIRED', mcp_issue_read: 'ALWAYS' },
@@ -115,6 +149,7 @@ describe('Agent 知识与工具授权', () => {
     await flushPromises()
     const save = wrapper.findAll('button').find(b => b.text() === '保存白名单')!
     expect(save.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('section[aria-label="MCP 工具"] .tool-name').text()).toBe('GitHub 详情')
     expect(wrapper.findAllComponents({ name: 'ElSelect' })).toHaveLength(1)
     expect(wrapper.findAllComponents({ name: 'ElOption' }).map(item => item.props('label'))).toEqual(['每次审批', '首次审批'])
     wrapper.getComponent({ name: 'ElSelect' }).vm.$emit('update:modelValue', 'FIRST')
