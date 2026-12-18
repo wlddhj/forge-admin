@@ -13,18 +13,25 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.application.ApplicationCatalog;
 import com.forge.modules.ai.agent.application.ApplicationService;
+import com.forge.modules.ai.agent.assistant.AssistantService;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.controller.admin.AiApplicationController;
+import com.forge.modules.ai.controller.admin.AiAssistantController;
 import com.forge.modules.ai.dto.agent.ApplicationDtos.Entry;
 import com.forge.modules.ai.dto.agent.ApplicationDtos.Favorite;
 import com.forge.modules.ai.dto.agent.ApplicationDtos.Visit;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Change;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Reset;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Target;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import com.forge.modules.ai.mapper.AiApplicationPreferenceMapper;
+import com.forge.modules.ai.mapper.AiAssistantMapper;
+import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.contract.framework.ai.ContractReviewAgent;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
 import com.forge.modules.workflow.framework.ai.WorkflowBacklogAgent;
@@ -71,26 +78,28 @@ class ApplicationCenterIntegrationTest {
     private final WfInstanceQueryMapper instances = mock(WfInstanceQueryMapper.class);
     private JdbcTemplate db;
     private AiApplicationController api;
+    private AiAssistantController assistant;
 
     @BeforeEach
     void setup() throws Exception {
         var source = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
-                new ClassPathResource("ai-application-h2.sql")).execute(source);
+                new ClassPathResource("ai-application-h2.sql"), new ClassPathResource("ai-assistant-h2.sql")).execute(source);
         db = new JdbcTemplate(source);
         var tenants = new TenantProperties();
         tenants.setEnable(true);
-        tenants.setIgnoreTables(Set.of("ai_agent_config"));
+        tenants.setIgnoreTables(Set.of("ai_agent_config", "ai_model_config"));
         var plugin = new MybatisPlusInterceptor();
         plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(source);
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAssistantMapper.xml"));
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         var session = new SqlSessionTemplate(factory.getObject());
-        for (var type : List.of(AiApplicationPreferenceMapper.class, AiAgentConfigMapper.class,
+        for (var type : List.of(AiModelConfigMapper.class, AiApplicationPreferenceMapper.class, AiAgentConfigMapper.class,
                 AiAgentAccessMapper.class, AiAgentTeamMapper.class, AiAgentTeamMemberMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
@@ -111,6 +120,12 @@ class ApplicationCenterIntegrationTest {
         var controller = new ProxyFactory(new AiApplicationController((ApplicationService) service.getProxy()));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiApplicationController) controller.getProxy();
+        var personal = new ProxyFactory(new AssistantService(tenants, session.getMapper(AiAssistantMapper.class),
+                catalog, session.getMapper(AiModelConfigMapper.class), null, null));
+        personal.addAdvice(tx);
+        var endpoint = new ProxyFactory(new AiAssistantController((AssistantService) personal.getProxy()));
+        endpoint.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        assistant = (AiAssistantController) endpoint.getProxy();
         login(7, 71, CHAT);
     }
 
@@ -133,6 +148,42 @@ class ApplicationCenterIntegrationTest {
 
     private List<String> keys() {
         return api.list().getData().entries().stream().map(Entry::key).toList();
+    }
+
+    @Test
+    void personalTargetIsScopedAndNeverSilentlyFallsBackWhenRevoked() {
+        db.execute("""
+                CREATE TABLE ai_model_config(id bigint PRIMARY KEY, model_type varchar(20), model_name varchar(40),
+                    status int, is_default int, deleted int DEFAULT 0)
+                """);
+        db.update("INSERT INTO ai_model_config VALUES (1,'text','可用',1,1,0),(2,'text','停用',0,0,0),"
+                + "(3,'image','绘图',1,0,0),(4,'text','已删除',1,0,1)");
+        assertThrows(AccessDeniedException.class, () -> assistant.setting());
+        String[] rights = {"ai:assistant:query", "ai:chat:list", "ai:chat:query", "ai:chat:create",
+                "ai:model:query", "ai:agent:run", "ai:agent:query", "ai:team:query"};
+        login(7, 71, rights);
+        assertEquals(List.of("model:1", "agent:1", "team:1"),
+                assistant.setting().getData().targets().stream().map(Target::key).toList());
+        assertThrows(BusinessException.class, () -> assistant.change(new Change("team:2", 0)));
+        assistant.change(new Change("team:1", 0));
+        assertThrows(BusinessException.class, () -> assistant.change(new Change("model:1", 0)));
+        login(7, 72, rights);
+        assertEquals(0, assistant.setting().getData().revision());
+        login(8, 71, rights);
+        assertEquals(0, assistant.setting().getData().revision());
+        login(7, 71, "ai:assistant:query");
+        var denied = assistant.setting().getData();
+        assertTrue(denied.unavailable() && denied.targetKey() == null && denied.targets().isEmpty());
+        login(7, 71, rights);
+        assertEquals("team:1", assistant.setting().getData().targetKey());
+        db.update("UPDATE ai_agent_config SET status=0 WHERE id=1");
+        assertTrue(assistant.setting().getData().unavailable());
+        assistant.change(new Change("model:1", 1));
+        assertEquals("model:1", assistant.setting().getData().targetKey());
+        assistant.reset(new Reset(2, null));
+        var reset = assistant.setting().getData();
+        assertTrue(reset.targetKey() == null && !reset.unavailable());
+        assertEquals(1, reset.methodEpoch());
     }
 
     @Test

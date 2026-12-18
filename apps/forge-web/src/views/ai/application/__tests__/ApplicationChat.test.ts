@@ -4,8 +4,10 @@ import { reactive } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Chat from '../../chat/index.vue'
+import { prepareStart } from '../../assistant/start'
 
 const api = vi.hoisted(() => ({
+  setting: vi.fn(), get: vi.fn(), models: vi.fn(), messages: vi.fn(), post: vi.fn(), turn: vi.fn(),
   list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
@@ -13,34 +15,50 @@ const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
 ] } })
 vi.mock('@/stores/user', () => ({ useUserStore: () => store }))
 vi.mock('@/composables/useWebSocket', () => ({ useWebSocket: () => ({ onNotification: () => () => {} }) }))
+vi.mock('@/api/ai/assistant', () => ({ assistantApi: api }))
+vi.mock('@/api/ai/experiencePlus', () => ({ methodApi: api }))
+vi.mock('@/utils/sse', () => ({ createSSE: () => ({ connectPost: api.post, abort: vi.fn() }) }))
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/api/ai/agent', () => ({
   getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream
 }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: api.teams }))
-vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationList: async () => ({ list: [] }) }))
-vi.mock('@/api/ai/model', () => ({ AI_MODEL_TYPE_TEXT: 'text' }))
+vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationMessages: api.messages, getConversationList: async () => ({ list: [] }) }))
+vi.mock('@/api/ai/model', () => ({ AI_MODEL_TYPE_TEXT: 'text', getModelList: api.models }))
 vi.mock('@/components/MarkdownRenderer.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../chat/components/MemoryDrawer.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../chat/components/MemoryAction.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../components/ExperienceAction.vue', () => ({ default: { template: '<div />' } }))
 
 let chat: VueWrapper
-const enter = async (aiApp: string) => {
+const enter = async (aiApp?: string, start?: ReturnType<typeof prepareStart>) => {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/ai/chat', component: Chat }] })
-  await router.push({ path: '/ai/chat', query: { aiApp } })
+  await router.push(start || { path: '/ai/chat', query: { aiApp } })
   chat = mount(Chat, { global: {
     plugins: [router, ElementPlus],
     directives: { permission: () => {} },
-    stubs: { ChatHistory: true, AgentStepTimeline: true, Checked: true, CaretRight: true, Loading: true }
+    stubs: { ChatHistory: { template: '<div />', methods: { clearSearch() {} } }, AgentStepTimeline: true, Checked: true, CaretRight: true, Loading: true }
   } })
   await flushPromises()
   return router
 }
 
-describe('应用中心进入对话', () => {
+const rights = [...store.userInfo.permissions]
+const profile = {
+  targetKey: 'team:7', targets: [{ key: 'team:7', name: '分析助手' }], methodEpoch: 2, revision: 1, unavailable: false
+}
+const choice = { methodId: '9007199254740995', methodEpoch: 2 }
+
+describe('应用中心与个人助手进入对话', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    store.tenantId = 7
+    store.userInfo.permissions = [...rights]
+    api.setting.mockResolvedValue(profile)
+    api.get.mockResolvedValue({ id: choice.methodId, title: '汇总方法', instructions: '个人汇总步骤' })
+    api.models.mockResolvedValue([{ id: 3, modelName: '文本模型', status: 1, isDefault: 1 }])
+    api.create.mockResolvedValue({ id: 71, modelId: 3 })
+    api.messages.mockResolvedValue([])
     api.list.mockResolvedValue({ entries: [{ key: 'team:7' }, { key: 'agent:7' }] })
     api.agents.mockResolvedValue([{ id: 7, agentName: '分析助手', agentCode: 'same', status: 1 }])
     api.teams.mockResolvedValue([{ id: 7, teamName: '分析助手', teamCode: 'same', status: 1 }])
@@ -80,5 +98,115 @@ describe('应用中心进入对话', () => {
     expect((chat.get('textarea').element as HTMLTextAreaElement).value).toBe('尚未发送')
     expect(api.visit).toHaveBeenCalledTimes(1)
     expect(api.create).not.toHaveBeenCalled()
+  })
+
+  it('个人默认目标服从显式应用入口，默认目标失权时阻止创建和发送', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:model:query')
+    const router = await enter('agent:7')
+    expect(chat.get('.chat-title').text()).toBe('分析助手')
+    expect(api.setting).not.toHaveBeenCalled()
+    await router.push(prepareStart('7/71'))
+    await flushPromises()
+    expect(chat.get('.chat-title').text()).toBe('团队：分析助手')
+    api.setting.mockResolvedValue({ ...profile, unavailable: true, targetKey: null })
+    await chat.get('textarea').setValue('保留我的问题')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    expect(chat.text()).toContain('请重新选择')
+    expect((chat.get('textarea').element as HTMLTextAreaElement).value).toBe('保留我的问题')
+    expect(api.create).not.toHaveBeenCalled()
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('团队方法只传一次选择，提取步骤不进原问题，点击本轮参考发送运行号', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:experience:submit')
+    api.stream.mockImplementation(async (_, send) => send({ event: 'FINAL', data: { runId: '829', answer: '完成' } }))
+    api.turn.mockResolvedValue({ memories: [], method: null })
+    await enter(undefined, prepareStart('7/71', choice))
+    expect(chat.text()).toContain('汇总方法')
+    expect(api.create).not.toHaveBeenCalled()
+    for (const question of ['问题一', '问题二']) {
+      await chat.get('textarea').setValue(question)
+      await chat.get('.composer-actions .el-button--primary').trigger('click')
+      await flushPromises()
+    }
+    expect(api.stream.mock.calls[0][0]).toMatchObject({ teamCode: 'same', content: '问题一', personalMethod: choice })
+    expect(api.stream.mock.calls[1][0].personalMethod).toBeUndefined()
+    await chat.get('.answer-actions button').trigger('click')
+    await flushPromises()
+    expect(api.turn).toHaveBeenCalledWith({ runId: '829' })
+  })
+
+  it('普通模型允许发送前移除方法，普通提问内容保持原样', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:experience:submit', 'ai:model:query')
+    api.setting.mockResolvedValue({ ...profile, targetKey: 'model:3', targets: [{ key: 'model:3' }] })
+    await enter(undefined, prepareStart('7/71', choice))
+    await chat.get('.selected-method button').trigger('click')
+    await chat.get('.chat-empty button').trigger('click')
+    await flushPromises()
+    expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ modelId: 3 }))
+    await chat.get('textarea').setValue('原样提问')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    expect(api.post.mock.calls[0][1]).toEqual({ conversationId: 71, content: '原样提问' })
+  })
+
+  it('普通对话仅发送方法编号与重置版本，回复按消息主键查看本轮参考', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:experience:submit', 'ai:model:query')
+    api.setting.mockResolvedValue({ ...profile, targetKey: 'model:3', targets: [{ key: 'model:3' }] })
+    api.messages.mockResolvedValueOnce([]).mockResolvedValue([
+      { id: '903', role: 'assistant', content: '答复', status: 1, createTime: 1700000000 }
+    ])
+    api.turn.mockResolvedValue({ memories: [], method: null })
+    await enter(undefined, prepareStart('7/71', choice))
+    await chat.get('.chat-empty button').trigger('click')
+    await flushPromises()
+    await chat.get('textarea').setValue('对比本周与上周')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    expect(api.post.mock.calls[0][1]).toEqual({ conversationId: 71, content: '对比本周与上周', personalMethod: choice })
+    expect(chat.find('.selected-method').exists()).toBe(false)
+    await chat.get('.answer-actions button').trigger('click')
+    await flushPromises()
+    expect(api.turn).toHaveBeenCalledWith({ replyId: '903' })
+  })
+
+  it('直接进入对话遇到已停用的默认目标，不选其他模型或团队', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:model:query')
+    api.setting.mockResolvedValue({ ...profile, unavailable: true, targetKey: null })
+    await enter()
+    expect(chat.text()).toContain('默认对话目标已停用')
+    await chat.get('.chat-empty button').trigger('click')
+    await flushPromises()
+    expect(api.create).not.toHaveBeenCalled()
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('另一页面重置后不使用旧方法，也不会自动发送剩余问题', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:experience:submit')
+    await enter(undefined, prepareStart('7/71', choice))
+    api.setting.mockResolvedValue({ ...profile, methodEpoch: 3 })
+    await chat.get('textarea').setValue('核对')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    expect(chat.find('.selected-method').exists()).toBe(false)
+    expect(api.stream).not.toHaveBeenCalled()
+    expect(api.create).not.toHaveBeenCalled()
+  })
+
+  it('等待创建会话时切换租户，不会沿用旧问题或方法', async () => {
+    store.userInfo.permissions.push('ai:assistant:query', 'ai:experience:submit')
+    let finish!: (value: unknown) => void
+    api.create.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await enter(undefined, prepareStart('7/71', choice))
+    await chat.get('textarea').setValue('原租户内容')
+    await chat.get('.composer-actions .el-button--primary').trigger('click')
+    await flushPromises()
+    store.tenantId = 8
+    finish({ id: 1 })
+    await flushPromises()
+    expect(api.stream).not.toHaveBeenCalled()
+    expect(chat.text()).not.toContain('原租户内容')
+    expect(chat.find('.selected-method').exists()).toBe(false)
   })
 })

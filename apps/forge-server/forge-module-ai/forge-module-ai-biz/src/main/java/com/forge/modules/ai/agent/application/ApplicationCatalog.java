@@ -51,24 +51,8 @@ public class ApplicationCatalog {
         var permissions = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
         if (!permissions.contains("ai:application:query")) throw new BusinessException(403, "无权访问应用中心");
 
-        var enabled = configs.selectList(new LambdaQueryWrapper<AiAgentConfig>()
-                .select(AiAgentConfig::getId, AiAgentConfig::getAgentCode, AiAgentConfig::getAgentName,
-                        AiAgentConfig::getDescription, AiAgentConfig::getExecutionMode, AiAgentConfig::getGraphKey)
-                .eq(AiAgentConfig::getStatus, 1).orderByAsc(AiAgentConfig::getId));
-        var entries = new ArrayList<Entry>();
-        if (permissions.containsAll(Set.of("ai:chat:list", "ai:chat:query", "ai:chat:create", "ai:agent:run"))) {
-            var interactive = enabled.stream().filter(a -> AiAgentConfig.MODE_LEGACY.equals(a.getExecutionMode())
-                    && ConversationalAssistantGraph.GRAPH_KEY.equals(a.getGraphKey())).toList();
-            if (permissions.contains("ai:agent:query")) {
-                for (var agent : interactive) {
-                    entries.add(new Entry("agent:" + agent.getId(), "AGENT", agent.getAgentName(),
-                            agent.getDescription()));
-                }
-            }
-            if (permissions.contains("ai:team:query")) {
-                addTeams(entries, tenant, interactive.stream().map(AiAgentConfig::getId).collect(Collectors.toSet()));
-            }
-        }
+        var enabled = enabled();
+        var entries = new ArrayList<>(interactive(tenant, permissions, enabled));
         // 岗位列表始终由 BotService 限定本人。查询历史与新建模板分权，停用模板不影响历史追溯。
         if (permissions.contains("ai:bot:query")) {
             entries.add(new Entry("bot:mine", "BOT", "我的巡检岗位", "查看本人的巡检计划、执行记录与汇报，管理周期和静默时段。"));
@@ -90,6 +74,41 @@ public class ApplicationCatalog {
             }
         }
         return new Scope(tenant, UserContext.getCurrentUserId(), List.copyOf(entries));
+    }
+
+    /** 个人助手只复用对话目标的资格校验，不借此访问业务应用、收藏或岗位。 */
+    public List<Entry> chatTargets() {
+        long tenant = TenantSkillScope.checkUser(tenants);
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) throw new BusinessException(403, "请先登录");
+        var permissions = auth.getAuthorities().stream().map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
+        if (!permissions.contains("ai:assistant:query")) throw new BusinessException(403, "无权访问个人助手");
+        return interactive(tenant, permissions, enabled());
+    }
+
+    private List<AiAgentConfig> enabled() {
+        return configs.selectList(new LambdaQueryWrapper<AiAgentConfig>()
+                .select(AiAgentConfig::getId, AiAgentConfig::getAgentCode, AiAgentConfig::getAgentName,
+                        AiAgentConfig::getDescription, AiAgentConfig::getExecutionMode, AiAgentConfig::getGraphKey)
+                .eq(AiAgentConfig::getStatus, 1).orderByAsc(AiAgentConfig::getId));
+    }
+
+    private List<Entry> interactive(long tenant, Set<String> permissions, List<AiAgentConfig> enabled) {
+        var entries = new ArrayList<Entry>();
+        if (permissions.containsAll(Set.of("ai:chat:list", "ai:chat:query", "ai:chat:create", "ai:agent:run"))) {
+            var interactive = enabled.stream().filter(a -> AiAgentConfig.MODE_LEGACY.equals(a.getExecutionMode())
+                    && ConversationalAssistantGraph.GRAPH_KEY.equals(a.getGraphKey())).toList();
+            if (permissions.contains("ai:agent:query")) {
+                for (var agent : interactive) {
+                    entries.add(new Entry("agent:" + agent.getId(), "AGENT", agent.getAgentName(),
+                            agent.getDescription()));
+                }
+            }
+            if (permissions.contains("ai:team:query")) {
+                addTeams(entries, tenant, interactive.stream().map(AiAgentConfig::getId).collect(Collectors.toSet()));
+            }
+        }
+        return entries;
     }
 
     /** 批量验证成员。团队和单 Agent 可同名、同号，标识必须保留来源类型。 */

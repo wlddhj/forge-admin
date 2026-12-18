@@ -1,4 +1,5 @@
 import request from '@/utils/request'
+import type { MethodSelection } from './assistant'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
 /** Agent 事件帧（SSE） */
@@ -265,14 +266,23 @@ export const getAgentRun = (id: number | string) => agentApi.getRun(id).then(res
 export const getAgentTodos = (params: Parameters<typeof agentApi.pageTodos>[0]) =>
   agentApi.pageTodos(params).then(res => res.data)
 
-/** Agent 对话 SSE：onEvent 收到解析后的事件帧（agentCode 与 teamCode 二选一） */
+/** 交互对话选择单 Agent 或团队，本轮方法与正文分开传递。身份切换可通过 signal 取消旧流。 */
 export const streamAgentChat = (
-  body: { agentCode?: string; teamCode?: string; conversationId?: number; content: string; images?: string[] },
+  body: {
+    agentCode?: string
+    teamCode?: string
+    conversationId?: number
+    content: string
+    images?: string[]
+    personalMethod?: MethodSelection
+  },
   onEvent: (frame: AgentEventFrame) => void,
-  onError?: (message: string) => void
+  onError?: (message: string) => void,
+  signal?: AbortSignal
 ) => {
   const token = localStorage.getItem('token') || ''
   return fetch('/admin-api/ai/agent/chat/stream', {
+    signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

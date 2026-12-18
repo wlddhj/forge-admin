@@ -90,7 +90,7 @@ class AiAgentControllerChatStreamTenantTest {
         AtomicReference<Long> capturedTenant = new AtomicReference<>(-1L);
         AtomicReference<String> capturedThread = new AtomicReference<>();
         lenient().when(graphRunner.runStream(any(), anyLong(), anyLong(), anyString(), anyString(),
-                anyList(), any())).thenAnswer(invocation -> {
+                anyList(), any(), any())).thenAnswer(invocation -> {
             // 此处运行在 agentScheduler 池线程：断言租户快照已回放
             capturedTenant.set(TenantContextHolder.getTenantId());
             capturedThread.set(Thread.currentThread().getName());

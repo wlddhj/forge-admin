@@ -6,8 +6,10 @@ import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.assistant.AssistantAccess;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.CleanupResultResponse;
@@ -183,6 +185,9 @@ public class AiAgentController {
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("hasAuthority('ai:agent:run')")
     public SseEmitter chatStream(@Valid @RequestBody AgentChatRequest request) {
+        if (request.getPersonalMethod() != null && !AssistantAccess.methods()) {
+            throw new BusinessException(403, "无权使用个人方法");
+        }
         if (request.getImages() != null && request.getImages().size() > 3) {
             throw new BusinessException("图片最多 3 张");
         }
@@ -231,11 +236,11 @@ public class AiAgentController {
                 if (finalTeam != null) {
                     finished = graphRunner.runTeamStream(finalTeam, request.getConversationId(), userId, "CONVERSATION",
                             request.getContent(), request.getImages(),
-                            event -> sink.next(toFrame(event)));
+                            event -> sink.next(toFrame(event)), request.getPersonalMethod());
                 } else {
                     finished = graphRunner.runStream(finalConfig, request.getConversationId(), userId, "CONVERSATION",
                             request.getContent(), request.getImages(),
-                            event -> sink.next(toFrame(event)));
+                            event -> sink.next(toFrame(event)), request.getPersonalMethod());
                 }
                 if (finished != null && AiAgentRun.STATUS_FAILED.equals(finished.getStatus())) {
                     sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
@@ -291,8 +296,13 @@ public class AiAgentController {
 
     // ========== 请求 DTO ==========
 
+    /** 交互式运行输入，不接受后台执行身份或工具权限。 */
     @lombok.Data
     public static class AgentChatRequest {
+        /** 用户明确选择的本轮个人方法。仅传编号和选择时的重置版本。 */
+        @Valid
+        private Selection personalMethod;
+
         /** 单 Agent 模式编码（与 teamCode 二选一） */
         private String agentCode;
 

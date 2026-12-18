@@ -9,18 +9,19 @@ import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
+import com.forge.modules.ai.agent.task.TaskRunLink;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
-import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
+import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition.DecisionProtocol;
 import com.forge.modules.ai.api.agent.AgentDefinition.RunGuard;
 import com.forge.modules.ai.api.agent.AgentFailureCode;
 import com.forge.modules.ai.api.agent.AgentRunEvent;
 import com.forge.modules.ai.api.agent.AgentRunRequest;
-import com.forge.modules.ai.api.agent.AgentRunResult;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
+import com.forge.modules.ai.api.agent.AgentRunResult;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.entity.AiAgentConfig;
-import com.forge.modules.ai.agent.task.TaskRunLink;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.entity.AiAgentTeam;
@@ -138,7 +139,7 @@ public class AgentGraphRunner {
                     if (observer != null) {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
-                }, business, guard);
+                }, business, guard, null);
         AgentFailureCode failure = run.getFailureCode() == null ? null : AgentFailureCode.valueOf(run.getFailureCode());
         return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg(), failure);
     }
@@ -149,9 +150,16 @@ public class AgentGraphRunner {
     public AiAgentRun runStream(AiAgentConfig agentConfig, Long conversationId, Long userId,
                                 String triggerType, String input, List<String> images,
                                 Consumer<AgentEvents.AgentEvent> sseEmitter) {
+        return runStream(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null);
+    }
+
+    /** 交互对话可显式关联一个本人方法，图状态仅保留运行坐标。 */
+    public AiAgentRun runStream(AiAgentConfig agentConfig, Long conversationId, Long userId,
+                                String triggerType, String input, List<String> images,
+                                Consumer<AgentEvents.AgentEvent> sseEmitter, Selection choice) {
         requireLegacy(agentConfig);
         requireConversationOwner(conversationId, userId);
-        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null, null);
+        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null, null, choice);
     }
 
     /** 统一任务入口只允许通用 Agent 或团队。固定无会话、无个人身份，不能借用提交人权限。 */
@@ -160,14 +168,14 @@ public class AgentGraphRunner {
                 || !("SCHEDULED".equals(trigger) || "MANUAL".equals(trigger))) {
             throw new BusinessException("任务执行目标或触发参数无效");
         }
-        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard);
+        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard, null);
         requireLegacy(config);
-        return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard);
+        return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard, null);
     }
 
     private AiAgentRun runSingle(AiAgentConfig agentConfig, Long conversationId, Long userId,
                                  String triggerType, String input, List<String> images,
-                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business, RunGuard guard) {
+                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business, RunGuard guard, Selection choice) {
         AiAgentRun run = new AiAgentRun();
         run.setAgentId(agentConfig.getId());
         run.setConversationId(conversationId);
@@ -204,8 +212,8 @@ public class AgentGraphRunner {
             // 任务关联失败或已取消时走既有失败收尾，禁止继续调用模型。
             if (guard != null) guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
-            // 只为交互运行选择记忆。恢复执行跳过注册，按原运行坐标复核。
-            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run);
+            // 只为交互运行选择记忆和方法。审批恢复时跳过注册，按原运行坐标复核。
+            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run, choice);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) {
                 state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
@@ -234,12 +242,19 @@ public class AgentGraphRunner {
     public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
                                     String triggerType, String input, List<String> images,
                                     Consumer<AgentEvents.AgentEvent> sseEmitter) {
-        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null);
+        return runTeamStream(team, conversationId, userId, triggerType, input, images, sseEmitter, null);
+    }
+
+    /** 交互对话可显式关联一个本人方法，图状态仅保留运行坐标。 */
+    public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
+                                    String triggerType, String input, List<String> images,
+                                    Consumer<AgentEvents.AgentEvent> sseEmitter, Selection choice) {
+        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null, choice);
     }
 
     private AiAgentRun runTeam(AiAgentTeam team, Long conversationId, Long userId, String triggerType,
                                String input, List<String> images, Consumer<AgentEvents.AgentEvent> sseEmitter,
-                               RunGuard guard) {
+                               RunGuard guard, Selection choice) {
         requireConversationOwner(conversationId, userId);
         List<AiAgentTeamMember> members = teamMemberMapper.selectList(
                 new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -268,8 +283,8 @@ public class AgentGraphRunner {
             state.put(AgentGraphState.EXPERT_STEPS, 0);
             state.put(AgentGraphState.DISPATCH_QUEUE, List.of());
             state.put(AgentGraphState.EXPERT_ROUND, 0);
-            // 只为交互运行选择记忆。恢复执行跳过注册，按原运行坐标复核。
-            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run);
+            // 只为交互运行选择记忆和方法。审批恢复时跳过注册，按原运行坐标复核。
+            if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run, choice);
             String memory = buildConversationMemory(conversationId, userId);
             if (memory != null) state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null, null, guard);
@@ -796,7 +811,7 @@ public class AgentGraphRunner {
                         .select(AiAgentRunStep::getRunId).in(AiAgentRunStep::getRunId, ids)
                         .eq(AiAgentRunStep::getToolName, DocumentSearchTool.CODE))
                         .stream().map(AiAgentRunStep::getRunId).toList();
-                // 使用过长期记忆的回答也可能复述正文。即使退出或删除后也不能通过短期历史重新带入。
+                // 使用过长期记忆或个人方法的回答也可能复述正文。即使退出或删除后也不能通过短期历史重新带入。
                 var referenced = memories.referenced(ids, true);
                 runs = runs.stream().filter(item -> !sensitive.contains(item.getId()) && !referenced.contains(item.getId())).toList();
                 if (runs.isEmpty()) return null;

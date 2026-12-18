@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AiAssistantMapper">
+    <select id="setting" resultType="com.forge.modules.ai.dto.agent.AssistantDtos$Setting">
+        SELECT target_key, revision, method_epoch FROM ai_assistant_setting
+        WHERE tenant_id = #{tenant} AND user_id = #{user} AND deleted = 0
+    </select>
+    <update id="save">
+        <choose>
+            <when test="revision == 0">
+                INSERT IGNORE INTO ai_assistant_setting
+                    (tenant_id, user_id, target_key, revision, method_epoch, create_by, update_by)
+                VALUES (#{tenant}, #{user}, #{key}, 1, CASE WHEN #{reset} THEN 1 ELSE 0 END, #{user}, #{user})
+            </when>
+            <otherwise>
+                UPDATE ai_assistant_setting SET target_key = #{key}, revision = revision + 1,
+                    method_epoch = method_epoch + CASE WHEN #{reset} THEN 1 ELSE 0 END, update_by = #{user}
+                WHERE tenant_id = #{tenant} AND user_id = #{user} AND revision = #{revision} AND deleted = 0
+            </otherwise>
+        </choose>
+    </update>
+    <!-- 按持久化来源验证归属。会话管理员也不能查看其他人的参考资料。消息表无逻辑删除列。 -->
+    <select id="ownsTurn" resultType="boolean">
+        SELECT COUNT(*) FROM
+        <choose>
+            <when test="run != null">
+                ai_agent_run r WHERE r.tenant_id = #{tenant} AND r.user_id = #{user} AND r.id = #{run}
+                  AND r.deleted = 0 AND r.trigger_type = 'CONVERSATION'
+            </when>
+            <otherwise>
+                ai_chat_message m JOIN ai_chat_conversation c
+                  ON c.tenant_id = m.tenant_id AND c.conversation_id = m.conversation_id
+                WHERE m.tenant_id = #{tenant} AND c.user_id = #{user} AND m.id = #{reply}
+                  AND c.deleted = 0 AND m.role = 'assistant' AND m.status = 1
+            </otherwise>
+        </choose>
+    </select>
+    <!-- 首次使用无需预先创建设置行。重置后，即使方法仍在个人列表中，旧选择也不能复用。 -->
+    <insert id="attach">
+        INSERT INTO ai_assistant_method_use (tenant_id, user_id, method_id, method_epoch, run_id, reply_id, create_by, update_by)
+        SELECT m.tenant_id, m.user_id, m.id, #{choice.methodEpoch}, #{run}, #{reply}, m.user_id, m.user_id
+        FROM ai_personal_method m LEFT JOIN ai_assistant_setting s
+          ON s.tenant_id = m.tenant_id AND s.user_id = m.user_id AND s.deleted = 0
+        WHERE m.tenant_id = #{tenant} AND m.user_id = #{user} AND m.deleted = 0 AND m.id = #{choice.methodId}
+          AND COALESCE(s.method_epoch, 0) = #{choice.methodEpoch}
+    </insert>
+    <select id="selected" resultType="com.forge.modules.ai.dto.agent.AssistantDtos$Method">
+        SELECT m.id, m.title, m.instructions FROM ai_assistant_method_use a
+        JOIN ai_personal_method m ON m.tenant_id = a.tenant_id AND m.user_id = a.user_id AND m.id = a.method_id AND m.deleted = 0
+        LEFT JOIN ai_assistant_setting s ON s.tenant_id = a.tenant_id AND s.user_id = a.user_id AND s.deleted = 0
+        WHERE a.tenant_id = #{tenant} AND a.user_id = #{user} AND a.deleted = 0
+          AND a.method_epoch = COALESCE(s.method_epoch, 0)
+          <choose>
+              <when test="run != null">AND a.run_id = #{run}</when>
+              <otherwise>AND a.reply_id = #{reply}</otherwise>
+          </choose>
+    </select>
+    <select id="referenced" resultType="java.lang.Long">
+        SELECT <choose><when test="agent">run_id</when><otherwise>reply_id</otherwise></choose>
+        FROM ai_assistant_method_use WHERE tenant_id = #{tenant} AND deleted = 0
+          AND <choose><when test="agent">run_id</when><otherwise>reply_id</otherwise></choose> IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+</mapper>

@@ -38,6 +38,7 @@ import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.controller.admin.AgentAccessController;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -61,6 +62,7 @@ import com.forge.modules.ai.entity.AiAgentTodo;
 import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiDocumentMapper;
+import com.forge.modules.ai.mapper.AiAssistantMapper;
 import com.forge.modules.ai.mapper.AiMemoryMapper;
 import com.forge.modules.ai.mapper.AiAgentApprovalResumeMapper;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
@@ -95,6 +97,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessException;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -176,7 +179,8 @@ class AgentApprovalRecoveryIntegrationTest {
         var data = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
-                new ClassPathResource("ai-memory-h2.sql")).execute(data);
+                new ClassPathResource("ai-memory-h2.sql"), new ClassPathResource("ai-experience-h2.sql"),
+                new ClassPathResource("ai-assistant-h2.sql")).execute(data);
         jdbc = new JdbcTemplate(data);
         var manager = new DataSourceTransactionManager(data);
         transaction = new TransactionTemplate(manager);
@@ -189,6 +193,7 @@ class AgentApprovalRecoveryIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugins);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMemoryMapper.xml"),
+                new ClassPathResource("mapper/ai/AiAssistantMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentCheckpointMapper.xml"), new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
@@ -290,7 +295,7 @@ class AgentApprovalRecoveryIntegrationTest {
                 tools, props, null, configs, runs, steps, todos, restartableSaver,
                 models, teams, members, json, null, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
                 new AgentSkillCatalog(platformVersions, tenantCatalog),
-                new MemoryRecall(session.getMapper(AiMemoryMapper.class), actor, tenants));
+                new MemoryRecall(session.getMapper(AiMemoryMapper.class), actor, tenants, session.getMapper(AiAssistantMapper.class)));
     }
 
     @AfterEach
@@ -301,35 +306,49 @@ class AgentApprovalRecoveryIntegrationTest {
         if (jdbc != null) jdbc.execute("SHUTDOWN");
     }
 
-    /** 在真实图和检查点上验证记忆不会下发给专家，也不会在批准后复用旧正文或自动换版。 */
+    /** 在真实图和检查点上验证记忆、个人方法不会下发给专家，也不会在批准后复用旧正文或自动换版。 */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void memoryIsRevalidatedAcrossApprovalWithoutLeakingToExperts(boolean teamRun) {
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void memoryIsRevalidatedAcrossApprovalWithoutLeakingToExperts(boolean teamRun, boolean withMethod) {
         doAnswer(call -> {
             var context = new UserContext();
             context.setUserId(USER);
             context.setTenantId(TENANT);
             UserContext.set(context);
             SecurityContextHolder.getContext().setAuthentication(
-                    new TestingAuthenticationToken("caller", null, "ai:agent:run", "ai:memory:use"));
+                    new TestingAuthenticationToken("caller", null, "ai:agent:run", "ai:memory:use",
+                            "ai:assistant:query", "ai:agent:query", "ai:experience:submit"));
             return null;
         }).when(actor).restore(USER, TENANT);
         jdbc.update("INSERT INTO ai_memory_setting(tenant_id,user_id,is_enabled,revision) VALUES(7,71,1,1)");
         jdbc.update("INSERT INTO ai_memory(tenant_id,user_id,scope_type,content,expire_time) "
                 + "VALUES(7,71,'PERSONAL','偏好甲',TIMESTAMPADD(DAY,1,CURRENT_TIMESTAMP))");
         stubDecisions(false);
-        var waiting = start(teamRun);
+        jdbc.update("""
+                INSERT INTO ai_personal_method(id,tenant_id,user_id,run_id,title,description,instructions,fingerprint)
+                VALUES(19,7,71,88,'验证','汇总','个人核验步骤','test')
+                """);
+        var waiting = start(teamRun, withMethod ? new Selection(19L, 0) : null);
         assertEquals(AiAgentRun.STATUS_WAITING_APPROVAL, waiting.getStatus(), waiting.getErrorMsg());
         assertTrue(prompts.getFirst().contains("偏好甲"));
-        if (teamRun) assertFalse(prompts.getLast().contains("偏好甲"));
+        assertEquals(withMethod, prompts.getFirst().contains("个人核验步骤"));
+        if (teamRun) {
+            assertFalse(prompts.getLast().contains("偏好甲"));
+            assertFalse(prompts.getLast().contains("个人核验步骤"));
+        }
+        assertFalse(Objects.toString(waiting.getExecutionProfile(), "").contains("个人核验步骤"));
         assertFalse(Objects.toString(waiting.getExecutionProfile(), "").contains("偏好甲"));
         var todo = pending(waiting.getId());
         jdbc.update("UPDATE ai_memory SET content='偏好乙',revision=2 WHERE user_id=71");
+        jdbc.update("UPDATE ai_personal_method SET deleted=id WHERE id=19");
         prompts.clear();
         transaction.executeWithoutResult(ignored -> inbox.handleTodo(todo.getId(), true, "通过"));
         worker().recover();
         assertEquals(AiAgentRun.STATUS_SUCCEEDED, runs.selectById(waiting.getId()).getStatus());
         assertFalse(prompts.isEmpty());
+        assertTrue(prompts.stream().noneMatch(prompt -> prompt.contains("个人核验步骤")));
+        assertEquals(withMethod ? 1 : 0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ai_assistant_method_use WHERE run_id=?", Integer.class, waiting.getId()));
         assertTrue(prompts.stream().noneMatch(prompt -> prompt.contains("偏好甲") || prompt.contains("偏好乙")));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM ai_memory_audit WHERE run_id=?", Integer.class, waiting.getId()));
     }
@@ -878,8 +897,12 @@ class AgentApprovalRecoveryIntegrationTest {
     }
 
     private AiAgentRun start(boolean teamRun) {
-        return teamRun ? runner.runTeamStream(team, null, USER, "CONVERSATION", "检查记录", null, event -> {})
-                : runner.runStream(config, null, USER, "CONVERSATION", "检查记录", null, event -> {});
+        return start(teamRun, null);
+    }
+
+    private AiAgentRun start(boolean teamRun, Selection choice) {
+        return teamRun ? runner.runTeamStream(team, null, USER, "CONVERSATION", "检查记录", null, event -> {}, choice)
+                : runner.runStream(config, null, USER, "CONVERSATION", "检查记录", null, event -> {}, choice);
     }
 
     private AiAgentTodo pending(Long runId) {

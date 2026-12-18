@@ -9,10 +9,11 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.StreamFrame;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.entity.AiConversation;
-import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.entity.AiMessage;
+import com.forge.modules.ai.entity.AiModelConfig;
 import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiMessageMapper;
 import com.forge.modules.ai.service.impl.AiChatServiceImpl;
@@ -40,11 +41,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -231,12 +234,31 @@ class AiChatServiceOwnershipTest {
         previous.setRole("assistant");
         when(messageMapper.selectList(any())).thenReturn(List.of(previous));
         when(memories.referenced(List.of(88L), false)).thenReturn(Set.of(88L));
-        when(memories.chat(eq(OUTSIDER), eq(OUTSIDER), eq(2L), eq("问题"), anyLong())).thenReturn(() -> "个人偏好");
+        when(memories.chat(eq(OUTSIDER), eq(OUTSIDER), eq(2L), eq("问题"), anyLong(), isNull())).thenReturn(() -> "个人偏好");
         service.chatStream(request).collectList().block(Duration.ofSeconds(2));
         var sent = ArgumentCaptor.forClass(ChatRequest.class);
         verify(llmClient).streamFrames(sent.capture(), any());
         assertTrue(sent.getValue().getContent().contains("个人偏好"));
         assertTrue(sent.getValue().getMessages().isEmpty());
+        assertEquals("问题", request.getContent());
+        var saved = ArgumentCaptor.forClass(AiMessage.class);
+        verify(messageMapper, times(2)).insert(saved.capture());
+        assertEquals("问题", saved.getAllValues().getFirst().getContent());
+    }
+
+    @Test
+    void 普通对话显式方法仅在本次模型调用生效且不发送方法编号() {
+        ChatRequest request = streamRequest(Flux.just(StreamFrame.content("正文"), StreamFrame.done(2L, 3L)));
+        var choice = new Selection(19L, 3);
+        request.setPersonalMethod(choice);
+        when(messageMapper.update(any(), any())).thenReturn(1);
+        when(memories.chat(eq(OUTSIDER), eq(OUTSIDER), eq(2L), eq("问题"), anyLong(), eq(choice)))
+                .thenReturn(() -> "仅本轮的个人步骤");
+        service.chatStream(request).collectList().block(Duration.ofSeconds(2));
+        var sent = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(llmClient).streamFrames(sent.capture(), any());
+        assertTrue(sent.getValue().getContent().contains("仅本轮的个人步骤"));
+        assertNull(sent.getValue().getPersonalMethod());
         assertEquals("问题", request.getContent());
         var saved = ArgumentCaptor.forClass(AiMessage.class);
         verify(messageMapper, times(2)).insert(saved.capture());

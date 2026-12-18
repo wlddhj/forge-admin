@@ -1,7 +1,9 @@
 package com.forge.modules.ai.dto.request;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.cost.Cost;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 
@@ -12,6 +14,10 @@ import java.util.List;
  */
 @Data
 public class ChatRequest {
+    /** 用户明确选择的本轮个人方法。仅传编号和选择时的重置版本。 */
+    @Valid
+    private Selection personalMethod;
+
     /** 仅由执行器设置的计费归属，客户端不能指定租户、执行人或运行编号。 */
     @JsonIgnore
     private Cost.Origin costOrigin;

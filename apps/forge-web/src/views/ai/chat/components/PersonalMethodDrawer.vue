@@ -9,7 +9,7 @@
         </el-radio-group>
         <el-button link type="primary" :disabled="using" :loading="loading" @click="load">刷新</el-button>
       </div>
-      <p v-if="tab === 'methods'" class="hint">仅本人在当前租户使用。选用后步骤会追加到输入框，可修改后发送。回答风格在「长期记忆」中维护。</p>
+      <p v-if="tab === 'methods'" class="hint">仅本人在当前租户使用。<template v-if="canPick">「仅本轮使用」会在发送时附加方法，发送前可以移除。</template><template v-if="!pickOnly">插入输入框会把步骤作为普通消息保存。</template></p>
       <p v-else class="hint">这里显示你在当前租户提交的候选。采纳后可另行申请贡献，租户授权前可撤回申请。</p>
       <el-alert v-if="failed" type="error" :closable="false" title="加载失败，请刷新重试。" />
       <section v-else v-loading="loading">
@@ -18,7 +18,10 @@
         <article v-for="row in methods" :key="row.id">
           <div class="line">
             <strong>{{ row.title }}</strong>
-            <el-button link type="primary" :disabled="busy || using" @click="use(row)">插入输入框</el-button>
+            <div>
+              <el-button v-if="canPick" link type="primary" :disabled="busy || using" @click="use(row, true)">仅本轮使用</el-button>
+              <el-button v-if="!pickOnly" link type="primary" :disabled="busy || using || disableInsert" @click="use(row)">插入输入框</el-button>
+            </div>
           </div>
           <p>{{ row.description }}</p>
           <details>
@@ -90,9 +93,10 @@ import DictValue from '@/components/DictValue.vue'
 import TablePagination from '@/components/TablePagination.vue'
 import PersonalMethodDialog from './PersonalMethodDialog.vue'
 
-const props = defineProps<{ busy: boolean }>()
+const props = defineProps<{ busy: boolean; pickOnly?: boolean; disableInsert?: boolean }>()
 const visible = defineModel<boolean>({ required: true })
-const emit = defineEmits<{ use: [steps: string] }>()
+const emit = defineEmits<{ use: [steps: string]; pick: [row: PersonalMethod] }>()
+const canPick = computed(() => hasPermission('ai:assistant:query'))
 const store = useUserStore()
 const { enabled, loadIfNeeded } = useTenantConfig()
 const needsTenant = computed(() => enabled.value && !store.tenantId)
@@ -167,7 +171,7 @@ function open(next: Action, method: PersonalMethod | Experience, request?: Exper
 }
 
 // 只将再次校验过的步骤交给输入框。即使方法加载期间用户切换租户，也不能把旧内容带过去。
-async function use(row: PersonalMethod) {
+async function use(row: PersonalMethod, once = false) {
   if (using.value || props.busy) return
   const token = revision
   using.value = true
@@ -178,7 +182,10 @@ async function use(row: PersonalMethod) {
       ElMessage.warning('方法已变化，请刷新后再次选用')
       return
     }
-    emit('use', fresh.instructions)
+    if (once) {
+      if (!canPick.value) return
+      emit('pick', fresh)
+    } else if (!props.pickOnly && !props.disableInsert) emit('use', fresh.instructions)
     visible.value = false
   } catch {
     // 方法可能已在其他页面删除，刷新列表以当前可用状态为准。

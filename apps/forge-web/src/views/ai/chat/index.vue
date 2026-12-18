@@ -38,10 +38,10 @@
           </el-button>
         </div>
         <div class="chat-settings">
-          <el-select v-if="!agentMode" v-model="selectedModelId" class="chat-target" aria-label="模型" placeholder="选择模型">
+          <el-select v-if="!agentMode" v-model="selectedModelId" :disabled="busy" class="chat-target" aria-label="模型" placeholder="选择模型" @change="assistant.manual">
             <el-option v-for="model in modelList" :key="model.id" :label="model.modelName" :value="model.id" />
           </el-select>
-          <el-select v-else v-model="selectedAgentTarget" :disabled="fromApplication" class="chat-target" aria-label="Agent 或团队" placeholder="选择 Agent / 团队">
+          <el-select v-else v-model="selectedAgentTarget" :disabled="busy || fromApplication" class="chat-target" aria-label="Agent 或团队" placeholder="选择 Agent / 团队" @change="assistant.manual">
             <el-option-group label="单 Agent">
               <el-option v-for="agent in agentList" :key="agent.agentCode" :label="agent.agentName"
                 :value="'agent:' + agent.agentCode" />
@@ -53,11 +53,12 @@
           </el-select>
           <label v-permission="'ai:agent:run'" class="mode-control">
             <span>Agent 模式</span>
-            <el-switch v-model="agentMode" aria-label="Agent 模式" />
+            <el-switch v-model="agentMode" :disabled="busy || fromApplication" aria-label="Agent 模式" @change="assistant.manual" />
           </label>
         </div>
       </header>
 
+      <el-alert v-if="warning" :title="warning" type="warning" :closable="false" show-icon />
       <div ref="messageContainerRef" class="message-container">
         <div v-if="showConversationEmpty" class="chat-empty">
           <div class="empty-icon"><el-icon><ChatDotRound /></el-icon></div>
@@ -97,6 +98,10 @@
                     <div v-if="item.status === 'DONE' && item.runId" class="answer-actions">
                       <MemoryAction :run-id="item.runId" />
                       <ExperienceAction :run-id="item.runId" />
+                      <el-button v-if="allowed && canViewAgent" link type="primary" size="small"
+                        @click="assistant.inspect({ runId: item.runId })">
+本轮参考
+</el-button>
                     </div>
                   </template>
                 </div>
@@ -126,6 +131,10 @@
                 <!-- 流式占位不提供入口，收到完成帧并读回正式回复后才允许提取。 -->
                 <div v-if="msg.role === 'assistant'" class="answer-actions">
                   <MemoryAction :reply="msg" />
+                  <el-button v-if="allowed && msg.status === 1" link type="primary" size="small"
+                    @click="assistant.inspect({ replyId: msg.id })">
+本轮参考
+</el-button>
                 </div>
               </div>
               <div class="message-time">{{ formatDateTime(msg.createTime) }}</div>
@@ -157,6 +166,13 @@
         </template>
       </div>
 
+      <div v-if="selected" class="selected-method">
+        <details>
+          <summary>仅本轮使用 · {{ selected.title }}</summary>
+          <div>{{ selected.instructions }}</div>
+        </details>
+        <el-button link type="primary" :disabled="busy" @click="selected = undefined">移除方法</el-button>
+      </div>
       <div v-if="agentMode || (currentConversation && canCreateConversation)" class="composer-area">
         <div class="composer">
           <div v-if="agentMode && agentImages.length" class="agent-upload-preview">
@@ -170,18 +186,18 @@
             :autosize="{ minRows: 2, maxRows: 5 }"
             aria-label="输入消息"
             :placeholder="agentMode ? '给 Agent 或团队发送消息…' : '输入消息…'"
-            :disabled="isStreaming"
+            :disabled="busy"
             @keydown.enter.ctrl="handleSend"
           />
           <div class="composer-actions">
-            <el-button v-if="agentMode" :icon="Picture" :disabled="isStreaming" text @click="pickImages">
+            <el-button v-if="agentMode" :icon="Picture" :disabled="busy" text @click="pickImages">
               添加图片
             </el-button>
             <input v-if="agentMode" ref="imageInputRef" type="file" accept="image/*" multiple hidden @change="onImagesPicked" />
             <span v-if="!isMobile" class="composer-shortcut">Ctrl + Enter 发送</span>
             <span v-else class="composer-spacer" />
             <el-button type="primary" :icon="Promotion" :loading="isStreaming"
-              :disabled="!inputMessage.trim() || (agentMode && !selectedAgentTarget)" @click="handleSend">
+              :disabled="busy || !inputMessage.trim() || (agentMode && !selectedAgentTarget)" @click="handleSend">
               发送
             </el-button>
           </div>
@@ -189,13 +205,15 @@
       </div>
     </section>
     <PersonalMethodDrawer v-if="methodsOpen && canUseMethods" v-model="methodsOpen"
-      :busy="isStreaming || (!agentMode && !(currentConversation && canCreateConversation))" @use="insertMethod" />
+      :busy="busy" :disable-insert="!agentMode && !(currentConversation && canCreateConversation)"
+      @pick="assistant.pick" @use="insertMethod" />
+    <AssistantTurnDialog v-if="showing && turn && allowed" v-model="showing" :turn="turn" />
     <MemoryDrawer v-if="memoryOpen && canUseMemory" v-model="memoryOpen" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated, nextTick, watch } from 'vue'
+import { ref, reactive, computed, onUnmounted, onActivated, onDeactivated, nextTick, watch } from 'vue'
 import { ChatDotRound, ChatLineRound, Collection, Picture, Plus, Promotion } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
@@ -217,6 +235,8 @@ import PersonalMethodDrawer from './components/PersonalMethodDrawer.vue'
 import MemoryDrawer from './components/MemoryDrawer.vue'
 import MemoryAction from './components/MemoryAction.vue'
 import type { MemoryId } from '@/api/ai/memory'
+import AssistantTurnDialog from './components/AssistantTurnDialog.vue'
+import { useChatAssistant, agentCodeFor } from './useChatAssistant'
 import { getAgentConfigs, streamAgentChat, getAgentRun, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
 import type { AgentConfig, AgentEventFrame, AgentConversation } from '@/api/ai/agent'
 import { getAgentTeams } from '@/api/ai/agentTeam'
@@ -229,10 +249,12 @@ const canUseMemory = computed(() => hasPermission('ai:memory:use'))
 const memoryOpen = ref(false)
 const canUseMethods = computed(() => hasPermission('ai:experience:submit') && hasPermission('ai:agent:query'))
 const methodsOpen = ref(false)
+const canViewAgent = computed(() => hasPermission('ai:agent:query'))
+let identity = 0
 
 // 用户可检查、修改或移除步骤，保留原输入，不触发发送或常驻召回。
 function insertMethod(steps: string) {
-  if (isStreaming.value || !canUseMethods.value) return
+  if (busy.value || !canUseMethods.value) return
   inputMessage.value += (inputMessage.value ? '\n\n' : '') + '请按以下方法处理本次问题。\n' + steps + '\n'
 }
 
@@ -240,6 +262,7 @@ function insertMethod(steps: string) {
 function closeMemory() {
   methodsOpen.value = false
   memoryOpen.value = false
+  assistant.closeTurn()
 }
 
 watch([() => userStore.tenantId, () => userStore.userInfo?.userId, canUseMemory, canUseMethods], closeMemory)
@@ -398,6 +421,8 @@ const emptyDescription = computed(() => {
 
 /** 历史面板只负责展示，打开或新建会话时由页面切回聊天区。 */
 const handleHistorySelect = (conversation: ConversationResponse | AgentConversation) => {
+  if (busy.value) return
+  assistant.clear()
   closeMobileHistory()
   return 'conversationId' in conversation
     ? handleSelectAgentConversation(conversation)
@@ -406,7 +431,8 @@ const handleHistorySelect = (conversation: ConversationResponse | AgentConversat
 
 const handleCreateConversation = async () => {
   // 左栏和欢迎页共用提交状态，避免快速点击时重复创建会话。
-  if (creatingConversation.value) return
+  const token = identity
+  if (busy.value || !await assistant.verify() || token !== identity || busy.value) return
   creatingConversation.value = true
   try {
     const created = agentMode.value ? await handleNewAgentConversation() : await handleNewConversation()
@@ -415,7 +441,7 @@ const handleCreateConversation = async () => {
       closeMobileHistory()
     }
   } finally {
-    creatingConversation.value = false
+    if (token === identity) creatingConversation.value = false
   }
 }
 
@@ -447,37 +473,27 @@ const unsubscribeNotification = onNotification(async (notification) => {
   }
 })
 onUnmounted(() => {
+  identity++
+  stream?.abort()
   unsubscribeNotification()
   sseClient.abort()
   if (reasoningTimer != null) clearInterval(reasoningTimer)
   stopConnectingWatch()
 })
 
-onMounted(async () => {
-  if (!fromApplication.value) void loadTargets(true)
-  // 可单独获授权使用 Agent。未获模型管理查询权限时不请求普通模型列表。
-  if (!hasPermission('ai:model:query')) {
-    if (hasPermission('ai:chat:query')) void loadConversations()
-    else chatHistoryLoading.value = false
-    return
-  }
-  try {
-    modelList.value = (await getModelList(AI_MODEL_TYPE_TEXT)).filter(model => model.status === 1)
-    const defaultModel = modelList.value.find(m => m.isDefault === 1) ?? modelList.value[0]
-    if (defaultModel) {
-      selectedModelId.value = defaultModel.id
-    } else {
-      loadConversations()
-    }
-  } catch {
-    // 请求错误由全局拦截器提示，保留可独立使用的 Agent 模式。
-    chatHistoryLoading.value = false
-  }
-})
+// 普通模型与 Agent 独立加载。旧租户的响应和应用中心导航不能覆盖新的选择。
+async function loadModels() {
+  const token = identity
+  const models = hasPermission('ai:model:query') ? await getModelList(AI_MODEL_TYPE_TEXT).catch(() => []) : []
+  if (token !== identity) return
+  modelList.value = models.filter(model => model.status === 1)
+  if (!modelList.value.length && hasPermission('ai:chat:query')) void loadConversations()
+  else chatHistoryLoading.value = false
+}
 
 let targetRequest = 0
 /** 两种来源分别鉴权。应用中心进入时禁止默认选中首项，迟到的原页面请求也不得恢复默认值。 */
-async function loadTargets(selectDefault: boolean) {
+async function loadTargets() {
   const requestId = ++targetRequest
   const [agents, teams] = await Promise.all([
     hasPermission('ai:agent:query') ? getAgentConfigs(1).catch(() => []) : [],
@@ -486,15 +502,12 @@ async function loadTargets(selectDefault: boolean) {
   if (requestId !== targetRequest) return
   agentList.value = agents
   teamList.value = teams
-  if (selectDefault && !selectedAgentTarget.value) {
-    if (agents.length) selectedAgentTarget.value = 'agent:' + agents[0].agentCode
-    else if (teams.length) selectedAgentTarget.value = 'team:' + teams[0].teamCode
-  }
 }
 
 const pickImages = () => imageInputRef.value?.click()
 
 const onImagesPicked = (e: Event) => {
+  const token = identity
   const files = (e.target as HTMLInputElement).files
   if (!files) return
   const readers: Promise<string>[] = []
@@ -510,6 +523,7 @@ const onImagesPicked = (e: Event) => {
     }))
   }
   Promise.all(readers).then(bases => {
+    if (token !== identity) return
     agentImages.value = [...agentImages.value, ...bases].slice(0, 3)
   })
   ;(e.target as HTMLInputElement).value = ''
@@ -568,7 +582,12 @@ const findReplyByRunId = (runId: number): AgentSessionItem | undefined =>
 const pollRunResult = (reply: AgentSessionItem, runId: number) => {
   if (!runId) return
   let attempts = 0
+  const token = identity
   const timer = setInterval(async () => {
+    if (token !== identity) {
+      clearInterval(timer)
+      return
+    }
     attempts++
     try {
       const run = await getAgentRun(runId)
@@ -603,10 +622,12 @@ const loadAgentConversations = async () => {
 }
 
 const handleNewAgentConversation = async () => {
+  const token = identity
   const targetName = selectedTeam.value ? `团队：${selectedTeam.value.teamName}` : selectedAgent.value?.agentName || '对话'
   const conv = await createConversation({
     title: `Agent：${targetName}`
   })
+  if (token !== identity) return false
   currentAgentConversationId.value = conv.id
   agentSessions.value = []
   loadAgentConversations()
@@ -619,21 +640,27 @@ const handleSelectAgentConversation = async (conv: AgentConversation) => {
 }
 
 const handleRenameAgentConversation = (conv: AgentConversation) => {
+  const token = identity
   ElMessageBox.prompt('请输入新的会话名称', '重命名', {
     inputValue: conv.title || '',
     inputValidator: (v: string) => (v && v.trim().length <= 50) || '名称不能为空且不超过 50 字',
   }).then(async ({ value }) => {
+    if (token !== identity) return
     await updateConversationTitle(conv.conversationId, value.trim())
+    if (token !== identity) return
     ElMessage.success('重命名成功')
     loadAgentConversations()
   }).catch(() => { /* 取消 */ })
 }
 
 const handleDeleteAgentConversation = (conv: AgentConversation) => {
+  const token = identity
   ElMessageBox.confirm(`确定删除会话"${conv.title || 'Agent 对话'}"吗？其 ${conv.runCount} 次运行记录将一并删除。`, '提示', {
     type: 'warning'
   }).then(async () => {
+    if (token !== identity) return
     await agentApi.removeConversation(conv.conversationId)
+    if (token !== identity) return
     if (currentAgentConversationId.value === conv.conversationId) {
       currentAgentConversationId.value = undefined
       agentSessions.value = []
@@ -645,6 +672,7 @@ const handleDeleteAgentConversation = (conv: AgentConversation) => {
 
 /** 加载指定 Agent 会话的运行记录渲染为问答对 */
 const loadAgentHistory = async (conversationId?: number) => {
+  const token = identity
   agentSessions.value = []
   try {
     const result = await getAgentRuns({
@@ -654,7 +682,7 @@ const loadAgentHistory = async (conversationId?: number) => {
       pageSize: 50
     })
     // 用户可能在请求期间打开另一段会话。
-    if (currentAgentConversationId.value !== conversationId) return
+    if (token !== identity || currentAgentConversationId.value !== conversationId) return
     const runs = (result.records || []).slice().reverse()
     for (const run of runs) {
       agentSessions.value.push({
@@ -692,18 +720,33 @@ watch(agentMode, (enabled) => {
   scrollToBottom()
 })
 
+const assistant = useChatAssistant({
+  model: selectedModelId, models: modelList, agents: agentList, teams: teamList,
+  agentMode, agentTarget: selectedAgentTarget, canUseMethods,
+  busy: () => isStreaming.value || creatingConversation.value,
+  hasDraft: () => !!inputMessage.value || !!agentImages.value.length,
+  hasSession: () => !!currentConversation.value || !!currentAgentConversationId.value,
+  clearSession() {
+    currentConversation.value = null
+    messageList.value = []
+    currentAgentConversationId.value = undefined
+    agentSessions.value = []
+  },
+  async loadChoices() {
+    await Promise.all([loadTargets(), loadModels()])
+  }
+})
+const { selected, showing, turn, allowed, checking, warning } = assistant
+const busy = computed(() => isStreaming.value || creatingConversation.value || checking.value)
 let targetsReady: Promise<void>
 // 从应用中心进入新上下文。旧会话仍可从历史找回，直到手动发送才创建新会话。
 const fromApplication = useApplicationEntry('/ai/chat', async (key, current) => {
   await targetsReady
   if (!current() || !agentMode.value || selectedAgentTarget.value || currentAgentConversationId.value) return false
-  const agent = agentList.value.find(a => 'agent:' + a.id === key && a.status === 1 && a.executionMode !== 'BUSINESS')
-  const team = teamList.value.find(t => 'team:' + t.id === key && t.status === 1)
-  if (agent) selectedAgentTarget.value = 'agent:' + agent.agentCode
-  else if (team) selectedAgentTarget.value = 'team:' + team.teamCode
+  selectedAgentTarget.value = agentCodeFor(key, agentList.value, teamList.value)
   return !!selectedAgentTarget.value
 }, () => {
-  if (isStreaming.value || inputMessage.value || agentImages.value.length) {
+  if (isStreaming.value || creatingConversation.value || inputMessage.value || agentImages.value.length || selected.value) {
     ElMessage.warning('请先处理当前对话或未发送的内容，再从应用中心切换')
     return false
   }
@@ -711,11 +754,32 @@ const fromApplication = useApplicationEntry('/ai/chat', async (key, current) => 
   currentAgentConversationId.value = undefined
   agentSessions.value = []
   agentMode.value = hasPermission('ai:agent:run')
-  targetsReady = loadTargets(false)
+  assistant.clear()
+  targetsReady = loadTargets()
+  if (!modelList.value.length) void nextTick(loadModels)
   return true
 })
 
+let stream: AbortController | undefined
+// 先失效所有旧请求，再释放缓存。即使创建会话的响应迟到，也不能将旧输入发送到新租户。
 watch([() => userStore.tenantId, () => userStore.userInfo?.userId], () => {
+  identity++
+  assistant.clear()
+  stream?.abort()
+  sseClient.abort()
+  stopConnectingWatch()
+  resetThinking()
+  isStreaming.value = creatingConversation.value = agentMode.value = false
+  streamingContent.value = ''
+  streamingConversationId.value = undefined
+  currentConversation.value = null
+  selectedModelId.value = undefined
+  modelList.value = []
+  conversationList.value = []
+  messageList.value = []
+  expandedReasoningIds.value.clear()
+  titleGeneratedIds.clear()
+  chatHistoryRequest++
   targetRequest++
   agentHistoryRequest++
   agentList.value = []
@@ -727,23 +791,27 @@ watch([() => userStore.tenantId, () => userStore.userInfo?.userId], () => {
   agentSessions.value = []
   agentImages.value = []
   inputMessage.value = ''
-  if (userStore.userInfo?.userId) void loadTargets(false)
 }, { flush: 'sync' })
 
 const handleAgentSend = async () => {
   const content = inputMessage.value.trim()
   if (!content || !selectedAgentTarget.value || isStreaming.value) return
-  inputMessage.value = ''
+  const token = identity
   isStreaming.value = true
   const images = [...agentImages.value]
-  agentImages.value = []
-
-  // 未选定会话时懒创建（否则 run 不归属会话，历史无法保存/恢复）
+  // 等会话预留成功后才消费输入和方法，预留失败允许用户原样重试。
   if (!currentAgentConversationId.value) {
-    const targetName = selectedTeam.value ? `团队：${selectedTeam.value.teamName}` : selectedAgent.value?.agentName || '对话'
-    const conv = await createConversation({ title: `Agent：${targetName}` })
-    currentAgentConversationId.value = conv.id
+    try {
+      if (!await handleNewAgentConversation() || token !== identity) return
+    } catch {
+      if (token === identity) isStreaming.value = false
+      return
+    }
   }
+  const personalMethod = assistant.consume()
+  inputMessage.value = ''
+  agentImages.value = []
+  stream = new AbortController()
 
   agentSessions.value.push({ role: 'user', content, images, frames: [], answer: '', status: 'RUNNING' })
   // reactive：SSE/审批轮询等异步回调会跨渲染周期修改该对象，普通对象不触发视图更新
@@ -757,17 +825,22 @@ const handleAgentSend = async () => {
       teamCode: selectedTeamCode.value || undefined,
       conversationId: currentAgentConversationId.value,
       content,
-      images
+      images,
+      personalMethod
     },
     (frame) => {
-      applyAgentFrame(reply, frame)
+      if (token === identity) applyAgentFrame(reply, frame)
     },
     (message) => {
+      if (token !== identity) return
       reply.status = 'FAILED'
       ElMessage.error(message || 'Agent 执行失败')
       isStreaming.value = false
-    }
+    },
+    stream.signal
   )
+  if (token !== identity) return
+  stream = undefined
   isStreaming.value = false
   scrollToBottom()
   loadAgentConversations()
@@ -801,10 +874,11 @@ const maybeGenerateTitle = async (
   applyTitle: (title: string) => void
 ) => {
   if (titleGeneratedIds.has(id) || (currentTitle != null && !isPlaceholderTitle(currentTitle))) return
+  const token = identity
   titleGeneratedIds.add(id)
   try {
     const title = await generateConversationTitle(id, firstContent)
-    if (title) applyTitle(title)
+    if (title && token === identity) applyTitle(title)
   } catch {
     // 静默：失败保持默认标题，不打扰用户
   }
@@ -829,37 +903,46 @@ const handleNewConversation = async () => {
     ElMessage.warning('请先选择模型')
     return false
   }
+  const token = identity
   const model = modelList.value.find(m => m.id === selectedModelId.value)
   const conv = await createConversation({ modelId: selectedModelId.value, title: `与 ${model?.modelName} 的对话` })
+  if (token !== identity) return false
   conversationList.value.unshift(conv)
   handleSelectConversation(conv)
   return true
 }
 
 const handleSelectConversation = async (conv: ConversationResponse) => {
+  const token = identity
   if (currentConversation.value?.id !== conv.id) messageList.value = []
   currentConversation.value = conv
   const messages = await getConversationMessages(conv.id)
-  if (currentConversation.value?.id === conv.id) {
+  if (token === identity && currentConversation.value?.id === conv.id) {
     messageList.value = messages
     scrollToBottom()
   }
 }
 
 const handleRenameConversation = (conv: ConversationResponse) => {
+  const token = identity
   ElMessageBox.prompt('请输入新的会话名称', '重命名', {
     inputValue: conv.title || '',
     inputValidator: (v: string) => (v && v.trim().length <= 50) || '名称不能为空且不超过 50 字',
   }).then(async ({ value }) => {
+    if (token !== identity) return
     await updateConversationTitle(conv.id, value.trim())
+    if (token !== identity) return
     ElMessage.success('重命名成功')
     conv.title = value.trim()
   }).catch(() => { /* 取消 */ })
 }
 
 const handleDeleteConversation = (conv: ConversationResponse) => {
+  const token = identity
   ElMessageBox.confirm('确定要删除该对话吗？', '提示', { type: 'warning' }).then(async () => {
+    if (token !== identity) return
     await deleteConversation(conv.id)
+    if (token !== identity) return
     conversationList.value = conversationList.value.filter(c => c.id !== conv.id)
     if (currentConversation.value?.id === conv.id) {
       currentConversation.value = null
@@ -871,6 +954,8 @@ const handleDeleteConversation = (conv: ConversationResponse) => {
 
 /** 流式请求始终绑定发起会话，收到提交确认后从服务端读取正式消息。 */
 const handleSend = async () => {
+  const token = identity
+  if (busy.value || !inputMessage.value.trim() || !await assistant.verify() || token !== identity || busy.value) return
   if (agentMode.value) {
     await handleAgentSend()
     return
@@ -898,16 +983,19 @@ const handleSend = async () => {
   try {
     await sseClient.connectPost('/ai/chat/message/stream', {
       conversationId: conversation.id,
-      content
+      content,
+      personalMethod: assistant.consume()
     }, {
       requireDoneFrame: true,
       onReasoning: (text) => {
+        if (token !== identity) return
         stopConnectingWatch()
         if (!reasoningActive.value) startThinking()
         streamingReasoning.value += text
         scrollToBottom()
       },
       onMessage: (frame) => {
+        if (token !== identity) return
         const data = parseSSEData<{ content?: string; error?: boolean; message?: string }>(frame)
         if (data?.error) {
           throw new Error(data.message || 'AI 服务暂时不可用')
@@ -920,32 +1008,38 @@ const handleSend = async () => {
         }
       },
       onDone: () => { committed = true },
-      onError: (error) => ElMessage.error(error.message || '发送失败')
+      onError: (error) => { if (token === identity) ElMessage.error(error.message || '发送失败') }
     })
+    if (token !== identity) return
     if (currentConversation.value?.id === conversation.id) {
       const messages = await getConversationMessages(conversation.id)
+      if (token !== identity) return
       if (currentConversation.value?.id === conversation.id) messageList.value = messages
     }
     if (committed) {
       // 后台刷新最近活动顺序，再回填标题，避免列表响应覆盖刚生成的标题。
       const refresh = selectedModelId.value === conversation.modelId ? loadConversations() : Promise.resolve()
-      void refresh.then(() => maybeGenerateTitle(conversation.id, content, conversation.title, (title) => {
+      void refresh.then(() => token !== identity ? undefined : maybeGenerateTitle(conversation.id, content, conversation.title, (title) => {
         const item = conversationList.value.find(c => c.id === conversation.id)
         if (item) item.title = title
         if (currentConversation.value?.id === conversation.id) currentConversation.value.title = title
       }))
     }
   } catch {
-    ElMessage.error('读取会话失败，请重新打开会话')
+    if (token === identity) ElMessage.error('读取会话失败，请重新打开会话')
   } finally {
-    streamingContent.value = ''
-    streamingConversationId.value = undefined
-    resetThinking()
-    stopConnectingWatch()
-    isStreaming.value = false
-    scrollToBottom()
-    nextTick(() => inputRef.value?.focus())
+    if (token === identity) finishStream()
   }
+}
+
+function finishStream() {
+  streamingContent.value = ''
+  streamingConversationId.value = undefined
+  resetThinking()
+  stopConnectingWatch()
+  isStreaming.value = false
+  scrollToBottom()
+  nextTick(() => inputRef.value?.focus())
 }
 
 const scrollToBottom = () => {
@@ -965,7 +1059,7 @@ watch(selectedModelId, () => {
   conversationList.value = []
   currentConversation.value = null
   messageList.value = []
-  loadConversations()
+  if (userStore.userInfo?.userId && hasPermission('ai:chat:query')) void loadConversations()
 })
 </script>
 
@@ -1023,6 +1117,23 @@ watch(selectedModelId, () => {
   margin-inline-start: auto;
   padding-inline: 8px;
   color: var(--el-text-color-regular);
+}
+
+.selected-method {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  margin: 0 auto;
+  width: min(860px, 100%);
+  box-sizing: border-box;
+  font-size: 13px;
+  background: var(--el-color-primary-light-9);
+  border-radius: 8px;
+  details { min-width: 0; overflow-wrap: anywhere; }
+  summary { cursor: pointer; color: var(--el-color-primary); }
+  details div { white-space: pre-wrap; max-height: 140px; overflow: auto; padding-top: 8px; }
 }
 
 // 按钮按权限独立显示，统一由操作行留出与回答的间距。

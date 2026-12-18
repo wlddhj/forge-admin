@@ -13,6 +13,8 @@ import com.forge.framework.mybatis.config.MybatisPlusConfig;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.modules.ai.agent.application.ApplicationCatalog;
+import com.forge.modules.ai.agent.assistant.AssistantService;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.memory.MemoryService;
 import com.forge.modules.ai.agent.memory.PreferenceExtractor;
@@ -22,6 +24,9 @@ import com.forge.modules.ai.api.model.AiTextResult;
 import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.modules.ai.config.AiSharedConfigAccess;
 import com.forge.modules.ai.controller.admin.AiMemoryController;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Change;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Reset;
+import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Save;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Setting;
 import com.forge.modules.ai.dto.agent.MemoryDtos.Suggestion;
@@ -30,7 +35,9 @@ import com.forge.modules.ai.dto.request.SqlWhitelistRequest;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiSqlWhitelist;
 import com.forge.modules.ai.mapper.AiAgentRunMapper;
+import com.forge.modules.ai.mapper.AiAssistantMapper;
 import com.forge.modules.ai.mapper.AiMemoryMapper;
+import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.mapper.AiSqlWhitelistMapper;
 import com.forge.modules.ai.service.impl.AiSqlWhitelistServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -78,6 +85,9 @@ class MemoryIntegrationTest {
     private TransactionTemplate tx;
     private AiMemoryController api;
     private MemoryRecall recall;
+    private AssistantService assistant;
+    private static final String[] PERSONAL_ACCESS = {"ai:assistant:query", "ai:experience:submit",
+            "ai:chat:query", "ai:chat:create", "ai:agent:run", "ai:agent:query", USE};
     private final AiTextRuntime runtime = mock(AiTextRuntime.class);
     private boolean revoked;
 
@@ -86,7 +96,8 @@ class MemoryIntegrationTest {
         var data = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
-                new ClassPathResource("ai-memory-h2.sql")).execute(data);
+                new ClassPathResource("ai-memory-h2.sql"), new ClassPathResource("ai-experience-h2.sql"),
+                new ClassPathResource("ai-assistant-h2.sql")).execute(data);
         jdbc = new JdbcTemplate(data);
         tx = new TransactionTemplate(new DataSourceTransactionManager(data));
         var tenants = new TenantProperties();
@@ -100,17 +111,20 @@ class MemoryIntegrationTest {
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMemoryMapper.xml"),
+                new ClassPathResource("mapper/ai/AiAssistantMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentRunMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         var mapper = session.getMapper(AiMemoryMapper.class);
         var actor = mock(AgentTaskActor.class);
         doAnswer(inv -> {
-            login(inv.getArgument(0), inv.getArgument(1), revoked ? "blocked" : USE, "ai:chat:create", "ai:agent:run");
+            login(inv.getArgument(0), inv.getArgument(1), revoked ? new String[]{"ai:chat:create", "ai:agent:run"} : PERSONAL_ACCESS);
             return null;
         }).when(actor).restore(anyLong(), anyLong());
-        recall = managed(new MemoryRecall(mapper, actor, tenants));
+        recall = managed(new MemoryRecall(mapper, actor, tenants, session.getMapper(AiAssistantMapper.class)));
         var service = managed(new MemoryService(tenants, mapper, session.getMapper(AiAgentRunMapper.class),
                 new PreferenceExtractor(runtime)));
+        assistant = managed(new AssistantService(tenants, session.getMapper(AiAssistantMapper.class),
+                mock(ApplicationCatalog.class), mock(AiModelConfigMapper.class), service, mapper));
         var controller = new ProxyFactory(new AiMemoryController(service));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiMemoryController) controller.getProxy();
@@ -162,6 +176,7 @@ class MemoryIntegrationTest {
         var mapper = mock(AiSqlWhitelistMapper.class);
         var service = new AiSqlWhitelistServiceImpl(mock(AiSharedConfigAccess.class), mapper);
         var rows = List.of("AI_MEMORY", "`ai_memory_setting`", "app.ai_memory_audit", "app.`AI_EXPERIENCE`",
+                "ai_assistant_setting", "ai_assistant_method_use",
                 "ai_personal_method", "ai_experience_contribution", "ai_experience_copy", "ai_application_preference", "ai_task_event",
                 "ai_evaluation_set", "ai_evaluation_batch", "ai_evaluation_item",
                 "ai_cost_call", "app.AI_COST_PERIOD", "ai_cost_budget", "business_report")
@@ -385,6 +400,84 @@ class MemoryIntegrationTest {
         login(71, 7, "ai:chat:query", "ai:chat:create");
         assertThrows(AccessDeniedException.class, () -> api.suggestReply(3));
         verifyNoInteractions(runtime);
+    }
+
+    private void personalMethod() {
+        login(71, 7, PERSONAL_ACCESS);
+        jdbc.update("""
+                INSERT INTO ai_personal_method(id,tenant_id,user_id,run_id,title,description,instructions,fingerprint)
+                VALUES (19,7,71,77,'汇总','按组','先列分组再列差异','test')
+                """);
+    }
+
+    @Test
+    void onlyOneTurnUsesTheSelectedMethodWithoutRequiringMemoryAndCrossOwnerIsDenied() {
+        chatReplies();
+        personalMethod();
+        var choice = new Selection(19L, 0);
+        login(71, 7, USE, "ai:chat:create");
+        assertThrows(BusinessException.class, () -> recall.chat(71L, 71L, 3L, "", 5000, choice));
+        login(71, 7, PERSONAL_ACCESS);
+        assertThrows(BusinessException.class, () -> recall.chat(72L, 71L, 3L, "", 5000, choice));
+        assertThrows(BusinessException.class, () -> recall.chat(71L, 71L, 3L, "", 2, choice));
+        var turn = recall.chat(71L, 71L, 3L, "", 5000, choice);
+        assertTrue(turn.get().contains("先列分组再列差异"));
+        assertEquals("汇总", assistant.turn(null, 3L).method().title());
+        assertNull(recall.chat(71L, 71L, 4L, "", 5000));
+        assertThrows(BusinessException.class, () -> assistant.turn(3L, 3L));
+        assertThrows(BusinessException.class, () -> assistant.turn(null, 1L));
+        assertThrows(BusinessException.class, () -> assistant.turn(null, 7L));
+        login(72, 7, PERSONAL_ACCESS);
+        assertThrows(BusinessException.class, () -> assistant.turn(null, 3L));
+        assertThrows(BusinessException.class, () -> recall.chat(72L, 72L, 7L, "", 5000, choice));
+        login(71, 8, PERSONAL_ACCESS);
+        assertThrows(BusinessException.class, () -> recall.chat(71L, 71L, 11L, "", 5000, choice));
+        login(71, 7, PERSONAL_ACCESS);
+        revoked = true;
+        assertEquals("", turn.get());
+        revoked = false;
+        jdbc.update("UPDATE ai_personal_method SET deleted=id WHERE id=19");
+        assertEquals("", turn.get());
+        assertNull(assistant.turn(null, 3L).method());
+        assertTrue(recall.referenced(List.of(3L), false).contains(3L));
+    }
+
+    @Test
+    void resetInvalidatesOldSelectionAndApprovalWithoutDeletingPersonalDataOrRun() {
+        personalMethod();
+        api.toggle(new Toggle(true, 0));
+        api.create(PERSONAL, save("先列结论", "", 0));
+        jdbc.update("INSERT INTO ai_agent_run(id,user_id,tenant_id,trigger_type,status) VALUES "
+                + "(91,71,7,'CONVERSATION','WAITING_APPROVAL')");
+        var run = run(91);
+        var choice = new Selection(19L, 0);
+        recall.register(run, choice);
+        var existing = recall.agent(run);
+        assertTrue(existing.get().contains("先列分组再列差异"));
+        assertEquals("先列结论", assistant.turn(91L, null).memories().getFirst().content());
+        // 模拟另一页已操作召回开关，过期版本必须让整个重置回滚。
+        assertThrows(BusinessException.class, () -> assistant.reset(new Reset(0, 0)));
+        assertEquals(0, assistant.profile().revision());
+        assertTrue(existing.get().contains("先列结论"));
+        assistant.reset(new Reset(0, 1));
+        assertEquals("", existing.get());
+        assertEquals("", recall.agent(run).get());
+        assertNull(assistant.turn(91L, null).method());
+        assertTrue(assistant.turn(91L, null).memories().isEmpty());
+        assertTrue(recall.referenced(List.of(91L), true).contains(91L));
+        assertFalse(api.setting().getData().enabled());
+        assertEquals(1, api.list(PERSONAL, 1, 20).getData().getTotal());
+        assertThrows(BusinessException.class, () -> recall.register(run(92), choice));
+        assertThrows(BusinessException.class, () -> assistant.change(new Change(null, 0)));
+        recall.register(run(92), new Selection(19L, 1));
+        assertTrue(recall.agent(run(92)).get().contains("先列分组再列差异"));
+        for (String kind : List.of("BOT", "SCHEDULED", "MANUAL", "BUSINESS")) {
+            var task = run(93);
+            task.setTriggerType(kind);
+            recall.register(task, choice);
+            assertNull(recall.agent(task));
+        }
+        assertTrue(recall.referenced(List.of(93L), true).isEmpty());
     }
 
     @Test

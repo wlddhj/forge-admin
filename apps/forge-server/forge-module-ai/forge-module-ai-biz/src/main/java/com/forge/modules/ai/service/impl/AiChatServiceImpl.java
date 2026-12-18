@@ -401,7 +401,8 @@ public class AiChatServiceImpl implements AiChatService {
             messageMapper.insert(reply);
             return new ChatTurn(conversation.getId(), userId, TenantContextHolder.getTenantId(),
                     TenantContextHolder.isIgnore(), model, reply, new AtomicBoolean(),
-                    memories.chat(conversation.getUserId(), userId, reply.getId(), input.getContent(), remaining - 32));
+                    memories.chat(conversation.getUserId(), userId, reply.getId(), input.getContent(),
+                            remaining - 32, request.getPersonalMethod()));
         });
     }
 
@@ -417,7 +418,7 @@ public class AiChatServiceImpl implements AiChatService {
         Integer outputLimit = llmClient.resolveOutputTokens(request, model);
         long budget = (long) window - Math.max(0, outputLimit == null ? 0 : outputLimit)
                 - messageBudget(request.getContent());
-        // 回答可能包含偏好或租户事实。使用过记忆的旧回复不能绕过本轮的开关、时效或触发词。
+        // 旧回复可能复述长期记忆或仅本轮使用的个人方法，不能通过短期历史重新带入。
         var referenced = memories.referenced(recent.stream().map(AiMessage::getId).filter(Objects::nonNull).toList(), false);
         for (AiMessage message : recent) {
             if (referenced.contains(message.getId())) continue;
@@ -437,12 +438,12 @@ public class AiChatServiceImpl implements AiChatService {
     private ChatRequest forModel(ChatRequest original, ChatTurn turn) {
         // 流式发起时登录线程可能已经退出，归属取已校验的会话快照。
         original.setCostOrigin(new Origin(turn.tenantId(), turn.userId(), "CHAT", null, null, null, null, List.of()));
-        if (turn.references() == null) return original;
-        String references = turn.references().get();
-        if (references.isBlank()) return original;
+        String references = turn.references() == null ? "" : turn.references().get();
+        if (references.isBlank() && original.getPersonalMethod() == null) return original;
+        // 个人方法编号只用于本地授权和登记，即使订阅前已撤回，也不能进入供应商请求。
         var modelInput = new ChatRequest();
-        BeanUtils.copyProperties(original, modelInput);
-        modelInput.setContent(references + "本次问题\n" + original.getContent());
+        BeanUtils.copyProperties(original, modelInput, "personalMethod");
+        if (!references.isBlank()) modelInput.setContent(references + "本次问题\n" + original.getContent());
         return modelInput;
     }
 
