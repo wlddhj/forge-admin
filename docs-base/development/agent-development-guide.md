@@ -131,7 +131,13 @@ private record PageArgument(int size) {
 
 ### 4.1 配置对话 Agent 和编排图
 
-1. 提示词、模型绑定或步数不同的助手可复用 `conversational-assistant` 图。新增 `ai_agent_config` 种子记录，使用稳定的 `agent_code`、`execution_mode = 'LEGACY'` 和对应 `graph_key`。参照内置助手填写提示词、`{input}` 模板和节点模型绑定。同步提供存量库迁移和全新库初始化数据。[内置助手配置](../../sql/init-ai.sql) · [数据库迁移规范](./backend-development-specification.md#5-数据库迁移)
+只需调整任务指导、文本模型、内置技能或步数时，优先使用[创建向导](../modules/ai-module.md#237-agent-创建向导与应用模板)。向导复用 `conversational-assistant` 图，试跑成功并确认后才插入全局配置。`creation_template` 由服务端写入，后续编辑、启停和技能改绑不得清空或覆盖。该来源使新旧租户在未设置白名单时均不能调用工具。
+
+增加模板时在 [AgentCreationTemplates](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/service/AgentCreationTemplates.java) 注册稳定编码、公开指导、虚构样例、可取消的内置技能版本和建议工具权限。不要复制现有 Agent 配置、服务凭据、租户技能或个人文档。补充模板目录、模型不可用、试跑确认、跨租户隔离和首次授权测试。模板调整不改写已创建的配置。
+
+需要预置固定编码或自定义编排图时，按以下步骤接入。
+
+1. 提示词、模型绑定或步数不同的预置助手可复用 `conversational-assistant` 图。新增 `ai_agent_config` 种子记录，使用稳定的 `agent_code`、`execution_mode = 'LEGACY'` 和对应 `graph_key`。参照内置助手填写提示词、`{input}` 模板和节点模型绑定。同步提供存量库迁移和全新库初始化数据。[内置助手配置](../../sql/init-ai.sql) · [数据库迁移规范](./backend-development-specification.md#5-数据库迁移)
 2. 节点或路由需要变化时，在 AI 模块的 `agent/graph` 下实现 `AgentGraphDefinition` 并注册为 Spring Bean。`graphKey()` 返回唯一键，`build(ctx)` 声明 `StateGraph<AgentGraphState>` 的起点、节点、路由和终点。新配置的 `graph_key` 与该键一致。节点通过 `AgentGraphContext` 获取当前身份、工具目录和剩余预算，按需发布步骤和正文事件。最终节点将正文写入 `AgentGraphState.FINAL_ANSWER`，供 `AgentGraphRunner` 保存。涉及人工确认时，验证通过和驳回的分支、服务重启后的恢复以及重复调用处理。[ConversationalAssistantGraph](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/graph/ConversationalAssistantGraph.java) · [审批恢复机制](../modules/ai-module.md#29-对话和团队工具审批恢复)
 3. 部署后进入「AI 对话」，切到 Agent 模式并选择已启用的配置。团队和定时任务复用各自的管理入口。团队成员的配置提供角色提示词、模型和工具范围，执行流程由 `SupervisorTeamGraph` 调度。[AI 模块前端页面](../modules/ai-module.md#3-前端页面)
 

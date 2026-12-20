@@ -181,6 +181,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_config` (
   `agent_code` varchar(50) NOT NULL COMMENT 'Agent编码',
   `agent_name` varchar(100) NOT NULL COMMENT 'Agent名称',
   `graph_key` varchar(50) NOT NULL COMMENT '编排图标识(代码定义)',
+  `creation_template` varchar(50) DEFAULT NULL COMMENT '创建模板编码，非空时各租户须显式授权工具',
   `description` varchar(500) DEFAULT NULL COMMENT '描述',
   `system_prompt` text COMMENT '系统提示词',
   `user_prompt_template` text COMMENT '用户提示词模板',

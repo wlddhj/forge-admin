@@ -55,8 +55,17 @@ public class AgentAccessPolicy {
 
     /** user 为零时只读取租户策略，调用方须先确认操作人和目标 Agent。 */
     public AiAgentAccess find(long tenant, long agent, long user) {
-        return access.selectOne(new LambdaQueryWrapper<AiAgentAccess>().eq(AiAgentAccess::getTenantId, tenant)
+        var row = access.selectOne(new LambdaQueryWrapper<AiAgentAccess>().eq(AiAgentAccess::getTenantId, tenant)
                 .eq(AiAgentAccess::getAgentId, agent).eq(AiAgentAccess::getUserId, user));
+        if (row != null || user != 0 || access.allowsInheritedTools(agent) == 1) return row;
+        // 全局配置也会被未来的新租户使用。合成版本 0 的空白名单，不预写租户数据，首次授权仍走唯一键插入。
+        var empty = new AiAgentAccess();
+        empty.setTenantId(tenant);
+        empty.setAgentId(agent);
+        empty.setUserId(0L);
+        empty.setGrantsJson("[]");
+        empty.setRevision(0);
+        return empty;
     }
 
     /** 未设置策略时保留已有入口规则，持久化的空数组与缺省策略不能混用。 */

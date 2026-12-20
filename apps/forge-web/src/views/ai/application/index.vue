@@ -12,6 +12,7 @@
         <div class="tools">
           <el-input v-model="keyword" :prefix-icon="Search" placeholder="搜索应用名称或用途" clearable
             maxlength="80" aria-label="搜索应用" />
+          <AgentCreationEntry v-if="ready" :tenant-enabled="enabled" @success="created" />
           <el-button :icon="Refresh" :loading="loading" :disabled="!!saving" circle
             title="刷新应用" aria-label="刷新应用" @click="reload" />
         </div>
@@ -56,6 +57,7 @@ import { useDict } from '@/composables/useDict'
 import { useTenantConfig } from '@/composables/useTenantConfig'
 import { DICT_TYPE } from '@/constants/dict'
 import { useUserStore } from '@/stores/user'
+import AgentCreationEntry from '../agent/config/components/AgentCreationEntry.vue'
 import ApplicationCard from './components/ApplicationCard.vue'
 
 defineOptions({ name: 'AiApplication' })
@@ -100,6 +102,13 @@ const emptyText = computed(() => {
 function reset() {
   if (!category.value && !keyword.value) section.value = 'all'
   keyword.value = category.value = ''
+}
+
+// 创建后回到全部应用并重新取权限交集，不能把创建结果直接当成对话授权。
+function created() {
+  section.value = 'all'
+  reset()
+  void reload()
 }
 
 function clear() {
@@ -199,7 +208,9 @@ onUnmounted(leave)
 }
 header, .tools, nav, .filters, button { display: flex; align-items: center; }
 header { justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--el-border-color); }
-.tools { width: min(310px, 36%); gap: 8px; }
+.tools { width: min(420px, 47%); gap: 8px; }
+.tools :deep(.el-button + .el-button) { margin: 0; }
+.tools :deep(.el-input) { min-width: 0; }
 .tools :deep(.el-input__wrapper) { border-radius: 6px; }
 .loading { margin-top: 32px; }
 nav {

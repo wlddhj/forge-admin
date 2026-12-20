@@ -37,6 +37,11 @@ public class AiAgentConfig {
 
     private String graphKey;
 
+    /** 向导创建时固定的模板编码。空值沿用历史工具策略，普通编辑和启停不可改写此授权边界。 */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    private String creationTemplate;
+
     private String description;
 
     private String systemPrompt;

@@ -9,7 +9,7 @@
     </aside>
 
     <section class="sheet">
-      <div class="settings">
+      <div v-if="!creation" class="settings">
         <div class="decision">
           <span>决策模型</span>
           <strong>{{ decision?.modelName || '暂无可用模型' }}</strong>
@@ -23,17 +23,17 @@
       </div>
       <div class="sample-label">
         <h3><el-icon aria-hidden="true"><EditPen /></el-icon><label for="agent-trial-input">试跑样例</label></h3>
-        <el-button link type="primary" :icon="MagicStick" :disabled="busy" @click="fillExample">填入虚构样例</el-button>
+        <el-button link type="primary" :icon="MagicStick" :disabled="busy || disabled" @click="fillExample">填入虚构样例</el-button>
       </div>
-      <el-input id="agent-trial-input" v-model="input" type="textarea" :rows="5" maxlength="1200" show-word-limit
-        :disabled="busy" placeholder="描述想让模型完成的任务。请勿输入真实业务信息、凭据或个人数据。" />
+      <el-input id="agent-trial-input" v-model="input" type="textarea" :rows="creation ? 3 : 5" maxlength="1200" show-word-limit
+        :disabled="busy || disabled" placeholder="描述想让模型完成的任务。请勿输入真实业务信息、凭据或个人数据。" />
       <div class="run">
         <div class="limits">
           <span><el-icon aria-hidden="true"><Timer /></el-icon>最长 {{ seconds }} 秒</span>
           <span>输出上限 {{ tokens }} token</span>
         </div>
         <el-button type="primary" :icon="VideoPlay" :loading="busy"
-          :disabled="!input.trim() || view.issues.length > 0" @click="run">
+          :disabled="disabled || !input.trim() || view.issues.length > 0" @click="run">
           {{ requesting ? '试跑中' : '开始试跑' }}
         </el-button>
       </div>
@@ -74,12 +74,19 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { ChatDotRound, ChatLineSquare, EditPen, Loading, Lock, MagicStick, Timer, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { agentCapabilityApi, type AgentCapability, type AgentDraft, type AgentTrial } from '@/api/ai/agentCapability'
+import { agentCreationApi, type CreationDraft, type TestedAgent } from '@/api/ai/agentCreation'
 import AgentTrialAnswer from './AgentTrialAnswer.vue'
 
-/** 一份不可变预览对应一个试跑面板。切换租户、入口或刷新时由父层销毁该实例。 */
-const props = defineProps<{ id: number; view: AgentCapability; draft?: AgentDraft }>()
-const emit = defineEmits<{ busy: [value: boolean] }>()
-const input = ref('')
+/** 一份不可变预览对应一个面板。向导没有现存 id，使用独立试跑接口。修改样例或再次试跑时清空旧凭证。 */
+const props = defineProps<{
+  id?: number
+  disabled?: boolean
+  view: AgentCapability
+  draft?: AgentDraft
+  creation?: { draft: CreationDraft; sample: string }
+}>()
+const emit = defineEmits<{ busy: [value: boolean]; tested: [value?: TestedAgent] }>()
+const input = ref(props.creation?.sample ?? '')
 const phase = ref(props.view.phases[0]?.code)
 const chosen = computed(() => props.view.phases.find(item => item.code === phase.value))
 const decision = computed(() => props.view.models.find(model => model.node === 'decision'))
@@ -95,6 +102,7 @@ let active = true
 
 onBeforeUnmount(() => { active = false })
 watch([input, phase], () => {
+  if (props.creation) emit('tested')
   result.value = undefined
   failed.value = false
 })
@@ -107,13 +115,17 @@ watch([result, failed], () => {
 }, { flush: 'post' })
 
 function fillExample() {
+  if (props.creation) {
+    input.value = props.creation.sample
+    return
+  }
   input.value = props.view.resourceType === 'contract'
     ? '虚构样例。合同草稿原标题为采购合同，主题是办公设备采购，合同类型为买卖合同。请给出标题建议。'
     : '虚构样例。上周末有 12 项待办，本周末有 9 项。新增和办结数量未知。请说明能确认的变化和下一步。'
 }
 
 async function run() {
-  if (busy.value || !input.value.trim() || props.view.issues.length) return
+  if (busy.value || props.disabled || !input.value.trim() || props.view.issues.length) return
   busy.value = true
   emit('busy', true)
   try {
@@ -122,10 +134,20 @@ async function run() {
       '确认只读试跑', { type: 'warning', confirmButtonText: '确认调用', cancelButtonText: '取消' }
     ).catch(() => false)
     // 确认期间切换租户或关闭抽屉时，旧面板不得继续发起请求。
-    if (!accepted || !active) return
+    if (!accepted || !active || props.disabled) return
     failed.value = false
     result.value = undefined
     requesting.value = true
+    if (props.creation) {
+      emit('tested')
+      const tested = await agentCreationApi.trial(props.creation.draft, props.view.fingerprint, input.value.trim())
+      if (active && tested.result.fingerprint === props.view.fingerprint) {
+        result.value = tested.result
+        emit('tested', tested)
+      } else if (active) failed.value = true
+      return
+    }
+    if (props.id == null) return
     const response = await agentCapabilityApi.trial(props.id, props.view.scheduled, {
       draft: props.draft, fingerprint: props.view.fingerprint, input: input.value.trim(), phase: phase.value
     })

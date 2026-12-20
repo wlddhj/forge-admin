@@ -36,7 +36,11 @@ public class AgentCapabilityTrialService {
     /** 挂起调用方事务，仅调用一次决策模型。计入实际模型账单，不创建会话、运行、待办或通知。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Trial run(long id, boolean scheduled, TrialRequest request) {
-        var plan = capabilities.resolve(id, request.draft(), scheduled);
+        return execute(capabilities.resolve(id, request.draft(), scheduled), request);
+    }
+
+    /** 能力配置和创建向导共用同一个无工具试跑。只接受当前请求内由服务重新解析的计划。 */
+    Trial execute(AgentCapabilityService.Resolved plan, TrialRequest request) {
         var view = plan.view();
         if (!view.fingerprint().equals(request.fingerprint())) {
             throw new BusinessException(409, "生效配置或授权已变化，请刷新预览后再试跑");

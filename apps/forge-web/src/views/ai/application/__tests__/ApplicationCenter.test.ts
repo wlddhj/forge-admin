@@ -5,10 +5,11 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApplicationDirectory } from '@/api/ai/application'
 import { applicationPath, useApplicationEntry } from '@/composables/useApplicationEntry'
+import AgentCreationEntry from '../../agent/config/components/AgentCreationEntry.vue'
 import ApplicationCenter from '../index.vue'
 
 const api = vi.hoisted(() => ({ list: vi.fn(), visit: vi.fn(), favorite: vi.fn() }))
-const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: ['ai:application:query'] } })
+const store = reactive({ tenantId: 7, userInfo: { userId: 71, accountType: 0, permissions: ['ai:application:query'] } })
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => store }))
 vi.mock('@/composables/useTenantConfig', () => ({
@@ -54,6 +55,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   store.tenantId = 7
   store.userInfo.userId = 71
+  store.userInfo.accountType = 0
   store.userInfo.permissions = ['ai:application:query']
   api.list.mockResolvedValue(data())
   api.visit.mockResolvedValue(undefined)
@@ -65,6 +67,24 @@ afterEach(() => {
 })
 
 describe('应用中心', () => {
+  it('平台账号创建后清除筛选并重新读取目录，不能用返回的 Agent 直接授予对话入口', async () => {
+    store.userInfo.permissions.push('ai:agent:query', 'ai:agent:config')
+    await openCenter()
+    expect(button('创建 Agent')).toBeUndefined()
+    store.userInfo.accountType = 2
+    await nextTick()
+    expect(button('创建 Agent')).toBeDefined()
+    await button('我的常用').trigger('click')
+    await wrapper.get('input').setValue('交叉')
+    expect(descriptions()).toEqual(['交叉核对'])
+    wrapper.getComponent(AgentCreationEntry).vm.$emit('success', { id: 77, agentCode: 'app-test', agentName: '无权对话' })
+    await flushPromises()
+    expect(api.list).toHaveBeenCalledTimes(2)
+    expect(descriptions()).toEqual(['查询文档', '交叉核对', '定时巡检'])
+    expect(wrapper.text()).not.toContain('无权对话')
+    expect(api.visit).not.toHaveBeenCalled()
+  })
+
   it('按字典分类和用途搜索，空结果可清除，不触发访问', async () => {
     await openCenter()
     expect(wrapper.find('h1').exists()).toBe(false)

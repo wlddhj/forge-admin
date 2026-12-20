@@ -173,7 +173,8 @@ abstract class ScheduleTestSupport {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiBotMapper.xml"),
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
+                new ClassPathResource("mapper/ai/AiBotMapper.xml"),
                 new ClassPathResource("mapper/ai/AiBotExecutionMapper.xml"),
                 new ClassPathResource("mapper/ai/AiBotReportMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
@@ -183,7 +184,7 @@ abstract class ScheduleTestSupport {
                 new ClassPathResource("mapper/workflow/WfInstanceQueryMapper.xml"));
         session = new SqlSessionTemplate(factory.getObject());
         for (Class<?> mapper : List.of(AiBotReportRuleMapper.class, AiAgentJobMapper.class, AiAgentConfigMapper.class, AiAgentRunMapper.class, AiAgentTodoMapper.class,
-                AiAgentRunStepMapper.class, AiAgentAccessMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
+                AiAgentRunStepMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
                 AiTenantSkillBindingMapper.class, AiTenantSkillVersionMapper.class)) {
             session.getConfiguration().addMapper(mapper);
         }

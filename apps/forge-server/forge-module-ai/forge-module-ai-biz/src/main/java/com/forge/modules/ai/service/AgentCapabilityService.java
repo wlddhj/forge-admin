@@ -88,6 +88,17 @@ public class AgentCapabilityService {
             BeanUtils.copyProperties(current, config);
             overlay.applyTo(config);
         }
+        return describe(current, config, tenant, scheduled, globalOnly);
+    }
+
+    /** 向导提供尚无主键的服务端配置。禁用租户覆盖、灰度及工具解析，避免借用其他 Agent 的授权。 */
+    Resolved creation(AiAgentConfig config) {
+        if (config.getId() != null || config.getCreationTemplate() == null) throw new IllegalArgumentException("无效的新建配置");
+        return describe(config, config, TenantSkillScope.checkUser(tenants), false, false);
+    }
+
+    private Resolved describe(AiAgentConfig current, AiAgentConfig config, long tenant, boolean scheduled, boolean globalOnly) {
+        var id = config.getId();
         boolean business = AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode());
         if (business && scheduled) throw new BusinessException("业务 Agent 不接受通用定时入口");
         if (!business && !AiAgentConfig.MODE_LEGACY.equals(config.getExecutionMode())
@@ -115,7 +126,7 @@ public class AgentCapabilityService {
             if (!settings.sources().contains(spec.source())) issues.add("配置与业务定义的调用来源不一致");
             sources = List.of(spec.source());
         }
-        var active = business || globalOnly ? null : conversationTools(id, assistant, scheduled,
+        var active = business || globalOnly || id == null ? null : conversationTools(id, assistant, scheduled,
                 !scheduled && ConversationalAssistantGraph.GRAPH_KEY.equals(config.getGraphKey()));
         int documentCount = active == null ? 0 : active.documentCount();
         var allowed = business && !globalOnly ? tools.tenantCodes(tenant, id) : null;
@@ -130,7 +141,7 @@ public class AgentCapabilityService {
         var ceiling = spec == null ? new Budget(business ? null : 50, null, null)
                 : new Budget(spec.maxSteps(), spec.toolsPerStep(), spec.timeoutSeconds());
         var phases = phases(definition, config, decision);
-        var selection = selection(config, globalOnly, issues);
+        var selection = selection(config, globalOnly || id == null, issues);
         boolean visible = selection.inherited() ? !AgentSkillCatalog.hasPlatformBinding(config)
                 || has("ai:skill:query") && (!Boolean.TRUE.equals(tenants.getEnable()) || UserContext.get().isPlatformAdmin())
                 : has("ai:tenant-skill:query") && has("ai:tenant-skill:bind");
@@ -154,7 +165,7 @@ public class AgentCapabilityService {
     private String decisionStamp(AiModelConfig model) {
         if (model == null) return "";
         return DigestUtil.sha256Hex(json.writeValueAsString(Arrays.asList(model.getModelCode(), model.getProvider(),
-                model.getApiEndpoint(), model.getThinkingDisabled(), model.getReasoningEffort(), model.getTemperature())));
+                model.getApiEndpoint(), model.getThinkingDisabled(), model.getReasoningEffort(), model.getTemperature(), model.getUpdateTime())));
     }
 
     private boolean has(String permission) {

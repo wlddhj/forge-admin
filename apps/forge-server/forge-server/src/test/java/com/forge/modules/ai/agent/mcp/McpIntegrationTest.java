@@ -139,11 +139,11 @@ class McpIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMcpMapper.xml"),
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
+                new ClassPathResource("mapper/ai/AiMcpMapper.xml"),
                 new ClassPathResource("mapper/ai/AiMcpServiceMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(AiAgentConfigMapper.class);
-        session.getConfiguration().addMapper(AiAgentAccessMapper.class);
         var configs = session.getMapper(AiAgentConfigMapper.class);
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, null, tenants, null);
         // 仅替代后台用户加载，权限判断仍使用随登录切换的真实 Spring Security 上下文。

@@ -99,13 +99,14 @@ class ApplicationCenterIntegrationTest {
         new TenantAutoConfiguration().tenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants), plugin);
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(source);
-        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAssistantMapper.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
+                new ClassPathResource("mapper/ai/AiAssistantMapper.xml"));
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugin);
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiModelConfigMapper.class, AiApplicationPreferenceMapper.class, AiAgentConfigMapper.class,
-                AiAgentAccessMapper.class, AiAgentTeamMapper.class, AiAgentTeamMemberMapper.class)) {
+                AiAgentTeamMapper.class, AiAgentTeamMemberMapper.class)) {
             session.getConfiguration().addMapper(type);
         }
         var configs = session.getMapper(AiAgentConfigMapper.class);

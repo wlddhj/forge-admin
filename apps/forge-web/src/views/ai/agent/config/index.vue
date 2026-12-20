@@ -3,6 +3,7 @@
     <el-card shadow="never" class="table-card">
       <vxe-toolbar ref="toolbarRef" custom>
         <template #buttons>
+          <AgentCreationEntry v-if="tenantConfigReady" :tenant-enabled="tenantEnabled" @success="getList" />
           <el-button v-if="!isMobile" type="info" @click="getList">
             <el-icon><Refresh /></el-icon>
             刷新
@@ -127,6 +128,7 @@ import { useUserStore } from '@/stores/user'
 import { isPlatformAdmin } from '@/utils/adminIdentity'
 import AgentAccessDrawer from './components/AgentAccessDrawer.vue'
 import AgentCapabilityDrawer from './components/AgentCapabilityDrawer.vue'
+import AgentCreationEntry from './components/AgentCreationEntry.vue'
 import AgentConfigForm from './components/AgentConfigForm.vue'
 import AgentSkillDrawer from './components/AgentSkillDrawer.vue'
 import AgentToolDirectory from './components/AgentToolDirectory.vue'

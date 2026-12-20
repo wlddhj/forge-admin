@@ -5,15 +5,19 @@ import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.forge.common.exception.BusinessException;
+import com.forge.common.utils.CryptoUtils;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.framework.web.config.JacksonConfig;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.application.ApplicationCatalog;
+import com.forge.modules.ai.agent.application.ApplicationService;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillCatalog;
+import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -21,21 +25,29 @@ import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.controller.admin.AgentCapabilityController;
+import com.forge.modules.ai.controller.admin.AgentCreationController;
+import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Draft;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialRequest;
+import com.forge.modules.ai.dto.agent.AgentCreationDtos;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.agent.evaluation.EvaluationOverlay;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
+import com.forge.modules.ai.mapper.AiApplicationPreferenceMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.mapper.AiSkillGrantMapper;
 import com.forge.modules.ai.mapper.AiSkillVersionMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillBindingMapper;
 import com.forge.modules.ai.mapper.AiTenantSkillVersionMapper;
+import com.forge.modules.ai.service.AgentAccessService;
 import com.forge.modules.ai.service.AgentCapabilityService;
 import com.forge.modules.ai.service.AgentCapabilityTrialService;
+import com.forge.modules.ai.service.AgentCreationService;
+import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiModelResolver;
 import com.forge.modules.ai.service.impl.AiAgentConfigServiceImpl;
 import com.forge.modules.contract.framework.ai.ContractTemplateDraftAgent;
@@ -59,15 +71,21 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -90,6 +108,10 @@ class AgentCapabilityIntegrationTest {
     private TransactionTemplate tx;
     private AiAgentConfigServiceImpl configs;
     private AgentCapabilityController api;
+    private AgentCreationController creation;
+    private ApplicationService applications;
+    private AgentAccessService access;
+    private final CryptoUtils crypto = new CryptoUtils("creation-test");
     private long businessId;
 
     @BeforeEach
@@ -109,6 +131,7 @@ class AgentCapabilityIntegrationTest {
         var factory = new MybatisSqlSessionFactoryBean();
         factory.setDataSource(data);
         factory.setConfiguration(new MybatisConfiguration());
+        factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"));
         factory.setPlugins(plugin);
         var session = new SqlSessionTemplate(factory.getObject());
         for (var type : List.of(AiAgentConfigMapper.class, AiSkillVersionMapper.class, AiSkillGrantMapper.class,
@@ -140,14 +163,25 @@ class AgentCapabilityIntegrationTest {
         when(models.selectOne(any())).thenReturn(model);
         var module = new AiModuleConfig();
         var resolver = new AiModelResolver(models, module);
-        var capabilities = new AgentCapabilityService(configs, agents, models, resolver, catalog,
-                new ToolRegistry(List.of(new CallerTool())), skills, tenants, new AgentProperties(), module, json,
-                org.mockito.Mockito.mock(EvaluationOverlay.class));
+        var grants = session.getMapper(AiAgentAccessMapper.class);
+        var policy = new AgentAccessPolicy(grants, null, null, tenants, null);
+        var tools = new ToolRegistry(List.of(new CallerTool()), null, null, policy);
+        access = managed(new AgentAccessService(tenants, grants, agents, null, policy,
+                new AgentToolCatalogService(tools, catalog, configs, json)));
+        var capabilities = new AgentCapabilityService(configs, agents, models, resolver, catalog, tools,
+                skills, tenants, new AgentProperties(), module, json, mock(EvaluationOverlay.class));
         var trials = managed(new AgentCapabilityTrialService(capabilities, resolver, llm));
         var proxy = new ProxyFactory(new AgentCapabilityController(capabilities, trials));
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AgentCapabilityController) proxy.getProxy();
+        applications = new ApplicationService(new ApplicationCatalog(tenants, agents, null, null, catalog, null, policy),
+                mock(AiApplicationPreferenceMapper.class));
+        var service = managed(new AgentCreationService(tenants, capabilities, trials, agents, crypto));
+        var wizard = new ProxyFactory(new AgentCreationController(service));
+        wizard.setProxyTargetClass(true);
+        wizard.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        creation = (AgentCreationController) wizard.getProxy();
     }
 
     private <T> T managed(T target) {
@@ -363,6 +397,198 @@ class AgentCapabilityIntegrationTest {
         assertThrows(BusinessException.class, () -> api.trial(businessId, false,
                 new TrialRequest(null, disabled.fingerprint(), "title", "样例")));
         verifyNoInteractions(llm);
+    }
+
+    private AgentCreationDtos.Draft meeting(String name) {
+        return new AgentCreationDtos.Draft("meeting", name, "会议材料", "只提取事项", null, 4, List.of("action-list@1"));
+    }
+
+    /** 同一模型样本覆盖创建前试跑，不能进入对话、工具或正式运行。 */
+    private AgentCreationDtos.Tested testDraft(AgentCreationDtos.Draft draft) {
+        var view = creation.preview(draft).getData();
+        when(llm.chatForDecision(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            ChatRequest chat = inv.getArgument(0);
+            assertEquals("TRIAL", chat.getCostOrigin().source());
+            assertEquals(7L, chat.getCostOrigin().tenantId());
+            assertNull(chat.getCostOrigin().agentId());
+            assertEquals(draft.skillBindings(), chat.getCostOrigin().skills());
+            assertTrue(chat.getMessages().getFirst().getContent().contains(draft.systemPrompt()));
+            assertEquals("虚构会议", chat.getContent());
+            assertNull(inv.getArgument(2));
+            assertNull(inv.getArgument(3));
+            var answer = new ChatResponse();
+            answer.setSuccess(true);
+            answer.setContent("完成纪要");
+            return answer;
+        });
+        return tx.execute(status -> creation.trial(new AgentCreationDtos.TrialRequest(draft, view.fingerprint(), "虚构会议")).getData());
+    }
+
+    @Test
+    void wizardPublishesOnlyAfterTrialAndDefaultsToNoToolsEvenForNewTenants() {
+        var draft = meeting("独立纪要");
+        int before = configs.listAll().size();
+        assertEquals(List.of("meeting", "documents", "github", "blank"),
+                creation.templates().getData().stream().map(AgentCreationDtos.Template::code).toList());
+        var view = creation.preview(draft).getData();
+        assertEquals(9L, view.models().getFirst().modelId());
+        assertEquals("DECISION", view.models().get(1).binding());
+        assertEquals("action-list@1", view.skills().getFirst().ref());
+        assertTrue(view.tools().isEmpty());
+        assertFalse(json.writeValueAsString(view).contains("secret-test-marker"));
+        assertThrows(BusinessException.class, () -> creation.publish(new AgentCreationDtos.Publish(draft, view.fingerprint())));
+        verifyNoInteractions(llm);
+        var tested = testDraft(draft);
+        assertEquals("完成纪要", tested.result().output());
+        assertEquals(before, configs.listAll().size());
+        var request = new AgentCreationDtos.Publish(draft, tested.receipt());
+        var created = creation.publish(request).getData();
+        assertEquals(409, assertThrows(BusinessException.class, () -> creation.publish(request)).getCode());
+        assertEquals(before + 1, configs.listAll().size());
+        var saved = configs.getById(created.id());
+        assertEquals(1, saved.getStatus());
+        assertEquals("meeting", saved.getCreationTemplate());
+        assertEquals(AiAgentConfig.MODE_LEGACY, saved.getExecutionMode());
+        assertEquals("conversational-assistant", saved.getGraphKey());
+        assertEquals("独立纪要", saved.getAgentName());
+        assertEquals(draft.skillBindings(), saved.getSkillBindings());
+        assertTrue(configs.listEnabled().stream().anyMatch(item -> created.id().equals(item.getId())));
+        assertFalse(json.writeValueAsString(saved).contains("虚构会议"));
+        for (var table : List.of("ai_agent_run", "ai_agent_todo", "ai_agent_access", "ai_tenant_skill_binding")) {
+            assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM " + table, Integer.class));
+        }
+        assertTrue(api.get(created.id(), false).getData().tools().isEmpty());
+        assertEquals("caller", api.get(1, false).getData().tools().getFirst().code());
+        // 首次打开白名单不预选工具。显式授权、并发保存和撤销均走正式的版本校验。
+        var initial = access.tools(created.id());
+        assertTrue(initial.codes().isEmpty());
+        assertEquals(0, initial.revision());
+        var grant = new ToolUpdate(initial.revision(), List.of("caller"));
+        access.updateTools(created.id(), grant);
+        assertThrows(BusinessException.class, () -> access.updateTools(created.id(), grant));
+        assertEquals("caller", api.get(created.id(), false).getData().tools().getFirst().code());
+        login(8, 2, QUERY, EDIT, RUN, TRIAL);
+        assertTrue(api.get(created.id(), false).getData().tools().isEmpty());
+        assertTrue(access.tools(created.id()).codes().isEmpty());
+        login(7, 2, QUERY, EDIT, RUN, TRIAL);
+        access.updateTools(created.id(), new ToolUpdate(1, List.of()));
+        assertTrue(api.get(created.id(), false).getData().tools().isEmpty());
+        var patch = new AiAgentConfig();
+        patch.setCreationTemplate("other");
+        patch.setAgentName("改名");
+        configs.update(created.id(), patch);
+        assertEquals("meeting", configs.getById(created.id()).getCreationTemplate());
+        verify(llm).chatForDecision(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void wizardDoesNotGrantChatAccessAndDirectoryReflectsTheCurrentRole() {
+        var draft = meeting("应用目录测试");
+        var created = creation.publish(new AgentCreationDtos.Publish(draft, testDraft(draft).receipt())).getData();
+        String key = "agent:" + created.id();
+        login(8, 0, "ai:application:query", "ai:chat:list", "ai:chat:query", "ai:chat:create", QUERY);
+        assertTrue(applications.directory().entries().stream().noneMatch(entry -> key.equals(entry.key())));
+        login(8, 0, "ai:application:query", "ai:chat:list", "ai:chat:query", "ai:chat:create", QUERY, RUN);
+        var app = applications.directory().entries().stream().filter(entry -> key.equals(entry.key())).findFirst().orElseThrow();
+        assertEquals("AGENT", app.category());
+        assertEquals(draft.agentName(), app.name());
+        assertEquals(draft.description(), app.description());
+        assertFalse(json.writeValueAsString(app).contains(draft.systemPrompt()));
+    }
+
+    @Test
+    void wizardRejectsExpiredReceiptAndConcurrentPublishCreatesOnlyOneAgent() throws Exception {
+        var draft = meeting("并发确认");
+        var tested = testDraft(draft);
+        var expired = (ObjectNode) json.readTree(crypto.decrypt(tested.receipt()));
+        expired.put("expiresAt", 1);
+        var invalid = new AgentCreationDtos.Publish(draft, crypto.encrypt(json.writeValueAsString(expired)));
+        assertEquals(409, assertThrows(BusinessException.class, () -> creation.publish(invalid)).getCode());
+        var request = new AgentCreationDtos.Publish(draft, tested.receipt());
+        // 两个独立事务在同一时刻确认，模拟两个页面同时提交相同的试跑凭证。
+        var barrier = new CyclicBarrier(2);
+        Callable<Integer> publish = () -> {
+            try {
+                login(7, 2, QUERY, EDIT, RUN, TRIAL);
+                barrier.await(5, TimeUnit.SECONDS);
+                creation.publish(request);
+                return 200;
+            } catch (BusinessException rejected) {
+                return rejected.getCode();
+            } finally {
+                clear();
+            }
+        };
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(publish);
+            var b = pool.submit(publish);
+            assertEquals(Set.of(200, 409), Set.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS)));
+        }
+        assertEquals(1, configs.listAll().stream().filter(item -> item.getCreationTemplate() != null).count());
+        verify(llm).chatForDecision(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void wizardReceiptRejectsChangedDraftModelActorTenantAndLostPermissions() {
+        var draft = meeting("试跑确认");
+        var tested = testDraft(draft);
+        var request = new AgentCreationDtos.Publish(draft, tested.receipt());
+        assertThrows(BusinessException.class, () -> creation.publish(new AgentCreationDtos.Publish(meeting("已改内容"), tested.receipt())));
+        assertThrows(BusinessException.class, () -> creation.publish(new AgentCreationDtos.Publish(draft, tested.receipt().substring(0, 40))));
+        login(8, 2, QUERY, EDIT, RUN, TRIAL);
+        assertThrows(BusinessException.class, () -> creation.publish(request));
+        login(7, 2, QUERY, EDIT, RUN);
+        assertThrows(AccessDeniedException.class, () -> creation.publish(request));
+        login(7, 2, QUERY, EDIT, RUN, TRIAL);
+        UserContext.get().setUserId(72L);
+        assertThrows(BusinessException.class, () -> creation.publish(request));
+        UserContext.get().setUserId(71L);
+        model.setApiEndpoint("https://example.invalid/changed");
+        assertThrows(BusinessException.class, () -> creation.publish(request));
+        assertTrue(configs.listAll().stream().noneMatch(item -> item.getCreationTemplate() != null));
+    }
+
+    @Test
+    void wizardRejectsScopeEscalationAndUnsupportedModelOrSkillsBeforeCalling() {
+        var draft = meeting("试跑");
+        login(7, 1, QUERY, EDIT, RUN, TRIAL);
+        assertThrows(BusinessException.class, () -> creation.templates());
+        assertThrows(BusinessException.class, () -> creation.preview(draft));
+        login(7, 2, QUERY, RUN, TRIAL);
+        assertThrows(AccessDeniedException.class, () -> creation.templates());
+        login(7, 2, QUERY, EDIT);
+        var view = creation.preview(draft).getData();
+        assertThrows(AccessDeniedException.class, () -> creation.trial(new AgentCreationDtos.TrialRequest(draft, view.fingerprint(), "样例")));
+        var custom = new AgentCreationDtos.Draft("blank", "测试", "", "测试", 9L, 3, List.of());
+        assertThrows(BusinessException.class, () -> creation.preview(custom));
+        login(7, 2, QUERY, EDIT, RUN, TRIAL, "ai:model:query");
+        assertEquals("ID", creation.preview(custom).getData().models().getFirst().binding());
+        model.setModelType("multimodal");
+        assertThrows(BusinessException.class, () -> creation.preview(custom));
+        for (var template : List.of("blank", "unknown", "meeting")) {
+            assertThrows(BusinessException.class, () -> creation.preview(new AgentCreationDtos.Draft(
+                    template, "测试", "", "测试", null, 3, List.of("tenant:private@1"))));
+        }
+        for (var extra : List.of("allowedTools", "executionMode", "modelBindings", "token", "id", "status")) {
+            String raw = json.writeValueAsString(draft).replaceFirst("\\{", "{\"" + extra + "\":\"x\",");
+            assertThrows(RuntimeException.class, () -> json.readValue(raw, AgentCreationDtos.Draft.class));
+        }
+        TenantContextHolder.clear();
+        assertThrows(BusinessException.class, () -> creation.preview(draft));
+        verifyNoInteractions(llm);
+    }
+
+    @Test
+    void stalePreviewAndFailedTrialsCannotCreateAgents() {
+        var draft = meeting("旧预览");
+        var view = creation.preview(draft).getData();
+        assertThrows(BusinessException.class, () -> creation.trial(new AgentCreationDtos.TrialRequest(
+                meeting("新草稿"), view.fingerprint(), "样例")));
+        verifyNoInteractions(llm);
+        when(llm.chatForDecision(any(), any(), any(), any(), any())).thenReturn(new ChatResponse());
+        assertThrows(BusinessException.class, () -> creation.trial(new AgentCreationDtos.TrialRequest(draft, view.fingerprint(), "样例")));
+        assertTrue(configs.listAll().stream().noneMatch(item -> item.getCreationTemplate() != null));
     }
 
     /** 仅有登录用户时开放的测试工具，严禁试跑进入执行路径。 */

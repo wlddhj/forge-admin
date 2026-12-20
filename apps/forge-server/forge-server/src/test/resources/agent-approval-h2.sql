@@ -7,6 +7,7 @@ CREATE TABLE ai_agent_config (
     agent_code varchar(50) NOT NULL,
     agent_name varchar(100) NOT NULL,
     graph_key varchar(50) NOT NULL,
+    creation_template varchar(50) DEFAULT NULL,
     description varchar(500) DEFAULT NULL,
     system_prompt text,
     user_prompt_template text,
@@ -25,7 +26,8 @@ CREATE TABLE ai_agent_config (
     create_time datetime DEFAULT CURRENT_TIMESTAMP,
     update_time datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     deleted tinyint DEFAULT 0,
-    PRIMARY KEY (id)
+    PRIMARY KEY (id),
+    UNIQUE (agent_code)
 );
 
 CREATE TABLE ai_skill (
