@@ -17,6 +17,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -146,6 +147,12 @@ public class GlobalExceptionHandler {
     public Result<Void> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
         log.warn("媒体类型不支持: {}", e.getMessage());
         return Result.failed(ResultCode.UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    /** 容器已标记异步响应不可写。断开的 SSE 连接无法再接收统一错误体，避免二次写入覆盖原始原因。 */
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleUnusableResponse(AsyncRequestNotUsableException e) {
+        log.debug("异步响应已不可写", e);
     }
 
     /**

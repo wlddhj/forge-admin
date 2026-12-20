@@ -2,6 +2,7 @@ package com.forge.modules.ai.controller.admin;
 
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -12,15 +13,20 @@ import com.forge.modules.ai.service.AiAgentTeamService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
@@ -33,8 +39,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * chatStream 租户快照单测：Flux.create 订阅在 agentScheduler 池线程执行，
@@ -104,7 +114,10 @@ class AiAgentControllerChatStreamTenantTest {
         request.setContent("你好");
         request.setImages(List.of());
 
-        controller.chatStream(request);
+        var response = new MockHttpServletResponse();
+        controller.chatStream(request, response);
+        assertEquals("no", response.getHeader("X-Accel-Buffering"));
+        assertEquals("no-store", response.getHeader("Cache-Control"));
 
         assertTrue(runStreamInvoked.await(5, TimeUnit.SECONDS), "runStream 未在调度线程执行");
         assertEquals(TENANT_ID, capturedTenant.get(), "池线程应读到请求线程租户快照");
@@ -113,5 +126,45 @@ class AiAgentControllerChatStreamTenantTest {
         assertNull(schedulerExecutor.submit(TenantContextHolder::getTenantId).get(5, TimeUnit.SECONDS),
                 "调度线程不得残留请求租户");
         assertTrue(Objects.equals(TENANT_ID, TenantContextHolder.getTenantId()), "请求线程租户不受影响");
+    }
+
+    /** 工具池写断开的 SSE 时，调度线程仍须等待原图收尾。后续帧也不能再写入已失效的响应。 */
+    @Test
+    void disconnectedToolFrameDoesNotInterruptRun() throws Exception {
+        var user = new UserContext();
+        user.setUserId(9L);
+        UserContext.set(user);
+        TenantContextHolder.setTenantId(TENANT_ID);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        var events = new AtomicReference<Consumer<AgentEvents.AgentEvent>>();
+        when(graphRunner.runStream(any(), anyLong(), anyLong(), anyString(), anyString(), anyList(), any(), any()))
+                .thenAnswer(invocation -> {
+                    events.set(invocation.getArgument(6));
+                    started.countDown();
+                    if (release.await(5, TimeUnit.SECONDS) && !Thread.currentThread().isInterrupted()) {
+                        finished.countDown();
+                    }
+                    return new AiAgentRun();
+                });
+        var request = new AiAgentController.AgentChatRequest();
+        request.setAgentCode("demo");
+        request.setConversationId(5L);
+        request.setContent("并发查询");
+        request.setImages(List.of());
+        try (var ignored = mockConstruction(SseEmitter.class, (stream, context) ->
+                doThrow(new IOException("客户端断开")).when(stream).send(anyString()))) {
+            var stream = controller.chatStream(request, new MockHttpServletResponse());
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            // 从调度线程以外的线程发帧，复现并发工具回调触发订阅取消的时序。
+            events.get().accept(new AgentEvents.AgentEvent(AgentEvents.Type.TOOL_PROGRESS, "tools", "tool", Map.of()));
+            events.get().accept(new AgentEvents.AgentEvent(AgentEvents.Type.TOOL_RESULT, "tools", "tool", Map.of()));
+            release.countDown();
+            assertTrue(finished.await(5, TimeUnit.SECONDS), "断开推送不应取消图执行");
+            verify(stream).send(anyString());
+        } finally {
+            release.countDown();
+        }
     }
 }

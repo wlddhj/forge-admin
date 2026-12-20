@@ -123,7 +123,6 @@ public class StepRecorder {
         step.setSeq(event.payload() != null && event.payload().get("seq") instanceof Number n
                 ? n.intValue() : 0);
         step.setNodeName(event.node() == null ? event.name() : event.node());
-        step.setStepType(event.type() == AgentEvents.Type.TOOL_RESULT ? "TOOL" : nodeStepType(event.node()));
         step.setToolName(event.type() == AgentEvents.Type.TOOL_RESULT ? event.name() : null);
         if (event.payload() != null) {
             if (event.payload().get("modelId") instanceof Number m) {
@@ -144,15 +143,17 @@ public class StepRecorder {
                 step.setErrorMsg(code);
             }
         }
+        step.setStepType(event.type() == AgentEvents.Type.TOOL_RESULT ? "TOOL" : nodeStepType(event.node(), step.getModelId()));
         return step;
     }
 
-    private String nodeStepType(String node) {
+    /** 任务中心按步骤类型生成时间线。工具批次收尾、专家汇报和直接返回的回答没有调用模型，统一记作执行节点。 */
+    private String nodeStepType(String node, Long modelId) {
         return switch (node == null ? "" : node) {
             case "multimodal" -> "MULTIMODAL";
             case "approval", "expert_approval" -> "INTERRUPT";
             case "supervisor" -> "SUPERVISOR";
-            default -> "LLM";
+            default -> modelId == null ? "NODE" : "LLM";
         };
     }
 

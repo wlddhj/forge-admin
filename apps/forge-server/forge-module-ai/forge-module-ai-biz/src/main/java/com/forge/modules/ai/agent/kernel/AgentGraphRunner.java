@@ -631,10 +631,7 @@ public class AgentGraphRunner {
             return finished;
         }
 
-        // 未到 END 且无异常：按动态中断处理（框架可能吞掉中断异常正常收流）
-        if (lease != null && saver.get(config).filter(cp -> approvalNode(team != null).equals(cp.getNextNodeId())).isEmpty()) {
-            throw new BusinessException("找不到待确认的工具检查点");
-        }
+        // 框架可能以正常收流表示动态中断。创建待办前还须核实审批节点。
         return pauseForApproval(run, config, saver, stepRecorder, lease, emitter, ctx, null);
     }
 
@@ -672,9 +669,12 @@ public class AgentGraphRunner {
     private AiAgentRun pauseForApproval(AiAgentRun run, RunnableConfig config, MysqlCheckpointSaver saver,
                                         StepRecorder recorder, AgentApprovalQueue.Lease lease,
                                         Consumer<AgentEvents.AgentEvent> emitter, AgentGraphContext ctx, String content) {
-        // 在待办可见之前保证恢复所需的检查点已写入数据库。
+        // 线程中断也可能使迭代器提前结束。首次执行和恢复都必须有对应的审批检查点，
+        // 避免把已执行的工具重新提审。团队图节流写入，须先刷入本轮进度。
         saver.flush(config);
-        // 普通运行按间隔落库，先刷入本轮检查点再重建待办，避免从上一次分派或决策取错明细。
+        var checkpoint = saver.get(config)
+                .filter(cp -> approvalNode(ctx.getTeam() != null).equals(cp.getNextNodeId()))
+                .orElseThrow(() -> new BusinessException("找不到待确认的工具检查点"));
         if (content == null || ctx.getTeam() != null) {
             content = buildTodoContent(run.getId(), config, saver, recorder, ctx);
         }
@@ -682,8 +682,8 @@ public class AgentGraphRunner {
         AiAgentTodo todo = new AiAgentTodo();
         todo.setRunId(run.getId());
         // 只信任本轮已落库的中断检查点。旧待办、混合调用和从步骤回推的展示文本不能产生复用资格。
-        String scope = saver.get(config).filter(cp -> ConversationalAssistantGraph.NODE_APPROVAL.equals(cp.getNextNodeId()))
-                .map(cp -> approvalScope(cp.getState().get(AgentGraphState.DECISION), ctx.getToolRegistry())).orElse(null);
+        String scope = ctx.getTeam() == null
+                ? approvalScope(checkpoint.getState().get(AgentGraphState.DECISION), ctx.getToolRegistry()) : null;
         todo.setApprovalScope(scope);
         if (scope != null) {
             content = "首次审批。批准并查询成功后，同一发起人在本会话内使用同一 Agent 的该仓库工具时，"

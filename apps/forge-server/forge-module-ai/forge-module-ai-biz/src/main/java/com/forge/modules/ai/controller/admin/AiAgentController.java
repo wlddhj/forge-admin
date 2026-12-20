@@ -19,6 +19,7 @@ import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiAgentRunService;
+import jakarta.servlet.http.HttpServletResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -31,6 +32,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -190,10 +192,11 @@ public class AiAgentController {
 
     // ========== 对话流式执行 ==========
 
+    /** 开始一次对话。SSE 仅订阅原运行，连接中断后执行仍由服务端收尾，客户端按运行编号补读。 */
     @Operation(summary = "Agent 对话（SSE 流式，步骤事件 + 最终回答）")
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("hasAuthority('ai:agent:run')")
-    public SseEmitter chatStream(@Valid @RequestBody AgentChatRequest request) {
+    public SseEmitter chatStream(@Valid @RequestBody AgentChatRequest request, HttpServletResponse response) {
         if (request.getPersonalMethod() != null && !AssistantAccess.methods()) {
             throw new BusinessException(403, "无权使用个人方法");
         }
@@ -231,10 +234,13 @@ public class AiAgentController {
         // SseEmitter 手工桥（与 AiChatController 同款）：MVC request(1)×Flux.create 唤醒丢失、
         // publishOn×高频帧 20s+ 停顿两条坑都绕开，每帧 emitter.send 显式 flush。
         // Agent 专用线程池执行（与 boundedElastic 隔离，防止并发团队任务耗尽公共线程池）
-        SseEmitter emitter =
-                new SseEmitter(0L);
+        response.setHeader("Cache-Control", "no-store");
+        response.setHeader("X-Accel-Buffering", "no");
+        SseEmitter emitter = new SseEmitter(0L);
         AtomicBoolean done = new AtomicBoolean(false);
         emitter.onTimeout(() -> completeQuietly(emitter, done));
+        emitter.onCompletion(() -> done.set(true));
+        emitter.onError(error -> done.set(true));
         Flux.<String>create(sink -> {
             // 池线程回放请求线程租户快照（与 ConversationalAssistantGraph.toolsNode 同款），结束清理防池线程污染
             if (tenantSnapshot != null) {
@@ -268,10 +274,14 @@ public class AiAgentController {
             }
         }).subscribeOn(agentScheduler).subscribe(
                 frame -> {
+                    if (done.get()) return;
                     try {
                         emitter.send(frame);
-                    } catch (Exception e) {
-                        throw new RuntimeException(e);
+                    } catch (IOException | IllegalStateException disconnected) {
+                        // 写失败由 Servlet 容器收尾。向订阅器抛错会取消 subscribeOn 的工作线程，
+                        // 使仍在执行工具的图提前收流。这里只关闭推送，后续步骤和结果继续落库。
+                        done.set(true);
+                        log.debug("Agent 对话推送已断开，原运行继续执行");
                     }
                 },
                 error -> completeQuietly(emitter, done),

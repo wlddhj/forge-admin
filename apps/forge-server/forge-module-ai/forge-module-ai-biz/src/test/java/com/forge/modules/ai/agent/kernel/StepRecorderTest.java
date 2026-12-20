@@ -61,7 +61,25 @@ class StepRecorderTest {
         assertEquals("decision", inserted.get(0).getNodeName());
         assertEquals("TOOL", inserted.get(1).getStepType());
         assertEquals("sql_query", inserted.get(1).getToolName());
-        assertEquals("LLM", inserted.get(2).getStepType());
+        assertEquals("NODE", inserted.get(2).getStepType());
+    }
+
+    /** 一批工具可以产生多个执行节点，只有携带模型编号的普通步骤显示为模型调用。 */
+    @Test
+    void 工具收尾和专家汇报不增加模型调用步骤() {
+        recorder = new StepRecorder(1L, 9L, mapper, objectMapper, 100, null);
+        recorder.record(stepEnd(1, "expert_pool"));
+        recorder.record(stepEnd(2, "expert_tools"));
+        recorder.record(stepEnd(3, "expert_report"));
+        recorder.record(stepEnd(4, "summary"));
+        recorder.record(new AgentEvents.AgentEvent(AgentEvents.Type.STEP_END, "summary", "总结",
+                Map.of("seq", 5, "status", "SUCCESS", "modelId", 9L)));
+        recorder.flush();
+
+        var captor = ArgumentCaptor.forClass(AiAgentRunStep.class);
+        verify(mapper, times(5)).insert(captor.capture());
+        assertEquals(List.of("NODE", "NODE", "NODE", "NODE", "LLM"),
+                captor.getAllValues().stream().map(AiAgentRunStep::getStepType).toList());
     }
 
     @Test

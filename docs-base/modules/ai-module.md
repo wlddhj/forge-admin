@@ -896,9 +896,11 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 文档检索、只读 SQL 和网页读取可分别显示命中篇数、返回行数和字符数。卡片不展示决策原文、工具实参、网页正文、原始响应或异常堆栈。旧记录缺少工具名称时只识别固定内置工具，其他记录显示为「工具调用」。
 
-有查询权限时，连接中断后页面按已收到的运行编号查询状态，结束后补读步骤。没有编号时不猜测运行。历史回答按需读取，遇到读取错误可点击「重新读取」。这些操作不会重发问题、重新调用工具或触发模型。
+连接中断时，服务端停止向这条连接推送，已启动的运行继续执行。只有到达审批检查点时才会创建待办。已有运行编号且有查询权限时，页面会查询原运行，结束后补读步骤。没有编号时请先查看会话记录，避免重复提问。展开历史或点击「重新读取」不会重新调用工具或模型。
 
 部署时先更新所有后端节点，再更新管理端。对话流与审批恢复通知按运行编号 `runId` 和步骤序号 `seq` 关联 `TOOL_CALL`、`TOOL_PROGRESS` 与 `TOOL_RESULT`。中间阶段仅实时推送，历史读取已归档的步骤摘要。复用现有权限、任务状态字典与步骤表，无需执行数据库脚本。
+
+网关应透传管理端请求的原始 `Host`（含非默认端口），并允许 POST SSE。Agent 流返回 `X-Accel-Buffering: no` 和 `Cache-Control: no-store`。外层代理也应关闭缓冲与缓存。若使用自定义 `FRONTEND_PORT` 后登录或提交审批出现 `Invalid CORS request`，请先核对转发的主机、端口和协议。
 
 ### 2.35 对话内审批与执行恢复
 
@@ -1171,6 +1173,8 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 详情和订阅均要求 `ai:task-center:query` 和当前来源的访问资格。`source` 与列表一致，`id` 是这一来源的原记录编号。`events[].sequence` 为十进制字符串，不要求连续。`reset=true` 时替换本地历史，否则按序号合并去重。`truncated=true` 表示更早事件未包含在窗口内。每帧其余字段均为最新快照。事件游标包含可见前缀校验值，迟提交或授权范围改变后会重新读取窗口。
 
+「执行节点」包括工具批次收尾、专家汇报等编排步骤。对话可以合并展示这些步骤，任务时间线保留各自的序号。6F 联合试点修复前生成的事件可能将这类步骤标为「模型调用」，历史事件保持原样。核对实际用量时请按运行编号查看成本账单。
+
 每个后端实例最多同时服务 64 条详情订阅，约每 2 秒复核账号、租户、权限和状态。正常连接约 24 秒后主动结束，活动任务通过普通请求续订。网关应允许 POST SSE 并关闭响应缓冲，禁止缓存详情与订阅。关闭抽屉不会取消任务。
 
 ### 4.15 评测中心
@@ -1321,7 +1325,7 @@ ai:
 | `ai_experience_contribution` | 租户贡献凭证 | 每条候选一份独立申请，保留本人确认、授权人、评测和已批准副本编号 |
 | `ai_experience_copy` | 平台通用副本 | 全局表，只存通用方法、匿名评测计数、独立回避校验值和平台审阅、工作稿信息 |
 | `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`pilot_batch_id`（命中的租户试点批次）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
-| `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
+| `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR/NODE）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`approval_scope`（首次审批范围指纹，仅服务端使用）、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
 | `ai_agent_approval_resume` | 对话和团队的工具审批恢复队列 | `todo_id`（恢复幂等键）、`run_id`、决定、租约和领取次数，执行或收尾完成后移除 |

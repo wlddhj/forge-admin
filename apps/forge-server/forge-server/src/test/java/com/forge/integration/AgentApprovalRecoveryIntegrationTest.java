@@ -331,6 +331,19 @@ class AgentApprovalRecoveryIntegrationTest {
         if (jdbc != null) jdbc.execute("SHUTDOWN");
     }
 
+    /** 决策阶段意外中断，尚未到达审批节点。即使图以动态中断收流，也不能生成可办理的待办。 */
+    @Test
+    void interruptedDecisionDoesNotCreateApproval() {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(invocation -> {
+            var config = org.bsc.langgraph4j.RunnableConfig.builder().threadId("early-stop").build();
+            throw new org.bsc.langgraph4j.GraphInterruptException(config, "决策流提前结束");
+        });
+        var run = start(false);
+        assertEquals(AiAgentRun.STATUS_FAILED, run.getStatus());
+        assertNull(pending(run.getId()));
+        assertEquals(0, toolCalls.get());
+    }
+
     /** 在真实图和检查点上验证记忆、个人方法不会下发给专家，也不会在批准后复用旧正文或自动换版。 */
     @ParameterizedTest
     @CsvSource({"false,false", "true,false", "false,true", "true,true"})
