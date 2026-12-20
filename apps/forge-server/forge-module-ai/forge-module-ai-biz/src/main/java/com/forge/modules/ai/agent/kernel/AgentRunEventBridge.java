@@ -85,8 +85,8 @@ public class AgentRunEventBridge {
                 return;
             }
             flushPending();
-            send("ERROR", null, "run",
-                    Map.of("message", e.getMessage() == null ? "恢复执行失败" : e.getMessage()));
+            // 异常可能包含请求地址、参数或内部实现细节，恢复推送与首次对话都只返回固定提示。
+            send("ERROR", null, "run", Map.of("runId", runId.toString(), "message", "恢复执行失败"));
             closed = true;
         }
 

@@ -9,25 +9,30 @@ import { prepareStart } from '../../assistant/start'
 const api = vi.hoisted(() => ({
   setting: vi.fn(), get: vi.fn(), models: vi.fn(), messages: vi.fn(), post: vi.fn(), turn: vi.fn(),
   list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn(),
-  run: vi.fn(), steps: vi.fn()
+  run: vi.fn(), steps: vi.fn(), runs: vi.fn(), listen: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
   'ai:application:query', 'ai:chat:query', 'ai:chat:create', 'ai:agent:query', 'ai:agent:run', 'ai:team:query'
 ] } })
 vi.mock('@/stores/user', () => ({ useUserStore: () => store }))
-vi.mock('@/composables/useWebSocket', () => ({ useWebSocket: () => ({ onNotification: () => () => {} }) }))
+vi.mock('@/composables/useWebSocket', () => ({ useWebSocket: () => ({
+  onNotification: (listener: unknown) => {
+    api.listen(listener)
+    return () => {}
+  }
+}) }))
 vi.mock('@/api/ai/assistant', () => ({ assistantApi: api }))
 vi.mock('@/api/ai/experiencePlus', () => ({ methodApi: api }))
 vi.mock('@/utils/sse', () => ({ createSSE: () => ({ connectPost: api.post, abort: vi.fn() }) }))
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/api/ai/agent', () => ({
   getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream,
-  getAgentRun: api.run, getAgentSteps: api.steps
+  getAgentRun: api.run, getAgentChatProgress: api.steps, getAgentRuns: api.runs
 }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: api.teams }))
 vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationMessages: api.messages, getConversationList: async () => ({ list: [] }) }))
 vi.mock('@/api/ai/model', () => ({ AI_MODEL_TYPE_TEXT: 'text', getModelList: api.models }))
-vi.mock('@/components/MarkdownRenderer.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/components/MarkdownRenderer.vue', () => ({ default: { props: ['content'], template: '<div>{{ content }}</div>' } }))
 vi.mock('../../chat/components/MemoryDrawer.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../chat/components/MemoryAction.vue', () => ({ default: { template: '<div />' } }))
 vi.mock('../../components/ExperienceAction.vue', () => ({ default: { template: '<div />' } }))
@@ -40,7 +45,11 @@ const enter = async (aiApp?: string, start?: ReturnType<typeof prepareStart>) =>
     plugins: [router, ElementPlus],
     directives: { permission: () => {} },
     stubs: {
-      ChatHistory: { template: '<div />', methods: { clearSearch() {} } },
+      ChatHistory: {
+        template: `<button class="history-stub" @click="$emit('select', {conversationId:99})" />`,
+        methods: { clearSearch() {} }
+      },
+      DictValue: true,
       Checked: true, CaretRight: true, Loading: true, CircleCheckFilled: true, CircleCloseFilled: true, WarningFilled: true
     }
   } })
@@ -53,6 +62,11 @@ const profile = {
   targetKey: 'team:7', targets: [{ key: 'team:7', name: '分析助手' }], methodEpoch: 2, revision: 1, unavailable: false
 }
 const choice = { methodId: '9007199254740995', methodEpoch: 2 }
+const sendQuestion = async () => {
+  await chat.get('textarea').setValue('查 Issue')
+  await chat.get('.composer-actions .el-button--primary').trigger('click')
+  await flushPromises()
+}
 
 describe('应用中心与个人助手进入对话', () => {
   beforeEach(() => {
@@ -84,27 +98,184 @@ describe('应用中心与个人助手进入对话', () => {
     })
     api.run.mockResolvedValueOnce({ status: 'RUNNING' }).mockResolvedValueOnce({ status: 'SUCCEEDED', finalAnswer: '未取得数据' })
     api.steps.mockResolvedValue([
-      { seq: 1, nodeName: 'approval', stepType: 'INTERRUPT', status: 'SUCCESS' },
-      { seq: 2, nodeName: 'tools', stepType: 'TOOL', toolName: 'issue_read', status: 'FAILED',
-        errorMsg: 'ACCESS_DENIED', stepOutput: '不可展示的外部结果' }
+      { event: 'STEP_END', node: 'approval', name: '', data: { runId, seq: 1, status: 'INTERRUPTED' } },
+      { event: 'TOOL_RESULT', node: 'tools', name: 'tool', data: { runId, seq: 2, toolTitle: 'Issue 详情',
+        serviceCode: 'GITHUB_ISSUES', status: 'FAILED', failureCode: 'ACCESS_DENIED', output: '不可展示的外部结果' } }
     ])
     await enter('agent:7')
     vi.useFakeTimers()
-    await chat.get('textarea').setValue('查 Issue')
-    await chat.get('.composer-actions .el-button--primary').trigger('click')
-    await flushPromises()
+    await sendQuestion()
     expect(chat.text()).toContain('已生成待办')
     await vi.advanceTimersByTimeAsync(3000)
     expect(chat.text()).not.toContain('等待人工确认')
     expect(chat.text()).toContain('人工审批已处理')
     expect(api.steps).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(6000)
-    expect(api.run).toHaveBeenCalledWith(runId)
+    expect(api.run).toHaveBeenCalledWith(runId, true)
     expect(api.steps.mock.calls).toEqual([[runId]])
     expect(chat.text()).not.toContain('人工审批已处理')
-    expect(chat.findAll('.step-title').map(item => item.text())).toEqual(['人工确认', '工具结果: issue_read'])
+    expect(chat.findAll('.step-title').map(item => item.text())).toEqual(['人工确认', 'Issue 详情'])
     expect(chat.text()).toContain('权限不足或工具已关闭')
     expect(chat.text()).not.toContain('不可展示的外部结果')
+  })
+
+  it('团队同名工具乱序上报时按序号合并，迟到事件和最终回答不掩盖失败', async () => {
+    let push!: (event: unknown) => void
+    let close!: () => void
+    api.stream.mockImplementation((_, send) => new Promise<void>(resolve => { push = send; close = resolve }))
+    await enter('team:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    const runId = '9007199254740993'
+    const frame = (event: string, seq: number, data: object = {}) => push({
+      event, name: 'document_search', node: 'expert_tools', data: { runId, seq, ...data }
+    })
+    frame('TOOL_CALL', 3, { agentName: '乙', args: '秘密参数' })
+    frame('TOOL_CALL', 2, { agentName: '甲' })
+    frame('TOOL_CALL', 4, { runId: '9007199254740994', agentName: '其他运行' })
+    frame('THOUGHT', 2, { delta: '秘密决策' })
+    frame('TOOL_RESULT', 3, { status: 'SUCCESS', durationMs: 121, matchCount: 2, output: '秘密正文' })
+    frame('TOOL_RESULT', 3, { status: 'SUCCESS', matchCount: 9 })
+    frame('TOOL_CALL', 3)
+    await vi.advanceTimersByTimeAsync(2100)
+    const cards = chat.findAll('.tool-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].text()).toContain('甲')
+    expect(cards[0].text()).toContain('已等待 2 秒')
+    expect(cards[1].text()).toContain('乙')
+    expect(cards[1].text()).toContain('命中 2 篇文档')
+    frame('TOOL_RESULT', 2, { status: 'FAILED', error: '秘密异常', durationMs: 2110 })
+    frame('STEP_END', 4, { status: 'SUCCESS' })
+    push({ event: 'FINAL', data: { runId, answer: '部分成功' } })
+    close()
+    await flushPromises()
+    expect(chat.findAll('.step-title')).toHaveLength(2)
+    expect(chat.text()).toContain('1 个步骤失败')
+    expect(chat.text()).not.toMatch(/秘密|已等待|其他运行/)
+    expect(chat.findAll('.spinning')).toHaveLength(0)
+    expect(api.run).not.toHaveBeenCalled()
+  })
+
+  it('连接中断后按原运行只读补齐，成功折叠，展开不重新提交', async () => {
+    const runId = '821'
+    api.stream.mockImplementation(async (_, send, error) => {
+      send({ event: 'TOOL_CALL', name: 'http_fetch', data: { runId, seq: 1 } })
+      error('连接已断开')
+    })
+    api.run.mockResolvedValue({ id: runId, status: 'SUCCEEDED', finalAnswer: '已完成' })
+    api.steps.mockResolvedValue([
+      { event: 'TOOL_RESULT', name: 'http_fetch', data: { runId, seq: 1, status: 'SUCCESS', textLength: 301 } }
+    ])
+    await enter('agent:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    expect(chat.text()).toContain('正在同步执行记录')
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(chat.get('.process-toggle').attributes('aria-expanded')).toBe('false')
+    await chat.get('.process-toggle').trigger('click')
+    expect(chat.get('.tool-card').text()).toContain('读取 301 个字符')
+    expect(api.stream).toHaveBeenCalledTimes(1)
+    expect(api.run.mock.calls).toEqual([[runId, true]])
+    expect(api.steps.mock.calls).toEqual([[runId]])
+  })
+
+  it('没有运行编号不猜测补录，连续读取失败也不会重复发送问题', async () => {
+    api.stream.mockResolvedValueOnce(undefined).mockImplementationOnce(async (_, send) => {
+      send({ event: 'STEP_START', name: '工具决策', data: { runId: '832', seq: 1 } })
+    })
+    api.run.mockRejectedValue(new Error('服务不可用'))
+    await enter('agent:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    expect(chat.text()).toContain('暂时无法确认执行结果')
+    expect(api.run).not.toHaveBeenCalled()
+    await sendQuestion()
+    await vi.advanceTimersByTimeAsync(18000)
+    expect(chat.findAll('.waiting')).toHaveLength(2)
+    expect(api.stream).toHaveBeenCalledTimes(2)
+    expect(api.run).toHaveBeenCalledTimes(3)
+    expect(api.steps).not.toHaveBeenCalled()
+  })
+
+  it('审批恢复推送在同一张 MCP 卡片更新阶段，补读不重复展示', async () => {
+    const runId = '854'
+    api.stream.mockImplementation(async (_, send) => send({ event: 'APPROVAL_REQUIRED', data: { runId } }))
+    const data = { runId, seq: 2, serviceCode: 'GITHUB_ISSUES', toolTitle: 'Issue 详情' }
+    const result = { event: 'TOOL_RESULT', data: { ...data, status: 'SUCCESS', durationMs: 2310 } }
+    api.steps.mockResolvedValue([result])
+    await enter('agent:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    const notify = (frame: object) => api.listen.mock.calls[0][0]({
+      type: 'AGENT_RUN_EVENT', relatedId: runId, content: JSON.stringify(frame)
+    })
+    await notify({ event: 'TOOL_CALL', data })
+    await notify({ event: 'TOOL_PROGRESS', data: { ...data, phase: '调用前仓库核验' } })
+    expect(chat.get('.tool-card').text()).toContain('调用前仓库核验')
+    await notify(result)
+    await notify({ event: 'FINAL', data: { runId, answer: '已完成' } })
+    await vi.advanceTimersByTimeAsync(3100)
+    await chat.get('.process-toggle').trigger('click')
+    expect(chat.findAll('.tool-card')).toHaveLength(1)
+    expect(chat.get('.tool-card').text()).toContain('2.31 秒')
+    expect(api.steps.mock.calls).toEqual([[runId]])
+    expect(api.run).not.toHaveBeenCalled()
+  })
+
+  it('已收到部分文字时发生错误，保留已有回答并明确标记未完成', async () => {
+    api.stream.mockImplementation(async (_, send) => {
+      send({ event: 'CONTENT', data: { delta: '部分回答' } })
+      send({ event: 'ERROR', data: { runId: '837', message: '内部异常' } })
+    })
+    await enter('agent:7')
+    await sendQuestion()
+    expect(chat.get('.process-toggle').text()).toContain('本轮未能完成')
+    expect(chat.text()).toContain('部分回答')
+    expect(chat.text()).not.toContain('内部异常')
+    expect(api.run).not.toHaveBeenCalled()
+  })
+
+  it('展开旧待办过程中审批完成，补齐终态并保留用户展开选择', async () => {
+    const runId = '892'
+    api.runs.mockResolvedValue({ records: [{ id: runId, status: 'WAITING_APPROVAL' }] })
+    let finish!: (value: unknown) => void
+    api.steps.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce([
+      { event: 'TOOL_RESULT', name: 'sql_query', data: { runId, seq: 2, status: 'SUCCESS', rowCount: 0 } }
+    ])
+    api.run.mockResolvedValue({ id: runId, status: 'SUCCEEDED', finalAnswer: '没有记录' })
+    await enter('agent:7')
+    vi.useFakeTimers()
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    await chat.get('.process-toggle').trigger('click')
+    await vi.advanceTimersByTimeAsync(3000)
+    finish([{ event: 'STEP_END', node: 'approval', data: { runId, seq: 1, status: 'INTERRUPTED' } }])
+    await flushPromises()
+    expect(chat.get('.tool-card').text()).toContain('返回 0 行数据')
+    expect(chat.text()).toContain('没有记录')
+    expect(chat.text()).not.toContain('已生成待办')
+    expect(api.steps.mock.calls).toEqual([[runId], [runId]])
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('历史按需读取，失败只重读步骤，切换租户后丢弃迟到的响应', async () => {
+    const runId = '874'
+    api.runs.mockResolvedValue({ records: [{ id: runId, status: 'SUCCEEDED', finalAnswer: '答复' }] })
+    let finish!: (value: unknown) => void
+    api.steps.mockRejectedValueOnce(new Error('临时错误')).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await enter('agent:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    expect(api.steps).not.toHaveBeenCalled()
+    await chat.get('.process-toggle').trigger('click')
+    await flushPromises()
+    await chat.get('.process-body .el-button').trigger('click')
+    expect(api.steps.mock.calls).toEqual([[runId], [runId]])
+    store.tenantId = 8
+    finish([{ event: 'TOOL_RESULT', name: 'my_todos', data: { runId, seq: 1, status: 'SUCCESS' } }])
+    await flushPromises()
+    expect(chat.find('.agent-timeline').exists()).toBe(false)
+    expect(api.stream).not.toHaveBeenCalled()
   })
 
   it('同名同号的团队与单 Agent 精确切换，不自动创建会话或发送消息', async () => {

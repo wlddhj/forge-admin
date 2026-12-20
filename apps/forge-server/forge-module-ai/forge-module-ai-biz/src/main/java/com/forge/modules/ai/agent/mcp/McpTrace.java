@@ -9,6 +9,7 @@ import com.forge.modules.ai.dto.agent.McpCallDtos.Trace;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * 一次同步 MCP 请求的本地计时器。仅在执行线程的审计区间生效，不跨线程传递鉴权信息。
@@ -26,9 +27,16 @@ final class McpTrace implements AutoCloseable {
     private Boolean authenticated;
     private Long retryAt;
     private String binding;
+    private Consumer<Phase> progress;
 
     McpTrace() {
         CURRENT.set(this);
+    }
+
+    /** 仅当前同步工具调用绑定展示回调，既不共享并行任务的订阅，也不传递审计内容。 */
+    static void observe(Consumer<Phase> progress) {
+        var trace = CURRENT.get();
+        if (trace != null) trace.progress = progress;
     }
 
     /** 阶段转换只记录枚举，分页发现合并计时。使用同一单调时钟避免逐段取整导致总时长不符。 */
@@ -37,6 +45,17 @@ final class McpTrace implements AutoCloseable {
         if (trace != null && next != trace.phase) {
             trace.finishPhase(trace.elapsed());
             trace.phase = next;
+            // 只通知用户可感知的阶段。推送中断不能影响原请求的鉴权、超时或审计结果。
+            if (trace.progress != null && switch (next) {
+                case INIT, LIST, VERIFY, CALL, RESULT, REVERIFY -> true;
+                default -> false;
+            }) {
+                try {
+                    trace.progress.accept(next);
+                } catch (RuntimeException disconnected) {
+                    trace.progress = null;
+                }
+            }
         }
     }
 

@@ -13,6 +13,7 @@ import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.Candidate;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -23,6 +24,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -282,17 +284,23 @@ public class ToolRegistry {
 
     /** 图内调用传本轮运行主键，只用于关联审计，不能代替原调用人、审批或授权校验。 */
     public Object execute(String name, Map<String, Object> args, ToolExecutionContext context, boolean approved, Long runId) {
+        return execute(name, args, context, approved, runId, null);
+    }
+
+    /** 可选进度回调只传给本次获授权的 MCP 读取。其他工具和非对话入口沿用原执行逻辑。 */
+    public Object execute(String name, Map<String, Object> args, ToolExecutionContext context, boolean approved, Long runId,
+                          Consumer<Phase> progress) {
         AgentTool tool = get(name);
         if (tool.effect() == Effect.WRITE) {
             throw new BusinessException("业务写工具必须通过审批命令执行");
         }
         if (!approved && requiresApproval(List.of(name))) throw new BusinessException(403, "当前工具需要人工审批");
         if (aiMetrics == null) {
-            return invoke(tool, args, context, approved, runId);
+            return invoke(tool, args, context, approved, runId, progress);
         }
         long start = System.currentTimeMillis();
         try {
-            Object result = invoke(tool, args, context, approved, runId);
+            Object result = invoke(tool, args, context, approved, runId, progress);
             aiMetrics.toolCall(name, true, System.currentTimeMillis() - start);
             return result;
         } catch (RuntimeException e) {
@@ -302,7 +310,7 @@ public class ToolRegistry {
     }
 
     private Object invoke(AgentTool tool, Map<String, Object> args, ToolExecutionContext context,
-                          boolean approved, Long runId) {
+                          boolean approved, Long runId, Consumer<Phase> progress) {
         var ids = scope == null ? List.<Long>of() : policy.check(scope, tool.name(), context);
         if (tool instanceof McpAgentTool external) {
             if (scope == null || scope.teamId() != null || !requiresCaller(tool)) {
@@ -310,7 +318,7 @@ public class ToolRegistry {
             }
             var origin = new Origin(runId, approvalMode(tool), approved);
             return assistantAccess.asCaller(scope.caller(),
-                    () -> external.read(args, origin, () -> checkReplay(tool.name(), context)));
+                    () -> external.read(args, origin, () -> checkReplay(tool.name(), context), progress));
         }
         if (tool instanceof DocumentSearchTool search) {
             if (scope == null) throw new BusinessException(403, "当前 Agent 未绑定个人知识库");

@@ -454,8 +454,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             String approval = state.value(AgentGraphState.EXPERT_APPROVAL)
                     .map(String::valueOf).orElse("");
             long start = System.currentTimeMillis();
+            // 专家并行执行期间会分配更多序号，收尾仍须关闭原来的专家池步骤。
+            int poolSeq = ctx.nextSeq();
             ctx.emit(AgentEvents.Type.STEP_START, NODE_EXPERT_POOL, "专家池", Map.of(
-                    "seq", ctx.nextSeq(), "experts", queue.size(), "round", round,
+                    "seq", poolSeq, "experts", queue.size(), "round", round,
                     "parallelism", Math.max(1, agentProperties.getExpertParallelism())));
 
             int parallelism = Math.max(1, agentProperties.getExpertParallelism());
@@ -521,14 +523,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (!interruptDetails.isEmpty()) {
                 String detail = String.join("\n\n", interruptDetails);
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                        "seq", ctx.nextSeq(), "status", "INTERRUPTED",
+                        "seq", poolSeq, "status", "INTERRUPTED",
                         "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(
                         RunnableConfig.builder().threadId("run-" + ctx.getRunId()).build(),
                         "专家工具调用需要人工确认（通过/驳回作用于本轮全部待确认专家）：\n" + detail);
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                    "seq", ctx.nextSeq(), "status", "SUCCESS",
+                    "seq", poolSeq, "status", "SUCCESS",
                     "calls", reports.size(), "durationMs", System.currentTimeMillis() - start));
             return Map.of(
                     AgentGraphState.AGENT_REPORTS, reports,

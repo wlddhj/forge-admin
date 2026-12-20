@@ -131,10 +131,17 @@ class McpClientTest {
     /** 环回 HTTP 实测业务请求的边界，握手和发现不能算作已发起查询。 */
     @Test
     void tracesOnlyBusinessDispatchAndRestoresIndependentTimers() {
+        var stages = new ArrayList<Phase>();
         try (var blocked = new McpTrace()) {
+            McpTrace.observe(stages::add);
             assertThrows(McpFailure.class, () -> client.lookup(service, "fixture", DIGEST,
                     () -> { throw new McpFailure(Reason.DENIED); }));
             try (var sent = new McpTrace()) {
+                // 浏览器断开时只移除该次调用的订阅，不能改变真实查询或外层的审计记录。
+                McpTrace.observe(phase -> {
+                    stages.add(phase);
+                    if (phase == Phase.CALL) throw new IllegalStateException("closed");
+                });
                 client.lookup(service, "fixture", DIGEST, () -> {});
                 int elapsed = sent.elapsed();
                 var success = AgentJson.readCommand(sent.snapshot(null, elapsed), Trace.class);
@@ -146,6 +153,7 @@ class McpClientTest {
             var denied = AgentJson.readCommand(blocked.snapshot(null, blocked.elapsed()), Trace.class);
             assertFalse(denied.attempted());
             assertEquals(Phase.CHECK, denied.spans().getLast().phase());
+            assertEquals(List.of(Phase.INIT, Phase.LIST, Phase.INIT, Phase.LIST, Phase.CALL), stages);
         }
     }
 

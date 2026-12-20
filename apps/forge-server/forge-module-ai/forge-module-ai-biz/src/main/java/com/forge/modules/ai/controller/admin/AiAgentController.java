@@ -11,6 +11,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
+import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.CleanupResultResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -142,6 +143,14 @@ public class AiAgentController {
         return Result.success(agentRunService.getSteps(id));
     }
 
+    /** 只读补录本人对话的公开步骤字段，供断线恢复和按需展开历史使用。 */
+    @Operation(summary = "本人 Agent 对话执行过程")
+    @GetMapping("/run/{id}/progress")
+    @PreAuthorize("hasAuthority('ai:agent:query')")
+    public Result<List<AgentProgressFrame>> getChatProgress(@PathVariable Long id) {
+        return Result.success(agentRunService.getChatProgress(id));
+    }
+
     @Operation(summary = "运行详情（含最终回答）")
     @GetMapping("/run/{id}")
     @PreAuthorize("hasAuthority('ai:agent:query')")
@@ -244,13 +253,13 @@ public class AiAgentController {
                 }
                 if (finished != null && AiAgentRun.STATUS_FAILED.equals(finished.getStatus())) {
                     sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
-                            Map.of("runId", finished.getId(), "message", finished.getErrorMsg() == null ? "Agent 执行失败" : finished.getErrorMsg()))));
+                            Map.of("runId", finished.getId().toString(), "message", "Agent 执行失败"))));
                 }
                 sink.complete();
             } catch (Exception e) {
                 log.error("Agent SSE 执行异常", e);
                 sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
-                        Map.of("message", String.valueOf(e.getMessage())))));
+                        Map.of("message", "Agent 执行失败"))));
                 sink.complete();
             } finally {
                 if (tenantSnapshot != null) {

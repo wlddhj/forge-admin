@@ -28,6 +28,7 @@ import com.forge.modules.ai.api.agent.McpReceiptSource;
 import com.forge.modules.ai.controller.admin.AiMcpCallController;
 import com.forge.modules.ai.controller.admin.AiMcpController;
 import com.forge.modules.ai.controller.admin.AiMcpServiceController;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Query;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Grant;
@@ -70,6 +71,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -653,7 +655,10 @@ class McpIntegrationTest {
             return "公开仓库结果";
         });
         jdbc.update("INSERT INTO ai_agent_run(id,user_id,tenant_id) VALUES(101,71,7)");
-        var out = (AgentToolOutput) run.execute(code, Map.of(), caller, false, 101L);
+        // 模拟 MCP 客户端仅调用了两次核验，卡片不能捏造未实际进入的协议阶段。
+        var phases = new ArrayList<Phase>();
+        var out = (AgentToolOutput) run.execute(code, Map.of(), caller, false, 101L, phases::add);
+        assertEquals(List.of(Phase.VERIFY, Phase.REVERIFY), phases);
         var auditId = Long.parseLong(api.setting().getData().calls().getFirst().id());
         var trace = history.detail(auditId).getData();
         assertEquals("NONE", trace.approvalMode());

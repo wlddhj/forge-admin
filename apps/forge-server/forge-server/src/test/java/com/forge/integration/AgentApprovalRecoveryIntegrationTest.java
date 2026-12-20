@@ -12,6 +12,7 @@ import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.framework.web.websocket.NotificationService;
+import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.DecisionJsonParser;
@@ -41,6 +42,7 @@ import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
 import com.forge.modules.ai.agent.tools.TableSchemaInspector;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -127,6 +129,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -879,12 +882,19 @@ class AgentApprovalRecoveryIntegrationTest {
                 "MCP", AgentToolDefinition.Scope.CONVERSATION, Effect.READ, true, "只读查询", AgentToolDefinition.objectSchema(Map.of())));
         when(tool.highRisk()).thenReturn(true);
         when(tool.effect()).thenReturn(Effect.READ);
-        when(tool.read(any(), any(Origin.class), any())).thenAnswer(inv -> {
+        when(tool.displayTitle()).thenReturn("Issue 列表");
+        when(tool.serviceCode()).thenReturn("GITHUB");
+        when(tool.read(any(), any(Origin.class), any(), any())).thenAnswer(inv -> {
             // 审批恢复也必须保留本轮真实运行编号，不复用前一轮的调用来源。
             Origin origin = inv.getArgument(1);
             assertNotNull(origin.runId());
             assertNotNull(runs.selectById(origin.runId()));
             inv.<Runnable>getArgument(2).run();
+            var progress = inv.<Consumer<Phase>>getArgument(3);
+            if (progress != null) {
+                progress.accept(Phase.INIT);
+                progress.accept(Phase.CALL);
+            }
             toolCalls.incrementAndGet();
             return new AgentToolOutput(Map.of("ref", "test-ref"), null, "已查询");
         });
@@ -916,6 +926,39 @@ class AgentApprovalRecoveryIntegrationTest {
 
     private AiAgentRun chat(long conversation) {
         return runner.runStream(config, conversation, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    /** 实时和回看均保留一次工具调用的同一序号。回看禁止下发检查点、原始返回或其他人的步骤。 */
+    @Test
+    void chatProgressIsScopedAndDoesNotReplayTheTool() {
+        String code = configureMcp(true, null, true);
+        access.updateTools(config.getId(), new ToolUpdate(1, List.of(code), Map.of(code, "NONE")));
+        var events = new CopyOnWriteArrayList<AgentEvents.AgentEvent>();
+        var run = runner.runStream(config, 106L, USER, "CONVERSATION", "检查记录", null, events::add);
+        assertEquals("SUCCEEDED", run.getStatus());
+        var tool = events.stream().filter(e -> e.type().name().startsWith("TOOL_")).toList();
+        assertEquals(List.of("TOOL_CALL", "TOOL_PROGRESS", "TOOL_PROGRESS", "TOOL_RESULT"),
+                tool.stream().map(e -> e.type().name()).toList());
+        assertEquals(1, tool.stream().map(e -> e.payload().get("seq")).distinct().count());
+        assertEquals("工具查询", tool.get(2).payload().get("phase"));
+        for (var event : tool) {
+            assertEquals(run.getId().toString(), event.payload().get("runId"));
+            assertEquals("Issue 列表", event.payload().get("toolTitle"));
+            assertEquals("GITHUB", event.payload().get("serviceCode"));
+            assertFalse(event.payload().containsKey("args") || event.payload().containsKey("output"));
+        }
+        var replay = inbox.getChatProgress(run.getId());
+        var card = replay.stream().filter(frame -> "TOOL_RESULT".equals(frame.event())).toList();
+        assertEquals(1, card.size());
+        assertEquals(tool.getLast().payload(), card.getFirst().data());
+        assertFalse(replay.toString().contains("test-ref") || replay.toString().contains("合成外部正文")
+                || replay.toString().contains("octocat") || replay.toString().contains(code));
+        assertEquals(1, toolCalls.get());
+        UserContext.get().setUserId(USER + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getChatProgress(run.getId())).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getChatProgress(run.getId())).getCode());
     }
 
     /** 服务开放资格后仍须逐项选择。免审批跨会话生效，每轮重新执行工具，收紧策略后恢复提审。 */

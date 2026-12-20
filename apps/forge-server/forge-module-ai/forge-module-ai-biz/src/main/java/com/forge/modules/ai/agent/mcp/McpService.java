@@ -187,7 +187,7 @@ public class McpService {
         var row = directory.require(tenant, id, trial.revision());
         var tool = McpDirectory.authorized(row, trial.name());
         if (tool == null || tool.form() == null) throw new BusinessException(403, "请先授权此只读工具");
-        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", null, () -> directory.tenant("ai:mcp:debug"));
+        return dynamic(tenant, row, tool, trial.arguments(), "MCP_TRIAL", null, () -> directory.tenant("ai:mcp:debug"), null);
     }
 
     /**
@@ -195,18 +195,20 @@ public class McpService {
      * 在途授权检查失败时丢弃外部结果并抛出 403，让工具步骤与 MCP 审计保留相同的拒绝原因。
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Origin origin, Runnable recheck) {
+    public Outcome runTool(Row snapshot, Tool tool, Map<String, Object> args, Origin origin, Runnable recheck,
+                           Consumer<Phase> progress) {
         long tenant = tenant("ai:agent:run", "ai:mcp:invoke");
-        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, origin, recheck);
+        return dynamic(tenant, snapshot, tool, args, AGENT_CALL, origin, recheck, progress);
     }
 
     private Outcome dynamic(long tenant, Row row, Tool tool, Map<String, Object> args, String purpose,
-                            Origin origin, Runnable recheck) {
+                            Origin origin, Runnable recheck, Consumer<Phase> progress) {
         var adapter = McpAdapters.resolve(row.endpoint());
         var checked = McpArguments.validate(adapter, tool, args);
         long user = UserContext.getCurrentUserId();
         boolean publicRead = origin != null && ToolApprovals.NONE.equals(origin.approvalMode());
         return audit(tenant, purpose, row.code(), tool.name(), origin, () -> {
+            McpTrace.observe(progress);
             McpTrace.bind(tool.form().agentCode());
             // 发现前、发送业务参数前、接收结果后分别重新读取，拒绝在途撤权、改址、换仓和跨身份结果。
             Runnable guard = () -> {

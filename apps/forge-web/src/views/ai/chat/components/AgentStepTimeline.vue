@@ -1,213 +1,161 @@
 <template>
-  <div class="agent-timeline">
-    <el-timeline>
-      <el-timeline-item
-        v-for="(item, index) in steps"
-        :key="index"
-        :type="item.tagType"
-        :hollow="item.running"
-        :timestamp="item.timestamp"
-        placement="top"
-      >
-        <div class="step-head">
-          <el-icon class="step-icon"><component :is="item.icon" /></el-icon>
-          <span class="step-title">{{ item.title }}</span>
-          <el-tag v-if="item.status" :type="item.tagType" size="small">{{ item.statusLabel }}</el-tag>
-          <el-tag v-if="item.cacheHit" type="success" size="small" effect="plain">缓存命中</el-tag>
-          <span v-if="item.firstDeltaMs != null" class="step-duration">首个片段 {{ item.firstDeltaMs }}ms</span>
-          <span v-if="item.duration != null" class="step-duration">总计 {{ item.duration }}ms</span>
-        </div>
-        <div v-if="item.detail" class="step-detail" :class="{ thought: item.thought }">{{ item.detail }}</div>
-      </el-timeline-item>
-    </el-timeline>
-  </div>
+  <section v-if="visible" class="agent-timeline" aria-label="Agent 执行过程">
+    <button class="process-toggle" type="button" :aria-expanded="open" @click="toggle">
+      <el-icon :class="{ spinning: tracking }" aria-hidden="true">
+        <component :is="tracking ? Loading : Operation" />
+      </el-icon>
+      <span class="heading">执行过程</span>
+      <span class="summary" :class="{ warn: failed > 0 || state === 'FAILED' }" aria-live="polite">{{ summary }}</span>
+      <el-icon class="chevron" :class="{ open }" aria-hidden="true"><ArrowRight /></el-icon>
+    </button>
+    <div v-if="open" class="process-body">
+      <ol v-if="steps.length">
+        <li v-for="step in steps" :key="step.seq" :class="{ tool: step.tool }">
+          <el-icon class="marker" :class="tone(step)" aria-hidden="true">
+            <component :is="icon(step)" />
+          </el-icon>
+          <AgentToolCard v-if="step.tool" :step="step" :active="active(step)" :seconds="elapsed(step)" />
+          <div v-else class="node">
+            <span class="step-title">{{ step.title }}</span>
+            <span v-if="step.cacheHit" class="detail">缓存命中</span>
+            <span v-if="step.state === 'INTERRUPTED'" class="detail">已提交</span>
+            <span v-else-if="(step.state === 'RUNNING' && !tracking) || step.state === 'UNKNOWN'" class="detail">未收到结束记录</span>
+            <DictValue v-else-if="step.state === 'FAILED' || step.state === 'SKIPPED'"
+              :dict-type="DICT_TYPE.AI_TASK_STATE" :value="step.state" />
+            <span v-if="step.firstDeltaMs != null" class="detail">首个片段 {{ stepDuration(step.firstDeltaMs) }}</span>
+            <span v-if="step.durationMs != null" class="time">{{ stepDuration(step.durationMs) }}</span>
+            <span v-else-if="active(step) && elapsed(step)" class="time">已等待 {{ elapsed(step) }} 秒</span>
+          </div>
+        </li>
+      </ol>
+      <p v-if="history === 'loading'" class="message">正在读取执行过程…</p>
+      <p v-else-if="history === 'error'" class="message">
+        暂时无法读取步骤。<el-button link type="primary" @click="emit('load')">重新读取</el-button>
+      </p>
+      <p v-else-if="!steps.length && history === 'loaded'" class="message">本轮没有已记录的步骤。</p>
+    </div>
+    <p v-if="state === 'WAITING'" class="message waiting">已生成待办，请在「人工待办」中处理。</p>
+    <p v-else-if="state === 'LOST'" class="message waiting">暂时无法确认执行结果，请稍后查看会话记录。</p>
+  </section>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { AgentEventFrame } from '@/api/ai/agent'
+import { computed, ref, watch } from 'vue'
+import { ArrowRight, CircleCheckFilled, CircleCloseFilled, Clock, Loading, Operation, RemoveFilled } from '@element-plus/icons-vue'
+import DictValue from '@/components/DictValue.vue'
+import { DICT_TYPE } from '@/constants/dict'
+import AgentToolCard from './AgentToolCard.vue'
+import { stepDuration, type AgentStep, type ReplyState } from '../agentProgress'
 
-defineOptions({ name: 'AgentStepTimeline' })
-
-// 历史事件保留中断点，只有当前运行仍待审批才提示用户前往人工待办。
-const props = defineProps<{ frames: AgentEventFrame[]; waiting: boolean }>()
-
-interface TimelineItem {
-  title: string
-  status?: string
-  statusLabel?: string
-  detail?: string
-  duration?: number
-  /** 模型流首次返回可用片段的耗时，旧记录和本地步骤没有此值。 */
-  firstDeltaMs?: number
-  tagType: 'primary' | 'success' | 'warning' | 'danger' | 'info'
-  icon: string
-  running: boolean
-  timestamp: string
-  /** 思考流条目(THOUGHT 聚合,STEP_END 归档) */
-  thought?: boolean
-  /** 正文和思考可能使用不同标题，按所属节点归档。 */
-  node?: string | null
-  /** 图片缓存命中标注 */
-  cacheHit?: boolean
-}
-
-const NODE_TITLES: Record<string, string> = {
-  multimodal: '图片理解',
-  decision: '工具决策',
-  approval: '人工确认',
-  tools: '工具执行',
-  summary: '总结回答',
-  supervisor: '调度决策',
-  expert_decide: '专家决策',
-  expert_tools: '专家工具执行',
-  expert_approval: '专家人工确认',
-  expert_report: '专家汇报'
-}
-
-const steps = computed<TimelineItem[]>(() => {
-  const items: TimelineItem[] = []
-  const nodeTitle = (frame: AgentEventFrame) => frame.name || NODE_TITLES[frame.node || ''] || frame.node || '步骤'
-  for (const frame of props.frames) {
-    const d = frame.data || {}
-    if (frame.event === 'STEP_START') {
-      items.push({
-        title: nodeTitle(frame),
-        status: 'RUNNING',
-        statusLabel: '执行中',
-        detail: d.model ? `模型: ${d.model}` : undefined,
-        tagType: 'primary',
-        icon: 'Loading',
-        running: true,
-        timestamp: `#${d.seq ?? ''}`
-      })
-    } else if (frame.event === 'THOUGHT' || frame.event === 'REASONING') {
-      // 决策思考流(THOUGHT=正文决策增量,REASONING=模型思考增量):同标题连续增量聚合为一个条目,2000 字符封顶防洪泛
-      const title = nodeTitle(frame)
-      const existing = [...items].reverse().find(i => i.thought && i.running && i.node === frame.node && i.title === title)
-      const delta = String(d.delta ?? '')
-      if (existing) {
-        existing.detail = ((existing.detail || '') + delta).slice(0, 2000)
-      } else {
-        items.push({
-          title,
-          status: 'THINKING',
-          statusLabel: '思考中',
-          detail: delta.slice(0, 2000),
-          tagType: 'info',
-          icon: 'Loading',
-          running: true,
-          timestamp: '',
-          thought: true,
-          node: frame.node
-        })
-      }
-    } else if (frame.event === 'STEP_END') {
-      const title = nodeTitle(frame)
-      // 先归档同节点的思考流条目(避免被下方运行条目匹配误吞)
-      items.filter(i => i.thought && i.running && (frame.node ? i.node === frame.node : i.title === title)).forEach(i => {
-        i.running = false
-        i.status = 'DONE'
-        i.statusLabel = '思考完成'
-        i.icon = 'ChatDotRound'
-      })
-      const lastStart = [...items].reverse().find(i => i.running && !i.thought && i.title === title)
-      if (lastStart) {
-        lastStart.running = false
-        lastStart.status = d.status === 'SKIPPED' ? 'SKIPPED' : 'SUCCESS'
-        lastStart.statusLabel = d.status === 'SKIPPED' ? '跳过' : d.status === 'FAILED' ? '失败' : '完成'
-        lastStart.tagType = d.status === 'FAILED' ? 'danger' : d.status === 'SKIPPED' ? 'info' : 'success'
-        lastStart.icon = d.status === 'FAILED' ? 'CircleCloseFilled' : 'CircleCheckFilled'
-        lastStart.duration = d.durationMs
-        lastStart.firstDeltaMs = d.firstDeltaMs
-        if (d.cacheHit) lastStart.cacheHit = true
-        if (d.output) lastStart.detail = String(d.output).slice(0, 200)
-      } else {
-        const submitted = d.status === 'INTERRUPTED'
-        items.push({
-          title,
-          status: d.status === 'FAILED' ? 'FAILED' : 'SUCCESS',
-          statusLabel: submitted ? '已提交' : d.status === 'FAILED' ? '失败' : d.status === 'SKIPPED' ? '跳过' : '完成',
-          detail: d.output && (!submitted || props.waiting) ? String(d.output).slice(0, 200) : undefined,
-          duration: d.durationMs,
-          firstDeltaMs: d.firstDeltaMs,
-          tagType: d.status === 'FAILED' ? 'danger' : 'success',
-          icon: d.status === 'FAILED' ? 'CircleCloseFilled' : 'CircleCheckFilled',
-          running: false,
-          timestamp: `#${d.seq ?? ''}`,
-          cacheHit: Boolean(d.cacheHit)
-        })
-      }
-    } else if (frame.event === 'TOOL_CALL') {
-      items.push({
-        title: `调用工具: ${frame.name}`,
-        detail: d.args ? JSON.stringify(d.args).slice(0, 200) : undefined,
-        tagType: 'warning',
-        icon: 'SetUp',
-        running: true,
-        timestamp: ''
-      })
-    } else if (frame.event === 'TOOL_RESULT') {
-      items.push({
-        title: `工具结果: ${frame.name}`,
-        status: d.status,
-        statusLabel: d.status === 'FAILED' ? '失败' : '完成',
-        detail: (d.error || d.output || '').toString().slice(0, 200),
-        duration: d.durationMs,
-        tagType: d.status === 'FAILED' ? 'danger' : 'success',
-        icon: d.status === 'FAILED' ? 'CircleCloseFilled' : 'CircleCheckFilled',
-        running: false,
-        timestamp: ''
-      })
-    }
+/** 一条回复对应一个过程。历史按需加载，实时默认展开，结束后尊重用户手动选择。 */
+const props = defineProps<{
+  steps: AgentStep[]
+  state: ReplyState
+  history?: 'idle' | 'loading' | 'loaded' | 'error'
+  syncing?: boolean
+}>()
+const emit = defineEmits<{ load: [] }>()
+const manual = ref<boolean>()
+const tracking = computed(() => props.state === 'RUNNING' && !props.syncing)
+const failed = computed(() => props.steps.filter(step => step.state === 'FAILED').length)
+const visible = computed(() => props.steps.length || props.history || props.state !== 'DONE')
+const open = computed(() => manual.value ?? (props.history !== 'idle'
+  && (props.state !== 'DONE' || failed.value > 0 || props.history === 'error')))
+const active = (step: AgentStep) => tracking.value && step.state === 'RUNNING'
+const summary = computed(() => {
+  if (props.syncing) return '正在同步执行记录'
+  if (props.state === 'WAITING') return '等待人工确认'
+  if (tracking.value) {
+    const running = props.steps.filter(active)
+    const last = running[running.length - 1]
+    return running.length > 1 ? running.length + ' 个步骤进行中' : last?.phase || last?.title || '正在处理'
   }
-  if (props.waiting) {
-    items.push({
-      title: '等待人工确认',
-      detail: '本轮工具调用需要人工确认，已生成待办，请在「AI 管理 → 人工待办」中处理',
-      tagType: 'warning',
-      icon: 'WarningFilled',
-      running: false,
-      timestamp: ''
-    })
-  }
-  return items
+  if (failed.value) return failed.value + ' 个步骤失败'
+  if (props.state === 'FAILED') return '本轮未能完成'
+  if (props.history === 'error') return '步骤读取失败'
+  if (props.steps.some(step => step.state === 'RUNNING' || step.state === 'UNKNOWN')) return '部分步骤缺少结果'
+  if (!props.steps.length) return ''
+  const tools = props.steps.filter(step => step.tool).length
+  return props.steps.length + ' 步' + (tools ? ' · ' + tools + ' 次工具调用' : '')
 })
+function toggle() {
+  manual.value = !open.value
+  if (manual.value && props.history === 'idle') emit('load')
+}
+
+const now = ref(Date.now())
+const elapsed = (step: AgentStep) => Math.max(0, Math.floor((now.value - step.since) / 1000))
+// 同一气泡所有并行工具共用一个时钟，折叠、断线、等待审批和卸载均停止计时。
+watch(() => open.value && props.steps.some(active), (tick, _, cleanup) => {
+  if (!tick) return
+  now.value = Date.now()
+  const timer = window.setInterval(() => { now.value = Date.now() }, 1000)
+  cleanup(() => clearInterval(timer))
+}, { immediate: true })
+
+const tone = (step: AgentStep) => active(step) ? 'spinning' : step.state === 'SUCCEEDED' ? 'ok'
+  : step.state === 'FAILED' ? 'failed' : 'muted'
+const icon = (step: AgentStep) => active(step) ? Loading : step.state === 'SUCCEEDED' ? CircleCheckFilled
+  : step.state === 'FAILED' ? CircleCloseFilled : step.state === 'INTERRUPTED' ? Clock : RemoveFilled
 </script>
 
 <style scoped lang="scss">
 .agent-timeline {
-  .step-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-
-    .step-icon {
-      animation: none;
-    }
-
-    .step-title {
-      font-weight: 500;
-    }
-
-    .step-duration {
-      color: var(--el-text-color-secondary);
-      font-size: 12px;
-    }
+  container: process / inline-size;
+  max-width: 640px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--el-text-color-regular);
+  overflow-wrap: anywhere;
+}
+.process-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  &:hover, &:focus-visible { color: var(--el-color-primary); }
+}
+.heading { font-weight: 550; flex-shrink: 0; }
+.summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary, .detail, .time, .message { color: var(--el-text-color-secondary); font-size: 12px; }
+.chevron { transition: transform .18s; }
+.chevron.open { transform: rotate(90deg); }
+.process-body { padding: 6px 0; }
+ol { margin: 0; padding: 0; list-style: none; }
+li {
+  position: relative;
+  padding: 5px 0 5px 26px;
+  &::before {
+    content: '';
+    position: absolute;
+    left: 7px;
+    top: 20px;
+    bottom: -12px;
+    width: 1px;
+    background: var(--el-border-color);
   }
-
-  .step-detail {
-    margin-top: 4px;
-    color: var(--el-text-color-regular);
-    font-size: 12px;
-    word-break: break-all;
-    max-height: 120px;
-    overflow-y: auto;
-
-    &.thought {
-      color: var(--el-text-color-secondary);
-      font-style: italic;
-    }
-  }
+  &:last-child::before { display: none; }
+}
+.marker { position: absolute; left: 0; top: 8px; font-size: 15px; background: var(--el-bg-color); }
+.tool .marker { top: 17px; }
+.node { display: flex; align-items: baseline; gap: 3px 10px; flex-wrap: wrap; }
+.time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.message { margin: 3px 0; }
+.waiting { color: var(--el-color-warning-dark-2); }
+.ok { color: var(--el-color-success); }
+.failed, .warn { color: var(--el-color-danger); }
+.muted { color: var(--el-text-color-secondary); }
+.spinning { animation: agent-rotate 1s linear infinite; color: var(--el-color-primary); }
+@keyframes agent-rotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .spinning { animation: none; }
+  .chevron { transition: none; }
 }
 </style>

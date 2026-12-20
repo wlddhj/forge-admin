@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentChatProgress;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
@@ -460,8 +461,11 @@ public class AgentGraphRunner {
             lifecycle.step(caller.tenantId(), run.getId(), event, lease);
             logStep(run.getId(), event, activeTools);
             if (business == null) {
-                sseEmitter.accept(event);
                 stepRecorder.record(event);
+                // 首次 SSE 和审批恢复的 WebSocket 共用出口，投影前保留审计所需的原始结果。
+                var visible = "CONVERSATION".equals(run.getTriggerType())
+                        ? AgentChatProgress.live(run.getId(), event) : event;
+                if (visible != null) sseEmitter.accept(visible);
                 return;
             }
             AgentEvents.AgentEvent audit = businessAuditEvent(event);

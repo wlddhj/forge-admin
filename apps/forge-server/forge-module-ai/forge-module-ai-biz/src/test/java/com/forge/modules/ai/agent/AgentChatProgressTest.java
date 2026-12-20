@@ -1,0 +1,60 @@
+package com.forge.modules.ai.agent;
+
+import com.forge.modules.ai.agent.AgentEvents.AgentEvent;
+import com.forge.modules.ai.agent.AgentEvents.Type;
+import com.forge.modules.ai.entity.AiAgentRunStep;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+/** 对话展示边界与历史兼容性。审计记录中的正文不能借展示字段重新进入对话流。 */
+class AgentChatProgressTest {
+    @Test
+    void excludesPrivateDeltasArgumentsAndExceptions() {
+        long run = 9007199254740993L;
+        var data = Map.<String, Object>of("seq", 3, "args", "private", "delta", "private",
+                "output", "private", "error", "private", "serviceCode", "bad/url", "phase", "private",
+                "durationMs", -1, "failureCode", "ACCESS_DENIED", "status", "FAILED");
+        for (var type : List.of(Type.THOUGHT, Type.REASONING)) {
+            assertNull(AgentChatProgress.live(run, new AgentEvent(type, "decision", "工具决策", data)));
+        }
+        var frame = AgentChatProgress.live(run, new AgentEvent(Type.TOOL_RESULT, "tools", "private", data));
+        assertEquals("tool", frame.name());
+        assertEquals(Map.of("runId", "9007199254740993", "seq", 3, "status", "FAILED",
+                "failureCode", "ACCESS_DENIED"), frame.payload());
+        var end = AgentChatProgress.live(run, new AgentEvent(Type.STEP_END, "decision", "工具决策", data));
+        assertEquals(Map.of("runId", "9007199254740993", "seq", 3, "status", "FAILED"), end.payload());
+    }
+
+    @Test
+    void malformedAndOldRecordsUseOnlyKnownColumns() {
+        var step = new AiAgentRunStep();
+        step.setRunId(71L);
+        step.setStepType("TOOL");
+        step.setToolName("mcp_old_private_key");
+        step.setNodeName("tools");
+        step.setSeq(2);
+        step.setDurationMs(39);
+        step.setStatus("FAILED");
+        step.setErrorMsg("private");
+        for (String output : List.of("not-json", "null", "[]", "x".repeat(65537),
+                """
+                {"seq":3,"status":"SUCCESS","output":"private","durationMs":22}
+                """)) {
+            step.setStepOutput(output);
+            var frame = AgentChatProgress.archived(step);
+            assertEquals("tool", frame.name());
+            assertEquals(Map.of("runId", "71", "seq", 2, "status", "FAILED", "durationMs", 39L), frame.data());
+        }
+        step.setToolName("sql_query");
+        assertEquals("sql_query", AgentChatProgress.archived(step).name());
+        step.setStepType("INTERRUPT");
+        step.setStatus("SUCCESS");
+        step.setStepOutput("{\"status\":\"INTERRUPTED\"}");
+        assertEquals("INTERRUPTED", AgentChatProgress.archived(step).data().get("status"));
+    }
+}

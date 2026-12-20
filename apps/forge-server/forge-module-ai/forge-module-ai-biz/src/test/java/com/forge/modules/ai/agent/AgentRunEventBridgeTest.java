@@ -115,7 +115,7 @@ class AgentRunEventBridgeTest {
         assertEquals("CONTENT", frameOf(sent.get(0)).get("event").asText());
         JsonNode error = frameOf(sent.get(1));
         assertEquals("ERROR", error.get("event").asText());
-        assertEquals("模型超时", error.get("data").get("message").asText());
+        assertEquals("恢复执行失败", error.get("data").get("message").asText());
     }
 
     @Test

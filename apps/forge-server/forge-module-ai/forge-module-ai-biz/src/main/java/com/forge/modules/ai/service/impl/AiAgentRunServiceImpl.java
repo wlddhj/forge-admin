@@ -7,10 +7,12 @@ import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentChatProgress;
 import com.forge.modules.ai.agent.bot.BotReportDelivery;
 import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.job.JobAccess;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import com.forge.modules.ai.entity.AiAgentTodo;
@@ -132,6 +134,27 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
                 .eq(AiAgentRunStep::getRunId, runId)
                 .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
                 .orderByAsc(AiAgentRunStep::getId));
+    }
+
+    @Override
+    public List<AgentProgressFrame> getChatProgress(Long runId) {
+        // 个人卡片仅允许调用人读取，管理身份、定时任务执行授权和审计权限不能扩大到他人对话。
+        Long owner = AiPersonalAccess.requireUserId();
+        Long tenant = TenantContextHolder.getTenantId();
+        if (TenantContextHolder.isIgnore() || tenant == null && Boolean.TRUE.equals(tenants.getEnable())) {
+            throw new BusinessException(404, "运行记录不存在");
+        }
+        var run = runMapper.selectById(runId);
+        if (run == null || !owner.equals(run.getUserId()) || !"CONVERSATION".equals(run.getTriggerType())
+                || tenant != null && !tenant.equals(run.getTenantId())) {
+            throw new BusinessException(404, "运行记录不存在");
+        }
+        return runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
+                        .eq(AiAgentRunStep::getRunId, runId)
+                        .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
+                        .gt(AiAgentRunStep::getSeq, 0)
+                        .orderByAsc(AiAgentRunStep::getSeq, AiAgentRunStep::getId))
+                .stream().map(AgentChatProgress::archived).toList();
     }
 
     @Override

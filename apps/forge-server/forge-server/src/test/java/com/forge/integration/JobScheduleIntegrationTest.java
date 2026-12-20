@@ -148,6 +148,8 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
             assertEquals("受控任务结果", detail.getFinalAnswer());
             var steps = details.getSteps(runId).getData();
             assertFalse(steps.isEmpty());
+            // 任务管理者可以查看执行步骤，不能通过个人对话进度入口读取系统任务。
+            assertEquals(404, assertThrows(BusinessException.class, () -> details.getChatProgress(runId)).getCode());
             assertTrue(steps.stream().allMatch(step -> runId.equals(step.getRunId()) && TENANT == step.getTenantId()));
         }
         login(72, TENANT, "ai:agent:query", "ai:agent:job:run");

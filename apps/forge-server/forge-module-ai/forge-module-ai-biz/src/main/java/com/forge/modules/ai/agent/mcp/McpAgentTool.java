@@ -9,6 +9,7 @@ import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.api.agent.AgentToolDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
+import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /** 由当前租户的已授权快照生成，只存在于单次运行。审批检查点只记录随机引用，不记录外部结果。 */
 public final class McpAgentTool implements AgentTool {
@@ -90,9 +92,15 @@ public final class McpAgentTool implements AgentTool {
         throw new BusinessException(403, "MCP 工具需要已授权的对话上下文");
     }
 
-    /** 运行编号与审批方式只取注册表的执行上下文，不接受模型传值。调用前后复核调用人、授权与仓库。 */
-    public AgentToolOutput read(Map<String, Object> args, Origin origin, Runnable recheck) {
-        var result = service.runTool(row, tool, args, origin, recheck);
+    /** 会话卡片只显示本地适配器标题和登记编码，不复制仓库路径、服务地址或远端说明。 */
+    public String displayTitle() { return tool.title(); }
+
+    /** 返回本轮服务编码，不在回看时解析可能已换仓的目录。 */
+    public String serviceCode() { return row.code(); }
+
+    /** 运行编号与审批方式只取注册表的执行上下文。可选回调只报告实际阶段，调用前后仍复核授权。 */
+    public AgentToolOutput read(Map<String, Object> args, Origin origin, Runnable recheck, Consumer<Phase> progress) {
+        var result = service.runTool(row, tool, args, origin, recheck, progress);
         if (!result.success()) throw new BusinessException(result.message());
         String key = UUID.randomUUID().toString();
         evidence.put(key, result.message());

@@ -1,31 +1,83 @@
-import type { AgentEventFrame, AgentRunStep } from '@/api/ai/agent'
+import type { AgentEventFrame } from '@/api/ai/agent'
 
-/**
- * 审批可能由另一节点恢复，发起页只能收到部分实时事件。按运行内的步骤序号补齐缺失的结束帧，
- * 保留已有的流式详情，补录时只展示状态与耗时，不把持久化的工具参数或外部响应重新写进对话。
- */
-export function restoreAgentSteps(frames: AgentEventFrame[], steps: AgentRunStep[]): AgentEventFrame[] {
-  const result = frames.slice()
-  const finished = new Set(frames
-    .filter(frame => frame.event === 'STEP_END' || frame.event === 'TOOL_RESULT')
-    .map(frame => Number(frame.data.seq)))
-  for (const step of steps) {
-    const seq = Number(step.seq)
-    if (!Number.isSafeInteger(seq) || seq <= 0 || finished.has(seq)) continue
-    finished.add(seq)
-    const tool = step.stepType === 'TOOL'
-    const start = frames.find(frame => frame.event === 'STEP_START' && Number(frame.data.seq) === seq)
-    const frame: AgentEventFrame = {
-      event: tool ? 'TOOL_RESULT' : 'STEP_END',
-      node: step.nodeName,
-      name: tool ? step.toolName || '工具' : start?.name || '',
-      data: {
-        seq, status: step.status, durationMs: step.durationMs,
-        error: step.errorMsg === 'ACCESS_DENIED' ? '权限不足或工具已关闭' : undefined
-      }
-    }
-    const next = result.findIndex(item => Number(item.data.seq) > seq)
-    result.splice(next < 0 ? result.length : next, 0, frame)
+/** 对话气泡状态。LOST 表示进度暂不可知，不能据此断言工具失败。 */
+export type ReplyState = 'RUNNING' | 'WAITING' | 'DONE' | 'FAILED' | 'LOST'
+
+/** 每条回复独享的展示数据，耗时单位为毫秒。只接收显示字段，不缓存决策正文、参数或原始响应。 */
+export interface AgentStep {
+  seq: number
+  node: string
+  tool: boolean
+  title: string
+  expert?: string
+  service?: string
+  phase?: string
+  state: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'INTERRUPTED' | 'UNKNOWN'
+  /** 浏览器收到开始事件的时间戳（毫秒），仅用于执行中的等待提示。 */
+  since: number
+  durationMs?: number
+  firstDeltaMs?: number
+  cacheHit?: boolean
+  matchCount?: number
+  rowCount?: number
+  textLength?: number
+  denied?: boolean
+}
+
+const nodes: Record<string, string> = {
+  multimodal: '图片理解', decision: '工具决策', approval: '人工确认', tools: '工具执行', summary: '总结回答',
+  supervisor: '调度决策', expert_pool: '专家池', expert_decide: '专家决策', expert_tools: '专家工具执行',
+  expert_approval: '专家人工确认', expert_report: '专家汇报'
+}
+
+// 旧记录没有当时的工具标题。仅识别固定内置编码，不使用今天的 MCP 授权反推旧记录。
+const builtins: Record<string, string> = {
+  http_fetch: '网页读取', sql_query: '只读 SQL 查询', document_search: '文档检索',
+  my_todos: '我的待办', workflow_backlog: '流程积压统计'
+}
+const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim().slice(0, 100) : undefined
+const integer = (value: unknown) => {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return
+  const n = Number(value)
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined
+}
+
+/** 序号由运行分配。重复开始、乱序到达和跨节点补录都不能把结束卡片改回执行中。 */
+export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
+  const { event, name, data } = frame
+  const seq = integer(data?.seq)
+  const tool = event === 'TOOL_CALL' || event === 'TOOL_PROGRESS' || event === 'TOOL_RESULT'
+  if (!seq || (!tool && event !== 'STEP_START' && event !== 'STEP_END')) return
+  const node = frame.node || ''
+  // 工具节点末尾还会发出整批汇总。每次实际调用已有自己的卡片，汇总成功也不代表每项查询成功。
+  if (!tool && (node === 'tools' || node === 'expert_tools') && data.status === 'SUCCESS') return
+  const index = steps.findIndex(step => step.seq === seq)
+  const previous = steps[index]
+  if (previous && (previous.tool !== tool || previous.state !== 'RUNNING')) return
+  const finished = event === 'STEP_END' || event === 'TOOL_RESULT'
+  const state = !finished ? 'RUNNING' : data.status === 'SUCCESS' ? 'SUCCEEDED'
+    : data.status === 'FAILED' || data.status === 'SKIPPED' || data.status === 'INTERRUPTED' ? data.status : 'UNKNOWN'
+  const title = tool
+    ? label(data.toolTitle) || previous?.title || (Object.prototype.hasOwnProperty.call(builtins, name) ? builtins[name] : '工具调用')
+    : label(name) || previous?.title || (Object.prototype.hasOwnProperty.call(nodes, node) ? nodes[node] : '执行步骤')
+  const step: AgentStep = {
+    seq, tool, node, title, state, since: previous?.since ?? Date.now(),
+    service: label(data.serviceCode) || previous?.service,
+    expert: label(data.agentName) || previous?.expert,
+    phase: event === 'TOOL_CALL' ? previous?.phase : label(data.phase) || previous?.phase,
+    durationMs: integer(data.durationMs), firstDeltaMs: integer(data.firstDeltaMs),
+    matchCount: integer(data.matchCount), rowCount: integer(data.rowCount), textLength: integer(data.textLength),
+    cacheHit: data.cacheHit === true,
+    denied: data.failureCode === 'ACCESS_DENIED'
   }
-  return result
+  if (previous) steps[index] = step
+  else {
+    const next = steps.findIndex(item => item.seq > seq)
+    steps.splice(next < 0 ? steps.length : next, 0, step)
+  }
+}
+
+/** 服务端最终耗时保留毫秒精度。未返回时不把缺失值显示为零。 */
+export function stepDuration(ms: number) {
+  return ms < 1000 ? ms + ' ms' : Number((ms / 1000).toFixed(3)) + ' 秒'
 }

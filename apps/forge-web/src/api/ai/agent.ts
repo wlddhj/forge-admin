@@ -1,13 +1,13 @@
-import request from '@/utils/request'
+import request, { request as apiRequest } from '@/utils/request'
 import type { MethodSelection } from './assistant'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
-/** Agent 事件帧（SSE） */
+/** SSE、审批恢复和对话历史共用的事件。seq 仅在本次运行内唯一，阶段更新沿用工具序号。 */
 export interface AgentEventFrame {
-  event: 'STEP_START' | 'STEP_END' | 'THOUGHT' | 'REASONING' | 'TOOL_CALL' | 'TOOL_RESULT' | 'APPROVAL_REQUIRED' | 'CONTENT' | 'FINAL' | 'ERROR'
+  event: 'STEP_START' | 'STEP_END' | 'THOUGHT' | 'REASONING' | 'TOOL_CALL' | 'TOOL_PROGRESS' | 'TOOL_RESULT' | 'APPROVAL_REQUIRED' | 'CONTENT' | 'FINAL' | 'ERROR'
   node: string | null
   name: string
-  data: Record<string, any>
+  data: Record<string, unknown>
 }
 
 /** Agent 配置 */
@@ -214,8 +214,8 @@ export const agentApi = {
   getSteps: (runId: number | string) =>
     request.get<AgentRunStep[]>(`/ai/agent/run/${runId}/steps`),
 
-  getRun: (id: number | string) =>
-    request.get<AgentRun>(`/ai/agent/run/${id}`),
+  getRun: (id: number | string, silent = false) =>
+    apiRequest.get<AgentRun>(`/ai/agent/run/${id}`, { silent }),
 
   /** 可按待办编号定位，原候选人和通用审批权限仍由服务端检查。 */
   pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean; todoId?: string }) =>
@@ -261,8 +261,11 @@ export const getAgentRuns = (params: { agentId?: number; status?: string; trigge
 export const getAgentConversations = () => agentApi.listConversations().then(res => res.data)
 /** 读取运行步骤，长整数 ID 可使用字符串传入。 */
 export const getAgentSteps = (runId: number | string) => agentApi.getSteps(runId).then(res => res.data)
-/** 读取运行详情，路由中的 ID 保持字符串。 */
-export const getAgentRun = (id: number | string) => agentApi.getRun(id).then(res => res.data)
+/** 按原编号只读加载本人对话的展示事件。避免为卡片下载运行审计中的原始输入输出。 */
+export const getAgentChatProgress = (runId: number | string) =>
+  apiRequest.get<AgentEventFrame[]>(`/ai/agent/run/${runId}/progress`, { silent: true }).then(res => res.data)
+/** 读取运行详情，路由中的 ID 保持字符串。对话自动补读时静默，避免断网重复弹窗。 */
+export const getAgentRun = (id: number | string, silent = false) => agentApi.getRun(id, silent).then(res => res.data)
 export const getAgentTodos = (params: Parameters<typeof agentApi.pageTodos>[0]) =>
   agentApi.pageTodos(params).then(res => res.data)
 
@@ -300,8 +303,8 @@ export const streamAgentChat = (
     let buffer = ''
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
+      // 个别网关关闭连接前没有再写换行，仍需处理最后一个完整的终态帧。
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
       buffer = lines.pop() || ''
       for (const line of lines) {
@@ -315,6 +318,7 @@ export const streamAgentChat = (
           // 忽略无法解析的帧
         }
       }
+      if (done) break
     }
   }).catch((e) => onError?.(String(e)))
 }

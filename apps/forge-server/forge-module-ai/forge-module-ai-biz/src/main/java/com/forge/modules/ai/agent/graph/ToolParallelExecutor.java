@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.graph;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
@@ -138,9 +139,9 @@ public class ToolParallelExecutor {
         Map<String, Object> args = call.get("args") == null
                 ? Map.of() : (Map<String, Object>) call.get("args");
         int callSeq = seqAllocator.getAsInt();
-        Map<String, Object> extra = business ? Map.of("seq", callSeq) : agentCode == null
-                ? Map.of("seq", callSeq, "args", args)
-                : Map.of("seq", callSeq, "args", args, "agentCode", agentCode, "agentName", agentName);
+        // 序号在提交前分配。同名并发调用独立更新，参数只交给执行器及检查点。
+        Map<String, Object> extra = business || agentCode == null ? Map.of("seq", callSeq)
+                : Map.of("seq", callSeq, "agentCode", agentCode, "agentName", agentName);
         // 子线程不继承 ThreadLocal 租户上下文，工具执行(SqlTenantRewriter 等)依赖它——提交前快照传递
         Long tenantSnapshot = business ? context.tenantId()
                 : ctx.getTenantId() == null ? TenantContextHolder.getTenantId() : ctx.getTenantId();
@@ -179,16 +180,27 @@ public class ToolParallelExecutor {
     private ToolRecord executeTool(AgentGraphContext ctx, ToolRegistry registry, String node, String tool, Map<String, Object> args,
                                    ToolExecutionContext context, UnaryOperator<String> truncate, boolean business,
                                    Invocation invocation, Map<String, Object> callDetails) {
-        ctx.emit(AgentEvents.Type.TOOL_CALL, node, tool, callDetails);
+        var allowedTools = invocation.allowedTools();
+        var card = new LinkedHashMap<>(callDetails);
+        // 只使用当前成员已获授权的本地目录。不能把模型提交的未知工具名当作卡片标题。
+        if (!business && registry.isAllowed(tool, allowedTools)) {
+            var registered = registry.get(tool);
+            if (registered instanceof McpAgentTool external) {
+                card.put("toolTitle", external.displayTitle());
+                card.put("serviceCode", external.serviceCode());
+            } else {
+                card.put("toolTitle", registered.definition().title());
+            }
+        }
+        ctx.emit(AgentEvents.Type.TOOL_CALL, node, tool, card);
         long started = System.currentTimeMillis();
         String result = null;
         String summary = null;
         String error = null;
         String failureCode = null;
-        var details = new LinkedHashMap<>(callDetails);
+        var details = new LinkedHashMap<>(card);
         var risk = registry.risk(tool);
         if (risk != null) details.put("risk", risk.name());
-        var allowedTools = invocation.allowedTools();
         try {
             ctx.remainingBudget();
             if (!registry.isAllowed(tool, allowedTools)) {
@@ -202,7 +214,14 @@ public class ToolParallelExecutor {
                 details.put("approvalMode", mode);
                 details.put("approved", invocation.approved());
             }
-            Object raw = registry.execute(tool, args, context, invocation.approved(), ctx.getRunId());
+            // 每个回调只持有本次调用的序号和展示字段。只保存最后进入的阶段，完整诊断仍由 MCP 审计授权。
+            Object raw = registry.execute(tool, args, context, invocation.approved(), ctx.getRunId(),
+                    card.containsKey("serviceCode") ? phase -> {
+                        details.put("phase", phase.name());
+                        var progress = new LinkedHashMap<>(card);
+                        progress.put("phase", phase.name());
+                        ctx.emit(AgentEvents.Type.TOOL_PROGRESS, node, tool, progress);
+                    } : null);
             if (business && !(raw instanceof AgentToolOutput)) {
                 throw new IllegalStateException("业务工具需要返回结构化结果");
             }
@@ -210,6 +229,7 @@ public class ToolParallelExecutor {
                 // 仅持久化结构化引用。不能截断 JSON，否则审批恢复时无法安全定位。
                 result = AgentJson.write(found);
                 summary = found.summary();
+                details.put("matchCount", found.citations().size());
                 details.put("citations", found.citations());
                 details.put("agentId", registry.agentId());
             } else if (raw instanceof AgentToolOutput output) {
@@ -220,6 +240,12 @@ public class ToolParallelExecutor {
                     ctx.observeToolResult(((Number) callDetails.get("seq")).intValue(), tool, output.value());
                 }
             } else {
+                // 仅统计本地工具实际返回的行数或文本长度，不向卡片传递 SQL、行数据、网址或网页内容。
+                if ("sql_query".equals(tool) && raw instanceof Map<?, ?> query && query.get("rows") instanceof List<?> rows) {
+                    details.put("rowCount", rows.size());
+                } else if ("http_fetch".equals(tool) && raw instanceof String text) {
+                    details.put("textLength", text.codePointCount(0, text.length()));
+                }
                 result = truncate.apply(String.valueOf(raw));
                 summary = result;
             }
@@ -233,7 +259,6 @@ public class ToolParallelExecutor {
         long duration = System.currentTimeMillis() - started;
         String status = error == null ? "SUCCESS" : "FAILED";
         if (failureCode != null) details.put("failureCode", failureCode);
-        details.remove("args");
         details.put("durationMs", duration);
         details.put("status", status);
         details.put(error == null ? "output" : "error", error == null ? summary : error);
