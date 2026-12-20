@@ -81,7 +81,8 @@ final class McpTransport implements AutoCloseable {
         long limit = Math.min(deadline, start + timeout.toNanos());
         long budget = limit - start;
         if (budget <= 0) throw McpFailure.verificationTimeout(timeout, budget);
-        var connection = connection(request.url().uri(), true, timeout, limit);
+        var timing = new McpVerificationTiming();
+        var connection = connectionBuilder(request.url().uri(), true, timeout, limit).eventListener(timing).build();
         try {
             var call = connection.newCall(request);
             long left = limit - System.nanoTime();
@@ -93,10 +94,10 @@ final class McpTransport implements AutoCloseable {
         } catch (CharacterCodingException invalid) {
             throw new McpFailure(Reason.INVALID);
         } catch (InterruptedIOException timeoutError) {
-            throw McpFailure.verificationTimeout(timeout, budget);
+            throw McpFailure.verificationTimeout(timeout, budget, timing);
         } catch (IOException invalid) {
             // 读取响应时到期可能表现为连接被关闭，按本次核验实际采用的截止时间归类。
-            if (limit - System.nanoTime() <= 0) throw McpFailure.verificationTimeout(timeout, budget);
+            if (limit - System.nanoTime() <= 0) throw McpFailure.verificationTimeout(timeout, budget, timing);
             throw new McpFailure(Reason.UNAVAILABLE);
         } finally {
             connection.connectionPool().evictAll();
@@ -144,7 +145,7 @@ final class McpTransport implements AutoCloseable {
     }
 
     /** 各轮复用 HTTP 客户端的安全设置，连接和 DNS 结果只在本轮使用。 */
-    private OkHttpClient connection(URI endpoint, boolean managed, Duration timeout, long deadline) {
+    private OkHttpClient.Builder connectionBuilder(URI endpoint, boolean managed, Duration timeout, long deadline) {
         var builder = http.newBuilder().connectionPool(new ConnectionPool(1, timeout.toMillis(), TimeUnit.MILLISECONDS))
                 .connectTimeout(timeout).readTimeout(timeout).writeTimeout(timeout);
         if (managed) {
@@ -154,7 +155,7 @@ final class McpTransport implements AutoCloseable {
                 return addresses;
             });
         }
-        return builder.build();
+        return builder;
     }
 
     /** 在首个请求之前解析一次在线登记的域名。预置地址仅来自受控部署配置。 */
@@ -186,7 +187,7 @@ final class McpTransport implements AutoCloseable {
             // 初始化、通知、发现和查询在同一轮复用已建立的 TLS 连接，避免重复握手耗尽整轮时限。
             // 每轮独占连接池，严禁跨调用、用户或租户复用连接，断开重连也只能使用本轮核验的地址。
             // 读写和连接不能被 HTTP 客户端的默认时限提前截断，每次 POST 仍只分配整轮剩余时间。
-            connection = connection(endpoint, managed, timeout, deadline);
+            connection = connectionBuilder(endpoint, managed, timeout, deadline).build();
         }
 
         /** 正常、超时、撤权、协议失败都立即释放本轮空闲连接。调度线程池仍由组件共享。 */

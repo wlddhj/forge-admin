@@ -7,6 +7,8 @@ import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Trace;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,7 +20,9 @@ import org.springframework.boot.context.properties.source.MapConfigurationProper
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -27,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -235,6 +240,38 @@ class McpClientTest {
             assertEquals(Reason.TIMEOUT, failure.reason);
             assertTrue(failure.timeoutDetail.startsWith("初始化阶段超时"));
         }
+    }
+
+    /** 用真实 HTTP 事件区分等响应头和等正文。环回服务无 TLS，计时器不能推测未发生的阶段。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void verificationTimingLocatesStalledReads(boolean headersReceived) {
+        http.createContext("/metadata", exchange -> {
+            try (exchange) {
+                if (headersReceived) {
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, 0);
+                    exchange.getResponseBody().write('{');
+                    exchange.getResponseBody().flush();
+                }
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        var timing = new McpVerificationTiming();
+        var client = new OkHttpClient.Builder().eventListener(timing).proxy(Proxy.NO_PROXY)
+                .retryOnConnectionFailure(false).readTimeout(Duration.ofMillis(300)).build();
+        var request = new Request.Builder().url("http://127.0.0.1:" + http.getAddress().getPort() + "/metadata").build();
+        assertThrows(InterruptedIOException.class, () -> {
+            try (var response = client.newCall(request).execute()) {
+                McpTransport.readMetadata(response);
+            }
+        });
+        String detail = timing.detail();
+        assertTrue(detail.contains("等待响应头"));
+        assertEquals(headersReceived, detail.contains("读取响应体"));
+        assertFalse(detail.contains("TLS") || detail.contains("127.0.0.1"));
     }
 
     /** 整轮时限耗尽后不能再给下一个请求分配完整时限，业务参数也不能发出。 */

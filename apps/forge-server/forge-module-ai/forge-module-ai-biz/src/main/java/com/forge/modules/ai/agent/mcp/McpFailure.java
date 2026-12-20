@@ -93,9 +93,15 @@ final class McpFailure extends RuntimeException {
 
     /** 核验时限包含 DNS。只用启动时的有效预算生成审计，不能从实际耗时倒推是哪项限制。 */
     static McpFailure verificationTimeout(Duration cap, long budgetNanos) {
+        return verificationTimeout(cap, budgetNanos, null);
+    }
+
+    /** 未开始网络连接时仅显示时限，防止把预算耗尽误记为已发送请求。 */
+    static McpFailure verificationTimeout(Duration cap, long budgetNanos, McpVerificationTiming timing) {
         String limit = budgetNanos >= cap.toNanos() ? "单次核验上限 " + cap.toSeconds() + " 秒"
                 : "核验开始时整轮剩余 " + Math.ceilDiv(Math.max(0L, budgetNanos), 1_000_000L) + " 毫秒";
-        return new McpFailure(Reason.TIMEOUT, "仓库核验超时（" + limit + "）", null, false, null);
+        String steps = timing == null ? "" : timing.detail();
+        return new McpFailure(Reason.TIMEOUT, "仓库核验超时（" + limit + steps + "）", null, false, null);
     }
 
     /** 仓库元数据接口返回超时不代表仓库不可访问或不再公开。 */

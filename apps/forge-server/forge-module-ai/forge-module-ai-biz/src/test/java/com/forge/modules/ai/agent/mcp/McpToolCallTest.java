@@ -6,6 +6,7 @@ import com.forge.modules.ai.agent.mcp.McpProperties.Server;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import okhttp3.Call;
 import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -17,6 +18,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -201,6 +204,38 @@ class McpToolCallTest {
             assertEquals(McpFailure.Reason.TIMEOUT, expired.reason);
             assertEquals("仓库核验超时（核验开始时整轮剩余 0 毫秒）", expired.timeoutDetail);
         }
+    }
+
+    /** 分阶段模拟一次核验，等待响应头不能提前算成读正文。另一轮的时限与网络事件完全独立。 */
+    @Test
+    void verificationTimeoutOnlyReportsObservedNetworkPhases() {
+        var cap = Duration.ofSeconds(5);
+        var before = new McpVerificationTiming();
+        var after = new McpVerificationTiming();
+        var address = InetSocketAddress.createUnresolved("fixture.invalid", 443);
+        var call = mock(Call.class);
+        before.connectStart(call, address, Proxy.NO_PROXY);
+        assertTrue(before.detail().matches("，TCP 连接 [0-9]+ ms"));
+        before.secureConnectStart(call);
+        assertTrue(before.detail().matches("，TCP 连接 [0-9]+ ms，TLS 握手 [0-9]+ ms"));
+        var request = McpTransport.verificationRequest(GITHUB.verification("org/private-name"), "fixture-token");
+        before.secureConnectEnd(call, null);
+        before.requestHeadersEnd(call, request);
+        before.responseHeadersStart(call);
+        var waiting = McpFailure.verificationTimeout(cap, cap.toNanos(), before);
+        assertTrue(waiting.timeoutDetail.matches("仓库核验超时（单次核验上限 5 秒，TCP 连接 [0-9]+ ms，TLS 握手 [0-9]+ ms，"
+                + "发送请求 [0-9]+ ms，等待响应头 [0-9]+ ms）"));
+        assertEquals("", after.detail());
+
+        var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .header("X-Fixture", "private-response").code(200).message("ok").build();
+        before.responseHeadersEnd(call, response);
+        var reading = McpFailure.verificationTimeout(cap, 350_000_001L, before);
+        assertTrue(reading.timeoutDetail.contains("整轮剩余 351 毫秒"));
+        assertTrue(reading.timeoutDetail.contains("读取响应体"));
+        assertTrue(reading.timeoutDetail.length() <= 128);
+        assertFalse(reading.timeoutDetail.contains("private") || reading.timeoutDetail.contains("fixture"));
+        assertFalse(waiting.timeoutDetail.contains("读取响应体"));
     }
 
     /** 远端超时响应不能记成权限不足，也不能把响应正文写入诊断。 */
