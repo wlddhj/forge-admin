@@ -1,5 +1,5 @@
 import { onUnmounted, ref, watch, type ComputedRef } from 'vue'
-import { getAgentChatProgress, getAgentRun, type AgentEventFrame, type AgentRun, type ChatApprovalState } from '@/api/ai/agent'
+import { getAgentChatProgress, getAgentRun, type AgentEventFrame, type AgentRun, type ChatApprovalState, type ChatIssue } from '@/api/ai/agent'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { recordAgentStep, type AgentStep, type ReplyState } from './agentProgress'
 
@@ -13,6 +13,11 @@ export interface AgentSessionItem {
   answer: string
   status: ReplyState
   approvalNotice?: string
+  /** true 表示用户问题来自历史摘要，达到存储上限时须重新输入。 */
+  archived?: boolean
+  issue?: ChatIssue
+  retryOfRunId?: string | number
+  retryRunId?: string | number
   /** 只保留最近的待办编号和结论，参数预览仅保存在待确认卡片内。 */
   approval?: ChatApprovalState
   syncing?: boolean
@@ -91,6 +96,8 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     if (run.chatApproval && !acceptApproval(reply, run.chatApproval)) return
     if (finished(reply)) return
     if (run.status === 'WAITING_APPROVAL' && reply.approval && reply.approval.status !== 'PENDING') return
+    reply.issue = run.chatIssue || undefined
+    reply.retryOfRunId = run.retryOfRunId ?? undefined
     if (run.status === 'SUCCEEDED') {
       reply.status = 'DONE'
       reply.answer = run.finalAnswer || reply.answer
@@ -165,8 +172,14 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.answer = String(data.answer ?? reply.answer)
       reply.status = 'DONE'
     } else if (frame.event === 'ERROR') {
+      // 错误帧可能在首个运行编号之前到达。未知码只显示通用提示，不能用原始报错当回答。
+      const code = data.failureCode
+      if (code === 'ACCESS_DENIED' || code === 'TIMEOUT' || code === 'MODEL_ERROR' || code === 'DUPLICATE'
+        || code === 'REFUSED' || code === 'UNCERTAIN') reply.issue = code
       reply.status = 'FAILED'
-      reply.answer ||= '本次运行未能完成'
+      reply.answer ||= reply.issue === 'DUPLICATE' ? '本轮已有重试记录，请刷新会话查看。'
+        : reply.issue === 'REFUSED' ? '本次请求未受理，请检查当前目标和输入。'
+          : reply.issue === 'ACCESS_DENIED' ? '当前权限或目标已变化，请核对授权。' : '本次运行未能完成'
     } else if (frame.event === 'APPROVAL_REQUIRED') {
       reply.status = 'WAITING'
       follow(reply)
@@ -185,6 +198,14 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.status = 'LOST'
       return
     }
+    reply.syncing = true
+    follow(reply, true)
+  }
+
+  /** 仅对已知编号重新同步，沿用原轮询定时器，永不重发问题。 */
+  function refreshRun(reply: AgentSessionItem) {
+    if (!current(reply) || !canRead.value || !reply.runId || reply.status !== 'LOST') return
+    reply.status = 'RUNNING'
     reply.syncing = true
     follow(reply, true)
   }
@@ -221,5 +242,5 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     unsubscribe()
     clear()
   })
-  return { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided }
+  return { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided, refreshRun }
 }

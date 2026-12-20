@@ -9,6 +9,7 @@ import { prepareStart } from '../../assistant/start'
 const api = vi.hoisted(() => ({
   setting: vi.fn(), get: vi.fn(), models: vi.fn(), messages: vi.fn(), post: vi.fn(), turn: vi.fn(),
   list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn(),
+  sources: vi.fn(), citation: vi.fn(), detail: vi.fn(),
   run: vi.fn(), steps: vi.fn(), runs: vi.fn(), listen: vi.fn(), review: vi.fn(), decide: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
@@ -27,9 +28,13 @@ vi.mock('@/utils/sse', () => ({ createSSE: () => ({ connectPost: api.post, abort
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/api/ai/agent', () => ({
   getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream,
-  getAgentRun: api.run, getAgentChatProgress: api.steps, getAgentRuns: api.runs,
+  getAgentRun: api.run, getAgentChatSources: api.sources, getAgentChatProgress: api.steps, getAgentRuns: api.runs,
   getChatApproval: api.review, decideChatApproval: api.decide
 }))
+vi.mock('@/api/ai/agentAccess', () => ({ agentAccessApi: { citation: api.citation } }))
+vi.mock('../../agent/run/components/RunDetailDrawer.vue', () => ({ __esModule: true, default: {
+  setup() { return { open: api.detail } }, template: '<div />'
+} }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: api.teams }))
 vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationMessages: api.messages, getConversationList: async () => ({ list: [] }) }))
 vi.mock('@/api/ai/model', () => ({ AI_MODEL_TYPE_TEXT: 'text', getModelList: api.models }))
@@ -104,6 +109,123 @@ describe('应用中心与个人助手进入对话', () => {
     chat?.unmount()
     ElMessage.closeAll()
     vi.useRealTimers()
+  })
+
+  const runId = '9007199254740993'
+  const sources = {
+    runId, retryTarget: { team: true, code: 'original', name: '原团队' }, issue: 'TIMEOUT',
+    skills: [{ ref: 'evidence-check@1', name: '证据核对' }], diagnostics: true, modelSteps: 1, tokensIn: 8, tokensOut: 3,
+    tools: [
+      { seq: 2, title: '文档检索', success: true, agentId: '52', stepId: '9007199254740998',
+        citations: [{ index: 3, documentId: '7', field: 'content', start: 3, end: 4 }] },
+      { seq: 3, title: 'GITHUB · Issue 列表 · github/github-mcp-server', success: false, mcp: true, citations: [] }
+    ]
+  }
+  const button = (label: string) => chat.findAll('button').find(item => item.text() === label)!
+  const drawerButton = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('.el-drawer button'))
+    .find(item => item.textContent?.trim() === label)!
+  const openHistory = async (inputSummary = '历史问题') => {
+    api.runs.mockResolvedValue({ records: [{ id: runId, inputSummary,
+      status: 'SUCCEEDED', chatIssue: 'TIMEOUT', finalAnswer: '部分回答' }] })
+    await enter('agent:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+  }
+
+  it('按需展开本轮来源，保留过滤前的引用序号，诊断单独鉴权，运行只传原编号', async () => {
+    store.userInfo.permissions.push('ai:agent:knowledge', 'ai:document:query')
+    api.sources.mockResolvedValue(sources)
+    api.citation.mockResolvedValue({ fileName: '准则.md', snippet: '可读片段' })
+    await openHistory()
+    expect(api.sources).not.toHaveBeenCalled()
+    expect(chat.text()).toContain('执行超时')
+    await button('本轮来源').trigger('click')
+    await flushPromises()
+    expect(api.sources).toHaveBeenCalledWith(runId)
+    expect(document.body.textContent).toContain('evidence-check@1')
+    expect(document.body.textContent).toContain('github/github-mcp-server')
+    expect(document.body.textContent).toContain('输入 8 / 输出 3')
+    expect(drawerButton('MCP 诊断')).toBeUndefined()
+    expect(api.citation).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('.citations button')!.click()
+    await flushPromises()
+    expect(api.citation.mock.calls).toEqual([['52', '9007199254740998', 3]])
+    expect(document.body.textContent).toContain('可读片段')
+    drawerButton('查看运行详情').click()
+    await vi.waitFor(() => expect(api.detail).toHaveBeenCalledWith(runId))
+    expect(api.stream).not.toHaveBeenCalled()
+    store.tenantId = 11
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('可读片段')
+  })
+
+  it('主动确认使用原目标、新文本与原会话，不带入草稿，双击不重复启动', async () => {
+    store.userInfo.permissions.push('ai:mcp:query')
+    api.sources.mockResolvedValue(sources)
+    api.stream.mockImplementation(async (_, send) => send({ event: 'FINAL', data: { runId: '107', answer: '新回答' } }))
+    await openHistory()
+    await chat.get('textarea').setValue('未发送草稿')
+    await button('核对并重试').trigger('click')
+    await flushPromises()
+    expect(api.stream).not.toHaveBeenCalled()
+    expect(drawerButton('MCP 诊断')).toBeTruthy()
+    const input = document.querySelector<HTMLTextAreaElement>('#retry-question')!
+    expect(input.value).toBe('历史问题')
+    input.value = '修改过的问题'
+    input.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const submit = drawerButton('确认重试')
+    submit.click()
+    submit.click()
+    await flushPromises()
+    expect(api.stream).toHaveBeenCalledTimes(1)
+    expect(api.stream.mock.calls[0][0]).toEqual({ teamCode: 'original', retryOfRunId: runId, confirmed: true,
+      conversationId: 99, content: '修改过的问题' })
+    expect(chat.text()).toContain('部分回答')
+    expect(chat.text()).toContain('新回答')
+    expect(chat.text()).toContain('重试自 #' + runId)
+    expect(chat.text()).toContain('已重试 #107')
+    expect((chat.get('textarea').element as HTMLTextAreaElement).value).toBe('未发送草稿')
+    expect(api.create).not.toHaveBeenCalled()
+  })
+
+  it('不可提交已截断的历史问题，撤权时清除抽屉内容', async () => {
+    api.sources.mockResolvedValue(sources)
+    await openHistory('字'.repeat(400))
+    await button('核对并重试').trigger('click')
+    await flushPromises()
+    expect(document.querySelector<HTMLTextAreaElement>('#retry-question')!.value).toBe('')
+    expect(drawerButton('确认重试').disabled).toBe(true)
+    store.userInfo.permissions = ['ai:agent:query']
+    await flushPromises()
+    expect(document.body.textContent).not.toContain('原团队')
+    expect(button('核对并重试')).toBeUndefined()
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('打开后原权限已撤销，服务端不给出目标时禁止重试', async () => {
+    api.sources.mockResolvedValue({ ...sources, restricted: true, retryTarget: null, tools: [] })
+    await openHistory()
+    await button('核对并重试').trigger('click')
+    await flushPromises()
+    expect(drawerButton('确认重试')).toBeUndefined()
+    expect(document.body.textContent).toContain('当前无法重试')
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('实时工具超时后保留模型回答，执行失权后不提供重试入口', async () => {
+    api.stream.mockImplementationOnce(async (_, send) => {
+      send({ event: 'TOOL_RESULT', data: { seq: 2, runId, status: 'FAILED', failureCode: 'TIMEOUT' } })
+      send({ event: 'FINAL', data: { runId, answer: '保留回答' } })
+    }).mockImplementationOnce(async (_, send) => send({ event: 'ERROR', data: { runId: '35', failureCode: 'ACCESS_DENIED' } }))
+    await enter('agent:7')
+    await sendQuestion()
+    expect(chat.text()).toContain('查询超时')
+    expect(chat.text()).toContain('保留回答')
+    await sendQuestion()
+    expect(chat.findAll('.issue')[1].text()).toContain('权限不足')
+    expect(chat.findAll('.issue')[1].find('button').exists()).toBe(false)
+    expect(api.sources).not.toHaveBeenCalled()
   })
 
   it('对话二次确认只提交一次，原运行完成后清除敏感参数，迟到的轮询不能重新开放审批', async () => {
@@ -218,6 +340,8 @@ describe('应用中心与个人助手进入对话', () => {
     await chat.get('.history-stub').trigger('click')
     await flushPromises()
     expect(chat.get('.approval-result').text()).toContain('待办 #41')
+    expect(chat.text()).toContain('审批已驳回')
+    expect(button('核对并重试')).toBeUndefined()
     expect(api.review.mock.calls).toEqual([[pending.runId]])
     store.tenantId = 8
     finish(preview)
@@ -333,6 +457,16 @@ describe('应用中心与个人助手进入对话', () => {
     expect(api.stream).toHaveBeenCalledTimes(2)
     expect(api.run).toHaveBeenCalledTimes(3)
     expect(api.steps).not.toHaveBeenCalled()
+    // 只有第二条取得了运行号，恢复网络后只读补查，禁止把失联当作可重试的失败。
+    expect(button('核对并重试')).toBeUndefined()
+    api.run.mockResolvedValueOnce({ id: '832', status: 'FAILED', chatIssue: 'UNCERTAIN' })
+    api.steps.mockResolvedValueOnce([])
+    await button('同步原运行').trigger('click')
+    await vi.advanceTimersByTimeAsync(5)
+    expect(api.run).toHaveBeenLastCalledWith('832', true)
+    expect(api.stream).toHaveBeenCalledTimes(2)
+    expect(chat.text()).toContain('无法确认工具是否已执行')
+    expect(button('核对并重试')).toBeUndefined()
   })
 
   it('审批恢复推送在同一张 MCP 卡片更新阶段，补读不重复展示', async () => {

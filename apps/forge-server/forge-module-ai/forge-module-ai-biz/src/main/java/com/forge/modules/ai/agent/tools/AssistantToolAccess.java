@@ -25,8 +25,8 @@ public class AssistantToolAccess {
         return withIdentity(scope, "ai:agent:run", action);
     }
 
-    /** 对话审批用最新身份复核查询资格，办理动作还要分别检查权限。已失去执行权限时仍可驳回。 */
-    public <T> T asChatApprover(ToolExecutionContext scope, Supplier<T> action) {
+    /** 对话来源和审批用最新身份复核查询资格，资源访问、执行和办理动作还要分别检查权限。 */
+    public <T> T asChatReader(ToolExecutionContext scope, Supplier<T> action) {
         return withIdentity(scope, "ai:agent:query", action);
     }
 

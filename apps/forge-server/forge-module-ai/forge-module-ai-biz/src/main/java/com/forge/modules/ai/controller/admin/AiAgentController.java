@@ -11,20 +11,26 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
+import com.forge.modules.ai.dto.response.AgentChatSources;
 import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.CleanupResultResponse;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
+import com.forge.modules.ai.service.AgentChatSourceService;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import jakarta.servlet.http.HttpServletResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
@@ -55,6 +61,7 @@ public class AiAgentController {
     private final ObjectMapper objectMapper;
     private final AgentDataCleanupService dataCleanupService;
     private final reactor.core.scheduler.Scheduler agentScheduler;
+    private final AgentChatSourceService sources;
 
     /**
      * 手动触发运行数据清理（按 sys_config 保留期，物理删除且不可恢复）
@@ -153,6 +160,15 @@ public class AiAgentController {
         return Result.success(agentRunService.getChatProgress(id));
     }
 
+    /** 仅按原编号读取本人对话的来源。每次重新核验当前角色与资源，不缓存授权结果。 */
+    @Operation(summary = "查看本人 Agent 对话来源与重试资格")
+    @GetMapping("/run/{id}/sources")
+    @PreAuthorize("hasAuthority('ai:agent:query')")
+    public Result<AgentChatSources> sources(@PathVariable Long id, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return Result.success(sources.read(id));
+    }
+
     @Operation(summary = "运行详情（含最终回答）")
     @GetMapping("/run/{id}")
     @PreAuthorize("hasAuthority('ai:agent:query')")
@@ -197,6 +213,25 @@ public class AiAgentController {
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("hasAuthority('ai:agent:run')")
     public SseEmitter chatStream(@Valid @RequestBody AgentChatRequest request, HttpServletResponse response) {
+        return startChat(request, response, null);
+    }
+
+    /** 用户核对文本和影响后重新发起一轮。独立权限入口，审计不记录问题正文或 SSE 响应。 */
+    @Operation(summary = "确认重试本人已结束的异常对话")
+    @PostMapping(value = "/chat/retry", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @PreAuthorize("hasAuthority('ai:agent:query') and hasAuthority('ai:agent:run')")
+    @OperationLog(title = "AI Agent 对话重试", businessType = OperationLog.BusinessType.INSERT,
+            isSaveRequestData = false, isSaveResponseData = false)
+    public SseEmitter retry(@Valid @RequestBody RetryRequest request, HttpServletResponse response) {
+        if (!Boolean.TRUE.equals(request.getConfirmed()) || request.getRetryOfRunId() == null
+                || request.getPersonalMethod() != null || request.getImages() != null && !request.getImages().isEmpty()
+                || request.getTeamCode() != null && request.getAgentCode() != null) {
+            throw new BusinessException(400, "请确认重试目标和本轮文本");
+        }
+        return startChat(request, response, request.getRetryOfRunId());
+    }
+
+    private SseEmitter startChat(AgentChatRequest request, HttpServletResponse response, Long retryOf) {
         if (request.getPersonalMethod() != null && !AssistantAccess.methods()) {
             throw new BusinessException(403, "无权使用个人方法");
         }
@@ -226,6 +261,7 @@ public class AiAgentController {
                     .orElseThrow(() -> new BusinessException("Agent 不存在或未启用: " + request.getAgentCode()));
         }
         Long userId = SecurityHelper.getCurrentUserId();
+        var original = retryOf == null ? null : sources.requireRetry(retryOf, request.getConversationId(), config, team);
         final AiAgentConfig finalConfig = config;
         final com.forge.modules.ai.entity.AiAgentTeam finalTeam = team;
         // agentScheduler 池线程不继承请求线程租户上下文，图内查询依赖它——提交前快照传递
@@ -248,7 +284,10 @@ public class AiAgentController {
             }
             try {
                 AiAgentRun finished;
-                if (finalTeam != null) {
+                if (original != null) {
+                    finished = graphRunner.retryChat(original, finalConfig, finalTeam, request.getContent(),
+                            event -> sink.next(toFrame(event)));
+                } else if (finalTeam != null) {
                     finished = graphRunner.runTeamStream(finalTeam, request.getConversationId(), userId, "CONVERSATION",
                             request.getContent(), request.getImages(),
                             event -> sink.next(toFrame(event)), request.getPersonalMethod());
@@ -259,10 +298,18 @@ public class AiAgentController {
                 }
                 if (finished != null && AiAgentRun.STATUS_FAILED.equals(finished.getStatus())) {
                     sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
-                            Map.of("runId", finished.getId().toString(), "message", "Agent 执行失败"))));
+                            Map.of("runId", finished.getId().toString(), "message", "Agent 执行失败",
+                                    "failureCode", finished.getFailureCode() == null ? "RUN_FAILED" : finished.getFailureCode()))));
                 }
                 sink.complete();
             } catch (Exception e) {
+                // 两节点可能同时完成预检。最后由新运行唯一索引决定谁能启动，败方只能刷新原会话。
+                if (original != null && e instanceof DuplicateKeyException) {
+                    sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
+                            Map.of("failureCode", "DUPLICATE"))));
+                    sink.complete();
+                    return;
+                }
                 log.error("Agent SSE 执行异常", e);
                 sink.next(toFrame(new AgentEvents.AgentEvent(AgentEvents.Type.ERROR, null, "run",
                         Map.of("message", "Agent 执行失败"))));
@@ -314,6 +361,16 @@ public class AiAgentController {
     }
 
     // ========== 请求 DTO ==========
+
+    /** 主动重试只接受已确认的原运行和新文本，目标编码、会话与实际对象由服务端比对。 */
+    @lombok.Getter
+    @lombok.Setter
+    public static class RetryRequest extends AgentChatRequest {
+        @NotNull @Positive
+        private Long retryOfRunId;
+        @NotNull @AssertTrue
+        private Boolean confirmed;
+    }
 
     /** 交互式运行输入，不接受后台执行身份或工具权限。 */
     @lombok.Data

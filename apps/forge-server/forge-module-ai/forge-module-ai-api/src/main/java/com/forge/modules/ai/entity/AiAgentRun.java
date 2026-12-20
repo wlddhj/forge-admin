@@ -43,6 +43,9 @@ public class AiAgentRun extends TenantBaseDO {
 
     private Long conversationId;
 
+    /** 用户确认重试的原对话运行。全局唯一且可空，在首次模型或工具调用前防止并发重复执行。 */
+    private Long retryOfRunId;
+
     /** 所属业务长任务。仅供内部聚合，不通过运行接口泄露上层任务编号。 */
     @JsonIgnore
     private Long parentTaskId;
@@ -57,7 +60,7 @@ public class AiAgentRun extends TenantBaseDO {
 
     private String errorMsg;
 
-    /** 结构化业务 Agent 失败分类，旧运行和成功时可以为空。 */
+    /** 业务或对话 Agent 失败分类，旧运行和成功时可以为空。 */
     private String failureCode;
 
     /** 本轮技能指纹及业务阶段、指令版本与预算的 JSON 快照，不含业务输入和提示词正文。 */
@@ -78,6 +81,10 @@ public class AiAgentRun extends TenantBaseDO {
     /** 团队名称（查询时填充，非表字段） */
     @TableField(exist = false)
     private String teamName;
+
+    /** 对话回看按审批和失败步骤汇总的安全提示码。运行成功时也可能有查询失败。 */
+    @TableField(exist = false)
+    private String chatIssue;
 
     /** 仅本人对话回看和状态同步时填充，审批结果与运行终态分别展示。 */
     @TableField(exist = false)

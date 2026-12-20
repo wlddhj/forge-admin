@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.AgentChatProgress;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
@@ -141,7 +142,7 @@ public class AgentGraphRunner {
                     if (observer != null) {
                         observer.accept(new AgentRunEvent(event.type().name(), event.node(), event.name(), event.payload()));
                     }
-                }, business, guard, null);
+                }, business, guard, null, null);
         AgentFailureCode failure = run.getFailureCode() == null ? null : AgentFailureCode.valueOf(run.getFailureCode());
         return new AgentRunResult(run.getId(), run.getStatus(), business.answer, business.evidence(), run.getErrorMsg(), failure);
     }
@@ -161,7 +162,20 @@ public class AgentGraphRunner {
                                 Consumer<AgentEvents.AgentEvent> sseEmitter, Selection choice) {
         requireLegacy(agentConfig);
         requireConversationOwner(conversationId, userId);
-        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null, null, choice);
+        return runSingle(agentConfig, conversationId, userId, triggerType, input, images, sseEmitter, null, null, choice, null);
+    }
+
+    /** 仅供已确认且复核通过的对话重试。保留会话并创建新运行，不使用原检查点、图片或一次性个人方法。 */
+    public AiAgentRun retryChat(AiAgentRun original, AiAgentConfig config, AiAgentTeam team, String input,
+                                Consumer<AgentEvents.AgentEvent> emitter) {
+        Long conversation = original.getConversationId();
+        Long user = original.getUserId();
+        requireConversationOwner(conversation, user);
+        if (team != null) {
+            return runTeam(team, conversation, user, "CONVERSATION", input, null, emitter, null, null, original.getId());
+        }
+        requireLegacy(config);
+        return runSingle(config, conversation, user, "CONVERSATION", input, null, emitter, null, null, null, original.getId());
     }
 
     /** 统一任务入口只允许通用 Agent 或团队。固定无会话、无个人身份，不能借用提交人权限。 */
@@ -170,17 +184,18 @@ public class AgentGraphRunner {
                 || !("SCHEDULED".equals(trigger) || "MANUAL".equals(trigger))) {
             throw new BusinessException("任务执行目标或触发参数无效");
         }
-        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard, null);
+        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard, null, null);
         requireLegacy(config);
-        return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard, null);
+        return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard, null, null);
     }
 
     private AiAgentRun runSingle(AiAgentConfig agentConfig, Long conversationId, Long userId,
                                  String triggerType, String input, List<String> images,
-                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business, RunGuard guard, Selection choice) {
+                                 Consumer<AgentEvents.AgentEvent> emitter, BusinessRun business, RunGuard guard, Selection choice, Long retryOf) {
         AiAgentRun run = new AiAgentRun();
         run.setAgentId(agentConfig.getId());
         run.setConversationId(conversationId);
+        run.setRetryOfRunId(retryOf);
         run.setUserId(userId);
         run.setTriggerType(triggerType == null ? "CONVERSATION" : triggerType);
         run.setStatus(AiAgentRun.STATUS_RUNNING);
@@ -232,6 +247,7 @@ public class AgentGraphRunner {
                 return finishRun(run, AiAgentRun.STATUS_FAILED, reason);
             }
             log.error("Agent 运行失败 runId={}", run.getId(), e);
+            if ("CONVERSATION".equals(run.getTriggerType())) run.setFailureCode(AgentChatIssue.classify(e, false));
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
         } finally {
             lifecycle.stopped(run);
@@ -251,12 +267,12 @@ public class AgentGraphRunner {
     public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
                                     String triggerType, String input, List<String> images,
                                     Consumer<AgentEvents.AgentEvent> sseEmitter, Selection choice) {
-        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null, choice);
+        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null, choice, null);
     }
 
     private AiAgentRun runTeam(AiAgentTeam team, Long conversationId, Long userId, String triggerType,
                                String input, List<String> images, Consumer<AgentEvents.AgentEvent> sseEmitter,
-                               RunGuard guard, Selection choice) {
+                               RunGuard guard, Selection choice, Long retryOf) {
         requireConversationOwner(conversationId, userId);
         List<AiAgentTeamMember> members = teamMemberMapper.selectList(
                 new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -270,6 +286,7 @@ public class AgentGraphRunner {
         AiAgentRun run = new AiAgentRun();
         run.setTeamId(team.getId());
         run.setConversationId(conversationId);
+        run.setRetryOfRunId(retryOf);
         run.setUserId(userId);
         run.setTriggerType(triggerType == null ? "CONVERSATION" : triggerType);
         run.setStatus(AiAgentRun.STATUS_RUNNING);
@@ -292,6 +309,7 @@ public class AgentGraphRunner {
             return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null, null, guard);
         } catch (Exception e) {
             log.error("Agent 团队运行失败 runId={} team={}", run.getId(), team.getTeamCode(), e);
+            if ("CONVERSATION".equals(run.getTriggerType())) run.setFailureCode(AgentChatIssue.classify(e, false));
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
         } finally {
             lifecycle.stopped(run);
@@ -365,6 +383,7 @@ public class AgentGraphRunner {
         } catch (Exception e) {
             if (lease != null) throw e;
             log.error("Agent 恢复失败 runId={}", run.getId(), e);
+            if ("CONVERSATION".equals(run.getTriggerType())) run.setFailureCode(AgentChatIssue.classify(e, false));
             return finishRun(run, AiAgentRun.STATUS_FAILED, e.getMessage());
         }
     }
@@ -456,7 +475,8 @@ public class AgentGraphRunner {
                 ? toolRegistry.interactiveRun(caller, assistantChat) : toolRegistry.legacyRun(caller);
         // 团队按成员分别收窄，禁止把任何专家的文档共享给其他专家。
         var activeTools = team == null ? candidates.forAgent(run.getAgentId(), null, caller,
-                interactive ? run.getConversationId() : null) : candidates;
+                // 主动重试和它后续的审批恢复都不借用此前的 FIRST 授权，也不产生可供其他轮复用的凭据。
+                interactive && run.getRetryOfRunId() == null ? run.getConversationId() : null) : candidates;
         Consumer<AgentEvents.AgentEvent> emitter = event -> {
             lifecycle.step(caller.tenantId(), run.getId(), event, lease);
             logStep(run.getId(), event, activeTools);

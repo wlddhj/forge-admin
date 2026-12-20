@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.graph;
 
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.mcp.McpAgentTool;
@@ -199,6 +200,8 @@ public class ToolParallelExecutor {
         String error = null;
         String failureCode = null;
         var details = new LinkedHashMap<>(card);
+        // 团队来源按实际执行成员复核白名单。成员编号仅写入审计，普通进度投影不会带出。
+        if (!business && registry.agentId() != null) details.put("agentId", registry.agentId());
         var risk = registry.risk(tool);
         if (risk != null) details.put("risk", risk.name());
         try {
@@ -251,8 +254,7 @@ public class ToolParallelExecutor {
             }
         } catch (Exception failed) {
             ctx.remainingBudget();
-            failureCode = failed instanceof BusinessException denied && Integer.valueOf(403).equals(denied.getCode())
-                    ? "ACCESS_DENIED" : "TOOL_FAILED";
+            failureCode = AgentChatIssue.classify(failed, true);
             error = business ? "工具执行失败" : DocumentSearchTool.CODE.equals(tool) ? DocumentSearchTool.MISSING
                     : String.valueOf(failed.getMessage());
         }

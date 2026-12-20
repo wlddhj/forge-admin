@@ -210,6 +210,7 @@ CREATE TABLE ai_agent_run (
     pilot_batch_id BIGINT DEFAULT NULL,
     id bigint NOT NULL AUTO_INCREMENT,
     parent_task_id bigint DEFAULT NULL,
+    retry_of_run_id bigint DEFAULT NULL UNIQUE,
     agent_id bigint DEFAULT NULL,
     team_id bigint DEFAULT NULL,
     conversation_id bigint DEFAULT NULL,

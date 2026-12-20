@@ -65,7 +65,7 @@ public class AgentApprovalPreview {
             require(agent != null && Integer.valueOf(1).equals(agent.getStatus())
                     && ConversationalAssistantGraph.GRAPH_KEY.equals(agent.getGraphKey()));
             var tools = registry.interactiveRun(caller, ConversationalAssistantGraph.isBuiltInAssistant(agent))
-                    .forAgent(run.getAgentId(), null, caller, run.getConversationId());
+                    .forAgent(run.getAgentId(), null, caller, run.getRetryOfRunId() == null ? run.getConversationId() : null);
             append(batch, state, tools, null, firstScope);
         } else {
             require(SupervisorTeamGraph.NODE_EXPERT_POOL.equals(root.getNextNodeId()) && firstScope == null);

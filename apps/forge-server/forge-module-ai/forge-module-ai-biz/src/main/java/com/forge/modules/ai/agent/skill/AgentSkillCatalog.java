@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos;
 import com.forge.modules.ai.dto.request.AgentSkillUpdateRequest;
+import com.forge.modules.ai.dto.response.AgentChatSources;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse;
 import com.forge.modules.ai.dto.response.AgentSkillsResponse.Skill;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -232,6 +233,12 @@ public final class AgentSkillCatalog {
 
     /** 主管和每个专家仅拿到自己的提示段落。成员身份集合变化或授权缺失时，禁止恢复审批。 */
     public Map<Long, String> teamPrompts(AiAgentRun run, List<AiAgentTeamMember> members, ObjectMapper json) {
+        var result = new TreeMap<Long, String>();
+        restoreTeam(run, members, json).forEach((id, skills) -> result.put(id, skills.isEmpty() ? "" : render(skills)));
+        return Map.copyOf(result);
+    }
+
+    private Map<Long, List<Skill>> restoreTeam(AiAgentRun run, List<AiAgentTeamMember> members, ObjectMapper json) {
         if (run.getExecutionProfile() == null) return Map.of();
         var profile = json.readTree(run.getExecutionProfile());
         var entries = profile.path("teamSkills");
@@ -240,12 +247,12 @@ public final class AgentSkillCatalog {
             throw new BusinessException("团队技能快照范围无效");
         }
         var allowed = roles(members);
-        var result = new TreeMap<Long, String>();
+        var result = new TreeMap<Long, List<Skill>>();
         for (var role : entries) {
             long id = role.path("agentId").asLong(-1);
             var skills = role.path("skills");
             if (!allowed.remove(id) || !skills.isArray()) throw new BusinessException("团队角色与技能快照不一致");
-            result.put(id, skills.isEmpty() ? "" : render(restore(skills, true, false)));
+            result.put(id, skills.isEmpty() ? List.of() : restore(skills, true, false));
         }
         if (!allowed.isEmpty()) throw new BusinessException("团队角色与技能快照不一致");
         return Map.copyOf(result);
@@ -258,6 +265,35 @@ public final class AgentSkillCatalog {
     public String prompt(String profile, ObjectMapper json) {
         var active = snapshotSkills(profile, json, false);
         return active.isEmpty() ? "" : render(active);
+    }
+
+    /** 回看只给出当时固定的版本与名称。沿用原快照的租户、授权及内容校验，不从当前 Agent 绑定补写历史。 */
+    public List<AgentChatSources.Skill> sources(AiAgentRun run, List<AiAgentTeamMember> members, ObjectMapper json,
+                                                boolean platform, boolean tenant) {
+        if (run.getExecutionProfile() == null) return List.of();
+        var result = new ArrayList<AgentChatSources.Skill>();
+        if (run.getTeamId() == null) {
+            for (var skill : snapshotSkills(run.getExecutionProfile(), json, false)) {
+                if (visible(skill.ref(), platform, tenant)) {
+                    result.add(new AgentChatSources.Skill(null, skill.ref(), skill.name()));
+                }
+            }
+        } else {
+            restoreTeam(run, members, json).forEach((id, skills) -> {
+                for (var skill : skills) {
+                    if (visible(skill.ref(), platform, tenant)) {
+                        result.add(new AgentChatSources.Skill(id.toString(), skill.ref(), skill.name()));
+                    }
+                }
+            });
+        }
+        return List.copyOf(result);
+    }
+
+    // 内置技能随对话使用。平台与租户自建技能分别受原目录权限约束，正文一律不返回。
+    private boolean visible(String ref, boolean platform, boolean tenant) {
+        if (ref.startsWith("builtin:") || BuiltIns.CATALOG.stream().anyMatch(item -> item.ref().equals(ref))) return true;
+        return ref.startsWith("tenant:") ? tenant : platform;
     }
 
     /** 业务写命令不再调用模型，在写入事务中按原快照锁定版本与授权，避免校验后被并发撤销。 */

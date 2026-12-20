@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
+# 6F-3 检查旧运行兼容、原运行重试唯一性和重复升级。
 # 6E 检查运行索引、旧审计空值兼容及重复升级保留追踪数据。
 # 默认创建临时 MySQL 8.0 容器。传 --native 时使用本机 MySQL 独立临时目录和 Unix socket。
 # 只写本次临时实例和目录，退出时清理。不会连接应用数据库，也不读取本机 MySQL 配置。
@@ -54,6 +55,7 @@ done
 # 用旧字段、旧合同任务和卡在执行中的已批准待办构造升级入口。
 sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
 sql agent_upgrade <<'SQL'
+ALTER TABLE ai_agent_run DROP INDEX uk_retry_of_run_id, DROP COLUMN retry_of_run_id;
 DROP TRIGGER IF EXISTS ai_task_event_task_insert;
 DROP TRIGGER IF EXISTS ai_task_event_task_update;
 DROP TRIGGER IF EXISTS ai_task_event_job_insert;
@@ -142,6 +144,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261220-ai-chat-retry.sql "$ai_migrations/V2026122001__ai_chat_retry.sql"
 cmp sql/upgrade-20261218-ai-mcp-timeout.sql "$ai_migrations/V2026121805__ai_mcp_timeout.sql"
 cmp sql/upgrade-20261218-ai-mcp-trace.sql "$ai_migrations/V2026121809__ai_mcp_trace.sql"
 cmp sql/upgrade-20261218-ai-mcp-verification-auth.sql "$ai_migrations/V2026121808__ai_mcp_verification_auth.sql"
@@ -173,7 +176,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -187,6 +190,14 @@ assert_sql() {
     fi
 }
 
+assert_sql agent_upgrade 0 "SELECT COUNT(*) FROM ai_agent_run WHERE retry_of_run_id IS NOT NULL"
+for database in agent_fresh agent_upgrade; do
+    sql "$database" -e "INSERT INTO ai_agent_run(id,user_id,tenant_id,retry_of_run_id) VALUES (91011,71,7,NULL),(91012,71,7,91011)"
+    sql "$database" < "$ai_migrations/V2026122001__ai_chat_retry.sql"
+    sql "$database" -e "INSERT IGNORE INTO ai_agent_run(user_id,tenant_id,retry_of_run_id) VALUES (71,7,91011)"
+    assert_sql "$database" '1:91012' "SELECT CONCAT(COUNT(*),':',MIN(id)) FROM ai_agent_run WHERE retry_of_run_id=91011"
+    sql "$database" -e "DELETE FROM ai_agent_run WHERE id IN (91011,91012)"
+done
 assert_sql agent_upgrade legacy-error 'SELECT `error` FROM ai_agent_run_step WHERE run_id=101 AND tenant_id=7'
 assert_sql agent_upgrade '201:1' "SELECT CONCAT(todo_id,':',legacy_unverified) FROM ai_agent_approval_resume WHERE run_id=101 AND status='QUEUED'"
 assert_sql agent_upgrade 'FAILED:1:第 1 章' "SELECT CONCAT(status,':',completed_count,':',JSON_UNQUOTE(JSON_EXTRACT(checkpoint_json,'$.chapters[0]'))) FROM ai_agent_task WHERE id=301 AND active_key IS NULL"

@@ -44,7 +44,9 @@
     </select>
 
     <update id="failAbandoned">
-        UPDATE ai_agent_run SET status = 'FAILED', error_msg = #{message}, end_time = CURRENT_TIMESTAMP
+        <!-- 节点失联时无法得知工具是否已执行。对话只允许查看记录，禁止按普通失败重试。 -->
+        UPDATE ai_agent_run SET status = 'FAILED', error_msg = #{message}, end_time = CURRENT_TIMESTAMP,
+            failure_code = CASE WHEN trigger_type = 'CONVERSATION' THEN 'UNCERTAIN' ELSE failure_code END
         WHERE id = #{id} AND tenant_id = #{tenantId} AND <include refid="abandoned"/>
     </update>
 </mapper>

@@ -102,6 +102,8 @@ import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import com.forge.modules.ai.service.AgentChatApprovalService;
+import com.forge.modules.ai.service.AgentChatSourceService;
+import com.forge.modules.ai.service.AiAgentTeamService;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -111,6 +113,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.TransientDataAccessResourceException;
@@ -177,6 +180,8 @@ class AgentApprovalRecoveryIntegrationTest {
     private final AtomicBoolean canReadDocuments = new AtomicBoolean(true);
     private AiAgentRunServiceImpl inbox;
     private AgentChatApprovalService chatApprovals;
+    private AgentChatSourceService sources;
+    private final AtomicBoolean mcpTimeout = new AtomicBoolean();
     private AiAgentConfig config;
     private AiAgentTeam team;
     private AiAgentTeamMember member;
@@ -316,10 +321,14 @@ class AgentApprovalRecoveryIntegrationTest {
         var owned = new AiConversation();
         owned.setUserId(USER);
         when(conversations.selectById(any())).thenReturn(owned);
+        var skillCatalog = new AgentSkillCatalog(platformVersions, tenantCatalog);
+        var teamService = mock(AiAgentTeamService.class);
+        when(teamService.loadEnabledMembers(team.getId())).thenReturn(List.of(member));
+        sources = new AgentChatSourceService(inbox, runs, steps, configs, teams, teamService, identities, skillCatalog, tools, json);
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 tools, props, null, configs, runs, steps, todos, restartableSaver,
                 models, teams, members, json, conversations, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
-                new AgentSkillCatalog(platformVersions, tenantCatalog),
+                skillCatalog,
                 new MemoryRecall(session.getMapper(AiMemoryMapper.class), actor, tenants, session.getMapper(AiAssistantMapper.class)));
     }
 
@@ -558,6 +567,7 @@ class AgentApprovalRecoveryIntegrationTest {
         jdbc.update("UPDATE ai_agent_run SET update_time = TIMESTAMPADD(MINUTE, -3, CURRENT_TIMESTAMP) WHERE id = ?", running.getId());
         lifecycle.closeAbandoned();
         assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(running.getId()).getStatus());
+        assertEquals("UNCERTAIN", inbox.getRun(running.getId()).getChatIssue());
         assertEquals(AiAgentTodo.STATUS_REJECTED, todos.selectById(todo.getId()).getStatus());
     }
 
@@ -635,6 +645,7 @@ class AgentApprovalRecoveryIntegrationTest {
         var failed = runs.selectById(waiting.getId());
         assertEquals(AiAgentRun.STATUS_FAILED, failed.getStatus());
         assertTrue(failed.getErrorMsg().contains("无法确认"));
+        assertEquals("UNCERTAIN", failed.getFailureCode());
         assertNull(resumeRows.selectById(todo.getId()));
         assertEquals(0, toolCalls.get());
     }
@@ -668,6 +679,7 @@ class AgentApprovalRecoveryIntegrationTest {
         worker().recover();
         assertEquals(AiAgentRun.STATUS_FAILED, runs.selectById(waiting.getId()).getStatus());
         assertTrue(runs.selectById(waiting.getId()).getErrorMsg().contains("执行权限"));
+        assertEquals("ACCESS_DENIED", inbox.getRun(waiting.getId()).getChatIssue());
         assertNull(resumeRows.selectById(todo.getId()));
         assertEquals(0, toolCalls.get());
     }
@@ -920,6 +932,7 @@ class AgentApprovalRecoveryIntegrationTest {
                 progress.accept(Phase.CALL);
             }
             toolCalls.incrementAndGet();
+            if (mcpTimeout.get()) throw new BusinessException(504, "模拟内部超时细节");
             return new AgentToolOutput(Map.of("ref", "test-ref"), null, "已查询");
         });
         when(tool.evidence(any())).thenReturn("合成外部正文");
@@ -1124,6 +1137,135 @@ class AgentApprovalRecoveryIntegrationTest {
         assertNotNull(pending(id));
         assertEquals(0, toolCalls.get());
         assertNull(resumeRows.selectById(decision.todoId()));
+    }
+
+    private void sourceIdentity(String... permissions) {
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("owner", null, permissions));
+        doAnswer(call -> {
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, permissions));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+    }
+
+    /** 回看按原步骤核对文档及角色版本，改绑不会重写历史，修改原文会撤销定位。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sourcesResolveOnlyOwnedEvidenceAndPinnedSkills(boolean teamRun) {
+        seedKnowledge();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:knowledge", "ai:document:query");
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        config.setSkillBindings(List.of("evidence-check@1"));
+        if (teamRun) {
+            jdbc.update("INSERT INTO ai_tenant_skill_binding (tenant_id, team_id, agent_id, bindings) VALUES "
+                    + "(?,5,0,?),(?,5,?,?)", TENANT, "[\"builtin:action-list@1\"]", TENANT, config.getId(),
+                    "[\"builtin:evidence-check@1\"]");
+        }
+        stubSearch("证据", false);
+        var run = start(teamRun);
+        jdbc.update("UPDATE ai_agent_config SET skill_bindings = '[]' WHERE id=?", config.getId());
+        var view = sources.read(run.getId());
+        assertFalse(view.restricted(), view.toString());
+        assertEquals(teamRun ? 2 : 1, view.skills().size());
+        assertTrue(view.skills().stream().anyMatch(skill -> "证据核对".equals(skill.name())));
+        var tool = view.tools().getFirst();
+        assertEquals(config.getId().toString(), tool.agentId());
+        var position = tool.citations().getFirst();
+        assertEquals("1", position.documentId());
+        assertEquals(0, position.index());
+        assertEquals(3, position.start());
+        assertFalse(json.writeValueAsString(view).contains("仅供核验"));
+        assertNull(view.retryTarget());
+        jdbc.update("UPDATE ai_document SET content='已修改' WHERE id=1");
+        assertTrue(sources.read(run.getId()).tools().isEmpty());
+        UserContext.get().setUserId(USER + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(run.getId())).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(run.getId())).getCode());
+    }
+
+    /** 模型仍可总结超时结果。读取来源不再外发，确认后创建同会话的新运行并强制重新提审 FIRST。 */
+    @Test
+    void retryAfterTimeoutDoesNotReuseApprovalOrExecuteTwice() {
+        configureMcp(true, "FIRST");
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:mcp:invoke", "ai:mcp:query", "ai:agent:approve");
+        var first = pending(chat(161L).getId());
+        transaction.executeWithoutResult(tx -> inbox.handleTodo(first.getId(), true, null));
+        worker().recover();
+        mcpTimeout.set(true);
+        var original = chat(161L);
+        Long id = original.getId();
+        assertEquals("SUCCEEDED", original.getStatus());
+        assertEquals("TIMEOUT", inbox.getRun(id).getChatIssue());
+        var source = sources.read(id);
+        assertEquals("TIMEOUT", source.issue());
+        assertTrue(source.diagnostics());
+        assertEquals(config.getAgentCode(), source.retryTarget().code());
+        assertTrue(source.tools().getFirst().title().contains("octocat/Hello-World"));
+        assertTrue(source.modelSteps() > 0);
+        assertFalse(source.toString().contains("内部超时细节") || source.toString().contains("test-ref"));
+        assertEquals(2, toolCalls.get());
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 162L, config, null));
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 161L, null, team));
+        var approved = sources.requireRetry(id, 161L, config, null);
+        var concurrent = sources.requireRetry(id, 161L, config, null);
+        mcpTimeout.set(false);
+        var retry = runner.retryChat(approved, config, null, "检查最新记录", event -> {});
+        assertEquals("WAITING_APPROVAL", retry.getStatus());
+        assertEquals(id, retry.getRetryOfRunId());
+        var todo = pending(retry.getId());
+        assertNull(todo.getApprovalScope());
+        assertEquals(2, toolCalls.get());
+        var calls = decisions.get();
+        assertThrows(DuplicateKeyException.class, () -> runner.retryChat(concurrent, config, null, "重复提交", event -> {}));
+        assertEquals(calls, decisions.get());
+        assertEquals(409, assertThrows(BusinessException.class, () -> sources.requireRetry(id, 161L, config, null)).getCode());
+        assertEquals(retry.getId().toString(), sources.read(id).retryRunId());
+        assertNull(sources.read(id).retryTarget());
+        transaction.executeWithoutResult(tx -> inbox.handleTodo(todo.getId(), true, null));
+        worker().recover();
+        assertEquals(3, toolCalls.get());
+        assertEquals("SUCCEEDED", runs.selectById(retry.getId()).getStatus());
+        assertEquals(id.toString(), sources.read(retry.getId()).retryOfRunId());
+        assertEquals("TIMEOUT", sources.read(id).issue());
+    }
+
+    /** 打开后撤权必须阻断确认。诊断权限不会授予查询权限，普通调用权限也看不到诊断入口。 */
+    @Test
+    void retryRechecksRoleAndGrantAfterReadingSources() {
+        configureMcp(true, "NONE", true);
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:mcp:invoke");
+        mcpTimeout.set(true);
+        var id = chat(162L).getId();
+        var view = sources.read(id);
+        assertFalse(view.diagnostics());
+        assertNotNull(view.retryTarget());
+        doAnswer(call -> {
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null,
+                    "ai:agent:query", "ai:agent:run", "ai:mcp:query"));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+        assertTrue(sources.read(id).tools().isEmpty());
+        assertEquals(403, assertThrows(BusinessException.class, () -> sources.requireRetry(id, 162L, config, null)).getCode());
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:mcp:invoke");
+        access.updateTools(config.getId(), new ToolUpdate(1, List.of(), Map.of()));
+        assertFalse(sources.read(id).toString().contains("octocat"));
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 162L, config, null));
+        assertEquals(1, toolCalls.get());
+    }
+
+    @Test
+    void retryDoesNotReplayRejectionOrWaitingApproval() {
+        configureMcp(true, "ALWAYS");
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:mcp:invoke", "ai:agent:reject");
+        var id = chat(163L).getId();
+        var todo = pending(id);
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 163L, config, null));
+        transaction.executeWithoutResult(tx -> inbox.handleTodo(todo.getId(), false, "驳回"));
+        worker().recover();
+        assertEquals("REJECTED", sources.read(id).issue());
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 163L, config, null));
+        assertEquals(0, toolCalls.get());
     }
 
     /** 实时和回看均保留一次工具调用的同一序号。回看禁止下发检查点、原始返回或其他人的步骤。 */

@@ -99,6 +99,7 @@ public final class AgentChatProgress {
                 }
             }
             if ("ACCESS_DENIED".equals(source.get("failureCode"))) safe.put("failureCode", "ACCESS_DENIED");
+            if ("TIMEOUT".equals(source.get("failureCode"))) safe.put("failureCode", "TIMEOUT");
             // 模型可能填入任意名称。旧工具只保留固定内置编码，动态 MCP 标识无需展示。
             if (name == null || !TOOLS.contains(name)) name = "tool";
         }

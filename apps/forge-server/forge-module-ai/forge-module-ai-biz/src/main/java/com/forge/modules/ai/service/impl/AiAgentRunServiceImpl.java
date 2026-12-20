@@ -7,6 +7,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.AgentChatProgress;
 import com.forge.modules.ai.agent.bot.BotReportDelivery;
 import com.forge.modules.ai.agent.command.AgentOperationService;
@@ -79,7 +80,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
         wrapper.orderByDesc(AiAgentRun::getId);
         Page<AiAgentRun> page = runMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         fillTeamNames(page.getRecords());
-        if ("CONVERSATION".equals(triggerType) && conversationId != null) fillChatApprovals(page.getRecords());
+        if ("CONVERSATION".equals(triggerType) && conversationId != null) fillChatState(page.getRecords());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("records", page.getRecords());
         result.put("total", page.getTotal());
@@ -151,6 +152,10 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
                 || tenant != null && !tenant.equals(run.getTenantId())) {
             throw new BusinessException(404, "运行记录不存在");
         }
+        if (AiAgentRun.STATUS_SUCCEEDED.equals(run.getStatus()) || AiAgentRun.STATUS_FAILED.equals(run.getStatus())) {
+            // 来源查询会自行读取全部工具步骤，避免为同一次读取重复查失败分类。
+            fillChatApprovals(List.of(run));
+        }
         return run;
     }
 
@@ -169,20 +174,20 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     public AiAgentRun getRun(Long id) {
         AiAgentRun run = requireReadableRun(id);
         fillTeamNames(List.of(run));
-        fillChatApprovals(List.of(run));
+        fillChatState(List.of(run));
         return run;
     }
 
     /** 同一运行可多次暂停。批量查询最后一张通用待办，历史和轮询均不读取参数、意见或指派的业务待办。 */
-    private void fillChatApprovals(List<AiAgentRun> runs) {
+    private Map<Long, AiAgentRun> fillChatApprovals(List<AiAgentRun> runs) {
         Long actor = SecurityHelper.getCurrentUserId();
         Long tenant = TenantContextHolder.getTenantId();
         if (actor == null || actor <= 0 || TenantContextHolder.isIgnore()
-                || tenant == null && Boolean.TRUE.equals(tenants.getEnable())) return;
+                || tenant == null && Boolean.TRUE.equals(tenants.getEnable())) return Map.of();
         var own = runs.stream().filter(run -> "CONVERSATION".equals(run.getTriggerType())
                         && actor.equals(run.getUserId()) && (tenant == null || tenant.equals(run.getTenantId())))
                 .collect(Collectors.toMap(AiAgentRun::getId, Function.identity()));
-        if (own.isEmpty()) return;
+        if (own.isEmpty()) return own;
         var rows = todoMapper.selectList(new LambdaQueryWrapper<AiAgentTodo>()
                 .select(AiAgentTodo::getId, AiAgentTodo::getRunId, AiAgentTodo::getStatus)
                 .eq(tenant != null, AiAgentTodo::getTenantId, tenant)
@@ -193,6 +198,26 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
             if (target.getChatApproval() == null) {
                 target.setChatApproval(new ChatApprovalDtos.State(target.getId().toString(), todo.getId().toString(), todo.getStatus()));
             }
+        }
+        return own;
+    }
+
+    private void fillChatState(List<AiAgentRun> runs) {
+        var own = fillChatApprovals(runs);
+        var tenant = TenantContextHolder.getTenantId();
+        // 历史会话一次读取所有失败步骤的状态列。不能按 finalAnswer 是否存在判断查询是否成功。
+        var ended = own.values().stream().filter(run -> AiAgentRun.STATUS_SUCCEEDED.equals(run.getStatus())
+                || AiAgentRun.STATUS_FAILED.equals(run.getStatus())).map(AiAgentRun::getId).toList();
+        if (ended.isEmpty()) return;
+        var failures = runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
+                .select(AiAgentRunStep::getRunId, AiAgentRunStep::getStatus, AiAgentRunStep::getStepType,
+                        AiAgentRunStep::getErrorMsg)
+                .eq(tenant != null, AiAgentRunStep::getTenantId, tenant)
+                .in(AiAgentRunStep::getRunId, ended).eq(AiAgentRunStep::getStepType, "TOOL")
+                .eq(AiAgentRunStep::getStatus, "FAILED")).stream().collect(Collectors.groupingBy(AiAgentRunStep::getRunId));
+        for (Long id : ended) {
+            var target = own.get(id);
+            target.setChatIssue(AgentChatIssue.resolve(target, failures.getOrDefault(id, List.of())));
         }
     }
 

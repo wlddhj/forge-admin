@@ -38,6 +38,7 @@ const badge = computed(() => {
 const note = computed(() => {
   const item = props.step
   if (item.denied) return '权限不足或工具已关闭'
+  if (item.timeout) return item.phase ? item.phase + '超时，未取得可用结果' : '查询超时，未取得可用结果'
   if (item.state === 'FAILED') return item.phase ? '未取得结果，最后显示的阶段为' + item.phase : '未取得工具结果'
   if (item.state === 'SKIPPED') return '本次未执行'
   if (item.state === 'SUCCEEDED') {

@@ -1,5 +1,6 @@
 package com.forge.modules.ai.controller.admin;
 
+import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
@@ -7,6 +8,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphRunner;
 import com.forge.modules.ai.agent.lifecycle.AgentDataCleanupService;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.service.AgentChatSourceService;
 import com.forge.modules.ai.service.AiAgentConfigService;
 import com.forge.modules.ai.service.AiAgentRunService;
 import com.forge.modules.ai.service.AiAgentTeamService;
@@ -34,6 +36,7 @@ import reactor.core.scheduler.Schedulers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -44,6 +47,7 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -54,6 +58,7 @@ class AiAgentControllerChatStreamTenantTest {
 
     private static final long TENANT_ID = 2L;
 
+    private final AgentChatSourceService sources = mock(AgentChatSourceService.class);
     private AiAgentConfigService agentConfigService;
     private AgentGraphRunner graphRunner;
     private AiAgentController controller;
@@ -74,7 +79,7 @@ class AiAgentControllerChatStreamTenantTest {
         schedulerExecutor.prestartAllCoreThreads();
         agentScheduler = Schedulers.fromExecutorService(schedulerExecutor);
         controller = new AiAgentController(agentConfigService, agentRunService, teamService,
-                graphRunner, new ObjectMapper(), cleanupService, agentScheduler);
+                graphRunner, new ObjectMapper(), cleanupService, agentScheduler, sources);
 
         AiAgentConfig config = new AiAgentConfig();
         config.setId(1L);
@@ -126,6 +131,38 @@ class AiAgentControllerChatStreamTenantTest {
         assertNull(schedulerExecutor.submit(TenantContextHolder::getTenantId).get(5, TimeUnit.SECONDS),
                 "调度线程不得残留请求租户");
         assertTrue(Objects.equals(TENANT_ID, TenantContextHolder.getTenantId()), "请求线程租户不受影响");
+    }
+
+    /** 未确认或附带旧图片时不能调度。确认后先复核原对象，再在原租户下执行新文本。 */
+    @Test
+    void retryRequiresExplicitConfirmationAndAnOwnedOriginal() throws Exception {
+        TenantContextHolder.setTenantId(TENANT_ID);
+        var request = new AiAgentController.RetryRequest();
+        request.setAgentCode("demo");
+        request.setConversationId(5L);
+        request.setContent("新问题");
+        request.setRetryOfRunId(29L);
+        assertThrows(BusinessException.class, () -> controller.retry(request, new MockHttpServletResponse()));
+        request.setConfirmed(true);
+        request.setImages(List.of("old"));
+        assertThrows(BusinessException.class, () -> controller.retry(request, new MockHttpServletResponse()));
+        verifyNoInteractions(sources, graphRunner);
+        request.setImages(null);
+        var original = new AiAgentRun();
+        original.setId(29L);
+        var config = agentConfigService.listEnabled().getFirst();
+        when(sources.requireRetry(29L, 5L, config, null)).thenReturn(original);
+        var captured = new AtomicReference<Long>();
+        var complete = new CountDownLatch(1);
+        when(graphRunner.retryChat(any(), any(), any(), any(), any())).thenAnswer(call -> {
+            captured.set(TenantContextHolder.getTenantId());
+            complete.countDown();
+            return null;
+        });
+        controller.retry(request, new MockHttpServletResponse());
+        assertTrue(complete.await(5, TimeUnit.SECONDS));
+        assertEquals(TENANT_ID, captured.get());
+        verify(sources).requireRetry(29L, 5L, config, null);
     }
 
     /** 工具池写断开的 SSE 时，调度线程仍须等待原图收尾。后续帧也不能再写入已失效的响应。 */

@@ -77,7 +77,7 @@ public class AgentChatApprovalService {
         // 登录态与账户当前权限取交集，即使跨节点的会话权限缓存尚未失效，也不能沿用已撤销的审批权。
         var caller = ToolExecutionContext.of(run.getUserId(), TenantContextHolder.getTenantId());
         String scope = todo.getApprovalScope();
-        return identities.asChatApprover(caller, () -> {
+        return identities.asChatReader(caller, () -> {
             boolean canApprove = approve && allowed(true) && AssistantAccess.has("ai:agent:run");
             boolean canReject = reject && allowed(false);
             if (!canApprove && !canReject) return new Review(state, null, false, false, false, false, List.of());

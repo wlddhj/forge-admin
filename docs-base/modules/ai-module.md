@@ -649,7 +649,7 @@ var outcome = agentRuntime.runOn(titleAgent, id.toString(), () -> titleAgent.loa
 | 设置对话目标 | 选择启用的文本模型、单 Agent 或团队，点「保存默认」。清空选择并恢复系统默认可以取消。点「开始对话」打开对话页，普通模型需先新建对话。应用中心明确选择的目标优先，原有草稿不会被覆盖 |
 | 设置回答偏好 | 在「管理记忆」维护偏好。例如保存“优先列出差异”，触发词填“对账”。开启召回前需同意将匹配的偏好与租户事实交给对话模型。关闭后保留条目，之后的请求停止召回 |
 | 使用一次个人方法 | 在助手或对话页「我的方法」点击「仅本轮使用」。可展开查看步骤或移除。发送时只提交一个本人方法的编号和重置版本，方法正文不写入原问题。下一轮需重新选择。此操作独立于长期记忆开关 |
-| 核对本轮参考 | 点击普通对话、Agent 或团队成功回复下的「本轮参考」。显示本轮选中、当前仍有效的记忆和方法。它不证明模型采纳了每条建议。已关闭、过期、修改、删除、重置或失去权限的内容无法再从这里读取 |
+| 核对本轮参考 | 普通对话点击「本轮参考」，Agent 或团队点击成功回复下的「记忆与方法」。显示本轮选中、当前仍有效的记忆和方法。它不证明模型采纳了每条建议。已关闭、过期、修改、删除、重置或失去权限的内容无法再从这里读取 |
 | 重置设置 | 确认后清除默认目标、关闭有权操作的长期记忆召回、使旧选择失效。保留历史任务、会话、偏好、方法、分享与收藏。若另一个页面已改过设置，需要刷新后重试 |
 
 助手入口需要 `ai:assistant:query`。常用应用、任务分别沿用 `ai:application:query`、`ai:task-center:query`。选择目标需对话菜单、查询和创建权限，模型需模型查询，Agent 和团队需运行权限及各自的查询权限。默认目标停用或失权时提示重选。助手不授予任何工具权限。
@@ -920,6 +920,28 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 **数据与部署。** 只有待审批且有办理资格时才按需读取核对信息。审批参数在卡片关闭或身份切换时清除。运行列表、状态同步和历史步骤不会新增审批参数。先升级全部后端节点，再更新管理端。复用现有待办、审批队列、字典和权限，无需执行 SQL。
 
+### 2.36 对话来源、异常重试与运行详情
+
+在「智能对话」中打开 Agent 或团队会话。已结束的回复下方有「本轮来源」和「运行 #编号」。查看记录、重新读取、同步原运行均不发起模型或工具请求。模型能给出回答时，个别工具仍可能没有查到结果。
+
+| 入口 | 能看到什么 |
+| --- | --- |
+| 本轮来源 | 按实际步骤查看工具和文档位置，按运行快照查看技能名和版本。团队标明主管或专家。这里只说明运行使用了哪些资源，不能证明回答中的每句话都有对应证据 |
+| 知识引用 | 点击具体位置读取片段。当前租户、本人、工具白名单、知识库绑定、文档可读状态及原文指纹都要通过核验。过滤不可读引用后仍按原下标定位 |
+| 运行 #编号 | 用原有详情和步骤接口重新鉴权。来源抽屉列出已归档的模型步骤、输入和输出 token。缺少记录时不能据此认定没有用量，计费以成本账单为准 |
+| MCP 诊断 | 仅独立对话按本轮运行号打开[调用记录](#233-mcp-调用追踪与诊断)。可查请求是否尝试发出、是否收到应答及失败阶段。换仓或撤权后不从现有服务猜测历史仓库 |
+| 记忆与方法 | 单独查看仍有效的个人参考内容，沿用[个人智能助手](#226-个人智能助手)权限 |
+
+来源仅限当前租户的发起人。运行查询需 `ai:agent:query`，读取资源还会恢复当前身份、复核 `ai:agent:run` 和资源授权。文档需 `ai:agent:knowledge` 和 `ai:document:query`，平台与租户技能按各自的 `ai:skill:query`、`ai:tenant-skill:query` 过滤，只显示名称和版本。MCP 工具来源需 `ai:mcp:invoke` 及有效绑定，调用诊断另需 `ai:mcp:query`。旧记录缺少有效快照时可能只有部分来源。
+
+**如何处理异常**
+
+- **审批驳回、失权或已取消**　查看待办结论，按需修改问题或核对授权。不能通过重试继续被驳回的操作。
+- **工具查询失败、模型失败或超时**　先检查运行详情。超时可能发生在请求发出后，MCP 可进一步核对诊断。点击「核对并重试」，确认目标、文本和外发影响后再点「确认重试」。原问题来自历史且达到 400 字符上限时，需要重新填写。
+- **连接中断或结果未知**　已取得运行号时先只读补查，连续失败后可点「同步原运行」。没有编号时请查看会话历史。节点中断或审批恢复无法确认工具是否执行时，先核对实际记录，不提供直接重试。
+
+重试会按原会话、原 Agent 或团队的当前配置发起一次新运行，保留原回答和审批记录。只提交核对过的文本，不重发图片、单次个人方法或历史工具参数。照常检查当前权限、预算、工具白名单和审批策略，`FIRST` 要重新审批，已合法配置的免审批工具仍可能直接外发。每次重试可能产生额外模型用量。同一原运行只允许创建一次重试，若再次失败，从新运行核对。新旧运行可双向查看。
+
 ## 3. 前端页面
 
 「AI 管理」下有五个直接入口，其他页面按用途分组。目录随可见页面显示，原有链接和首页收藏继续使用原页面编号和路径。
@@ -1000,6 +1022,7 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 | 方法 | 路径 | 权限码 | 说明 |
 |------|------|--------|------|
+| POST | `/ai/agent/chat/retry` | `ai:agent:query`、`ai:agent:run` | SSE。提交 `retryOfRunId`、`confirmed=true`、原 `conversationId`、原目标编码及确认的 `content`。已重试时刷新原会话，不自动重发 |
 | POST | `/ai/agent/chat/stream` | `ai:agent:run` | Agent/团队对话（SSE，`agentCode` 与 `teamCode` 二选一） |
 | GET | `/ai/agent/config/list` | `ai:agent:query` | Agent 配置列表（可按 status 过滤） |
 | PUT | `/ai/agent/config/{id}` | `ai:agent:config` | 更新全局配置，预览后以查询参数 `expectedRevision` 核对原值 |
@@ -1015,6 +1038,7 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 | GET | `/ai/agent/run/list` | `ai:agent:query` | 运行记录分页（团队运行带 teamName） |
 | GET | `/ai/agent/run/{id}` | `ai:agent:query` | 运行详情（含最终回答） |
 | GET | `/ai/agent/run/{id}/steps` | `ai:agent:query` | 运行步骤明细（团队步骤含专家标识） |
+| GET | `/ai/agent/run/{id}/sources` | `ai:agent:query` | [本人对话的授权来源](#236-对话来源异常重试与运行详情)、已记录用量、异常及可选重试目标。审批凭据、原始参数和工具响应不出参 |
 | GET | `/ai/agent/run/{id}/progress` | `ai:agent:query` | 仅当前租户本人的对话步骤摘要。无权、非对话或不存在均返回业务码 404 |
 | GET | `/ai/agent/run/{runId}/approval` | `ai:agent:query` | 本人对话最近的通用工具待办。仅可办理时返回版本和可核对的调用范围 |
 | POST | `/ai/agent/run/{runId}/approval` | 查询权及对应动作权限，见[对话内审批](#235-对话内审批与执行恢复) | 提交 `todoId`、`version`、`approved` 和可选 `comment`。返回原待办结论，另行跟踪运行结果 |
@@ -1324,7 +1348,7 @@ ai:
 | `ai_personal_method` | 个人方法 | 本人按来源保存一份有效记录，删除后可再保存 |
 | `ai_experience_contribution` | 租户贡献凭证 | 每条候选一份独立申请，保留本人确认、授权人、评测和已批准副本编号 |
 | `ai_experience_copy` | 平台通用副本 | 全局表，只存通用方法、匿名评测计数、独立回避校验值和平台审阅、工作稿信息 |
-| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`pilot_batch_id`（命中的租户试点批次）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
+| `ai_agent_run` | 运行记录 | `agent_id`（团队运行为 NULL）、`team_id`、`conversation_id`、`retry_of_run_id`（重试原运行编号，唯一可空）、`trigger_type`、`status`（RUNNING/WAITING_APPROVAL/SUCCEEDED/INVALID_OUTPUT/FAILED/CANCELLED）、`pilot_batch_id`（命中的租户试点批次）、`execution_profile`（技能、规则指纹与业务预算）、`final_answer` |
 | `ai_agent_run_step` | 运行步骤明细 | `run_id`、`node_name`、`step_type`（LLM/TOOL/MULTIMODAL/INTERRUPT/SUPERVISOR/NODE）、`tool_name`、`step_output`（含专家标识）、`tokens_in/out`、`duration_ms` |
 | `ai_agent_todo` | 人工审批待办 | `run_id`、`content`（待执行内容）、`approver_ids`、`approval_scope`（首次审批范围指纹，仅服务端使用）、`status`（PENDING/APPROVED/REJECTED）、`handler_*` |
 | `ai_agent_operation` | 经业务审批的写命令 | `run_id`（幂等键）、`tenant_id`、`agent_code`、`command_version`、`command_json`、`status`、`attempts`、`next_attempt` |
@@ -1400,6 +1424,8 @@ ai:
 **5B-2 成本与预算**　已有 5B-1.2 库先备份，部署后端前执行[成本与预算增量脚本](../../sql/upgrade-20261217-ai-cost-budget.sql)或等价的 `V2026121715__ai_cost_budget.sql`。新库使用最新的 `sql/init.sql` 和 `sql/init-ai.sql`。新增模型计价生效时间和三张租户表，不回填历史调用。新权限默认仅授予内置平台角色。所有节点更新后刷新菜单、字典和权限缓存，按需给套餐和角色分配[相关权限](#416-成本与预算)，重新登录。先核对单价、窗口和真实账单，再逐步启用硬限额。降级前关闭硬限额，暂停新请求和调度，处理在途记录并保留账本。旧节点不能执行金额限制。
 
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
+
+**6F-3 对话重试**　完成 6E 后先备份，执行[对话重试增量脚本](../../sql/upgrade-20261220-ai-chat-retry.sql)或 `V2026122001__ai_chat_retry.sql`。脚本新增 `ai_agent_run.retry_of_run_id` 和唯一索引 `uk_retry_of_run_id`，旧记录保留空值。新库使用最新 `sql/init-ai.sql`。先升级数据库，再统一更新所有后端节点和管理端。回退时先关闭新入口，待在途重试和审批完成，再回退后端，保留列和索引。
 
 **6E MCP 调用追踪与诊断**　完成 6D++ 后备份旧库，执行[调用追踪增量脚本](../../sql/upgrade-20261218-ai-mcp-trace.sql)或 `V2026121809__ai_mcp_trace.sql`。新库直接使用最新 `sql/init-ai.sql`。先迁移，再统一升级后端和管理端。旧记录不回填，不新增菜单或权限。回退时保留新增列、索引和既有审计。
 

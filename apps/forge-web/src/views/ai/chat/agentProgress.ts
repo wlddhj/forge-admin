@@ -22,6 +22,7 @@ export interface AgentStep {
   rowCount?: number
   textLength?: number
   denied?: boolean
+  timeout?: boolean
 }
 
 const nodes: Record<string, string> = {
@@ -68,7 +69,7 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     durationMs: integer(data.durationMs), firstDeltaMs: integer(data.firstDeltaMs),
     matchCount: integer(data.matchCount), rowCount: integer(data.rowCount), textLength: integer(data.textLength),
     cacheHit: data.cacheHit === true,
-    denied: data.failureCode === 'ACCESS_DENIED'
+    denied: data.failureCode === 'ACCESS_DENIED', timeout: data.failureCode === 'TIMEOUT'
   }
   if (previous) steps[index] = step
   else {

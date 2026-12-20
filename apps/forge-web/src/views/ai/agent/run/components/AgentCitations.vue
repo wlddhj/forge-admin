@@ -19,8 +19,8 @@ import { computed, ref } from 'vue'
 import { agentAccessApi, type CitationExcerpt, type KnowledgeCitation } from '@/api/ai/agentAccess'
 import { hasPermission } from '@/directives/permission'
 
-// 运行步骤按 stepId 挂载，关闭抽屉即销毁。每次点击仅提交步骤和下标，服务端重新校验文档。
-const props = defineProps<{ stepId: number; agentId: number | string; items: KnowledgeCitation[] }>()
+/** 运行步骤按 stepId 挂载。对话来源经过过滤须保留原下标，审计详情用原列表顺序。每次点击重新校验文档。 */
+const props = defineProps<{ stepId: number | string; agentId: number | string; items: (KnowledgeCitation & { index?: number })[] }>()
 const fields = { fileName: '文件名', content: '正文', summary: '摘要' }
 const mayRead = computed(() => ['ai:agent:run', 'ai:agent:query', 'ai:agent:knowledge', 'ai:document:query']
   .every(code => hasPermission(code)))
@@ -34,7 +34,7 @@ const locate = async (index: number) => {
   failed.value = false
   excerpt.value = undefined
   try {
-    const result = await agentAccessApi.citation(props.agentId, props.stepId, index)
+    const result = await agentAccessApi.citation(props.agentId, props.stepId, props.items[index].index ?? index)
     if (current === version) excerpt.value = result
   } catch {
     if (current === version) failed.value = true

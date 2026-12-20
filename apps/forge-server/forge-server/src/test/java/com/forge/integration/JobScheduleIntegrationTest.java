@@ -101,7 +101,7 @@ class JobScheduleIntegrationTest extends ScheduleTestSupport {
         tasks = (AiAgentJobController) secured.getProxy();
         var runService = new AiAgentRunServiceImpl(runs, session.getMapper(AiAgentRunStepMapper.class), todos,
                 null, null, null, null, tenants, access);
-        var runApi = new ProxyFactory(new AiAgentController(null, runService, null, runner, json, null, null));
+        var runApi = new ProxyFactory(new AiAgentController(null, runService, null, runner, json, null, null, null));
         runApi.setProxyTargetClass(true);
         runApi.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         details = (AiAgentController) runApi.getProxy();

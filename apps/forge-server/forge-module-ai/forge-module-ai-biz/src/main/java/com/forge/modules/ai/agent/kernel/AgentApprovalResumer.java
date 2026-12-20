@@ -5,6 +5,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.web.websocket.NotificationMessage;
 import com.forge.framework.web.websocket.NotificationService;
+import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.ApprovalCommitted;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue.Lease;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
@@ -154,7 +155,9 @@ public class AgentApprovalResumer {
                 String message = e instanceof BusinessException denied && Integer.valueOf(403).equals(denied.getCode())
                         ? denied.getMessage() : findCause(e, ApprovalToolJournal.UncertainResult.class)
                         ? "工具执行结果无法确认，已停止恢复以避免重复调用" : "审批后恢复执行失败，请重新发起";
-                fail(lease, emitter, userId, message);
+                String code = findCause(e, ApprovalToolJournal.UncertainResult.class)
+                        ? "UNCERTAIN" : AgentChatIssue.classify(e, false);
+                fail(lease, emitter, userId, message, code);
             }
         } finally {
             if (previousUser == null) UserContext.clear();
@@ -172,12 +175,18 @@ public class AgentApprovalResumer {
     }
 
     private void fail(Lease lease, AgentRunEventBridge.Emitter emitter, Long userId, String message) {
+        fail(lease, emitter, userId, message, "UNCERTAIN");
+    }
+
+    // 与终态原子保存，供断线补读。旧凭据及超过恢复次数的任务无法确认是否已执行。
+    private void fail(Lease lease, AgentRunEventBridge.Emitter emitter, Long userId, String message, String code) {
         int updated = lease.complete(() -> runMapper.update(null, new LambdaUpdateWrapper<AiAgentRun>()
                 .eq(AiAgentRun::getId, lease.runId()).eq(AiAgentRun::getStatus, AiAgentRun.STATUS_RUNNING)
                 .set(AiAgentRun::getStatus, AiAgentRun.STATUS_FAILED).set(AiAgentRun::getErrorMsg, message)
+                .set(AiAgentRun::getFailureCode, code)
                 .set(AiAgentRun::getEndTime, LocalDateTime.now())));
         if (updated == 1) {
-            emitter.error(new IllegalStateException(message));
+            emitter.failed(code);
             send(userId, lease.runId(), "AGENT_RUN", "失败", message);
         }
     }

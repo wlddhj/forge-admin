@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.AgentEvents;
 
 /**
@@ -80,13 +81,18 @@ public class AgentRunEventBridge {
         }
 
         /** 恢复线程崩溃的兜底帧：前端气泡立即转 FAILED（轮询仍会回填终态） */
-        public synchronized void error(Throwable e) {
+        public void error(Throwable e) {
+            failed(AgentChatIssue.classify(e, false));
+        }
+
+        /** 与落库使用同一个本地分类，实时失败后无需等到重开会话才区分失权、超时和结果未知。 */
+        synchronized void failed(String code) {
             if (closed) {
                 return;
             }
             flushPending();
             // 异常可能包含请求地址、参数或内部实现细节，恢复推送与首次对话都只返回固定提示。
-            send("ERROR", null, "run", Map.of("runId", runId.toString(), "message", "恢复执行失败"));
+            send("ERROR", null, "run", Map.of("runId", runId.toString(), "message", "恢复执行失败", "failureCode", code));
             closed = true;
         }
 

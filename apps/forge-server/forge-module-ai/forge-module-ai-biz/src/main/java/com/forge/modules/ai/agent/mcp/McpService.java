@@ -317,7 +317,7 @@ public class McpService {
             trace.limitedUntil(failure.retryEpochSecond());
             // 仓库核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
             if (failure.verificationHost != null) return missing(tool, failure.reason, failure.verificationMessage());
-            if (timeoutDetail != null) return missing(tool, timeoutDetail + "，已耗时 " + trace.elapsed() + " 毫秒");
+            if (timeoutDetail != null) return missing(tool, failure.reason, timeoutDetail + "，已耗时 " + trace.elapsed() + " 毫秒");
             return missing(tool, failure.reason);
         } catch (BusinessException denied) {
             result = Reason.DENIED.name();
@@ -407,7 +407,10 @@ public class McpService {
     }
 
     private static Outcome missing(String tool, Reason reason, String message) {
-        // Agent 按 403 识别 ACCESS_DENIED。只传本地提示，审计仍由 finally 收尾，管理端试查沿用 Outcome。
+        // 用结构化业务码区分失权和超时。保留本地诊断信息，进度卡只投影分类，管理端试查沿用 Outcome。
+        if (AGENT_CALL.equals(tool) && reason == Reason.TIMEOUT) {
+            throw new BusinessException(504, message + "。");
+        }
         if (AGENT_CALL.equals(tool) && reason == Reason.DENIED) {
             throw new BusinessException(403, message + "。");
         }

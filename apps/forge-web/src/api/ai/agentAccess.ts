@@ -60,6 +60,6 @@ export const agentAccessApi = {
   updateKnowledge: (id: number, revision: number, documentIds: (number | string)[]) =>
     request.put<void>(url(id) + 'knowledge', { revision, documentIds }),
   /** 按运行步骤和从零开始的序号定位片段，引用失效时接口拒绝读取。 */
-  citation: (id: number | string, stepId: number, index: number) =>
+  citation: (id: number | string, stepId: number | string, index: number) =>
     request.get<CitationExcerpt>(url(id) + 'citations/' + stepId + '/' + index).then(res => res.data)
 }

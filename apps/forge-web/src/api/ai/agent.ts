@@ -1,5 +1,6 @@
 import request, { request as apiRequest } from '@/utils/request'
 import type { MethodSelection } from './assistant'
+import type { KnowledgeCitation } from './agentAccess'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
 /** SSE、审批恢复和对话历史共用的事件。seq 仅在本次运行内唯一，阶段更新沿用工具序号。 */
@@ -85,6 +86,46 @@ export interface ChatApprovalDecision {
   comment?: string
 }
 
+/** 对话中的安全提示码。读取失败和网络断开没有工具执行结论。 */
+export type ChatIssue = 'ACCESS_DENIED' | 'REJECTED' | 'TIMEOUT' | 'TOOL_FAILED' | 'MODEL_ERROR'
+  | 'RUN_FAILED' | 'CANCELLED' | 'UNCERTAIN' | 'DUPLICATE' | 'REFUSED'
+
+/** 本次实际调用的本地标题和可核实的引用。仅点击某个位置后再校验并加载片段。 */
+export interface ChatToolSource {
+  stepId: string
+  seq: number
+  agentId: string
+  title: string
+  mcp: boolean
+  success: boolean
+  citations: (KnowledgeCitation & { index: number })[]
+}
+
+/** 本人运行的授权来源。retryTarget 缺失时不能重试，modelSteps 仅统计有模型编号的归档步骤。 */
+export interface AgentChatSources {
+  runId: string
+  issue?: ChatIssue | null
+  retryTarget?: { team: boolean; code: string; name: string } | null
+  retryOfRunId?: string | null
+  retryRunId?: string | null
+  skills: { roleId?: string | null; ref: string; name: string }[]
+  tools: ChatToolSource[]
+  restricted: boolean
+  diagnostics: boolean
+  modelSteps: number
+  tokensIn: number
+  tokensOut: number
+}
+
+/** 用户核对目标、文本和影响后产生的请求。禁止携带旧图片、个人方法和调用参数。 */
+export interface ConfirmedRetry {
+  retryOfRunId: string
+  confirmed: true
+  agentCode?: string
+  teamCode?: string
+  content: string
+}
+
 /** Agent 运行记录 */
 export interface AgentRun {
   id: number
@@ -96,10 +137,14 @@ export interface AgentRun {
   triggerType: 'CONVERSATION' | 'MANUAL' | 'SCHEDULED' | 'BUSINESS'
   /** 历史与轮询只含最近一张工具待办的结论，办理详情按需读取。 */
   chatApproval?: ChatApprovalState | null
+  /** 对话历史按当时的模型、工具与审批结果汇总。 */
+  chatIssue?: ChatIssue | null
+  /** 仅主动重试时记录原运行编号。 */
+  retryOfRunId?: string | number | null
   status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT' | 'CANCELLED'
   lastNode: string | null
   errorMsg: string | null
-  /** 业务运行的失败分类，旧运行可能省略。 */
+  /** 业务或对话运行的失败分类，旧运行可能省略。 */
   failureCode?: string | null
   /** 本轮技能指纹、业务阶段、提示词指纹和预算 JSON，旧运行可以为空。 */
   executionProfile?: string | null
@@ -292,6 +337,9 @@ export const getAgentSteps = (runId: number | string) => agentApi.getSteps(runId
 /** 按原编号只读加载本人对话的展示事件。避免为卡片下载运行审计中的原始输入输出。 */
 export const getAgentChatProgress = (runId: number | string) =>
   apiRequest.get<AgentEventFrame[]>(`/ai/agent/run/${runId}/progress`, { silent: true }).then(res => res.data)
+/** 只读展开一次对话的真实来源，受限或已变更的资源不返回正文和定位。 */
+export const getAgentChatSources = (runId: string | number) =>
+  apiRequest.get<AgentChatSources>(`/ai/agent/run/${runId}/sources`, { silent: true }).then(res => res.data)
 /** 加载本人本次暂停的审批范围。无办理资格时仅可见状态。 */
 export const getChatApproval = (runId: string | number) =>
   apiRequest.get<ChatApprovalReview>(`/ai/agent/run/${runId}/approval`, { silent: true }).then(res => res.data)
@@ -312,13 +360,16 @@ export const streamAgentChat = (
     content: string
     images?: string[]
     personalMethod?: MethodSelection
-  },
+    retryOfRunId?: never
+  } | (ConfirmedRetry & { conversationId: number }),
   onEvent: (frame: AgentEventFrame) => void,
   onError?: (message: string) => void,
   signal?: AbortSignal
 ) => {
   const token = localStorage.getItem('token') || ''
-  return fetch('/admin-api/ai/agent/chat/stream', {
+  // 重试走单独的确认入口。网络失败时不重发，也不能降级成普通提问。
+  const endpoint = body.retryOfRunId != null ? 'retry' : 'stream'
+  return fetch('/admin-api/ai/agent/chat/' + endpoint, {
     signal,
     method: 'POST',
     headers: {
@@ -328,6 +379,20 @@ export const streamAgentChat = (
     },
     body: JSON.stringify(body)
   }).then(async (response) => {
+    // 权限或参数错误可能经统一拦截器返回 HTTP 200 的 JSON。只映射错误码，绝不渲染后台异常正文。
+    if (response.headers?.get('content-type')?.includes('application/json') || [401, 403, 404, 409].includes(response.status)) {
+      const result = await response.json().catch(() => null)
+      const code = Number(result?.code ?? response.status)
+      if ([400, 401, 403, 404, 409].includes(code)) {
+        onEvent({ event: 'ERROR', node: null, name: 'run', data: {
+          failureCode: code === 409 ? 'DUPLICATE' : code === 400 ? 'REFUSED' : 'ACCESS_DENIED'
+        } })
+      } else {
+        // 网关或服务异常时不能断言服务端未收到请求。
+        onError?.('暂时无法确认执行结果')
+      }
+      return
+    }
     if (!response.ok || !response.body) {
       onError?.(`请求失败: ${response.status}`)
       return

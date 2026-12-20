@@ -688,6 +688,7 @@ class McpIntegrationTest {
         assertEquals("DENIED", api.setting().getData().calls().getFirst().resultCode());
         assertEquals(2, calls.get());
         var timeout = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
+        assertEquals(504, timeout.getCode());
         assertTrue(timeout.getMessage().contains("api.github.com"));
         var timedOut = api.setting().getData().calls().getFirst();
         assertEquals("TIMEOUT", timedOut.resultCode());

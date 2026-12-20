@@ -97,17 +97,20 @@
                     :run-id="item.runId" :state="item.status" :todo="item.approval"
                     @ready="revealApproval(index)"
                     @decided="approvalDecided(item, $event)" />
-                  <template v-if="item.answer">
-                    <MarkdownRenderer :content="item.answer" />
-                    <div v-if="item.status === 'DONE' && item.runId" class="answer-actions">
+                  <MarkdownRenderer v-if="item.answer" :content="item.answer" />
+                  <AgentTurnActions v-if="item.runId && ['DONE', 'FAILED', 'LOST'].includes(item.status)"
+                    :key="item.runId" :item="item" :run-id="item.runId" :archived="!!item.archived"
+                    :question="agentSessions[index - 1]?.content || ''" :busy="busy"
+                    @refresh="refreshRun(item)" @retry="handleAgentSend($event, item)">
+                    <template v-if="item.status === 'DONE' && item.answer">
                       <MemoryAction :run-id="item.runId" />
                       <ExperienceAction :run-id="item.runId" />
                       <el-button v-if="allowed && canViewAgent" link type="primary" size="small"
-                        @click="assistant.inspect({ runId: item.runId })">
-本轮参考
-</el-button>
-                    </div>
-                  </template>
+                        title="查看本轮参考的个人记忆和方法" @click="assistant.inspect({ runId: item.runId })">
+                        记忆与方法
+                      </el-button>
+                    </template>
+                  </AgentTurnActions>
                 </div>
               </template>
             </div>
@@ -231,6 +234,7 @@ import type { ModelConfigResponse } from '@/api/ai/model'
 import type { ConversationResponse, MessageResponse } from '@/api/ai/chat'
 import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import AgentTurnActions from './components/AgentTurnActions.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
 import AgentApprovalCard from './components/AgentApprovalCard.vue'
 import { useAgentProgress, type AgentSessionItem } from './useAgentProgress'
@@ -242,7 +246,7 @@ import MemoryAction from './components/MemoryAction.vue'
 import AssistantTurnDialog from './components/AssistantTurnDialog.vue'
 import { useChatAssistant, agentCodeFor } from './useChatAssistant'
 import { getAgentConfigs, streamAgentChat, getAgentRuns, getAgentConversations, agentApi } from '@/api/ai/agent'
-import type { AgentConfig, AgentConversation } from '@/api/ai/agent'
+import type { AgentConfig, AgentConversation, ConfirmedRetry } from '@/api/ai/agent'
 import { getAgentTeams } from '@/api/ai/agentTeam'
 import type { AgentTeam } from '@/api/ai/agentTeam'
 
@@ -385,7 +389,7 @@ const selectedTeamCode = computed(() =>
 const agentImages = ref<string[]>([])
 const imageInputRef = ref<HTMLInputElement | null>(null)
 
-const { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided } =
+const { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided, refreshRun } =
   useAgentProgress(canViewAgent, () => scrollToBottom())
 const agentConversations = ref<AgentConversation[]>([])
 const agentHistoryLoading = ref(false)
@@ -573,6 +577,7 @@ const loadAgentHistory = async (conversationId?: number) => {
     // 用户可能在请求期间打开另一段会话。
     if (token !== identity || currentAgentConversationId.value !== conversationId) return
     const runs = (result.records || []).slice().reverse()
+    const retries = new Map(runs.filter(run => run.retryOfRunId).map(run => [String(run.retryOfRunId), run.id]))
     for (const run of runs) {
       agentSessions.value.push({
         role: 'user', content: run.inputSummary || '', steps: [], answer: '', status: 'DONE'
@@ -580,7 +585,8 @@ const loadAgentHistory = async (conversationId?: number) => {
       // 只在展开时读取本人可看的步骤，尚在审批的历史运行也可回看已归档部分。
       const reply: AgentSessionItem = reactive({
         role: 'assistant', runId: run.id, content: '', steps: [], answer: run.finalAnswer || '', status: 'DONE',
-        history: 'idle', approval: run.chatApproval || undefined
+        archived: true, history: 'idle', approval: run.chatApproval || undefined, issue: run.chatIssue ?? undefined,
+        retryOfRunId: run.retryOfRunId ?? undefined, retryRunId: retries.get(String(run.id))
       })
       if (run.status === 'WAITING_APPROVAL') {
         reply.status = 'WAITING'
@@ -680,12 +686,15 @@ watch([() => userStore.tenantId, () => userStore.userInfo?.userId], () => {
   inputMessage.value = ''
 }, { flush: 'sync' })
 
-const handleAgentSend = async () => {
-  const content = inputMessage.value.trim()
-  if (!content || !selectedAgentTarget.value || isStreaming.value) return
+// 主动重试仅提交用户核对过的原目标和文本。保留编辑区草稿，不使用当前选择的其他 Agent 或个人方法。
+const handleAgentSend = async (retry?: ConfirmedRetry, original?: AgentSessionItem) => {
+  const content = retry ? retry.content : inputMessage.value.trim()
+  if (!content || busy.value || (!retry && !selectedAgentTarget.value)) return
+  if (retry && (!original || !agentSessions.value.includes(original) || String(original.runId) !== retry.retryOfRunId
+    || !currentAgentConversationId.value || original.retryRunId || !canViewAgent.value || !hasPermission('ai:agent:run'))) return
   const token = identity
   isStreaming.value = true
-  const images = [...agentImages.value]
+  const images = retry ? [] : [...agentImages.value]
   // 等会话预留成功后才消费输入和方法，预留失败允许用户原样重试。
   if (!currentAgentConversationId.value) {
     try {
@@ -695,19 +704,23 @@ const handleAgentSend = async () => {
       return
     }
   }
-  const personalMethod = assistant.consume()
-  inputMessage.value = ''
-  agentImages.value = []
+  const personalMethod = retry ? undefined : assistant.consume()
+  if (!retry) {
+    inputMessage.value = ''
+    agentImages.value = []
+  }
   stream = new AbortController()
 
   agentSessions.value.push({ role: 'user', content, images, steps: [], answer: '', status: 'RUNNING' })
   // reactive：SSE/审批轮询等异步回调会跨渲染周期修改该对象，普通对象不触发视图更新
-  const reply: AgentSessionItem = reactive({ role: 'assistant', content: '', steps: [], answer: '', status: 'RUNNING' })
+  const reply: AgentSessionItem = reactive({
+    role: 'assistant', content: '', steps: [], answer: '', status: 'RUNNING', retryOfRunId: retry?.retryOfRunId
+  })
   agentSessions.value.push(reply)
   scrollToBottom()
 
   await streamAgentChat(
-    {
+    retry ? { ...retry, conversationId: currentAgentConversationId.value! } : {
       agentCode: selectedAgentCode.value || undefined,
       teamCode: selectedTeamCode.value || undefined,
       conversationId: currentAgentConversationId.value,
@@ -716,7 +729,9 @@ const handleAgentSend = async () => {
       personalMethod
     },
     (frame) => {
-      if (token === identity) applyAgentFrame(reply, frame)
+      if (token !== identity) return
+      applyAgentFrame(reply, frame)
+      if (original && reply.runId) original.retryRunId = reply.runId
     },
     () => {
       if (token === identity) streamClosed(reply)
@@ -731,7 +746,7 @@ const handleAgentSend = async () => {
   loadAgentConversations()
   // 首轮成功完成后 AI 生成会话标题（后端保留「Agent：」前缀；异步静默）
   const agentConvId = currentAgentConversationId.value
-  if (agentConvId && reply.status === 'DONE') {
+  if (!retry && agentConvId && reply.status === 'DONE') {
     const currentTitle = agentConversations.value.find(c => c.conversationId === agentConvId)?.title
     maybeGenerateTitle(agentConvId, content, currentTitle, (title) => {
       const item = agentConversations.value.find(c => c.conversationId === agentConvId)
