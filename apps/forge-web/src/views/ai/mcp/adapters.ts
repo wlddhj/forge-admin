@@ -51,6 +51,12 @@ const github: McpViewAdapter = {
 }
 const adapters = [github]
 
+/** 对话审批只使用本地适配器的中文字段名。未适配字段原样展示，不能丢失待确认参数。 */
+export function mcpParameterLabel(id: string | null | undefined, field: string) {
+  const labels = adapters.find(adapter => adapter.id === id)?.labels
+  return labels && Object.prototype.hasOwnProperty.call(labels, field) ? labels[field] : field
+}
+
 /** 已保存服务按后端标识选择展示规则，避免依赖仅登记人员可见的地址。仅旧版接口缺少标识时兼容历史表单。 */
 export function mcpViewAdapter(row: McpService) {
   if (row.adapter != null) return adapters.find(adapter => adapter.id === row.adapter)

@@ -246,7 +246,8 @@ public class MysqlCheckpointSaver extends AbstractCheckpointSaver {
         }
     }
 
-    private Map<String, Object> fromJson(String json) {
+    /** 审批预览与恢复必须按相同的数值类型读取检查点。 */
+    static Map<String, Object> fromJson(String json) {
         try {
             return STATE_MAPPER.readValue(json,
                     STATE_MAPPER.getTypeFactory().constructMapType(Map.class, String.class, Object.class));

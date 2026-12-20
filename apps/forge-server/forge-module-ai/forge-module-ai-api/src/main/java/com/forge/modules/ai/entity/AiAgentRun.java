@@ -1,11 +1,13 @@
 package com.forge.modules.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.forge.framework.tenant.core.db.TenantBaseDO;
+import com.forge.modules.ai.dto.agent.ChatApprovalDtos;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -74,6 +76,10 @@ public class AiAgentRun extends TenantBaseDO {
     private Integer deleted;
 
     /** 团队名称（查询时填充，非表字段） */
-    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    @TableField(exist = false)
     private String teamName;
+
+    /** 仅本人对话回看和状态同步时填充，审批结果与运行终态分别展示。 */
+    @TableField(exist = false)
+    private ChatApprovalDtos.State chatApproval;
 }

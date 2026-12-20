@@ -12,6 +12,7 @@ import com.forge.modules.ai.agent.bot.BotReportDelivery;
 import com.forge.modules.ai.agent.command.AgentOperationService;
 import com.forge.modules.ai.agent.job.JobAccess;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.dto.agent.ChatApprovalDtos;
 import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentRunStep;
@@ -78,6 +79,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
         wrapper.orderByDesc(AiAgentRun::getId);
         Page<AiAgentRun> page = runMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
         fillTeamNames(page.getRecords());
+        if ("CONVERSATION".equals(triggerType) && conversationId != null) fillChatApprovals(page.getRecords());
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("records", page.getRecords());
         result.put("total", page.getTotal());
@@ -137,7 +139,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     }
 
     @Override
-    public List<AgentProgressFrame> getChatProgress(Long runId) {
+    public AiAgentRun requireOwnedChatRun(Long runId) {
         // 个人卡片仅允许调用人读取，管理身份、定时任务执行授权和审计权限不能扩大到他人对话。
         Long owner = AiPersonalAccess.requireUserId();
         Long tenant = TenantContextHolder.getTenantId();
@@ -149,6 +151,12 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
                 || tenant != null && !tenant.equals(run.getTenantId())) {
             throw new BusinessException(404, "运行记录不存在");
         }
+        return run;
+    }
+
+    @Override
+    public List<AgentProgressFrame> getChatProgress(Long runId) {
+        var run = requireOwnedChatRun(runId);
         return runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
                         .eq(AiAgentRunStep::getRunId, runId)
                         .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
@@ -161,7 +169,31 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     public AiAgentRun getRun(Long id) {
         AiAgentRun run = requireReadableRun(id);
         fillTeamNames(List.of(run));
+        fillChatApprovals(List.of(run));
         return run;
+    }
+
+    /** 同一运行可多次暂停。批量查询最后一张通用待办，历史和轮询均不读取参数、意见或指派的业务待办。 */
+    private void fillChatApprovals(List<AiAgentRun> runs) {
+        Long actor = SecurityHelper.getCurrentUserId();
+        Long tenant = TenantContextHolder.getTenantId();
+        if (actor == null || actor <= 0 || TenantContextHolder.isIgnore()
+                || tenant == null && Boolean.TRUE.equals(tenants.getEnable())) return;
+        var own = runs.stream().filter(run -> "CONVERSATION".equals(run.getTriggerType())
+                        && actor.equals(run.getUserId()) && (tenant == null || tenant.equals(run.getTenantId())))
+                .collect(Collectors.toMap(AiAgentRun::getId, Function.identity()));
+        if (own.isEmpty()) return;
+        var rows = todoMapper.selectList(new LambdaQueryWrapper<AiAgentTodo>()
+                .select(AiAgentTodo::getId, AiAgentTodo::getRunId, AiAgentTodo::getStatus)
+                .eq(tenant != null, AiAgentTodo::getTenantId, tenant)
+                .in(AiAgentTodo::getRunId, own.keySet()).isNull(AiAgentTodo::getApproverIds)
+                .orderByDesc(AiAgentTodo::getId));
+        for (var todo : rows) {
+            var target = own.get(todo.getRunId());
+            if (target.getChatApproval() == null) {
+                target.setChatApproval(new ChatApprovalDtos.State(target.getId().toString(), todo.getId().toString(), todo.getStatus()));
+            }
+        }
     }
 
     /**

@@ -31,7 +31,7 @@ public final class AgentChatProgress {
                 if (event.type() == Type.FINAL && event.payload().get("answer") instanceof String answer) {
                     data.put("answer", answer);
                 } else if (event.type() == Type.APPROVAL_REQUIRED && event.payload().get("todoId") instanceof Number id) {
-                    data.put("todoId", id);
+                    data.put("todoId", id.toString());
                 } else if (event.type() == Type.ERROR) {
                     data.put("message", "Agent 执行失败");
                 }

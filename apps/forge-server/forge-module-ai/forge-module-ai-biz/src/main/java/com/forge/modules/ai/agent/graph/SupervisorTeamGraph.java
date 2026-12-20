@@ -82,7 +82,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     /** 子图内：专家最终汇报文本（expert_pool 读取后并入 AGENT_REPORTS） */
     private static final String SUB_REPORT = "subReport";
     /** 子图内：分派上下文（独立于外层，避免并行专家互染） */
-    private static final String SUB_DISPATCH = "subDispatch";
+    /** 专家子图的冻结分派。审批预览从同一检查点读取专家身份。 */
+    public static final String SUB_DISPATCH = "subDispatch";
 
     private final LlmClient llmClient;
     private final ObjectMapper objectMapper;
@@ -539,7 +540,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         });
     }
 
-    private static String subThreadId(Long runId, int round, int index) {
+    /** 由外层检查点定位本轮子图，审批预览与执行恢复必须使用同一线程编号。 */
+    public static String subThreadId(Long runId, int round, int index) {
         return "run-" + runId + "-exp-" + round + "-" + index;
     }
 

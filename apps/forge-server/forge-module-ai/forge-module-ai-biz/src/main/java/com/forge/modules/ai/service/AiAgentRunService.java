@@ -36,6 +36,9 @@ public interface AiAgentRunService {
     /** 仅限当前租户本人的对话运行。按序号回放展示事件，不恢复执行或查询外部服务。 */
     List<AgentProgressFrame> getChatProgress(Long runId);
 
+    /** 限定当前租户的本人对话，不接受调度授权或管理员代读。其他情况统一返回 404。 */
+    AiAgentRun requireOwnedChatRun(Long runId);
+
     /** 按编号读取获授权的运行详情。定时任务须核验原执行记录，不接受前端声明的权限。 */
     AiAgentRun getRun(Long id);
 

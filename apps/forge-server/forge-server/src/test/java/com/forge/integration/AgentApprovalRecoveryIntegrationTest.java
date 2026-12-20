@@ -20,6 +20,7 @@ import com.forge.modules.ai.agent.graph.MultimodalSupport;
 import com.forge.modules.ai.agent.graph.PromptBudgeter;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.graph.ToolParallelExecutor;
+import com.forge.modules.ai.agent.kernel.AgentApprovalPreview;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
 import com.forge.modules.ai.agent.kernel.AgentGraphRegistry;
@@ -38,9 +39,11 @@ import com.forge.modules.ai.agent.tools.AssistantToolAccess;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.controller.admin.AgentAccessController;
+import com.forge.modules.ai.controller.admin.AgentChatApprovalController;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
+import com.forge.modules.ai.dto.agent.ChatApprovalDtos.Decision;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Origin;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.agent.tools.TableColumnSchemaCache;
@@ -98,6 +101,7 @@ import com.forge.modules.system.service.SysAttachmentService;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
+import com.forge.modules.ai.service.AgentChatApprovalService;
 import com.forge.modules.ai.service.impl.AiAgentRunServiceImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -133,6 +137,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -171,6 +176,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private AiDocumentMapper documents;
     private final AtomicBoolean canReadDocuments = new AtomicBoolean(true);
     private AiAgentRunServiceImpl inbox;
+    private AgentChatApprovalService chatApprovals;
     private AiAgentConfig config;
     private AiAgentTeam team;
     private AiAgentTeamMember member;
@@ -235,7 +241,6 @@ class AgentApprovalRecoveryIntegrationTest {
         }).when(restartableSaver).upsert(any());
         // 忽略提交后通知，模拟提交成功后进程立即退出。
         queue = new AgentApprovalQueue(resumeRows, event -> {}, manager);
-        inbox = new AiAgentRunServiceImpl(runs, steps, todos, null, null, queue, null, tenants, null);
 
         var props = new AgentProperties();
         var parser = new DecisionJsonParser(json);
@@ -285,6 +290,8 @@ class AgentApprovalRecoveryIntegrationTest {
 
         var teams = mock(AiAgentTeamMapper.class);
         when(teams.selectById(5L)).thenReturn(team);
+        when(teams.selectBatchIds(any())).thenReturn(List.of(team));
+        inbox = new AiAgentRunServiceImpl(runs, steps, todos, teams, null, queue, null, tenants, null);
         var members = mock(AiAgentTeamMemberMapper.class);
         when(members.selectList(any())).thenReturn(List.of(member));
         var roles = session.getMapper(AiAgentTeamMemberMapper.class);
@@ -292,12 +299,15 @@ class AgentApprovalRecoveryIntegrationTest {
         var bindings = session.getMapper(AiAgentAccessMapper.class);
         documents = session.getMapper(AiDocumentMapper.class);
         doAnswer(call -> {
-            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:run"));
+            SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("caller", null,
+                    "ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject"));
             return null;
         }).when(actor).restore(USER, TENANT);
         var identities = new AssistantToolAccess(actor, tenants);
         var policy = new AgentAccessPolicy(bindings, documents, roles, tenants, identities);
         tools = new ToolRegistry(List.of(new TestTool(), new DocumentSearchTool(documents)), null, identities, policy);
+        chatApprovals = new AgentChatApprovalService(inbox, todos,
+                new AgentApprovalPreview(checkpoints, configs, teams, tools), identities);
         var catalog = new AgentToolCatalogService(tools, new AgentCatalog(List.of(), configs, json),
                 mock(AiAgentConfigService.class), json);
         access = new AgentAccessService(tenants, bindings, configs, documents, policy, catalog);
@@ -884,6 +894,7 @@ class AgentApprovalRecoveryIntegrationTest {
         when(tool.effect()).thenReturn(Effect.READ);
         when(tool.displayTitle()).thenReturn("Issue 列表");
         when(tool.serviceCode()).thenReturn("GITHUB");
+        when(tool.adapterId()).thenReturn(github ? "github" : "generic");
         when(tool.read(any(), any(Origin.class), any(), any())).thenAnswer(inv -> {
             // 审批恢复也必须保留本轮真实运行编号，不复用前一轮的调用来源。
             Origin origin = inv.getArgument(1);
@@ -903,7 +914,8 @@ class AgentApprovalRecoveryIntegrationTest {
         tools.setMcpProvider(provider);
         doAnswer(call -> {
             SecurityContextHolder.getContext().setAuthentication(
-                    new TestingAuthenticationToken("caller", null, "ai:agent:run", "ai:mcp:invoke"));
+                    new TestingAuthenticationToken("caller", null, "ai:agent:run", "ai:mcp:invoke",
+                            "ai:agent:query", "ai:agent:approve", "ai:agent:reject"));
             return null;
         }).when(actor).restore(USER, TENANT);
         var policy = access.tools(config.getId());
@@ -926,6 +938,179 @@ class AgentApprovalRecoveryIntegrationTest {
 
     private AiAgentRun chat(long conversation) {
         return runner.runStream(config, conversation, USER, "CONVERSATION", "检查记录", null, event -> {});
+    }
+
+    /** 审批与图执行分属不同事务。相同请求重复到达时，只能恢复原运行一次。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void chatDecisionUsesOriginalQueueAndHistory(boolean teamRun) {
+        stubDecisions(false);
+        Long id = start(teamRun).getId();
+        var todo = pending(id);
+        var card = chatApprovals.review(id);
+        assertTrue(card.canApprove() && card.canReject(), card.toString());
+        assertEquals(todo.getId().toString(), card.todo().todoId());
+        assertEquals("审批后读取", card.calls().getFirst().title());
+        assertEquals(teamRun ? "验收助手" : null, card.calls().getFirst().expert());
+        assertEquals(card.todo(), inbox.getRun(id).getChatApproval());
+        var decision = new Decision(todo.getId(), card.version(), true, "确认本次读取");
+        transaction.executeWithoutResult(tx -> assertEquals("APPROVED", chatApprovals.decide(id, decision).status()));
+        assertThrows(BusinessException.class, () -> transaction.executeWithoutResult(tx -> chatApprovals.decide(id, decision)));
+        assertEquals("QUEUED", resumeRows.selectById(todo.getId()).getStatus());
+        assertEquals("确认本次读取", todos.selectById(todo.getId()).getHandleComment());
+        assertEquals(0, toolCalls.get());
+        worker().recover();
+        worker().recover();
+        assertEquals(1, toolCalls.get());
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus());
+        assertEquals("APPROVED", inbox.getRun(id).getChatApproval().status());
+        assertTrue(chatApprovals.review(id).calls().isEmpty());
+    }
+
+    /** 同一服务重新授权或变更白名单后旧预览失效。驳回没有工具副作用，且不被运行成功覆盖。 */
+    @Test
+    void chatFirstScopeAndRevocationAreRechecked() {
+        String code = configureMcp(true, "FIRST");
+        Long id = chat(188L).getId();
+        var card = chatApprovals.review(id);
+        assertTrue(card.firstApproval() && card.canApprove(), card.toString());
+        assertTrue(card.calls().getFirst().title().contains("octocat/Hello-World"));
+        assertTrue(card.calls().getFirst().external());
+        assertFalse(card.toString().contains(code));
+        var todo = pending(id);
+        access.updateTools(config.getId(), new ToolUpdate(1, List.of()));
+        var stale = new Decision(todo.getId(), card.version(), true, null);
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> transaction.executeWithoutResult(tx -> chatApprovals.decide(id, stale))).getCode());
+        assertNotNull(pending(id));
+        assertNull(resumeRows.selectById(todo.getId()));
+        var revoked = chatApprovals.review(id);
+        assertFalse(revoked.canApprove());
+        assertTrue(revoked.unavailable() && revoked.calls().isEmpty() && revoked.canReject());
+        transaction.executeWithoutResult(tx -> chatApprovals.decide(id, new Decision(todo.getId(), revoked.version(), false, null)));
+        worker().recover();
+        assertEquals(0, toolCalls.get());
+        assertEquals("REJECTED", inbox.getRun(id).getChatApproval().status());
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus());
+    }
+
+    /** 通用权限、原始归属、候选人待办和待办版本互相独立，不能通过替换路径或请求体越权。 */
+    @Test
+    void chatApprovalRequiresOwnerActionAndCurrentTodo() {
+        stubDecisions(false);
+        Long id = start(false).getId();
+        var todo = pending(id);
+        var card = chatApprovals.review(id);
+        var decision = new Decision(todo.getId(), card.version(), true, null);
+        for (var invalid : List.of(new Decision(todo.getId() + 1, card.version(), true, null),
+                new Decision(todo.getId(), "0".repeat(64), true, null))) {
+            assertEquals(409, assertThrows(BusinessException.class,
+                    () -> transaction.executeWithoutResult(tx -> chatApprovals.decide(id, invalid))).getCode());
+        }
+        var security = SecurityContextHolder.getContext();
+        security.setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:query"));
+        var hidden = chatApprovals.review(id);
+        assertTrue(hidden.calls().isEmpty() && !hidden.canApprove() && !hidden.canReject());
+        assertNull(hidden.version());
+        security.setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:query", "ai:agent:reject"));
+        assertTrue(chatApprovals.review(id).canReject());
+        assertFalse(chatApprovals.review(id).canApprove());
+        assertEquals(403, assertThrows(BusinessException.class, () -> chatApprovals.decide(id, decision)).getCode());
+        security.setAuthentication(new TestingAuthenticationToken("caller", null, "ai:agent:query", "ai:agent:approve"));
+        assertFalse(chatApprovals.review(id).canReject());
+        UserContext.get().setUserId(USER + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> chatApprovals.review(id)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class, () -> chatApprovals.decide(id, decision)).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> chatApprovals.review(id)).getCode());
+        TenantContextHolder.setTenantId(TENANT);
+        jdbc.update("UPDATE ai_agent_todo SET approver_ids='[71]' WHERE id=?", todo.getId());
+        assertEquals(404, assertThrows(BusinessException.class, () -> chatApprovals.decide(id, decision)).getCode());
+        assertNotNull(pending(id));
+        assertNull(resumeRows.selectById(todo.getId()));
+        assertEquals(0, toolCalls.get());
+    }
+
+    /** 后续专家再次暂停时，上一张卡片即使在另一个浏览器中仍处于确认步骤也不能批准新待办。 */
+    @Test
+    void chatApprovalDoesNotTransferToTheNextExpertInterruption() {
+        stubDecisions(true);
+        Long id = start(true).getId();
+        var first = chatApprovals.review(id);
+        var decision = new Decision(pending(id).getId(), first.version(), true, null);
+        transaction.executeWithoutResult(tx -> chatApprovals.decide(id, decision));
+        worker().recover();
+        var second = chatApprovals.review(id);
+        assertTrue(second.canApprove());
+        assertNotEquals(first.todo().todoId(), second.todo().todoId());
+        assertNotEquals(first.version(), second.version());
+        assertEquals(second.todo(), inbox.getRun(id).getChatApproval());
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> transaction.executeWithoutResult(tx -> chatApprovals.decide(id, decision))).getCode());
+        transaction.executeWithoutResult(tx -> chatApprovals.decide(id,
+                new Decision(pending(id).getId(), second.version(), false, "不执行第二次")));
+        worker().recover();
+        assertEquals(1, toolCalls.get());
+        assertEquals("REJECTED", inbox.getRun(id).getChatApproval().status());
+    }
+
+    /** 预览只读取最新待批检查点。参数或白名单版本改变时，旧请求不能批准另一组内容。 */
+    @Test
+    void chatPreviewShowsOnlyDeclaredArgumentsAndRejectsDifferentVersions() {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenReturn(response("""
+                {"action":"tool","calls":[{"tool":"approval_read","args":{"query":"订单甲"}}]}
+                """));
+        Long id = start(false).getId();
+        var todo = pending(id);
+        var first = chatApprovals.review(id);
+        assertEquals(Map.of("query", "订单甲"), first.calls().getFirst().parameters());
+        access.updateTools(config.getId(), new ToolUpdate(0, List.of("approval_read")));
+        var refreshed = chatApprovals.review(id);
+        assertTrue(refreshed.canApprove());
+        assertNotEquals(first.version(), refreshed.version());
+        var stale = new Decision(todo.getId(), first.version(), true, null);
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> transaction.executeWithoutResult(tx -> chatApprovals.decide(id, stale))).getCode());
+        jdbc.update("UPDATE ai_agent_checkpoint SET state=REPLACE(state,'订单甲','订单乙') WHERE run_id=?", id);
+        var changed = chatApprovals.review(id);
+        assertNotEquals(refreshed.version(), changed.version());
+        assertEquals("订单乙", changed.calls().getFirst().parameters().get("query"));
+        jdbc.update("UPDATE ai_agent_checkpoint SET state=REPLACE(state,'订单乙','token=private') WHERE run_id=?", id);
+        var masked = chatApprovals.review(id);
+        assertTrue(masked.unavailable() && masked.calls().isEmpty() && masked.canReject() && !masked.canApprove());
+        assertFalse(masked.toString().contains("private"));
+        assertEquals(409, assertThrows(BusinessException.class, () -> transaction.executeWithoutResult(tx ->
+                chatApprovals.decide(id, new Decision(todo.getId(), masked.version(), true, null)))).getCode());
+        assertEquals(0, toolCalls.get());
+    }
+
+    /** 模拟另一节点刚刚撤销审批角色，本节点登录态暂时仍有权限。不能继续审批或读取参数。 */
+    @Test
+    void chatApprovalRequiresFreshRightsEvenIfTheRequestStillHasThem() {
+        stubDecisions(false);
+        Long id = start(false).getId();
+        var proxy = new ProxyFactory(new AgentChatApprovalController(chatApprovals));
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        var api = (AgentChatApprovalController) proxy.getProxy();
+        assertThrows(AccessDeniedException.class, () -> api.review(id));
+        SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("owner", null,
+                "ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject"));
+        var card = api.review(id).getData();
+        var decision = new Decision(pending(id).getId(), card.version(), true, null);
+        doAnswer(call -> {
+            SecurityContextHolder.getContext().setAuthentication(
+                    new TestingAuthenticationToken("caller", null, "ai:agent:query", "ai:agent:run"));
+            return null;
+        }).when(actor).restore(USER, TENANT);
+        var revoked = api.review(id).getData();
+        assertTrue(revoked.calls().isEmpty() && !revoked.canApprove() && !revoked.canReject());
+        assertEquals(403, assertThrows(BusinessException.class,
+                () -> transaction.executeWithoutResult(tx -> api.decide(id, decision))).getCode());
+        assertNotNull(pending(id));
+        assertEquals(0, toolCalls.get());
+        assertNull(resumeRows.selectById(decision.todoId()));
     }
 
     /** 实时和回看均保留一次工具调用的同一序号。回看禁止下发检查点、原始返回或其他人的步骤。 */
@@ -1214,7 +1399,8 @@ class AgentApprovalRecoveryIntegrationTest {
         @Override
         public AgentToolDefinition definition() {
             return new AgentToolDefinition("approval_read", "审批后读取", "test", AgentToolDefinition.Scope.CONVERSATION,
-                    Effect.READ, true, "读取合成测试记录", AgentToolDefinition.objectSchema(Map.of()));
+                    Effect.READ, true, "读取合成测试记录",
+                    AgentToolDefinition.objectSchema(Map.of("query", Map.of("type", "string"))));
         }
 
         @Override

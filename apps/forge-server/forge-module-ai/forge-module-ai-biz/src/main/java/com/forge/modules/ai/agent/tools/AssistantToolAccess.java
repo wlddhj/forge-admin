@@ -22,6 +22,15 @@ public class AssistantToolAccess {
 
     /** 在限定的租户上下文执行查询，退出时恢复线程原有的认证、用户和租户。 */
     public <T> T asCaller(ToolExecutionContext scope, Supplier<T> action) {
+        return withIdentity(scope, "ai:agent:run", action);
+    }
+
+    /** 对话审批用最新身份复核查询资格，办理动作还要分别检查权限。已失去执行权限时仍可驳回。 */
+    public <T> T asChatApprover(ToolExecutionContext scope, Supplier<T> action) {
+        return withIdentity(scope, "ai:agent:query", action);
+    }
+
+    private <T> T withIdentity(ToolExecutionContext scope, String required, Supplier<T> action) {
         Long tenantId = TenantContextHolder.getTenantId();
         boolean ignoreTenant = TenantContextHolder.isIgnore();
         if (scope == null || !scope.hasUser() || !Objects.equals(scope.tenantId(), tenantId)
@@ -38,8 +47,9 @@ public class AssistantToolAccess {
             // 入口权限可能在对话开始后撤回，专用工具按恢复后的权限判断。
             var auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth == null || auth.getAuthorities().stream()
-                    .noneMatch(authority -> "ai:agent:run".equals(authority.getAuthority()))) {
-                throw new BusinessException(403, "发起人已无 Agent 执行权限");
+                    .noneMatch(authority -> required.equals(authority.getAuthority()))) {
+                throw new BusinessException(403, "ai:agent:run".equals(required)
+                        ? "发起人已无 Agent 执行权限" : "发起人已无对话查询权限");
             }
             return action.get();
         } finally {

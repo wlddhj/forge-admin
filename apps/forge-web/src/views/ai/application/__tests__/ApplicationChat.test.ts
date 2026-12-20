@@ -9,7 +9,7 @@ import { prepareStart } from '../../assistant/start'
 const api = vi.hoisted(() => ({
   setting: vi.fn(), get: vi.fn(), models: vi.fn(), messages: vi.fn(), post: vi.fn(), turn: vi.fn(),
   list: vi.fn(), visit: vi.fn(), agents: vi.fn(), teams: vi.fn(), create: vi.fn(), stream: vi.fn(),
-  run: vi.fn(), steps: vi.fn(), runs: vi.fn(), listen: vi.fn()
+  run: vi.fn(), steps: vi.fn(), runs: vi.fn(), listen: vi.fn(), review: vi.fn(), decide: vi.fn()
 }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, permissions: [
   'ai:application:query', 'ai:chat:query', 'ai:chat:create', 'ai:agent:query', 'ai:agent:run', 'ai:team:query'
@@ -27,7 +27,8 @@ vi.mock('@/utils/sse', () => ({ createSSE: () => ({ connectPost: api.post, abort
 vi.mock('@/api/ai/application', () => ({ applicationApi: api }))
 vi.mock('@/api/ai/agent', () => ({
   getAgentConfigs: api.agents, getAgentConversations: async () => [], streamAgentChat: api.stream,
-  getAgentRun: api.run, getAgentChatProgress: api.steps, getAgentRuns: api.runs
+  getAgentRun: api.run, getAgentChatProgress: api.steps, getAgentRuns: api.runs,
+  getChatApproval: api.review, decideChatApproval: api.decide
 }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: api.teams }))
 vi.mock('@/api/ai/chat', () => ({ createConversation: api.create, getConversationMessages: api.messages, getConversationList: async () => ({ list: [] }) }))
@@ -68,6 +69,22 @@ const sendQuestion = async () => {
   await flushPromises()
 }
 
+const pending = { runId: '9007199254740995', todoId: '9007199254740997', status: 'PENDING' }
+const preview = {
+  todo: pending, canApprove: true, canReject: true, version: 'a'.repeat(64), firstApproval: true, unavailable: false,
+  calls: [{ title: 'GitHub · Issue 详情 · github/github-mcp-server', external: true,
+    adapter: 'github', parameters: { issue_number: '110' } }]
+}
+const startApproval = async (...rights: string[]) => {
+  store.userInfo.permissions.push(...rights)
+  api.stream.mockImplementation(async (_, send) => send({
+    event: 'APPROVAL_REQUIRED', data: { runId: pending.runId, todoId: pending.todoId }
+  }))
+  await enter('agent:7')
+  vi.useFakeTimers()
+  await sendQuestion()
+}
+
 describe('应用中心与个人助手进入对话', () => {
   beforeEach(() => {
     vi.resetAllMocks()
@@ -87,6 +104,127 @@ describe('应用中心与个人助手进入对话', () => {
     chat?.unmount()
     ElMessage.closeAll()
     vi.useRealTimers()
+  })
+
+  it('对话二次确认只提交一次，原运行完成后清除敏感参数，迟到的轮询不能重新开放审批', async () => {
+    const approved = { ...pending, status: 'APPROVED' }
+    let resolve!: (value: unknown) => void
+    api.review.mockResolvedValue(preview)
+    api.decide.mockReturnValue(new Promise(finish => { resolve = finish }))
+    api.run.mockResolvedValueOnce({ status: 'WAITING_APPROVAL', chatApproval: pending })
+      .mockResolvedValue({ status: 'SUCCEEDED', chatApproval: approved, finalAnswer: '工具查询已完成' })
+    api.steps.mockResolvedValue([])
+    await startApproval('ai:agent:approve', 'ai:agent:reject')
+    expect(chat.get('.approval-card').text()).toContain('Issue 编号')
+    expect(chat.text()).toContain('外部服务')
+    expect(chat.text()).toContain('首次审批')
+    await chat.get('.approve').trigger('click')
+    await chat.get('.confirmation textarea').setValue(' 同意读取 ')
+    expect(api.decide).not.toHaveBeenCalled()
+    const confirm = chat.get('.confirm')
+    await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+    expect(api.decide.mock.calls).toEqual([[pending.runId, {
+      todoId: pending.todoId, approved: true, version: preview.version, comment: '同意读取'
+    }]])
+    resolve(approved)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(chat.find('.approval-card').exists()).toBe(false)
+    expect(chat.text()).not.toContain('github/github-mcp-server')
+    expect(chat.get('.approval-result').text()).toContain('正在恢复原运行')
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(chat.text()).toContain('工具查询已完成')
+    expect(api.stream).toHaveBeenCalledTimes(1)
+    expect(api.steps.mock.calls).toEqual([[pending.runId]])
+  })
+
+  it('没有审批资格时不请求参数，只有驳回权限时不能通过，驳回结论与最终回答独立', async () => {
+    const rejected = { ...pending, status: 'REJECTED' }
+    api.review.mockResolvedValue(preview)
+    api.decide.mockResolvedValue(rejected)
+    api.run.mockResolvedValue({ status: 'SUCCEEDED', chatApproval: rejected, finalAnswer: '本次未查询' })
+    api.steps.mockResolvedValue([])
+    await startApproval()
+    expect(api.review).not.toHaveBeenCalled()
+    expect(chat.get('.approval-card').text()).toContain('等待有权限的审批人')
+    store.userInfo.permissions.push('ai:agent:reject')
+    await flushPromises()
+    expect(chat.find('.approve').exists()).toBe(false)
+    await chat.get('.reject').trigger('click')
+    await chat.get('.confirm').trigger('click')
+    await flushPromises()
+    expect(api.decide.mock.calls[0][1].approved).toBe(false)
+    expect(chat.text()).toContain('正在结束本轮调用')
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(chat.text()).toContain('本次未查询')
+    expect(chat.get('.approval-result dict-value-stub').attributes('value')).toBe('REJECTED')
+  })
+
+  it('提交超时只读刷新，另一节点已办理时不重复提交', async () => {
+    api.review.mockResolvedValueOnce(preview).mockResolvedValueOnce({ todo: { ...pending, status: 'APPROVED' } })
+    api.decide.mockRejectedValue(new Error('unknown'))
+    await startApproval('ai:agent:approve')
+    await chat.get('.approve').trigger('click')
+    await chat.get('.confirm').trigger('click')
+    await flushPromises()
+    expect(chat.text()).toContain('未能确认提交结果')
+    expect(chat.find('.approve').exists()).toBe(false)
+    await chat.get('.refresh').trigger('click')
+    await flushPromises()
+    expect(chat.text()).toContain('正在恢复原运行')
+    expect(api.review).toHaveBeenCalledTimes(2)
+    expect(api.decide).toHaveBeenCalledTimes(1)
+    expect(api.stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('连续提审要重新核对，前一张卡的确认、意见和重复推送不能覆盖新请求', async () => {
+    const next = { ...pending, todoId: '9007199254740998' }
+    api.review.mockResolvedValueOnce(preview).mockResolvedValueOnce({
+      ...preview, todo: next, version: 'b'.repeat(64), firstApproval: false, canApprove: false,
+      calls: [], unavailable: true
+    })
+    await startApproval('ai:agent:approve', 'ai:agent:reject')
+    await chat.get('.approve').trigger('click')
+    await chat.get('.confirmation textarea').setValue('第一轮')
+    const request = (todoId: string) => api.listen.mock.calls[0][0]({
+      type: 'AGENT_RUN_EVENT', relatedId: pending.runId,
+      content: JSON.stringify({ event: 'APPROVAL_REQUIRED', data: { runId: pending.runId, todoId } })
+    })
+    await request(next.todoId)
+    await flushPromises()
+    await request(pending.todoId)
+    api.run.mockResolvedValueOnce({ id: pending.runId, status: 'WAITING_APPROVAL', chatApproval: next })
+    await api.listen.mock.calls[0][0]({ type: 'AGENT_RUN_STATUS', relatedId: pending.runId })
+    await flushPromises()
+    expect(chat.text()).toContain(next.todoId)
+    expect(chat.text()).toContain('无法核对全部调用')
+    expect(chat.find('.approve').exists()).toBe(false)
+    expect(chat.find('.confirm').exists()).toBe(false)
+    await chat.get('.reject').trigger('click')
+    expect((chat.get('.confirmation textarea').element as HTMLTextAreaElement).value).toBe('')
+    expect(api.decide).not.toHaveBeenCalled()
+    expect(api.review).toHaveBeenCalledTimes(2)
+  })
+
+  it('历史中已处理的待办只显示结论，未办预览返回前切换租户丢弃旧请求', async () => {
+    let finish!: (value: unknown) => void
+    api.review.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    api.runs.mockResolvedValue({ records: [
+      { id: pending.runId, status: 'WAITING_APPROVAL', chatApproval: pending },
+      { id: '51', status: 'SUCCEEDED', chatApproval: { runId: '51', todoId: '41', status: 'REJECTED' } }
+    ] })
+    store.userInfo.permissions.push('ai:agent:approve')
+    await enter('agent:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    expect(chat.get('.approval-result').text()).toContain('待办 #41')
+    expect(api.review.mock.calls).toEqual([[pending.runId]])
+    store.tenantId = 8
+    finish(preview)
+    await flushPromises()
+    expect(chat.text()).not.toContain('github/github-mcp-server')
+    expect(chat.find('.approval-card').exists()).toBe(false)
+    expect(api.stream).not.toHaveBeenCalled()
   })
 
   it('另一节点处理审批后，轮询清除待办提示并补录缺失的工具结果，不重复实时步骤', async () => {

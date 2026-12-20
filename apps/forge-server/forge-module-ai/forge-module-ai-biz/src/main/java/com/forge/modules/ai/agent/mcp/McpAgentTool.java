@@ -98,6 +98,9 @@ public final class McpAgentTool implements AgentTool {
     /** 返回本轮服务编码，不在回看时解析可能已换仓的目录。 */
     public String serviceCode() { return row.code(); }
 
+    /** 用于对话审批展示本地参数名，浏览器不需要知道服务接入地址。 */
+    public String adapterId() { return adapter.id(); }
+
     /** 运行编号与审批方式只取注册表的执行上下文。可选回调只报告实际阶段，调用前后仍复核授权。 */
     public AgentToolOutput read(Map<String, Object> args, Origin origin, Runnable recheck, Consumer<Phase> progress) {
         var result = service.runTool(row, tool, args, origin, recheck, progress);

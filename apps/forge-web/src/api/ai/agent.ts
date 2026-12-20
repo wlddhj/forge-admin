@@ -59,6 +59,32 @@ export interface TenantAgentSkills extends AgentSkills {
   inherited: boolean
 }
 
+/** 本人对话最新的工具待办。编号保留十进制字符串，审批结论与工具、运行的结果分别显示。 */
+export interface ChatApprovalState {
+  runId: string
+  todoId: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+}
+
+/** 本次审批覆盖的完整调用范围。仅可办理时才有版本号，不能核对参数时只允许驳回。 */
+export interface ChatApprovalReview {
+  todo: ChatApprovalState
+  version: string | null
+  canApprove: boolean
+  canReject: boolean
+  firstApproval: boolean
+  unavailable: boolean
+  calls: Array<{ title: string; expert?: string | null; external: boolean; adapter?: string | null; parameters: Record<string, string> }>
+}
+
+/** 经用户二次确认的原待办。版本仅关联已查看的范围，不从浏览器提交工具名、参数或身份。 */
+export interface ChatApprovalDecision {
+  todoId: string
+  version: string
+  approved: boolean
+  comment?: string
+}
+
 /** Agent 运行记录 */
 export interface AgentRun {
   id: number
@@ -68,6 +94,8 @@ export interface AgentRun {
   conversationId: number | null
   userId: number
   triggerType: 'CONVERSATION' | 'MANUAL' | 'SCHEDULED' | 'BUSINESS'
+  /** 历史与轮询只含最近一张工具待办的结论，办理详情按需读取。 */
+  chatApproval?: ChatApprovalState | null
   status: 'RUNNING' | 'WAITING_APPROVAL' | 'SUCCEEDED' | 'FAILED' | 'INVALID_OUTPUT' | 'CANCELLED'
   lastNode: string | null
   errorMsg: string | null
@@ -264,6 +292,12 @@ export const getAgentSteps = (runId: number | string) => agentApi.getSteps(runId
 /** 按原编号只读加载本人对话的展示事件。避免为卡片下载运行审计中的原始输入输出。 */
 export const getAgentChatProgress = (runId: number | string) =>
   apiRequest.get<AgentEventFrame[]>(`/ai/agent/run/${runId}/progress`, { silent: true }).then(res => res.data)
+/** 加载本人本次暂停的审批范围。无办理资格时仅可见状态。 */
+export const getChatApproval = (runId: string | number) =>
+  apiRequest.get<ChatApprovalReview>(`/ai/agent/run/${runId}/approval`, { silent: true }).then(res => res.data)
+/** 原运行仅提交一次审批决定。提交结果未知时只读刷新，禁止自动重发。 */
+export const decideChatApproval = (runId: string | number, decision: ChatApprovalDecision) =>
+  apiRequest.post<ChatApprovalState>(`/ai/agent/run/${runId}/approval`, decision, { silent: true }).then(res => res.data)
 /** 读取运行详情，路由中的 ID 保持字符串。对话自动补读时静默，避免断网重复弹窗。 */
 export const getAgentRun = (id: number | string, silent = false) => agentApi.getRun(id, silent).then(res => res.data)
 export const getAgentTodos = (params: Parameters<typeof agentApi.pageTodos>[0]) =>

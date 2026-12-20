@@ -217,6 +217,11 @@ public class ToolRegistry {
         return scope == null ? null : scope.agent();
     }
 
+    /** 对话审批读取本次目录对应的白名单版本，未配置时为零。目录变更后旧确认请求失效。 */
+    public int accessRevision() {
+        return scope == null ? 0 : scope.revision();
+    }
+
     /** 审批中断和从检查点重建的待办均展示本地服务与仓库，不依赖模型解释参数去向。 */
     public String approvalLabel(String name) {
         var tool = tools.get(name);

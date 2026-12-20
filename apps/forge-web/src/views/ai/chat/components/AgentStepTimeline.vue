@@ -34,8 +34,7 @@
       </p>
       <p v-else-if="!steps.length && history === 'loaded'" class="message">本轮没有已记录的步骤。</p>
     </div>
-    <p v-if="state === 'WAITING'" class="message waiting">已生成待办，请在「人工待办」中处理。</p>
-    <p v-else-if="state === 'LOST'" class="message waiting">暂时无法确认执行结果，请稍后查看会话记录。</p>
+    <p v-if="state === 'LOST'" class="message waiting">暂时无法确认执行结果，请稍后查看会话记录。</p>
   </section>
 </template>
 

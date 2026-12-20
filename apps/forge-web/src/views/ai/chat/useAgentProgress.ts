@@ -1,5 +1,5 @@
 import { onUnmounted, ref, watch, type ComputedRef } from 'vue'
-import { getAgentChatProgress, getAgentRun, type AgentEventFrame, type AgentRun } from '@/api/ai/agent'
+import { getAgentChatProgress, getAgentRun, type AgentEventFrame, type AgentRun, type ChatApprovalState } from '@/api/ai/agent'
 import { useWebSocket } from '@/composables/useWebSocket'
 import { recordAgentStep, type AgentStep, type ReplyState } from './agentProgress'
 
@@ -13,6 +13,8 @@ export interface AgentSessionItem {
   answer: string
   status: ReplyState
   approvalNotice?: string
+  /** 只保留最近的待办编号和结论，参数预览仅保存在待确认卡片内。 */
+  approval?: ChatApprovalState
   syncing?: boolean
   history?: 'idle' | 'loading' | 'loaded' | 'error'
 }
@@ -58,8 +60,37 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     if (inFlight && current(reply) && finished(reply)) await loadProgress(reply)
   }
 
+  /** 同一运行可能连续提审，旧轮询和跨节点重复通知不能覆盖新待办或把已办状态退回待审批。 */
+  function acceptApproval(reply: AgentSessionItem, next: ChatApprovalState) {
+    if (!matches(reply, next.runId) || !/^[1-9]\d*$/.test(next.todoId)) return false
+    const prev = reply.approval
+    if (prev) {
+      const before = prev.todoId
+      const after = next.todoId
+      if (after.length < before.length || (after.length === before.length && after < before)) return false
+      if (after === before && prev.status !== 'PENDING' && prev.status !== next.status) return false
+    }
+    reply.approval = next
+    return true
+  }
+
+  /** 卡片只报告已办理结果，原恢复队列负责继续执行。轮询停止过的长待办在此重新开始只读同步。 */
+  function approvalDecided(reply: AgentSessionItem, decision: ChatApprovalState) {
+    if (!current(reply) || !canRead.value || decision.status === 'PENDING' || !acceptApproval(reply, decision)) return
+    if (finished(reply)) return
+    reply.status = 'RUNNING'
+    reply.syncing = false
+    reply.approvalNotice = undefined
+    follow(reply, true)
+    scroll()
+  }
+
   function applyRun(reply: AgentSessionItem, run: AgentRun) {
-    if (!current(reply) || !canRead.value || finished(reply) || (run.id != null && !matches(reply, run.id))) return
+    if (!current(reply) || !canRead.value || (run.id != null && !matches(reply, run.id))) return
+    const previous = reply.approval?.todoId
+    if (run.chatApproval && !acceptApproval(reply, run.chatApproval)) return
+    if (finished(reply)) return
+    if (run.status === 'WAITING_APPROVAL' && reply.approval && reply.approval.status !== 'PENDING') return
     if (run.status === 'SUCCEEDED') {
       reply.status = 'DONE'
       reply.answer = run.finalAnswer || reply.answer
@@ -68,8 +99,10 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.answer = run.status === 'CANCELLED' ? '本次运行已取消' : '本次运行未能完成'
     } else if (run.status === 'RUNNING' && reply.status === 'WAITING') {
       reply.status = 'RUNNING'
-      reply.approvalNotice = '人工审批已处理，正在更新执行结果…'
+      reply.approvalNotice = run.chatApproval ? undefined : '人工审批已处理，正在更新执行结果…'
     } else if (run.status === 'WAITING_APPROVAL') {
+      // 核对参数、填写意见或浏览旧消息时，连续相同的等待状态不应反复把用户拉到会话底部。
+      if (reply.status === 'WAITING' && previous === reply.approval?.todoId) return
       reply.status = 'WAITING'
       reply.syncing = false
       reply.approvalNotice = undefined
@@ -89,7 +122,8 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     let failures = 0
     const poll = async () => {
       if (!current(reply)) return
-      if (!finished(reply) && canRead.value) {
+      // 另一个页面办理后，完成推送可能先于轮询。补读审批结论，但不覆盖已收到的终态与回答。
+      if ((!finished(reply) || reply.approval?.status === 'PENDING') && canRead.value) {
         try {
           applyRun(reply, await getAgentRun(id, true))
           failures = 0
@@ -123,6 +157,8 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.runId = id
     }
     if (frame.event === 'THOUGHT' || frame.event === 'REASONING') return
+    if (frame.event === 'APPROVAL_REQUIRED' && reply.runId && data.todoId != null
+      && !acceptApproval(reply, { runId: String(reply.runId), todoId: String(data.todoId), status: 'PENDING' })) return
     reply.approvalNotice = undefined
     reply.syncing = false
     if (frame.event === 'FINAL') {
@@ -159,6 +195,13 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     const reply = agentSessions.value.find(item => item.role === 'assistant' && !finished(item) && matches(item, notice.relatedId))
     if (!reply) return
     if (notice.type === 'AGENT_RUN_STATUS' && reply.status === 'WAITING') {
+      // 通知本身没有待办编号。连续提审时前一轮通知可能迟到，先查原运行，不能据此撤掉下一张卡片。
+      if (reply.approval) {
+        try {
+          applyRun(reply, await getAgentRun(notice.relatedId, true))
+        } catch { /* 保持原卡片，等待下一次轮询 */ }
+        return
+      }
       reply.status = 'RUNNING'
       reply.approvalNotice = '人工审批已处理，正在更新执行结果…'
       scroll()
@@ -178,5 +221,5 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
     unsubscribe()
     clear()
   })
-  return { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress }
+  return { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided }
 }

@@ -93,6 +93,10 @@
                   </div>
                   <AgentStepTimeline :steps="item.steps" :state="item.status" :history="item.history"
                     :syncing="item.syncing" @load="loadProgress(item)" />
+                  <AgentApprovalCard v-if="item.runId && (item.status === 'WAITING' || item.approval)"
+                    :run-id="item.runId" :state="item.status" :todo="item.approval"
+                    @ready="revealApproval(index)"
+                    @decided="approvalDecided(item, $event)" />
                   <template v-if="item.answer">
                     <MarkdownRenderer :content="item.answer" />
                     <div v-if="item.status === 'DONE' && item.runId" class="answer-actions">
@@ -228,6 +232,7 @@ import type { ConversationResponse, MessageResponse } from '@/api/ai/chat'
 import { formatDateTime } from '@/utils/dateFormat'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import AgentStepTimeline from './components/AgentStepTimeline.vue'
+import AgentApprovalCard from './components/AgentApprovalCard.vue'
 import { useAgentProgress, type AgentSessionItem } from './useAgentProgress'
 import ChatHistory from './components/ChatHistory.vue'
 import ExperienceAction from '../components/ExperienceAction.vue'
@@ -380,7 +385,7 @@ const selectedTeamCode = computed(() =>
 const agentImages = ref<string[]>([])
 const imageInputRef = ref<HTMLInputElement | null>(null)
 
-const { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress } =
+const { agentSessions, applyAgentFrame, follow, streamClosed, loadProgress, approvalDecided } =
   useAgentProgress(canViewAgent, () => scrollToBottom())
 const agentConversations = ref<AgentConversation[]>([])
 const agentHistoryLoading = ref(false)
@@ -574,7 +579,8 @@ const loadAgentHistory = async (conversationId?: number) => {
       })
       // 只在展开时读取本人可看的步骤，尚在审批的历史运行也可回看已归档部分。
       const reply: AgentSessionItem = reactive({
-        role: 'assistant', runId: run.id, content: '', steps: [], answer: run.finalAnswer || '', status: 'DONE', history: 'idle'
+        role: 'assistant', runId: run.id, content: '', steps: [], answer: run.finalAnswer || '', status: 'DONE',
+        history: 'idle', approval: run.chatApproval || undefined
       })
       if (run.status === 'WAITING_APPROVAL') {
         reply.status = 'WAITING'
@@ -919,6 +925,14 @@ function finishStream() {
   isStreaming.value = false
   scrollToBottom()
   nextTick(() => inputRef.value?.focus())
+}
+
+// 审批明细异步展开后，只有仍停留在末尾的最新回复需要跟随。不能打断用户翻阅前面的消息。
+const revealApproval = (index: number) => {
+  const el = messageContainerRef.value
+  if (el && index === agentSessions.value.length - 1 && el.scrollHeight - el.scrollTop - el.clientHeight < 48) {
+    scrollToBottom()
+  }
 }
 
 const scrollToBottom = () => {
