@@ -311,7 +311,7 @@ class SupervisorTeamParallelTest {
             }
             return success("{\"action\":\"final\",\"answer\":\"unknown\"}");
         });
-        lenient().when(llmClient.stream(any(), any())).thenReturn(Flux.empty());
+        lenient().when(llmClient.streamFrames(any(), any())).thenReturn(Flux.empty());
         lenient().when(llmClient.chat(any(), any())).thenReturn(success("降级总结回答"));
 
         AiAgentRun run = runner.runTeamStream(team, null, 1L, "CONVERSATION", "分析数据", null, event -> {

@@ -54,6 +54,7 @@ import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.ScopedReadTool;
 import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.client.StreamFrame;
 import com.forge.modules.ai.client.NativeToolCalling;
 import com.forge.modules.ai.config.AiMetrics;
 import com.forge.modules.ai.config.AiModuleConfig;
@@ -125,6 +126,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionTemplate;
+import reactor.core.publisher.Flux;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -955,9 +957,9 @@ class AgentApprovalRecoveryIntegrationTest {
                     {"action":"tool","calls":[{"tool":"mcp_list_issues_12ab","args":{}}]}
                     """);
         });
-        when(llm.stream(any(), any())).thenAnswer(inv -> {
+        when(llm.streamFrames(any(), any())).thenAnswer(inv -> {
             prompts.add(inv.<ChatRequest>getArgument(0).getContent());
-            return reactor.core.publisher.Flux.just("{\"content\":\"核验完成\"}");
+            return Flux.just(StreamFrame.content("核验完成"), StreamFrame.done(31L, 7L));
         });
         return code;
     }
@@ -1226,7 +1228,12 @@ class AgentApprovalRecoveryIntegrationTest {
         worker().recover();
         assertEquals(3, toolCalls.get());
         assertEquals("SUCCEEDED", runs.selectById(retry.getId()).getStatus());
-        assertEquals(id.toString(), sources.read(retry.getId()).retryOfRunId());
+        // 决策样本没有用量。审批恢复后的总结末帧应只落入新运行，不能覆盖原来源。
+        var retried = sources.read(retry.getId());
+        assertEquals(id.toString(), retried.retryOfRunId());
+        assertEquals(31L, retried.tokensIn());
+        assertEquals(7L, retried.tokensOut());
+        assertEquals(source.tokensIn(), sources.read(id).tokensIn());
         assertEquals("TIMEOUT", sources.read(id).issue());
     }
 

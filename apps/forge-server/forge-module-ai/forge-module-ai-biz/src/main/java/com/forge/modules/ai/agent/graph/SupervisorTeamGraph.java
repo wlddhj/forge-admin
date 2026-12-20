@@ -1084,32 +1084,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             sb.append("各专家工作汇报：\n").append(promptBudgeter.renderReports(reports));
             sb.append("请综合以上专家汇报，给出完整、准确的最终回答。");
 
-            ChatRequest request = new ChatRequest();
-            request.setContent(ctx.references() + sb);
-            request.setTemperature(0.5);
-            StringBuilder answerBuf = new StringBuilder();
-            ctx.checkModelAccess();
-            llmClient.stream(ctx.budgeted(request), model)
-                    .doOnNext(frame -> {
-                        String delta = extractContentDelta(frame);
-                        if (delta != null && !delta.isEmpty()) {
-                            answerBuf.append(delta);
-                            if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
-                        }
-                    })
-                    .blockLast(ctx.limitWait(Duration.ofMillis(summaryTimeoutMs())));
-            String answer = answerBuf.toString();
-            if (answer.isBlank()) {
-                ctx.checkModelAccess();
-                // 流式回退前再次复核，等待期间可能已过期或撤回。
-                request.setContent(ctx.references() + sb);
-                ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
-                if (!Boolean.TRUE.equals(response.getSuccess())) {
-                    throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
-                }
-                answer = response.getContent() == null ? "" : response.getContent();
-                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
-            }
+            var summary = GraphSupport.summarize(ctx, llmClient, model, sb.toString(), summaryTimeoutMs(), delta -> {
+                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+            });
+            String answer = summary.answer();
             if (knowledge.searched()) {
                 answer = KnowledgeHistory.reports(state, ctx).answer(answer);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
@@ -1118,6 +1096,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     "seq", seq, "status", "SUCCESS",
                     "output", decisionJsonParser.truncate(answer),
                     "durationMs", System.currentTimeMillis() - start,
+                    "tokensIn", summary.tokensIn(), "tokensOut", summary.tokensOut(),
                     "modelId", model.getId()));
             return Map.of(AgentGraphState.FINAL_ANSWER, answer);
         });
@@ -1184,10 +1163,6 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             cur = cur.getCause();
         }
         return null;
-    }
-
-    private String extractContentDelta(String frame) {
-        return GraphSupport.extractContentDelta(frame, objectMapper);
     }
 
     private long summaryTimeoutMs() {

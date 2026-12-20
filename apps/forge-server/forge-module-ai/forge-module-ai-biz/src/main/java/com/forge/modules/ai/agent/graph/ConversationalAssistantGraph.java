@@ -596,34 +596,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             }
             sb.append("请基于以上信息给出完整、准确的最终回答。");
 
-            ChatRequest request = new ChatRequest();
-            request.setContent(ctx.references() + sb);
-            request.setTemperature(0.5);
-            // 流式总结：token 级 CONTENT 增量事件，前端打字机渲染
-            StringBuilder answerBuf = new StringBuilder();
-            ctx.checkModelAccess();
-            llmClient.stream(ctx.budgeted(request), model)
-                    .doOnNext(frame -> {
-                        String delta = extractContentDelta(frame);
-                        if (delta != null && !delta.isEmpty()) {
-                            answerBuf.append(delta);
-                            // 涉及文档时须先核验引用，再一次性发送最终答复。
-                            if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
-                        }
-                    })
-                    .blockLast(ctx.limitWait(java.time.Duration.ofMillis(summaryTimeoutMs())));
-            String answer = answerBuf.toString();
-            if (answer.isBlank()) {
-                ctx.checkModelAccess();
-                // 流式回退前再次复核，等待期间可能已过期或撤回。
-                request.setContent(ctx.references() + sb);
-                ChatResponse response = llmClient.chat(ctx.budgeted(request), model);
-                if (!Boolean.TRUE.equals(response.getSuccess())) {
-                    throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
-                }
-                answer = response.getContent() == null ? "" : response.getContent();
-                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
-            }
+            var summary = GraphSupport.summarize(ctx, llmClient, model, sb.toString(), summaryTimeoutMs(), delta -> {
+                if (!knowledge.searched()) ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+            });
+            String answer = summary.answer();
             if (knowledge.searched()) {
                 answer = KnowledgeHistory.read(state, ctx.getToolRegistry()).answer(answer);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", answer));
@@ -631,16 +607,10 @@ public class ConversationalAssistantGraph implements AgentGraphDefinition {
             ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", Map.of(
                     "seq", seq, "status", "SUCCESS", "output", decisionJsonParser.truncate(answer),
                     "durationMs", System.currentTimeMillis() - start,
+                    "tokensIn", summary.tokensIn(), "tokensOut", summary.tokensOut(),
                     "modelId", model.getId()));
             return Map.of(AgentGraphState.FINAL_ANSWER, answer);
         });
-    }
-
-    /**
-     * 从 LlmClient 的 SSE 帧字符串（{"content":"…"} / [DONE] / {"error":…}）提取文本增量
-     */
-    private String extractContentDelta(String frame) {
-        return GraphSupport.extractContentDelta(frame, objectMapper);
     }
 
     private long summaryTimeoutMs() {

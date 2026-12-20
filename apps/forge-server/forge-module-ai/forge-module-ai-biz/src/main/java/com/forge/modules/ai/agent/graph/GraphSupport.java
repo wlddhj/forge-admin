@@ -1,21 +1,22 @@
 package com.forge.modules.ai.agent.graph;
 
-import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.common.exception.BusinessException;
+import com.forge.modules.ai.agent.AgentChatIssue;
+import com.forge.modules.ai.agent.kernel.AgentGraphContext;
+import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
-import tools.jackson.databind.JsonNode;
+import com.forge.modules.ai.client.LlmClient;
+import com.forge.modules.ai.client.StreamFrame;
+import com.forge.modules.ai.dto.request.ChatRequest;
+import com.forge.modules.ai.entity.AiModelConfig;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
-/**
- * 两张编排图（单 Agent / Supervisor 团队）的共享静态工具组。
- * 历史背景：四个方法曾在两图各持一份逐字副本，describePendingCalls 已开始漂移
- * （团队版丢失"决策信息缺失"分支）——收敛为单一实现（评审修复第四批 §4.2）。
- *
- * @author forge-admin
- */
+/** 单 Agent 与团队图共用的审批明细、总结调用与节点参数处理。 */
 final class GraphSupport {
 
     private GraphSupport() {
@@ -58,24 +59,54 @@ final class GraphSupport {
         return sb.toString().trim();
     }
 
-    /**
-     * SSE 数据行 → 正文增量；[DONE]/坏帧返回 null；error 帧抛业务异常
-     */
-    static String extractContentDelta(String frame, ObjectMapper objectMapper) {
-        if (frame == null || "[DONE]".equals(frame.trim())) {
-            return null;
+    /** 总结步骤只记录模型实际返回的 token 数。缺失用量沿用步骤字段的零值，费用由独立账单结算。 */
+    record Summary(String answer, int tokensIn, int tokensOut) {}
+
+    /** 使用原生结束帧保留上游用量。只向调用方交付正文增量，知识引用仍由各图核验后统一推送。 */
+    static Summary summarize(AgentGraphContext ctx, LlmClient client, AiModelConfig model, String prompt,
+                             long timeoutMs, Consumer<String> onContent) {
+        ChatRequest request = new ChatRequest();
+        request.setTemperature(0.5);
+        ctx.checkModelAccess();
+        request.setContent(ctx.references() + prompt);
+        var text = new StringBuilder();
+        // 只取最终用量，避免重复累计流中的统计。传输异常不能当成空回答而再次调用模型。
+        var last = client.streamFrames(ctx.budgeted(request), model)
+                .onErrorMap(error -> {
+                    if (error instanceof BusinessException) return error;
+                    return "TIMEOUT".equals(AgentChatIssue.classify(error, false))
+                            ? new BusinessException(504, "流式总结超时")
+                            : new BusinessException(502, "流式总结失败");
+                })
+                .doOnNext(frame -> {
+                    if (frame.type() == StreamFrame.Type.CONTENT && frame.text() != null && !frame.text().isEmpty()) {
+                        text.append(frame.text());
+                        onContent.accept(frame.text());
+                    }
+                })
+                .filter(frame -> frame.type() == StreamFrame.Type.DONE)
+                .blockLast(ctx.limitWait(Duration.ofMillis(timeoutMs)));
+        int input = tokens(last == null ? null : last.promptTokens());
+        int output = tokens(last == null ? null : last.completionTokens());
+        String answer = text.toString();
+        if (!answer.isBlank()) return new Summary(answer, input, output);
+
+        // 空正文回退仍是同一个总结步骤。再次核验权限、重新读取参考资料，并计入两次调用的已知用量。
+        ctx.checkModelAccess();
+        request.setContent(ctx.references() + prompt);
+        var response = client.chat(ctx.budgeted(request), model);
+        if (!Boolean.TRUE.equals(response.getSuccess())) {
+            throw new BusinessException("总结模型调用失败: " + response.getErrorMessage());
         }
-        try {
-            JsonNode node = objectMapper.readTree(frame);
-            if (node.has("error") && node.path("error").asBoolean(false)) {
-                throw new BusinessException("流式总结失败: " + node.path("message").asText());
-            }
-            return node.path("content").asText("");
-        } catch (BusinessException e) {
-            throw e;
-        } catch (Exception e) {
-            return null;
-        }
+        answer = response.getContent() == null ? "" : response.getContent();
+        onContent.accept(answer);
+        return new Summary(answer, tokens((long) input + tokens(response.getInputTokens())),
+                tokens((long) output + tokens(response.getOutputTokens())));
+    }
+
+    /** 上游使用长整数，运行步骤使用非负 int，避免异常计数溢出成负数。 */
+    private static int tokens(Number value) {
+        return value == null ? 0 : (int) Math.clamp(value.longValue(), 0, Integer.MAX_VALUE);
     }
 
     /**
