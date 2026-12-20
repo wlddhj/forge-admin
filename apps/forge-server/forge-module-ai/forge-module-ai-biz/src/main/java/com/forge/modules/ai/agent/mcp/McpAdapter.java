@@ -34,7 +34,7 @@ class McpAdapter {
     }
 
     /** 表单只保存本地收窄的结构。旧版快照标记仅用于一致性校验，不能用于选择适配器。 */
-    Form form(JsonNode schema) {
+    Form form(String name, JsonNode schema) {
         return new Form(false, McpArguments.compile(schema), null, null);
     }
 
@@ -72,8 +72,8 @@ class McpAdapter {
         }
     }
 
-    /** 调用方已校验模型参数，适配器只能从已授权表单补充绑定的资源范围。 */
-    void inject(Form form, Map<String, Object> arguments) {}
+    /** 调用方已校验快照中的字段规则。按当前工具复核业务约束，只能从已授权表单补充绑定范围。 */
+    void inject(Tool tool, Map<String, Object> arguments) {}
 
     /** 仅用于进一步收窄输出字段。通用脱敏与长度限制始终生效。 */
     boolean includesResultField(String key) { return true; }
@@ -81,6 +81,9 @@ class McpAdapter {
     /** 所有服务的响应都需清理已识别的凭据格式，不能依赖响应来自哪家服务。 */
     String redact(String text) { return text; }
 
-    /** 给总结模型的来源说明只能使用可信的本地标题或已绑定的资源名。 */
-    String source(Form form, String title) { return title; }
+    /** 仅允许本地编写的调用说明，不能转发远端工具描述。 */
+    String guidance(String name) { return ""; }
+
+    /** 来源只可使用本地标题、已绑定的资源名和经校验的编号，不能直接拼接用户文本。 */
+    String source(Tool tool, String title, Map<String, Object> args) { return title; }
 }

@@ -32,7 +32,7 @@
             <dl v-if="Object.keys(call.parameters).length">
               <template v-for="(value, key) in call.parameters" :key="key">
                 <dt :title="key">{{ mcpParameterLabel(call.adapter, key) }}</dt>
-                <dd>{{ value === '' ? '（空字符串）' : value }}</dd>
+                <dd>{{ value === '' ? '（空字符串）' : mcpOptionLabel(call.adapter, key, value) }}</dd>
               </template>
             </dl>
             <div v-else class="hint">无额外参数</div>
@@ -74,7 +74,7 @@ import { decideChatApproval, getChatApproval, type ChatApprovalReview, type Chat
 import DictValue from '@/components/DictValue.vue'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
-import { mcpParameterLabel } from '../../mcp/adapters'
+import { mcpOptionLabel, mcpParameterLabel } from '../../mcp/adapters'
 import type { ReplyState } from '../agentProgress'
 
 /** 参数只在当前待办卡片内存活。明细就绪后通知父级校正滚动，已办理时通知父级跟踪原运行。 */

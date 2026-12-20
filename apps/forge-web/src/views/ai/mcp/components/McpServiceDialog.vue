@@ -1,14 +1,17 @@
 <template>
-  <el-dialog v-model="visible" :title="row ? '编辑 MCP 服务' : '新增 MCP 服务'"
+  <el-dialog v-model="visible" class="mcp-service-dialog" align-center :title="row ? '编辑 MCP 服务' : '新增 MCP 服务'"
     :width="isMobile ? '94%' : '540px'" append-to-body destroy-on-close
     :show-close="!saving" :close-on-click-modal="false" :close-on-press-escape="!saving">
     <el-form ref="formRef" :model="form" :rules="rules" label-position="top" :disabled="saving" @submit.prevent="submit">
-      <template v-if="!row">
-        <el-button v-for="preset in mcpPresets" :key="preset.code" class="preset" type="primary" link
+      <div v-if="!row" class="presets" role="group" aria-label="GitHub 只读预设">
+        <span>GitHub 只读预设</span>
+        <el-button v-for="preset in mcpPresets" :key="preset.code" size="small"
+          :type="form.endpoint === preset.endpoint ? 'primary' : 'default'" :aria-pressed="form.endpoint === preset.endpoint"
           :disabled="!!form.token" @click="fillPreset(preset)">
-          填入 {{ preset.name }} 只读配置
+          {{ preset.label }}
         </el-button>
-      </template>
+        <small v-if="form.token">清空令牌后可切换预设。</small>
+      </div>
       <el-form-item label="服务名称" prop="name">
         <el-input v-model="form.name" maxlength="64" placeholder="例如，订单处理中心" />
       </el-form-item>
@@ -77,8 +80,9 @@ const form = reactive({
 })
 // 仅填入公开地址。切换前不得携带此前为其他服务填写的令牌。
 function fillPreset(preset: McpPreset) {
-  if (props.row || form.token) return
-  Object.assign(form, preset, { callbackId: '' })
+  if (props.row || saving.value || form.token) return
+  const { name, code, endpoint } = preset
+  Object.assign(form, { name, code, endpoint, callbackId: '' })
   formRef.value?.clearValidate()
 }
 const needsToken = computed(() => !props.row || form.endpoint.trim() !== props.row.endpoint)
@@ -151,7 +155,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.preset { margin-bottom: 12px; }
+/* 窄屏与结果展开时只滚动内容区，保留标题和操作按钮。 */
+:global(.el-dialog.mcp-service-dialog) { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
+:global(.mcp-service-dialog .el-dialog__body) { overflow-y: auto; overscroll-behavior: contain; padding: 0 2px; }
+.presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; }
+.presets .el-button { margin: 0; }
+.presets small { width: 100%; margin: 0; }
+@media (max-width: 520px) { .presets span { width: 100%; } }
 .timeout { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: 100%; }
 small { display: block; color: var(--el-text-color-secondary); line-height: 1.55; margin-top: 4px; }
 .el-select { width: 100%; }

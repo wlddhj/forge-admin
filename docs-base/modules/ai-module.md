@@ -758,7 +758,7 @@ forge:
 #### 用 GitHub Issues 跑通第一次查询
 
 1. 进入 **AI 管理 → 智能体与自动化 → MCP 工具**，选定租户。已有 GitHub Issues 服务时直接点 **测试连接**。升级前发现的未适配项须重新发现，无需重新登记或编辑令牌。
-2. 新服务可点 **新增服务 → 填入 GitHub Issues 只读配置**。示例地址为 `https://api.githubcopilot.com/mcp/x/issues/readonly`，回调留空。使用仅允许读取测试仓库 Issues 的令牌，保存后点 **测试连接**。工具来自[GitHub 官方工具集](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)，平台会向官方域名附加 `X-MCP-Readonly` 请求头。测试不会读取 Issue。
+2. 新服务可点 **新增服务 → GitHub 只读预设 → Issues**。示例地址为 `https://api.githubcopilot.com/mcp/x/issues/readonly`，回调留空。使用仅允许读取测试仓库 Issues 的令牌，保存后点 **测试连接**。工具来自[GitHub 官方工具集](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)，平台会向官方域名附加 `X-MCP-Readonly` 请求头。测试不会读取 Issue。
 3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。只填写 GitHub 仓库网址中 `github.com/` 后的所有者和仓库名，例如 `github/github-mcp-server`。`owner/repo` 是格式示例，照填会查询名为 `owner/repo` 的仓库。保存后，后端为每次查询填入固定仓库，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
 4. 点 **试查工具**。列表首次可直接点 **开始试查**，也可以选择 `OPEN`、输入标签并按回车。每页默认 5 条，最多 20 条。切换到 **Issue 详情**，填入上一步返回的编号，选 `get` 查看详情或 `get_comments` 查看评论。试查消耗真实调用额度，结果不发给模型。
 5. 进入 **智能体管理 → 目标 Agent → 白名单**，核对服务编码和仓库，勾选需要的工具并保存。已有工具要继续使用时保留勾选。此操作需要 `ai:agent:query` 和 `ai:agent:tools`。只在使用 `conversational-assistant` 图的独立对话中开放。全局目录不列出外部服务，单个 Agent 的工具视图只返回本人当前可用的外部工具。
@@ -779,13 +779,29 @@ forge:
 
 **试查超时时**，在 **最近调用** 核对阶段、时限和实际耗时。若工具发现或调用接近整轮时限，可单独调长该服务的超时再试。域名解析超时优先排查后端 DNS。收到远端超时响应说明服务或网关已返回 HTTP 408 或 504，需检查上游响应时间。管理端对真实 MCP 请求最多等待 70 秒，部署时也请检查反向代理的等待上限。
 
-| 只读工具集 | 本期可授权的工具 | 查询范围 |
-| --- | --- | --- |
-| `issues` | `list_issues`、`issue_read` | 仓库内的 Issue 列表、详情、评论和标签 |
-| `pull_requests` | `list_pull_requests`、`pull_request_read` | 拉取请求列表和受支持的详情读取方式 |
-| `repos` | `list_commits` | 提交记录 |
+#### GitHub PR 与提交记录
 
-每个服务只会显示它实际发现的工具。仅登记 Issues 地址时看不到另外两个工具集。如需扩展，按官方工具集为 `pull_requests` 或 `repos` 单独登记相应的只读地址和最小范围凭据，再分别授权。发现工具不代表已获得仓库权限，以试查结果为准。
+在 **MCP 工具 → 新增服务** 选择对应的 GitHub 只读预设。预设只填名称、编码和地址。每个服务分别登记令牌、测试连接并绑定一个仓库。已有 Repos 服务可直接使用，无需重复登记。选择预设后再填令牌，切换预设前需清空令牌。
+
+| 预设 | 官方只读地址 | 本地允许授权的工具 |
+| --- | --- | --- |
+| Issues | `https://api.githubcopilot.com/mcp/x/issues/readonly` | `list_issues`、`issue_read` |
+| 拉取请求（PR） | `https://api.githubcopilot.com/mcp/x/pull_requests/readonly` | `list_pull_requests`、`pull_request_read` |
+| 仓库提交 | `https://api.githubcopilot.com/mcp/x/repos/readonly` | `list_commits` |
+
+各服务只显示[官方工具集](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)实际返回的工具。只登记 Issues 时看不到 PR 和仓库提交。测试连接只核对工具声明，试查才能验证令牌对指定仓库的实际读取权限。
+
+| 查询目的 | 试查操作 | 结果核对 |
+| --- | --- | --- |
+| 找到一个 PR | 在「拉取请求列表」选择 `all`，每页数量填 `1`。也可按目标分支 `base`、来源分支 `head`、排序和顺序筛选 | 记录返回的编号、标题和状态 |
+| 查看 PR 详情 | 点击结果旁的「填入详情」，或在「拉取请求详情」输入编号并选择 `get` | 核对编号、分支、`head.sha` 和提交数 |
+| 查看该 PR 包含的提交 | 在列表结果点「填入 PR 内提交」，或在详情工具选择 `get_commits` | 查看该 PR 的提交。只有一条提交时，可对照其 SHA 和详情中的 `head.sha` |
+| 查看仓库历史 | 在「仓库提交」服务选择「提交记录」`list_commits`。可选分支或提交 `sha`、提交人 `author`、文件路径 `path` 和时间范围 | 未指定 `sha` 时查询仓库默认分支，结果可能与 PR 内提交不同 |
+
+- 列表只对同一服务、同一授权仓库且开放相应读取方式的详情工具提供回填。回填清空其他筛选条件，点击 **开始试查** 后才会产生下一次请求。每次试查均计入租户调用额度，不消耗模型用量。
+- 编号与页码为正整数。每页通常为 5 条，最多 20 条，服务限制更小时按更小范围处理。`since` 和 `until` 带时区，例如 `2026-01-01T00:00:00Z`。结果过长或无法解析时按纯文本显示，可减少每页数量后重试。
+- 对话需要另行勾选 Agent 白名单。可分别提问「列出 PR #4172 的提交」和「列出默认分支最近一次提交」。核对前者使用 `pull_request_read`、`pullNumber=4172`、`method=get_commits`，后者使用 `list_commits`。参考[隔离环境试点记录](ai-upgrade-plan.md#6g-github-只读试点记录)。
+- 升级前已登记 PR 的服务可重新测试连接。若新表单移除了旧字段或服务声明发生变化，核对工具授权并在白名单重新勾选失效的绑定。未适配的详情方法、原始补丁及写操作不开放。
 
 #### 其他只读服务与数据边界
 

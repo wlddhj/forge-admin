@@ -52,7 +52,7 @@ final class McpTools {
             reason = adapter.rejection(name);
             if (reason == null) {
                 try {
-                    form = adapter.form(schema);
+                    form = adapter.form(name, schema);
                     if (adapter == McpAdapters.GENERIC) title = name;
                 } catch (IllegalArgumentException invalid) {
                     reason = "参数结构暂不支持，请使用基础类型的平面参数";

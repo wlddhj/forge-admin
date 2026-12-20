@@ -72,6 +72,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -867,6 +868,68 @@ class McpIntegrationTest {
         assertEquals("MCP_AGENT", call.toolCode());
         assertEquals("list_issues", call.remoteTool());
         assertEquals("DENIED", call.resultCode());
+        verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
+    }
+
+    /** PR 列表、详情、PR 内提交和仓库历史分别授权。复用真实注册表、审批门禁和撤权逻辑，只模拟出站服务。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"list_pull_requests", "get", "get_commits", "list_commits"})
+    void githubPrAndCommitEvidenceIsScopedToTheApprovedQuery(String action) {
+        boolean detail = action.startsWith("get");
+        boolean commits = action.equals("list_commits");
+        String name = detail ? "pull_request_read" : action;
+        String endpoint = "https://api.githubcopilot.com/mcp/x/" + (commits ? "repos" : "pull_requests") + "/readonly";
+        admin.create(new Save("GITHUB_TEST", "外部自定义名称", endpoint, null, "test-token-seven", null));
+        long id = Long.parseLong(only().id());
+        String fields = detail ? """
+                ,"pullNumber":{"type":"number"},"method":{"type":"string","enum":["get","get_commits"]}
+                """ : commits ? ",\"sha\":{\"type\":\"string\"}" : ",\"state\":{\"type\":\"string\"}";
+        String schema = """
+                {"name":"%s","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object",
+                "properties":{"owner":{"type":"string"},"repo":{"type":"string"},"perPage":{"type":"number"}%s},
+                "required":["owner","repo"%s]}}
+                """.formatted(name, fields, detail ? ",\"pullNumber\",\"method\"" : "");
+        var definition = McpTools.inspect(JsonMapper.builder().build().readTree(schema), false, McpAdapters.resolve(endpoint));
+        when(remote.probe(any(), eq("test-token-seven"))).thenReturn(List.of(definition));
+        assertTrue(admin.probe(id, 1).getData().success());
+        admin.grant(id, new Grant(2, List.of(name), "octocat/Hello-World"));
+        String code = registry.mcpDefinitions().getFirst().code();
+        var user = ToolExecutionContext.of(71L, 7L);
+        jdbc.update("insert into ai_agent_access(tenant_id,agent_id,user_id,grants_json,revision) values(7,61,0,?,1)",
+                AgentJson.write(List.of(code)));
+        var run = registry.interactiveRun(user, false).forAgent(61L, null, user);
+        assertTrue(run.requiresApproval(List.of(code)));
+        Map<String, Object> args = detail ? Map.of("method", action, "pullNumber", 42)
+                : commits ? Map.of("sha", "private-topic") : Map.of("state", "all");
+        assertThrows(BusinessException.class, () -> run.execute(code, args, user));
+        var spoofed = new HashMap<>(args);
+        spoofed.put("repo", "Other");
+        assertThrows(BusinessException.class, () -> admin.trial(id, new Trial(3, name, spoofed)));
+        assertThrows(BusinessException.class, () -> run.execute(code, spoofed, user, true));
+        when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(4).run();
+            assertEquals(name, inv.<Tool>getArgument(2).name());
+            var sent = new HashMap<>(args);
+            sent.putAll(Map.of("owner", "octocat", "repo", "Hello-World", "perPage", 5));
+            assertEquals(sent, inv.<Map<String, Object>>getArgument(3));
+            return "filtered-sample";
+        });
+        var output = (AgentToolOutput) run.execute(code, args, user, true);
+        String receipt = AgentJson.write(output.modelData());
+        assertFalse(receipt.contains("filtered-sample"));
+        var evidence = JsonMapper.builder().build().readTree(run.mcpEvidence(code, receipt));
+        String expected = switch (action) {
+            case "get_commits" -> "PR #42 · 提交记录";
+            case "get" -> "PR #42 · 详情";
+            case "list_commits" -> "提交记录";
+            default -> "拉取请求列表";
+        };
+        assertEquals("GitHub · octocat/Hello-World · " + expected, evidence.path("来源").stringValue());
+        assertEquals("filtered-sample", evidence.path("外部只读数据").stringValue());
+        assertEquals(name, api.setting().getData().calls().getFirst().remoteTool());
+        admin.grant(id, new Grant(3, List.of()));
+        assertNull(run.mcpEvidence(code, receipt));
+        assertThrows(BusinessException.class, () -> run.execute(code, args, user, true));
         verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
     }
 

@@ -136,7 +136,7 @@ final class McpArguments {
                 safe.put(key, rule.get("default"));
             }
         }
-        adapter.inject(form, safe);
+        adapter.inject(tool, safe);
         if (AgentJson.write(safe).length() > 4096) throw invalid();
         return safe;
     }

@@ -172,9 +172,9 @@ public Object execute(Map<String, Object> args) {
 普通只读服务先按[在线服务授权流程](../modules/ai-module.md#229-通用-mcp-工具与-agent-集成)验证。通用适配器支持符合命名和参数限制的查询，保留每次强制审批。需要专用请求头、资源绑定、结果字段过滤或独立公开性核验时，参照 [GitHub 适配器](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/GitHubMcpAdapter.java) 实现专用规则。
 
 1. 在 [McpAdapter](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/McpAdapter.java) 所在包实现无状态适配器，在 [McpAdapters](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/McpAdapters.java) 注册官方 HTTPS 主机。按完整主机名匹配。服务名称、远端声明、工具名和前端传值均不能决定适配器。选用稳定的 `id()`，供管理端识别。
-2. 给出本地工具清单、允许的参数和结果字段。用 `McpArguments.compile` 收窄参数，授权资源由 `inject` 注入。保留通用权限、限流、超时、地址校验、脱敏和调用审计。新的专用工具名会从通用查询中排除，接入前检查与已有服务重名的情况。
+2. 给出本地工具清单、允许的参数和结果字段。按工具名在 `form(name, schema)` 内调用 `McpArguments.compile` 收窄参数，不能跨工具共用一份字段和方法合集。`inject(tool, arguments)` 在注入授权资源前复核历史快照，参见 [GitHub 参数规则](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/mcp/GitHubMcpInputs.java)。`guidance` 只写本地调用说明，`source` 可使用本地标题、绑定仓库和已校验的正整数编号，禁止拼接外部返回的地址或自由输入。保留通用权限、限流、超时、地址校验、脱敏和调用审计。新的专用工具名会从通用查询中排除，接入前检查与已有服务重名的情况。
 3. 限定仓库的首次审批需要实现 `repositoryRead` 及仓库校验。开放免审批还需明确实现 `supportsPublicRead` 和 `verification`。由适配器构造只读核验地址、媒体类型以及公开性与稳定编号的识别规则。通用层默认发起匿名 GET，发送工具参数前和收到结果后复查。令牌复用须由适配器通过 `verificationHost()` 声明固定域名，并在 `Verification` 中指定同一接收域名。只有授权人明确同意才可使用对应服务令牌。禁止从登记地址或模型参数推断核验域名，禁止重定向和失败后切换身份。错误提示只显示核验域名和本地生成的安全信息。当前仓库契约要求稳定的正整数编号，无法满足时保留审批。
-4. 如需预设、仓库表单、字段顺序和示例，在[管理端适配配置](../../apps/forge-web/src/views/ai/mcp/adapters.ts)按同一标识登记。服务地址可能对当前用户隐藏，使用服务列表返回的 `adapter`。旧接口没有该标识时才兼容历史表单。
+4. 如需多个只读预设、仓库表单、字段顺序和示例，在[管理端适配配置](../../apps/forge-web/src/views/ai/mcp/adapters.ts)按同一标识登记。预设只填公开信息。试查回填须核对同一服务和授权范围，禁止自动发起查询。服务地址可能对当前用户隐藏，使用服务列表返回的 `adapter`。旧接口没有该标识时才兼容历史表单。
 5. 扩展 `McpToolCallTest` 和 `McpIntegrationTest`，覆盖相似域名、同名工具、旧快照、核验超时、身份变更、撤权和跨租户隔离。若核验接口与 MCP 地址不同，验证错误只显示实际核验域名。使用模拟服务测试异常响应。
 6. 复用 [6E 调用追踪](../modules/ai-module.md#233-mcp-调用追踪与诊断)。阶段计时限定在本次同步请求内，只有业务 `tools/call` 的 HTTP 执行和响应计入尝试与应答。不要将握手、核验或发现记为工具查询。诊断只记录本地标志和标识，不持久化业务参数、地址、报文或原始异常。
 

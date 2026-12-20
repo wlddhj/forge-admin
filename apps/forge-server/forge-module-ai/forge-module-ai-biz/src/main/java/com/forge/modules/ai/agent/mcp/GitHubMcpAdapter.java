@@ -6,7 +6,6 @@ import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -18,12 +17,6 @@ final class GitHubMcpAdapter extends McpAdapter {
     private static final Map<String, String> TITLES = Map.of(
             "list_issues", "Issue 列表", "issue_read", "Issue 详情",
             "list_pull_requests", "拉取请求列表", "pull_request_read", "拉取请求详情", "list_commits", "提交记录");
-    private static final Set<String> INPUT = Set.of("owner", "repo", "issue_number", "pullNumber", "method",
-            "state", "orderBy", "direction", "labels", "after", "page", "perPage", "sort", "since", "until",
-            "sha", "author", "path", "base", "head");
-    private static final Set<String> BOUND = Set.of("owner", "repo");
-    private static final Set<String> INTEGERS = Set.of("issue_number", "pullNumber", "page", "perPage");
-    private static final Set<String> METHODS = Set.of("get", "get_comments", "get_labels", "get_reviews", "get_files", "get_commits");
     private static final Set<String> OUTPUT = Set.of("issues", "issue", "items", "result", "results", "nodes",
             "totalCount", "total_count", "pageInfo", "hasNextPage", "endCursor", "number", "title", "state", "body",
             "created_at", "updated_at", "closed_at", "merged_at", "user", "login", "labels", "assignees", "name",
@@ -43,31 +36,8 @@ final class GitHubMcpAdapter extends McpAdapter {
         return TITLES.containsKey(name) ? null : "暂未适配此 GitHub 工具，请选择仓库范围内的查询";
     }
 
-    @Override Form form(JsonNode schema) {
-        return new Form(true, McpArguments.compile(schema, INPUT, BOUND, GitHubMcpAdapter::narrow), null, null);
-    }
-
-    /** 按本地只读契约收窄数值和方法，不信任远端新增的方法、分页上限或默认值。 */
-    private static void narrow(String key, Map<String, Object> field) {
-        if (INTEGERS.contains(key)) {
-            McpArguments.expect(Set.of("integer", "number").contains(field.get("type")));
-            field.put("type", "integer");
-            int min = Math.max(1, (int) field.get("minimum"));
-            int max = (int) field.get("maximum");
-            if ("perPage".equals(key)) {
-                max = Math.min(max, 20);
-                field.put("default", 5);
-            }
-            McpArguments.expect(min <= max);
-            field.put("minimum", min);
-            field.put("maximum", max);
-        } else if ("method".equals(key)) {
-            McpArguments.expect("string".equals(field.get("type")));
-            var methods = field.get("enum") instanceof List<?> options
-                    ? options.stream().filter(METHODS::contains).toList() : List.of("get");
-            McpArguments.expect(!methods.isEmpty());
-            field.put("enum", methods);
-        }
+    @Override Form form(String name, JsonNode schema) {
+        return new Form(true, GitHubMcpInputs.compile(name, schema), null, null);
     }
 
     @Override boolean accepts(Tool tool) {
@@ -86,8 +56,9 @@ final class GitHubMcpAdapter extends McpAdapter {
     }
 
     /** 用户和模型均不能改变仓库。两个路径段从已校验的授权快照注入。 */
-    @Override void inject(Form form, Map<String, Object> arguments) {
-        var parts = repository(form.repository()).split("/");
+    @Override void inject(Tool tool, Map<String, Object> arguments) {
+        GitHubMcpInputs.validate(tool.name(), arguments);
+        var parts = repository(tool.form().repository()).split("/");
         arguments.put("owner", parts[0]);
         arguments.put("repo", parts[1]);
     }
@@ -113,5 +84,27 @@ final class GitHubMcpAdapter extends McpAdapter {
 
     @Override boolean includesResultField(String key) { return OUTPUT.contains(key); }
     @Override String redact(String text) { return TOKEN.matcher(text).replaceAll("[已隐藏]"); }
-    @Override String source(Form form, String title) { return "GitHub · " + form.repository(); }
+    @Override String guidance(String name) {
+        return switch (name) {
+            case "list_pull_requests" -> "查询 PR 列表，base 是目标分支，head 是来源分支。";
+            case "pull_request_read" -> "pullNumber 是 PR 编号。查询详情用 get，查询此 PR 的提交用 get_commits。";
+            case "list_commits" -> "按仓库查询提交，可指定分支或提交 SHA。指定 PR 的提交应使用 PR 详情的 get_commits。";
+            default -> "";
+        };
+    }
+
+    /** 区分仓库历史与指定 PR 的提交。来源不含分支、路径、作者等自由文本或远端返回的链接。 */
+    @Override String source(Tool tool, String title, Map<String, Object> args) {
+        String subject = title(tool.name());
+        if ("pull_request_read".equals(tool.name()) && args.get("pullNumber") instanceof Number number) {
+            subject = "PR #" + number.intValue() + " · " + switch (String.valueOf(args.get("method"))) {
+                case "get_commits" -> "提交记录";
+                case "get_files" -> "变更文件";
+                case "get_reviews" -> "评审记录";
+                case "get_comments" -> "评论";
+                default -> "详情";
+            };
+        }
+        return "GitHub · " + tool.form().repository() + " · " + subject;
+    }
 }

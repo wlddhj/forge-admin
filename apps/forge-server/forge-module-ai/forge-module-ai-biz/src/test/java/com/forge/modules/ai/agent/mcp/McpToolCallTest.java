@@ -363,8 +363,6 @@ class McpToolCallTest {
         assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, detail, Map.of("method", "get")));
         assertThrows(BusinessException.class, () -> McpArguments.validate(GITHUB, detail, Map.of("method", "get_parent", "issue_number", 2)));
         assertEquals(2, McpArguments.validate(GITHUB, detail, Map.of("method", "get", "issue_number", 2.0)).get("issue_number"));
-        assertTrue(bound(DETAIL.replace("issue_read", "pull_request_read").replace("issue_number", "pullNumber")).allowed());
-        for (String name : List.of("list_pull_requests", "list_commits")) assertTrue(bound(ISSUES.replace("list_issues", name)).allowed());
         assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("list_issues", "search_issues")), false, GITHUB).allowed());
         assertFalse(McpTools.inspect(JSON.readTree(ISSUES.replace("\"owner\",\"repo\"", "\"owner\",\"repo\",\"field_filters\"")), false, GITHUB).allowed());
         assertEquals(McpAdapters.GENERIC, McpAdapters.resolve("https://api.githubcopilot.com.example.org/mcp"));
