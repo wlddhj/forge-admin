@@ -69,6 +69,20 @@ describe('MCP 调用历史与诊断', () => {
     wrapper.unmount()
   })
 
+  it('BOT 历史保留大整数身份编号，诊断按当时授权版本展示且不关联个人运行', async () => {
+    const bot = { ...record, toolCode: 'MCP_BOT', botIdentityId: '9007199254740999', botRevision: 3 }
+    api.calls.mockResolvedValue({ list: [bot], total: 1 })
+    api.call.mockResolvedValue({ call: bot, steps: [], authenticated: true, attempted: false })
+    const wrapper = mount(McpHistoryDrawer, { props: { modelValue: true }, global })
+    await flushPromises()
+    expect(wrapper.text()).toContain('#9007199254740999')
+    await wrapper.get('article button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('BOT #9007199254740999 · 授权版本 3')
+    expect(wrapper.text()).not.toContain('关联运行')
+    wrapper.unmount()
+  })
+
   it('跨租户时终止旧请求，迟到的记录无法重新展示', async () => {
     let finish!: (value: unknown) => void
     api.calls.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

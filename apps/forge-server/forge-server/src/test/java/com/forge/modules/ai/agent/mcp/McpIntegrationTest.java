@@ -18,6 +18,7 @@ import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.mcp.McpProperties.Server;
+import com.forge.modules.ai.agent.schedule.ScheduleClock;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.AssistantToolAccess;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
@@ -25,9 +26,12 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentToolOutput;
 import com.forge.modules.ai.api.agent.McpReceiptSource;
+import com.forge.modules.ai.controller.admin.AiBotIdentityController;
 import com.forge.modules.ai.controller.admin.AiMcpCallController;
 import com.forge.modules.ai.controller.admin.AiMcpController;
 import com.forge.modules.ai.controller.admin.AiMcpServiceController;
+import com.forge.modules.ai.dto.agent.BotIdentityDtos;
+import com.forge.modules.ai.dto.agent.BotIdentityDtos.Binding;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Phase;
 import com.forge.modules.ai.dto.agent.McpCallDtos.Query;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Form;
@@ -41,12 +45,15 @@ import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
+import com.forge.modules.ai.mapper.AiBotIdentityMapper;
 import com.forge.modules.ai.mapper.AiMcpMapper;
 import com.forge.modules.ai.mapper.AiMcpServiceMapper;
 import com.forge.modules.ai.service.AgentToolCatalogService;
 import com.forge.modules.ai.service.AiAgentConfigService;
+import com.forge.modules.system.api.tenant.TenantApi;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -78,7 +85,9 @@ import java.util.Map;
 import java.util.function.Supplier;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -113,6 +122,8 @@ class McpIntegrationTest {
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
+    private AiBotIdentityController bots;
+    private final ScheduleClock botClock = mock(ScheduleClock.class);
     private AiMcpCallController history;
     private AiMcpController api;
     private AiMcpServiceController admin;
@@ -141,6 +152,7 @@ class McpIntegrationTest {
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(mybatis.metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
                 new ClassPathResource("mapper/ai/AiMcpMapper.xml"),
+                new ClassPathResource("mapper/ai/AiBotIdentityMapper.xml"),
                 new ClassPathResource("mapper/ai/AiMcpServiceMapper.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         session.getConfiguration().addMapper(AiAgentConfigMapper.class);
@@ -186,6 +198,13 @@ class McpIntegrationTest {
         var management = new ProxyFactory(new AiMcpServiceController(directory, service));
         management.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         admin = (AiMcpServiceController) management.getProxy();
+        var identities = transactional(new BotIdentityService(session.getMapper(AiBotIdentityMapper.class),
+                session.getMapper(AiMcpMapper.class), session.getMapper(AiMcpServiceMapper.class), directory,
+                properties, tenants, mock(TenantApi.class), botClock));
+        var botController = new ProxyFactory(new AiBotIdentityController(identities,
+                transactional(new BotMcpGateway(identities, service))));
+        botController.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
+        bots = (AiBotIdentityController) botController.getProxy();
     }
 
     @SuppressWarnings("unchecked")
@@ -212,6 +231,243 @@ class McpIntegrationTest {
         UserContext.clear();
         TenantContextHolder.clear();
         SecurityContextHolder.clearContext();
+    }
+
+    /** 使用真实权限代理、共享数据库和事务，只有外部协议及租户有效期查询使用测试替身。 */
+    @Nested
+    class BotIdentities {
+        private static final String[] MANAGE = {"ai:bot:query", "ai:bot:identity", "ai:mcp:query", "ai:mcp:manage"};
+        private static final String[] VERIFY = {"ai:bot:query", "ai:bot:identity", "ai:mcp:query", "ai:mcp:manage",
+                "ai:mcp:debug", "ai:bot:run"};
+        private final LocalDateTime now = LocalDateTime.of(2026, 12, 20, 23, 55);
+        private long serviceId;
+
+        private Binding eligible() {
+            serviceId = github();
+            when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(321L);
+            admin.grant(serviceId, new Grant(3, List.of("list_issues"), "octocat/Hello-World", true));
+            login(7, VERIFY);
+            var page = bots.list(1, 20).getData();
+            assertEquals(1, page.options().size());
+            assertFalse(AgentJson.write(page).contains("test-token"));
+            return page.options().getFirst().binding();
+        }
+
+        private long identity(Binding binding, int limit) {
+            bots.create(new BotIdentityDtos.Save(0, "巡检", true, limit, List.of(binding)));
+            return Long.parseLong(bots.list(1, 20).getData().list().getFirst().id());
+        }
+
+        private BotIdentityDtos.Trial request(Binding binding) {
+            return new BotIdentityDtos.Trial(1, binding, UUID.randomUUID());
+        }
+
+        @BeforeEach
+        void fixedClock() {
+            when(botClock.now()).thenReturn(now);
+        }
+
+        @Test
+        void managementRequiresSeparatePermissionAndOnlyPublicReadCanBeDelegated() {
+            github();
+            assertThrows(AccessDeniedException.class, () -> bots.list(1, 20));
+            login(7, MANAGE);
+            var page = bots.list(1, 20).getData();
+            assertTrue(page.options().isEmpty());
+            var forged = new Binding(only().tools().getFirst().form().agentCode(), 3);
+            assertThrows(BusinessException.class, () -> identity(forged, 1));
+            assertThrows(BusinessException.class, () -> bots.create(new BotIdentityDtos.Save(0, "未授权", true, 1, List.of())));
+            bots.create(new BotIdentityDtos.Save(0, "待配置", false, 2, List.of()));
+            var saved = bots.list(1, 20).getData().list().getFirst();
+            assertFalse(saved.enabled());
+            assertThrows(AccessDeniedException.class, () -> bots.trial(Long.parseLong(saved.id()), request(forged)));
+            login(7, VERIFY);
+            assertThrows(BusinessException.class, () -> bots.trial(Long.parseLong(saved.id()), request(forged)));
+            assertEquals(0, jdbc.queryForObject("select count(*) from ai_mcp_call where tool_code='MCP_BOT'", Integer.class));
+            verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"list_commits", "list_pull_requests"})
+        void combinedGrantsRequireSameVerifiedRepositoryAndDistinctTools(String name) {
+            var issues = eligible();
+            login(7, ALL);
+            String path = name.equals("list_commits") ? "repos" : "pull_requests";
+            String endpoint = "https://api.githubcopilot.com/mcp/x/" + path + "/readonly";
+            admin.create(new Save("SECOND", "第二项", endpoint, null, "test-token-seven", null));
+            long secondId = admin.list().getData().services().stream().filter(r -> r.code().equals("SECOND"))
+                    .mapToLong(r -> Long.parseLong(r.id())).findFirst().orElseThrow();
+            var definition = McpTools.inspect(JsonMapper.builder().build().readTree("""
+                    {"name":"%s","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object",
+                    "properties":{"owner":{"type":"string"},"repo":{"type":"string"},"perPage":{"type":"integer"}},
+                    "required":["owner","repo"]}}
+                    """.formatted(name)), false, McpAdapters.resolve(endpoint));
+            when(remote.probe(any(), eq("test-token-seven"))).thenReturn(List.of(definition));
+            assertTrue(admin.probe(secondId, 1).getData().success());
+            admin.grant(secondId, new Grant(2, List.of(name), "other/repo", true));
+            login(7, VERIFY);
+            var other = bots.list(1, 20).getData().options().stream().filter(o -> o.toolName().equals(name))
+                    .findFirst().orElseThrow().binding();
+            for (var wrong : List.of(issues, other)) {
+                assertEquals(400, assertThrows(BusinessException.class, () -> bots.create(
+                        new BotIdentityDtos.Save(0, "巡检", true, 5, List.of(issues, wrong)))).getCode());
+            }
+            // 即使同一仓库名称也必须匹配首次核验的数值编号。
+            when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(432L, 321L);
+            for (int rev = 3; rev <= 4; rev++) {
+                admin.grant(secondId, new Grant(rev, List.of(name), "octocat/Hello-World", true));
+                var extra = bots.list(1, 20).getData().options().stream().filter(o -> o.toolName().equals(name))
+                        .findFirst().orElseThrow().binding();
+                var save = new BotIdentityDtos.Save(0, "巡检", true, 5, List.of(issues, extra));
+                if (rev == 3) assertEquals(400, assertThrows(BusinessException.class, () -> bots.create(save)).getCode());
+                else bots.create(save);
+            }
+            assertEquals(2, bots.list(1, 20).getData().list().getFirst().bindings().size());
+            assertEquals(409, assertThrows(BusinessException.class, () -> identity(issues, 3)).getCode());
+            verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void serviceRevokedDuringAuthenticatedVerificationStopsBeforeDispatch() {
+            eligible();
+            when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong())).thenReturn(321L);
+            admin.grant(serviceId, new Grant(4, List.of("list_issues"), "octocat/Hello-World", true, true));
+            var option = bots.list(1, 20).getData().options().getFirst();
+            assertTrue(option.authenticatedVerification());
+            long id = identity(option.binding(), 1);
+            when(remote.publicRepositoryId(any(), eq("test-token-seven"), anyLong())).thenAnswer(inv -> {
+                try (var pool = Executors.newSingleThreadExecutor()) {
+                    pool.submit(() -> {
+                        login(7, MANAGE);
+                        try { admin.grant(serviceId, new Grant(5, List.of(), null, false)); }
+                        finally { clear(); }
+                    }).get(5, TimeUnit.SECONDS);
+                }
+                return 321L;
+            });
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                throw new AssertionError("已撤权，禁止发出业务参数");
+            });
+            assertFalse(bots.trial(id, request(option.binding())).getData().success());
+            var latest = bots.list(1, 20).getData().list().getFirst();
+            assertEquals(1, latest.used());
+            assertEquals(1, latest.invalidCount());
+            assertEquals("DENIED", jdbc.queryForObject("select result_code from ai_mcp_call where tool_code='MCP_BOT'", String.class));
+        }
+
+        @Test
+        void servicePrincipalDoesNotInheritPersonalIdentityOrReturnRemoteData() {
+            var binding = eligible();
+            long id = identity(binding, 2);
+            var input = request(binding);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+                assertNull(UserContext.get());
+                assertNull(SecurityContextHolder.getContext().getAuthentication());
+                assertEquals(7L, TenantContextHolder.getTenantId());
+                assertEquals(Map.of("owner", "octocat", "repo", "Hello-World", "perPage", 1), inv.getArgument(3));
+                inv.getArgument(4, Runnable.class).run();
+                return "模拟外部正文";
+            });
+            var result = bots.trial(id, input).getData();
+            assertTrue(result.success(), result.message());
+            assertFalse(result.message().contains("外部正文"));
+            assertEquals(71L, UserContext.getCurrentUserId());
+            verify(remote, times(3)).publicRepositoryId(any(), isNull(), anyLong());
+            assertEquals(409, assertThrows(BusinessException.class, () -> bots.trial(id, input)).getCode());
+            assertEquals(1, bots.list(1, 10).getData().list().getFirst().used());
+            var row = jdbc.queryForMap("select * from ai_mcp_call where tool_code='MCP_BOT'");
+            assertEquals(0L, row.get("user_id"));
+            assertEquals(71L, row.get("create_by"));
+            assertFalse(row.toString().contains("外部正文"));
+            var detail = history.detail((Long) row.get("id")).getData();
+            assertEquals(String.valueOf(id), detail.call().botIdentityId());
+            assertEquals(1, detail.call().botRevision());
+            assertEquals("SUCCESS", detail.call().resultCode());
+            login(8, VERIFY);
+            assertTrue(bots.list(1, 20).getData().list().isEmpty());
+            assertEquals(404, assertThrows(BusinessException.class, () -> bots.trial(id, input)).getCode());
+            assertEquals(404, assertThrows(BusinessException.class, () -> bots.disable(id, new BotIdentityDtos.Disable(1))).getCode());
+            assertThrows(BusinessException.class, () -> identity(binding, 1));
+            verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void budgetSurvivesChangesFailuresAndResetsOnlyAtShanghaiMidnight() {
+            var binding = eligible();
+            long id = identity(binding, 1);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenThrow(new McpFailure(McpFailure.Reason.TIMEOUT));
+            jdbc.update("update ai_mcp_setting set call_count=6,window_start=CURRENT_TIMESTAMP where tenant_id=7");
+            assertEquals(429, assertThrows(BusinessException.class, () -> bots.trial(id, request(binding))).getCode());
+            assertEquals(0, bots.list(1, 20).getData().list().getFirst().used());
+            jdbc.update("update ai_mcp_setting set call_count=0 where tenant_id=7");
+            assertFalse(bots.trial(id, request(binding)).getData().success());
+            bots.disable(id, new BotIdentityDtos.Disable(1));
+            assertThrows(BusinessException.class, () -> bots.edit(id, new BotIdentityDtos.Save(1, "旧版本", true, 5, List.of(binding))));
+            bots.edit(id, new BotIdentityDtos.Save(2, "重新启用", true, 1, List.of(binding)));
+            var next = new BotIdentityDtos.Trial(3, binding, UUID.randomUUID());
+            assertEquals(429, assertThrows(BusinessException.class, () -> bots.trial(id, next)).getCode());
+            when(botClock.now()).thenReturn(now.plusMinutes(5));
+            assertEquals(0, bots.list(1, 20).getData().list().getFirst().used());
+            assertFalse(bots.trial(id, next).getData().success());
+            assertEquals(1, bots.list(1, 20).getData().list().getFirst().used());
+            verify(remote, times(2)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void revokeDuringQueryDiscardsResultAndOldBindingsNeverReactivate() {
+            var binding = eligible();
+            long id = identity(binding, 3);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                // 另一个管理请求在发出查询后停用服务身份。
+                try (var pool = Executors.newSingleThreadExecutor()) {
+                    pool.submit(() -> {
+                        login(7, MANAGE);
+                        try { bots.disable(id, new BotIdentityDtos.Disable(1)); }
+                        finally { clear(); }
+                    }).get(5, TimeUnit.SECONDS);
+                }
+                return "撤权后不可用";
+            });
+            assertFalse(bots.trial(id, request(binding)).getData().success());
+            assertEquals("DENIED", jdbc.queryForObject("select result_code from ai_mcp_call where tool_code='MCP_BOT'", String.class));
+            bots.edit(id, new BotIdentityDtos.Save(2, "巡检", true, 3, List.of(binding)));
+            assertEquals(409, assertThrows(BusinessException.class, () -> bots.trial(id, request(binding))).getCode());
+            admin.grant(serviceId, new Grant(4, List.of(), null, false));
+            admin.grant(serviceId, new Grant(5, List.of("list_issues"), "octocat/Hello-World", true));
+            assertEquals(1, bots.list(1, 20).getData().list().getFirst().invalidCount());
+            assertThrows(BusinessException.class, () -> bots.trial(id, new BotIdentityDtos.Trial(3, binding, UUID.randomUUID())));
+            properties.setEnabled(false);
+            bots.disable(id, new BotIdentityDtos.Disable(3));
+            verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void twoConcurrentConfirmationsCannotSpendTheLastSlotTwice() throws Exception {
+            var binding = eligible();
+            long id = identity(binding, 1);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                return "ok";
+            });
+            var ready = new CyclicBarrier(2);
+            try (var pool = Executors.newFixedThreadPool(2)) {
+                var results = IntStream.range(0, 2).mapToObj(i -> pool.submit(() -> {
+                    login(7, VERIFY);
+                    try {
+                        ready.await(5, TimeUnit.SECONDS);
+                        return bots.trial(id, request(binding)).getData().success() ? 200 : 500;
+                    } catch (BusinessException denied) {
+                        return denied.getCode();
+                    } finally { clear(); }
+                })).toList();
+                assertEquals(Set.of(200, 429), Set.of(results.get(0).get(8, TimeUnit.SECONDS), results.get(1).get(8, TimeUnit.SECONDS)));
+            }
+            assertEquals(1, bots.list(1, 20).getData().list().getFirst().used());
+            verify(remote, times(1)).invoke(any(), any(), any(), any(), any());
+        }
     }
 
     @Test

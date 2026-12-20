@@ -51,10 +51,12 @@ public final class McpCallDtos {
 
     /** 仅供 Mapper 读取，traceJson 不能透传。 */
     public record Stored(String id, String toolCode, String remoteTool, String serviceCode, String resultCode,
-                         Integer elapsedMs, LocalDateTime createTime, String timeoutDetail, Long runId, String traceJson) {
+                         Integer elapsedMs, LocalDateTime createTime, String timeoutDetail, String botIdentityId,
+                         Integer botRevision, Long runId, String traceJson) {
         /** 与列表相同的最小审计字段。 */
         public Call summary() {
-            return new Call(id, toolCode, remoteTool, serviceCode, resultCode, elapsedMs, createTime, timeoutDetail);
+            return new Call(id, toolCode, remoteTool, serviceCode, resultCode, elapsedMs, createTime, timeoutDetail,
+                    botIdentityId, botRevision);
         }
     }
 

@@ -14,6 +14,9 @@ export interface McpOption {
 export interface McpCall {
   id?: string
   toolCode: string
+  /** 仅 BOT 调用记录服务身份编号与本次确认的授权版本。 */
+  botIdentityId?: string | null
+  botRevision?: number | null
   remoteTool?: string | null
   serviceCode: string | null
   resultCode: string

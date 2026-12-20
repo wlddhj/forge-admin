@@ -51,7 +51,7 @@ import java.util.function.Supplier;
 @RequiredArgsConstructor
 @Slf4j
 public class McpService {
-    private static final int PER_MINUTE = 6;
+    static final int PER_MINUTE = 6;
     private static final String TOOL = McpReceiptSource.TOOL.code();
     private static final String AGENT_CALL = "MCP_AGENT";
     private final TenantProperties tenants;
@@ -216,30 +216,52 @@ public class McpService {
                 if (user != UserContext.getCurrentUserId()) throw new McpFailure(Reason.DENIED);
                 recheck.run();
             };
-            guard.run();
-            var server = McpDirectory.server(tenant, row);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(server.effectiveTimeoutSeconds());
-            String token = acquire(tenant, row);
-            // MCP 握手和发现不含业务参数。只在真实发送前与接收后按授权快照核验，避免列表浏览触发外呼。
-            // 使用同一套校验逻辑，明确区分发出业务请求前和收到结果后，不能根据最终状态倒推。
-            Consumer<Boolean> dispatch = after -> {
-                McpTrace.enter(after ? Phase.RECHECK : Phase.CHECK);
-                guard.run();
-                if (!publicRead) return;
-                if (!adapter.supportsPublicRead(tool) || row.publicRepositoryId() == null || row.publicRepositoryId() <= 0) {
-                    throw new McpFailure(Reason.DENIED);
-                }
-                McpTrace.verify(after, row.authenticatedVerification());
-                verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(),
-                        row.authenticatedVerification() ? token : null, deadline);
-                McpTrace.enter(after ? Phase.DELIVER_CHECK : Phase.SEND_CHECK);
-                guard.run();
-            };
-            String result = client.invoke(server, token, tool, checked, () -> dispatch.accept(false));
-            dispatch.accept(true);
-            McpFailure.require(result != null && !result.isBlank());
-            return new Outcome(true, result);
+            return invoke(tenant, row, tool, checked, publicRead, guard, () -> acquire(tenant, row));
         });
+    }
+
+    /** BOT 准入已同事务登记审计与租户限流。只允许公开仓库双核验，绝不借用个人审批或重复扣减配额。 */
+    Outcome botTrial(BotIdentityService.Permit permit, Runnable guard) {
+        var row = permit.service();
+        var tool = permit.tool();
+        try (var trace = new McpTrace()) {
+            return audited(permit.tenant(), permit.key(), "MCP_BOT", null, () -> {
+                McpTrace.bind(tool.form().agentCode());
+                var checked = McpArguments.validate(McpAdapters.resolve(row.endpoint()), tool, Map.of("perPage", 1));
+                invoke(permit.tenant(), row, tool, checked, true, guard, () -> directory.token(permit.tenant(), row));
+                // 验证只报告授权可用性，不把外部正文带回管理端或交给模型。
+                return new Outcome(true, "只读验证成功，已计入今日额度");
+            }, trace);
+        }
+    }
+
+    /** 调用者各自提供身份复核与取凭据逻辑。公共路径统一处理发现、服务时限及业务请求前后两次仓库核验。 */
+    private Outcome invoke(long tenant, Row row, Tool tool, Map<String, Object> checked, boolean publicRead,
+                           Runnable guard, Supplier<String> credential) {
+        var adapter = McpAdapters.resolve(row.endpoint());
+        guard.run();
+        var server = McpDirectory.server(tenant, row);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(server.effectiveTimeoutSeconds());
+        String token = credential.get();
+        // MCP 握手和发现不含业务参数。只在真实发送前与接收后按授权快照核验，避免列表浏览触发外呼。
+        // 使用同一套校验逻辑，明确区分发出业务请求前和收到结果后，不能根据最终状态倒推。
+        Consumer<Boolean> dispatch = after -> {
+            McpTrace.enter(after ? Phase.RECHECK : Phase.CHECK);
+            guard.run();
+            if (!publicRead) return;
+            if (!adapter.supportsPublicRead(tool) || row.publicRepositoryId() == null || row.publicRepositoryId() <= 0) {
+                throw new McpFailure(Reason.DENIED);
+            }
+            McpTrace.verify(after, row.authenticatedVerification());
+            verifyRepository(adapter, tool.form().repository(), row.publicRepositoryId(),
+                    row.authenticatedVerification() ? token : null, deadline);
+            McpTrace.enter(after ? Phase.DELIVER_CHECK : Phase.SEND_CHECK);
+            guard.run();
+        };
+        String result = client.invoke(server, token, tool, checked, () -> dispatch.accept(false));
+        dispatch.accept(true);
+        McpFailure.require(result != null && !result.isBlank());
+        return new Outcome(true, result);
     }
 
     /** 初次授权记录编号，执行时必须与原编号一致。失败提示与真实请求共用同一核验目标。 */

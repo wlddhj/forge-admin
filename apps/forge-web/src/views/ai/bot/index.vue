@@ -22,6 +22,7 @@
         <vxe-toolbar ref="toolbarRef" custom>
           <template #buttons>
             <el-button v-permission="'ai:bot:edit'" type="primary" :icon="Plus" @click="edit()">新建巡检岗位</el-button>
+            <el-button v-if="canManageIdentity" @click="showIdentities = true">服务身份</el-button>
             <el-button v-if="canViewReports" @click="showReports = true">汇报记录</el-button>
             <router-link v-if="hasPermission('ai:bot:approve')" class="todos" to="/my/agent-todos">我的待办</router-link>
             <span v-if="!isMobile" class="hint">上海时间 · 默认保留草稿，投递前须审批</span>
@@ -81,6 +82,7 @@
         </template>
       </MobileBottomActions>
       <BotReportDialog v-if="ruleRow && configuring" v-model="configuring" :row="ruleRow" @success="getList" />
+      <BotIdentityDrawer v-if="showIdentities && canManageIdentity" v-model="showIdentities" />
       <BotReportDrawer v-if="showReports && canViewReports" v-model="showReports" />
       <BotFormDialog v-model="editing" :row="editRow" :initial-template="initialTemplate" @success="reset" />
       <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
@@ -106,6 +108,7 @@ import { useUserStore } from '@/stores/user'
 import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import { hasPermission } from '@/directives/permission'
+import BotIdentityDrawer from './components/BotIdentityDrawer.vue'
 import BotReportDrawer from './components/BotReportDrawer.vue'
 import BotReportDialog from './components/BotReportDialog.vue'
 import BotActions from './components/BotActions.vue'
@@ -136,6 +139,10 @@ const editing = ref(false)
 const viewing = ref(false)
 const ruleRow = ref<BotJob>()
 const showReports = ref(false)
+const showIdentities = ref(false)
+// 同时要求岗位身份管理和租户 MCP 授权权限，避免把个人岗位编辑权当作服务授权。
+const canManageIdentity = computed(() =>
+  ['ai:bot:query', 'ai:bot:identity', 'ai:mcp:query', 'ai:mcp:manage'].every(code => hasPermission(code)))
 const configuring = ref(false)
 const canViewReports = computed(() => hasPermission('ai:bot:report') || hasPermission('ai:bot:receive'))
 let requestId = 0
@@ -190,7 +197,7 @@ function openRule(row: BotJob) {
 watch([() => store.tenantId, () => store.userInfo?.userId], () => {
   requestId++
   initialTemplate.value = undefined
-  editing.value = viewing.value = configuring.value = showReports.value = false
+  editing.value = viewing.value = configuring.value = showReports.value = showIdentities.value = false
   rows.value = []
   total.value = 0
   clearCurrentRow()
@@ -234,6 +241,7 @@ async function execute(row: BotJob, trial: boolean) {
 
 // 浏览器后退时隐藏应用中心打开的模板。缓存页面再次进入「我的巡检岗位」不能残留新建弹窗。
 onDeactivated(() => {
+  showIdentities.value = false
   if (initialTemplate.value) {
     editing.value = false
     initialTemplate.value = undefined
@@ -274,6 +282,8 @@ onMounted(async () => {
 .exhausted { color: var(--el-color-warning); font-weight: 600; }
 /* 手机底栏保留取消和五个岗位动作。 */
 @media (max-width: 560px) {
+  .bot-page :deep(.vxe-toolbar) { height: auto; }
+  .bot-page :deep(.vxe-buttons--wrapper) { flex-wrap: wrap; row-gap: 4px; }
   .bot-page :deep(.vxe-buttons--wrapper .el-button) { margin-left: 0; margin-right: 6px; padding: 8px; }
   .todos { margin-left: 0; }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
+# 7B-1 验证身份与调用预算的表、授权、历史数据及重复升级。
 # 7A 核对向导来源字段可重复迁移，既有配置保持空值。
 # 6F-3 检查旧运行兼容、原运行重试唯一性和重复升级。
 # 6E 检查运行索引、旧审计空值兼容及重复升级保留追踪数据。
@@ -89,6 +90,10 @@ DELETE FROM sys_dict_data WHERE dict_type = 'ai_tool_approval';
 DELETE FROM sys_dict_type WHERE dict_type = 'ai_tool_approval';
 ALTER TABLE ai_agent_config DROP COLUMN skill_bindings;
 DROP TABLE ai_skill_audit, ai_skill_version, ai_skill;
+DROP TABLE ai_bot_identity;
+-- 按权限清除自增编号的按钮，验证旧库能完全从增量脚本重建。
+DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:bot:identity');
+DELETE FROM sys_menu WHERE permission='ai:bot:identity';
 DROP TABLE ai_mcp_service, ai_mcp_call, ai_mcp_setting;
 DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission LIKE 'ai:mcp:%');
 DELETE FROM sys_menu WHERE permission LIKE 'ai:mcp:%';
@@ -146,6 +151,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261220-ai-bot-identity.sql "$ai_migrations/V2026122003__ai_bot_identity.sql"
 cmp sql/upgrade-20261220-ai-agent-creation.sql "$ai_migrations/V2026122002__ai_agent_creation.sql"
 cmp sql/upgrade-20261220-ai-chat-retry.sql "$ai_migrations/V2026122001__ai_chat_retry.sql"
 cmp sql/upgrade-20261218-ai-mcp-timeout.sql "$ai_migrations/V2026121805__ai_mcp_timeout.sql"
@@ -179,7 +185,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -223,6 +229,20 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 4 "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND INDEX_NAME='idx_mcp_run'"
     sql "$database" -e "INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code) VALUES(7,71,'legacy-trace','MCP_AGENT','SUCCESS')"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE run_id IS NULL AND trace_json IS NULL"
+    assert_sql "$database" 0 'SELECT COUNT(*) FROM ai_bot_identity'
+    sql "$database" -e "INSERT INTO ai_bot_identity(tenant_id,identity_name,daily_limit,bindings_json,create_by,update_by) VALUES(7,'pilot',3,'[]',71,71)"
+    sql "$database" -e "INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code,bot_identity_id,bot_revision,budget_date,create_by)
+        SELECT tenant_id,0,'bot-pending','MCP_BOT','PENDING',id,revision,'2026-12-20',71 FROM ai_bot_identity WHERE tenant_id=7 AND identity_name='pilot'"
+    sql "$database" < "$ai_migrations/V2026122003__ai_bot_identity.sql"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call c JOIN ai_bot_identity i ON c.bot_identity_id=i.id AND c.tenant_id=i.tenant_id
+        WHERE c.user_id=0 AND c.create_by=71 AND c.bot_revision=1 AND c.budget_date='2026-12-20' AND c.result_code='PENDING'"
+    sql "$database" -e "DELETE FROM ai_mcp_call WHERE request_key='bot-pending'"
+    assert_sql "$database" '0:3' "SELECT CONCAT(enabled,':',daily_limit) FROM ai_bot_identity WHERE tenant_id=7 AND identity_name='pilot'"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE bot_identity_id IS NULL AND bot_revision IS NULL AND budget_date IS NULL"
+    assert_sql "$database" 4 "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ai_mcp_call' AND INDEX_NAME='idx_mcp_bot_budget'"
+    assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission='ai:bot:identity'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON m.id=p.menu_id WHERE m.permission='ai:bot:identity'"
+    sql "$database" -e "DELETE FROM ai_bot_identity WHERE tenant_id=7 AND identity_name='pilot'"
     sql "$database" -e "UPDATE ai_mcp_call SET run_id=101, trace_json='{}' WHERE request_key='legacy-trace'"
     sql "$database" < "$ai_migrations/V2026121809__ai_mcp_trace.sql"
     assert_sql "$database" 101 "SELECT run_id FROM ai_mcp_call WHERE request_key='legacy-trace' AND trace_json='{}'"
@@ -240,7 +260,7 @@ for database in agent_fresh agent_upgrade; do
     assert_sql "$database" 1 "SELECT is_verification_authenticated FROM ai_mcp_service WHERE service_code='PUBLIC_READ_TEST'"
     assert_sql "$database" 901 "SELECT public_repository_id FROM ai_mcp_service WHERE service_code='PUBLIC_READ_TEST'"
     sql "$database" -e "DELETE FROM ai_mcp_service WHERE service_code='PUBLIC_READ_TEST'"
-    assert_sql "$database" 6 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_tool' AND deleted=0"
+    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_tool' AND deleted=0"
     assert_sql "$database" 13 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type='ai_mcp_result'"
     assert_sql "$database" '调用成功' "SELECT dict_label FROM sys_dict_data WHERE dict_type='ai_mcp_result' AND dict_value='SUCCESS' AND deleted=0"
     assert_sql "$database" '7:1' "SELECT CONCAT(COUNT(*),':',MAX(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission LIKE 'ai:mcp:%'"
@@ -369,7 +389,7 @@ VALUES (7,1,71,NOW(),1,'MANUAL',1,'QUEUED',CURRENT_DATE,'RESERVED',3,NOW());
 SQL
     sql "$database" < "$ai_migrations/V2026121606__bot_pilot.sql"
     assert_sql "$database" 'PAUSED:RESERVED' "SELECT CONCAT(b.state,':',e.budget_state) FROM ai_bot b JOIN ai_bot_execution e ON e.bot_id=b.id AND e.tenant_id=b.tenant_id"
-    assert_sql "$database" 7 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON m.id=r.menu_id WHERE r.role_id=1 AND m.permission LIKE 'ai:bot:%'"
+    assert_sql "$database" 8 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON m.id=r.menu_id WHERE r.role_id=1 AND m.permission LIKE 'ai:bot:%'"
     assert_sql "$database" 14 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state')"
     # 3B 不为旧岗位提审。相同来源、相同接收人只有一个事件，重放迁移不能清除规则或投递凭据。
     assert_sql "$database" 0 'SELECT (SELECT COUNT(*) FROM ai_bot_report_rule) + (SELECT COUNT(*) FROM ai_bot_report)'

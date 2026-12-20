@@ -42,7 +42,7 @@
             <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="call.resultCode" />
           </div>
           <div class="method" :title="call.toolCode">
-            {{ toolName(call.toolCode) }} <code v-if="call.remoteTool">{{ call.remoteTool }}</code>
+            {{ toolName(call.toolCode) }}<span v-if="call.botIdentityId"> #{{ call.botIdentityId }}</span> <code v-if="call.remoteTool">{{ call.remoteTool }}</code>
           </div>
           <p v-if="call.timeoutDetail" class="timeout">{{ call.timeoutDetail }}</p>
           <div class="pair meta">
@@ -73,7 +73,7 @@
         </template>
       </vxe-column>
       <vxe-column field="toolCode" title="调用类型" width="134" show-overflow="tooltip">
-        <template #default="{ row }"><span :title="row.toolCode">{{ toolName(row.toolCode) }}</span></template>
+        <template #default="{ row }"><span :title="row.toolCode">{{ toolName(row.toolCode) }}</span><span v-if="row.botIdentityId"> #{{ row.botIdentityId }}</span></template>
       </vxe-column>
       <vxe-column v-if="hasRemoteTool" field="remoteTool" title="远端工具" min-width="130" show-overflow="tooltip">
         <template #default="{ row }">

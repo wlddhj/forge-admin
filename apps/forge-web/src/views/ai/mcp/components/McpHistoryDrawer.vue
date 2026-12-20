@@ -46,7 +46,7 @@
               <strong>{{ item.serviceCode || '未登记服务' }}</strong>
               <DictValue :dict-type="DICT_TYPE.AI_MCP_RESULT" :value="item.resultCode" />
             </div>
-            <div>{{ toolName(item.toolCode) }} <code>{{ item.remoteTool }}</code></div>
+            <div>{{ toolName(item.toolCode) }}<span v-if="item.botIdentityId"> #{{ item.botIdentityId }}</span> <code>{{ item.remoteTool }}</code></div>
             <div class="line">
               <span>{{ formatDateTime(item.createTime, true) }} · {{ duration(item) }}</span>
               <el-button type="primary" link @click="inspect(item)">诊断</el-button>
@@ -63,7 +63,7 @@
           </vxe-column>
           <vxe-column field="serviceCode" title="服务编码" min-width="132" />
           <vxe-column field="toolCode" title="调用类型" width="112">
-            <template #default="{ row }">{{ toolName(row.toolCode) }}</template>
+            <template #default="{ row }">{{ toolName(row.toolCode) }}<span v-if="row.botIdentityId"> #{{ row.botIdentityId }}</span></template>
           </vxe-column>
           <vxe-column field="remoteTool" title="远端工具" min-width="132" />
           <vxe-column field="resultCode" title="调用结果" width="126">

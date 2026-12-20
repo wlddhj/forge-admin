@@ -48,6 +48,7 @@
 | 经验复用 | 个人方法、租户候选和独立授权的平台副本分别管理。按版本追溯对照评测和实际引用 |
 | 长期记忆 | 本人确认个人偏好，获授权成员发布租户事实。支持触发词、有效期、纠错、删除、退出和使用记录 |
 | BOT 巡检 | 当前租户内本人负责的只读岗位，手动或定时检查流程积压，按日控制次数。支持汇报草稿、积压升级和审批后站内投递 |
+| [BOT 服务身份](#238-bot-服务身份与-mcp-授权) | 租户共享的不可登录身份，可单独授予 GitHub 公开仓库列表查询、设置每日上限并手动验证 |
 | Agent 团队协作 | Supervisor 调度式多 Agent：主管模型按成员职责动态分派子任务，各专家独立 prompt/模型/工具白名单执行并汇报，全程复用审批中断与检查点机制 |
 
 **支持的模型提供商（`ModelProvider` 枚举）：**
@@ -763,7 +764,7 @@ forge:
 3. 点 **工具授权**，勾选 **Issue 列表** 和 **Issue 详情**。只填写 GitHub 仓库网址中 `github.com/` 后的所有者和仓库名，例如 `github/github-mcp-server`。`owner/repo` 是格式示例，照填会查询名为 `owner/repo` 的仓库。保存后，后端为每次查询填入固定仓库，前端和模型均不能替换。应同时在 GitHub 侧限制令牌范围。
 4. 点 **试查工具**。列表首次可直接点 **开始试查**，也可以选择 `OPEN`、输入标签并按回车。每页默认 5 条，最多 20 条。切换到 **Issue 详情**，填入上一步返回的编号，选 `get` 查看详情或 `get_comments` 查看评论。试查消耗真实调用额度，结果不发给模型。
 5. 进入 **智能体管理 → 目标 Agent → 白名单**，核对服务编码和仓库，勾选需要的工具并保存。已有工具要继续使用时保留勾选。此操作需要 `ai:agent:query` 和 `ai:agent:tools`。只在使用 `conversational-assistant` 图的独立对话中开放。全局目录不列出外部服务，单个 Agent 的工具视图只返回本人当前可用的外部工具。
-6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。默认每次查询都在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。限定仓库的 GitHub 工具可改用[首次审批](#230-agent-工具审批策略)，公开仓库还可单独配置[免审批](#231-github-公开仓库免审批)。团队、BOT、定时任务和自动业务诊断不继承这项能力。
+6. 用具备 `ai:agent:run` 和 `ai:mcp:invoke` 的账号进入对应 Agent 对话，例如输入「列出授权仓库最近更新的 5 个未关闭 Issue，给出编号和标题」。默认每次查询都在人工待办核对服务、仓库和外发参数。批准后查询并交给模型总结，驳回不发送请求。限定仓库的 GitHub 工具可改用[首次审批](#230-agent-工具审批策略)，公开仓库还可单独配置[免审批](#231-github-公开仓库免审批)。团队、BOT、定时任务和自动业务诊断不继承这项能力。BOT 手动验证另用[服务身份授权](#238-bot-服务身份与-mcp-授权)。
 
 **复查公开 Issue。** 如果授权仓库是 `github/github-mcp-server`，可先试查 **Issue 详情**，选择 `get` 并输入 `110`。再向 Agent 提问「请用 GitHub 只读工具查询 github/github-mcp-server 的 Issue #110，给出原始英文标题、编号、状态和标签，并用一句中文概括问题。」核对待办只读取这一条 Issue。批准后在「最近调用」中应新增一次 `issue_read` 对话查询，结果可与 [GitHub 页面](https://github.com/github/github-mcp-server/issues/110) 核对。详见[联调记录](ai-upgrade-plan.md#6c-github-真实联调记录)。
 
@@ -981,6 +982,24 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 关闭向导会丢弃未确认的草稿，已发生的试跑用量仍会保留。提交后若连接中断，先到「智能体管理」核对名称和编码。同一试跑凭证重复提交最多生成一条配置，重新试跑后再创建会获得新编码。
 
+### 2.38 BOT 服务身份与 MCP 授权
+
+**用途**　让租户独立控制 BOT 能查询哪个公开仓库、可用哪些工具、每天最多调用几次。服务身份不能登录系统，不创建系统用户，不读取管理员的个人对话、记忆或知识库。当前支持管理员手动验证。已有「流程积压巡检」继续按负责人权限运行，保存身份不会修改岗位、启动周期巡检或发送汇报。
+
+**操作步骤**
+
+1. 在具体租户的「MCP 工具」登记 GitHub 官方只读服务，测试连接，授权仓库和列表工具，按需启用[公开仓库免审批](#231-github-公开仓库免审批)。仓库核验默认匿名，只有原服务明确允许时才会[使用该服务令牌核验](#232-github-mcp-认证核验)。服务身份不能改变核验方式。
+2. 打开「BOT 巡检 → 服务身份 → 新建身份」，填写租户内唯一名称和每日上限。默认每天 10 次，可设 1 至 100 次。未选工具可先保存停用的身份。
+3. 勾选同一公开仓库的 Issue 列表、拉取请求列表或提交记录，每种至多一个服务。不同服务的仓库名称和 GitHub 数值编号都要一致。只显示已授权且支持单条查询的工具。启用开关后保存。
+4. 点击工具旁的「验证调用」，核对服务、仓库、核验方式和剩余额度后确认。系统使用已登记的凭据，固定请求一条，发送前和接收后分别核验仓库。页面只返回验证状态，不展示外部正文，不调用模型。
+5. 在「MCP 工具 → 最近调用」或调用历史中按服务和工具查找「BOT 调用」，打开详情核对服务身份编号、授权版本与执行阶段。连接中断时先查记录，重复点击确认会产生新的请求。
+
+**权限**　管理需要 `ai:bot:query`、`ai:bot:identity`、`ai:mcp:query` 和 `ai:mcp:manage`。验证另需 `ai:bot:run` 和 `ai:mcp:debug`。给个人对话 Agent 勾选工具、授权岗位编辑或批准过同类查询均不会给服务身份授权。
+
+**额度**　按服务身份和上海自然日统计。准入、租户共享限流和审计使用同一事务。权限不足、额度用尽或租户限流拒绝时不扣日额度。准入后无论成功、超时、在途撤权还是执行中断，均计一次。两次仓库核验和一次工具查询合计占一次尝试。修改额度或停用再启用不会清零。所有身份与原 MCP 调用共享每租户每 60 秒 6 次的限制，另行保留岗位启动次数和模型金额预算。
+
+**撤权**　身份停用后阻止后续调用，进行中的查询不能继续交付。服务版本变化（包括重新测试连接）、换仓或撤销后重新授权，都需要编辑身份并重新选择失效项。任一失效项尚未处理时整个身份无法调用。MCP 环境关闭时仍能停用身份。
+
 ## 3. 前端页面
 
 「AI 管理」下有五个直接入口，其他页面按用途分组。目录随可见页面显示，原有链接和首页收藏继续使用原页面编号和路径。
@@ -995,7 +1014,7 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 | 智能体与自动化 | 智能体管理 | `views/ai/agent/config` | 从模板创建 Agent、查看生效能力、比较配置差异、只读试跑、编辑模型与预算、管理技能、绑定个人知识库、维护租户工具白名单、启停 Agent |
 | 智能体与自动化 | 智能体团队 | `views/ai/agent-team` | 角色技能绑定、Supervisor 提示词和模型、轮次上限、成员职责和工具白名单 |
 | 智能体与自动化 | 定时任务 | `views/ai/agent/job` | 单 Agent 或团队的 Cron、启停、异步提交、执行记录、取消、失败重试和运行详情 |
-| 智能体与自动化 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试、草稿提审、汇报规则和收发记录 |
+| 智能体与自动化 | BOT 巡检 | `views/ai/bot` | 维护本人岗位、试跑、启停、查看额度与记录、取消、失败重试、草稿提审、汇报规则和收发记录。按权限管理服务身份与验证调用 |
 | 智能体与自动化 | MCP 工具 | `views/ai/mcp` | 内置演示、在线登记、测试连接、工具授权、GitHub 试查、业务汇总、回执绑定、历史调用与分阶段诊断 |
 | 知识与技能 | 文档管理 | `views/ai/document` | 文档上传（pdf/docx/txt）、内容查看、摘要生成 |
 | 知识与技能 | 租户技能 | `views/ai/tenant-skill` | 私有版本全流程、经验审阅与合并、贡献授权、版本效果和引用调整 |
@@ -1343,6 +1362,18 @@ Agent 可以在查询失败后生成一条解释。请打开该运行的工具�
 
 草稿只接受 `template`、`agentName`、`description`、`systemPrompt`、可选的 `modelId`、`maxSteps` 和 `skillBindings`。技能只能从当前模板选取。模板、模型或技能发生影响试跑的变化时应重新预览。启用时不再调用模型。
 
+### 4.22 BOT 服务身份
+
+所有接口从登录上下文取租户并检查[服务身份管理权限](#238-bot-服务身份与-mcp-授权)。身份编号使用十进制字符串。授权项由 `code` 和 `serviceRevision` 组成，均来自当前目录。
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /ai/bot/identities` | 按 `pageNum`、`pageSize` 分页，返回身份、本日用量、失效授权数量、部署开关和可选工具。不发起外部访问 |
+| `POST /ai/bot/identities` | 传 `name`、`enabled`、`dailyLimit`、`bindings` 和 `revision=0` 新建身份 |
+| `PUT /ai/bot/identities/{id}` | 传当前版本及完整配置。版本冲突须先刷新，重新审阅后再保存 |
+| `PUT /ai/bot/identities/{id}/disable` | 只传当前 `revision`，停用身份并更新版本。原服务被移除时仍可操作 |
+| `POST /ai/bot/identities/{id}/trial` | 另需验证权限。传 `revision`、一个已授权的 `binding` 和单次确认的 UUID `requestId`。同一身份重复提交相同编号不能再出站。只返回 `success` 和本地提示 `message` |
+
 ---
 
 ## 5. 配置项
@@ -1378,7 +1409,7 @@ ai:
 | `ai_assistant_method_use` | 单轮方法引用 | 每次运行或普通回复只关联一份方法，不保存方法正文。移除后仍用于历史过滤 |
 | `ai_mcp_setting` | 租户回执服务 | 租户唯一，记录服务编码、绑定指纹、版本和限流窗口。停用保留窗口 |
 | `ai_mcp_service` | 在线 MCP 服务 | 租户内活动编码唯一，保存 HTTPS 地址、可选超时秒数、可选回调、加密令牌、发现快照、授权清单与版本。`public_repository_id` 仅保存服务端核验过的 GitHub 仓库编号，空值关闭免审批。`is_verification_authenticated` 默认 0，仅保存复用许可 |
-| `ai_mcp_call` | MCP 测试与查询审计 | 按租户和随机请求编号标识调用。记录操作人、调用类型、工具名、服务编码、耗时、超时详情和结果分类。`run_id` 关联独立对话，`trace_json` 保存本地阶段耗时、授权标识和执行标志。不保存仓库路径、地址、令牌、参数或响应 |
+| `ai_mcp_call` | MCP 测试与查询审计 | 按租户和请求编号标识调用。BOT 调用用 `bot_identity_id`、`bot_revision`、`budget_date` 记录主体与预算归属，`user_id=0`，`create_by` 记录发起管理员。记录操作人、调用类型、工具名、服务编码、耗时、超时详情和结果分类。`run_id` 关联独立对话，`trace_json` 保存本地阶段耗时、授权标识和执行标志。不保存仓库路径、地址、令牌、参数或响应 |
 | `ai_application_preference` | 本人应用收藏与最近使用 | `tenant_id`、`user_id`、`app_key` 唯一，`favorite_time` 和 `visit_time` 独立。通用 SQL 目录禁止读取 |
 | `ai_chat_conversation` | 对话会话 | `conversation_id`（业务ID）、`user_id`、`model_id`、`title`、`summary`、`total_messages`、`total_tokens`、`total_cost`、`last_message_time` |
 | `ai_chat_message` | 对话消息 | `message_id`、`conversation_id`、`role`（user/assistant）、`content`、`reasoning_content`（思考过程，思考模型才有）、`input_tokens`/`output_tokens`、`cost`、`model_id`、`parent_message_id`、`metadata`、`status`、`error_msg` |
@@ -1393,6 +1424,7 @@ ai:
 | `ai_skill_grant` | 平台固定版本的分发记录 | `tenant_id`、`skill_ref`、`granted` |
 | `ai_tenant_skill_binding` | 独立 Agent、团队主管和专家的选择 | `tenant_id`、`team_id`、`agent_id` 联合唯一，`bindings` 存有序引用 |
 | `ai_bot` | 本人巡检岗位 | 租户、负责人、固定模板、名称、调度状态、首个时刻、周期、静默区间、额度、下一窗口及配置版本 |
+| `ai_bot_identity` | 租户 BOT 服务身份 | 身份名称、启用状态、每日调用上限、工具编码与服务版本、身份修订号。不保存凭据或业务参数 |
 | `ai_bot_execution` | 触发尝试和额度流水 | `tenant_id`、`bot_id`、`window_time`、`attempt_no` 联合唯一。记录触发方式、配置版本、预算日与占用状态、运行编号、截止时间、终态及私有草稿 |
 | `ai_agent_access` | 租户工具白名单与个人文档集合 | `tenant_id`、`agent_id`、`user_id` 联合唯一。用户编号 0 存工具编码和 `approval_json`，正数存本人文档编号。`revision` 防止并发覆盖 |
 | `ai_agent_config` | 按编码唯一的全局 Agent 配置 | `agent_code`、`graph_key`（编排图）、`creation_template`（只读向导来源）、`system_prompt`、`user_prompt_template`、`model_bindings`（节点→模型）、`skill_bindings`（有序技能版本）、`execution_mode`、`allowed_sources`、`allowed_tools`、`max_steps`、`tools_per_step`、`timeout_seconds`、`status` |
@@ -1480,6 +1512,8 @@ ai:
 **4B+ 经验复用增强**　已完成 5B-2 的旧库先备份，再执行[经验增强增量脚本](../../sql/upgrade-20261217-ai-experience-plus.sql)或等价的 `V2026121716__ai_experience_plus.sql`。初始化脚本已包含此变更。保留候选的租户与运行唯一约束，将工作稿索引改为可重复。同步部署全局表 `ai_experience_copy` 的租户拦截配置。刷新贡献状态字典和权限，按需分配四项新增按钮，脚本不扩大现有租户套餐。回退前暂停贡献与授权，核对在审队列和已分发引用，保留三张表和合并记录。
 
 **7A Agent 创建向导**　完成 6F-3 后先备份，执行[创建向导增量脚本](../../sql/upgrade-20261220-ai-agent-creation.sql)或 `V2026122002__ai_agent_creation.sql`。新库使用最新 `sql/init-ai.sql`。`ai_agent_config.creation_template` 为空的旧配置沿用原授权规则。所有后端节点升级完毕后再发布管理端并开放创建。旧节点不能识别向导的默认关停规则，回退前先关闭创建入口、停用向导创建的 Agent 并处理在途运行和审批，保留来源列和租户授权记录。
+
+**7B-1 BOT 服务身份**　完成 7A 后备份，执行[服务身份增量脚本](../../sql/upgrade-20261220-ai-bot-identity.sql)或 `V2026122003__ai_bot_identity.sql`。新库使用最新 `sql/init-ai.sql`。先升级数据库，再统一升级后端节点和管理端。脚本创建身份表、扩展 MCP 审计并登记 `MCP_BOT` 字典项。仅为匹配的超级管理员角色挂上 `ai:bot:identity`，未自动创建身份、授予工具或修改普通角色与套餐。按需分配[管理及验证权限](#238-bot-服务身份与-mcp-授权)，刷新菜单、字典和权限缓存后重新登录。回退前停止验证，停用身份并核对在途请求，撤下入口后回退应用，保留新增表、列和审计。
 
 **6F-3 对话重试**　完成 6E 后先备份，执行[对话重试增量脚本](../../sql/upgrade-20261220-ai-chat-retry.sql)或 `V2026122001__ai_chat_retry.sql`。脚本新增 `ai_agent_run.retry_of_run_id` 和唯一索引 `uk_retry_of_run_id`，旧记录保留空值。新库使用最新 `sql/init-ai.sql`。先升级数据库，再统一更新所有后端节点和管理端。回退时先关闭新入口，待在途重试和审批完成，再回退后端，保留列和索引。
 
