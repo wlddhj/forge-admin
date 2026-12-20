@@ -39,6 +39,9 @@ public final class AgentCapabilityDtos {
     /** 轮数、每轮工具个数、运行时限（秒）。空值表示未施加该项独立限制。 */
     public record Budget(Integer maxSteps, Integer toolsPerStep, Integer timeoutSeconds) {}
 
+    /** 创建向导单次试跑的实际限制。时限单位为秒，低推理强度仅对本次模型请求生效。 */
+    public record TrialLimits(int timeoutSeconds, int maxTokens, boolean lowReasoning) {}
+
     /** name 为业务定义提供的展示名，试跑只提交 code。时限（秒）和单次输出上限已取各层限制的交集。 */
     public record Phase(String code, String name, int timeoutSeconds, Integer maxTokens, String protocol) {}
 
@@ -67,7 +70,7 @@ public final class AgentCapabilityDtos {
                        String resourceType, List<Node> models,
                        Budget budget, Budget ceiling, List<Phase> phases, List<Tool> tools, int documentCount,
                        boolean inherited, boolean skillsVisible, int skillCount, List<Skill> skills,
-                       List<Change> changes, List<String> issues) {}
+                       List<Change> changes, List<String> issues, TrialLimits trialLimits) {}
 
     /** 单次无工具模型响应。时延单位毫秒，用量未返回时为空，结果仅在当前页面展示。 */
     public record Trial(String fingerprint, String output, boolean truncated, Integer inputTokens,

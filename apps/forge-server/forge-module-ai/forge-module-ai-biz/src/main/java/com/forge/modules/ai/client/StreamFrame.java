@@ -5,7 +5,12 @@ package com.forge.modules.ai.client;
  *
  * @author standadmin
  */
-public record StreamFrame(Type type, String text, Long promptTokens, Long completionTokens) {
+public record StreamFrame(Type type, String text, Long promptTokens, Long completionTokens, boolean outputLimitReached) {
+
+    /** 普通增量和未声明结束原因的上游沿用原四参构造。 */
+    public StreamFrame(Type type, String text, Long promptTokens, Long completionTokens) {
+        this(type, text, promptTokens, completionTokens, false);
+    }
 
     public enum Type {
         /** 思考增量（GLM delta.reasoning_content，非思考模型不产生） */

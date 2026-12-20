@@ -8,13 +8,16 @@ import com.forge.modules.ai.dto.agent.AgentCreationDtos.Draft;
 import com.forge.modules.ai.dto.agent.AgentCreationDtos.Publish;
 import com.forge.modules.ai.dto.agent.AgentCreationDtos.Template;
 import com.forge.modules.ai.dto.agent.AgentCreationDtos.Tested;
+import com.forge.modules.ai.dto.agent.AgentCreationDtos.TrialFailure;
 import com.forge.modules.ai.dto.agent.AgentCreationDtos.TrialRequest;
+import com.forge.modules.ai.service.AgentCapabilityTrialService.CreationTrialException;
 import com.forge.modules.ai.service.AgentCreationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -55,6 +58,14 @@ public class AgentCreationController {
     @PreAuthorize(TRIAL)
     public Result<Tested> trial(@Valid @RequestBody TrialRequest request) {
         return Result.success(creation.trial(request));
+    }
+
+    /** 已发生的试跑失败仍返回非成功业务码和本轮用量，客户端不能从失败响应中获得启用凭证。 */
+    @ExceptionHandler(CreationTrialException.class)
+    public Result<TrialFailure> trialFailure(CreationTrialException failure) {
+        var result = Result.<TrialFailure>failed(failure.getCode(), failure.getMessage());
+        result.setData(failure.failure());
+        return result;
     }
 
     /** 凭有效试跑结果创建并启用全局配置，操作日志排除指令、试跑凭证及响应。 */

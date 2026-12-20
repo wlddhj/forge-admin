@@ -119,6 +119,46 @@ class SpringAiLlmClientDecisionTest {
     }
 
     @Test
+    void 低推理请求截断时保留用量和结束原因但不回传残缺正文() {
+        primary.setReasoningEffort("low");
+        when(completion.statusCode()).thenReturn(200);
+        when(completion.body()).thenReturn("""
+                {"choices":[{"message":{"content":"部分回答"},"finish_reason":"length"}],
+                 "usage":{"prompt_tokens":393,"completion_tokens":1024}}
+                """);
+        when(completionHttpClient.<String>sendAsync(any(HttpRequest.class), any()))
+                .thenReturn(CompletableFuture.completedFuture(completion));
+        var result = client.chatForDecision(request(), primary, null, null, Duration.ofSeconds(1));
+        assertThat(result.getSuccess()).isFalse();
+        assertThat(result.isOutputLimitReached()).isTrue();
+        assertThat(result.getContent()).isNull();
+        assertThat(result.getInputTokens()).isEqualTo(393);
+        assertThat(result.getOutputTokens()).isEqualTo(1024);
+        verifyNoInteractions(streamClient);
+    }
+
+    @Test
+    void 低推理请求只有推理内容时不当作正文且保留用量() {
+        primary.setProvider("glm");
+        primary.setReasoningEffort("low");
+        when(completion.statusCode()).thenReturn(200);
+        when(completion.body()).thenReturn("""
+                {"choices":[{"message":{"content":"","reasoning_content":"不可展示的推理"}}],
+                 "usage":{"prompt_tokens":393,"completion_tokens":512}}
+                """);
+        when(completionHttpClient.<String>sendAsync(any(HttpRequest.class), any()))
+                .thenReturn(CompletableFuture.completedFuture(completion));
+        var result = client.chatForDecision(request(), primary, null, null, Duration.ofSeconds(1));
+        assertThat(result.getSuccess()).isFalse();
+        assertThat(result.getErrorCode()).isEqualTo("EMPTY_OUTPUT");
+        assertThat(result.isOutputLimitReached()).isFalse();
+        assertThat(result.getContent()).isNull();
+        assertThat(result.getInputTokens()).isEqualTo(393);
+        assertThat(result.getOutputTokens()).isEqualTo(512);
+        verifyNoInteractions(streamClient);
+    }
+
+    @Test
     void 快速业务请求超时时取消尚未完成的响应() {
         primary.setThinkingDisabled(1);
         var pending = new CompletableFuture<HttpResponse<String>>();
@@ -129,6 +169,16 @@ class SpringAiLlmClientDecisionTest {
         assertThat(result.getErrorCode()).isEqualTo("TIMEOUT");
         assertThat(pending.isCancelled()).isTrue();
         verifyNoInteractions(streamClient);
+    }
+
+    @Test
+    void 流式聚合保留截断标记与用量供向导判断() {
+        when(streamClient.stream(any(OpenAiCompatStreamClient.StreamRequest.class))).thenReturn(Flux.just(
+                StreamFrame.content("部分回答"), new StreamFrame(StreamFrame.Type.DONE, null, 10L, 512L, true)));
+        var result = client.chatForDecision(request(), primary, null, null, Duration.ofSeconds(1));
+        assertThat(result.isOutputLimitReached()).isTrue();
+        assertThat(result.getInputTokens()).isEqualTo(10);
+        assertThat(result.getOutputTokens()).isEqualTo(512);
     }
 
     @Test

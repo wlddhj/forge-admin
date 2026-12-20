@@ -37,6 +37,10 @@ public class ChatResponse {
     /** 可供调用方区分的错误类型，例如 TIMEOUT 或 UPSTREAM_FAILURE。 */
     private String errorCode;
 
+    /** 仅在上游明确以 length 结束时标记。供试跑识别残缺正文，不根据用量相等推断。 */
+    @JsonIgnore
+    private transient boolean outputLimitReached;
+
     /**
      * 输入token数
      */

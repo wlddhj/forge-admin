@@ -85,6 +85,18 @@ class OpenAiCompatStreamClientTest {
     }
 
     @Test
+    void 截断标记保留到纯用量尾帧() {
+        var frames = read("""
+                data: {"choices":[{"delta":{"content":"部分回答"},"finish_reason":"length"}]}
+                data: {"choices":[],"usage":{"prompt_tokens":393,"completion_tokens":512}}
+                data: [DONE]
+                """);
+        assertThat(frames.getLast().outputLimitReached()).isTrue();
+        assertThat(frames.getLast().completionTokens()).isEqualTo(512L);
+        assertThat(frames.getLast().promptTokens()).isEqualTo(393L);
+    }
+
+    @Test
     @DisplayName("非 data 行与坏 JSON 行跳过，usage-only 块只累积 usage")
     void 容错行为() {
         String sse = """

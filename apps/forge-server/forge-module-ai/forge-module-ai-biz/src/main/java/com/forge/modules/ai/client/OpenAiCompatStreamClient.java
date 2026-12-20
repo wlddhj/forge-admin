@@ -524,6 +524,7 @@ public class OpenAiCompatStreamClient {
         String line;
         boolean done = false;
         boolean finishedChoice = false;
+        boolean outputLimitReached = false;
         boolean usageTail = false;
         long lastDataAt = 0L;
         while (!done && (line = reader.readLine()) != null) {
@@ -568,6 +569,8 @@ public class OpenAiCompatStreamClient {
 
             JsonNode choice = node.path("choices").path(0);
             finishedChoice |= choice.hasNonNull("finish_reason");
+            // 结束原因和用量可能分属两帧，后到的纯用量帧不能覆盖截断标记。
+            outputLimitReached |= "length".equalsIgnoreCase(choice.path("finish_reason").asString(""));
             JsonNode delta = choice.path("delta");
             if (delta.isMissingNode() || delta.isNull()) {
                 // usage-only 尾块（choices 空数组）或异常帧：只累积 usage
@@ -585,7 +588,7 @@ public class OpenAiCompatStreamClient {
         if (!done && !finishedChoice && !usageTail) {
             throw new UpstreamStreamException("模型连接在结束帧前中断", null);
         }
-        sink.accept(StreamFrame.done(promptTokens, completionTokens));
+        sink.accept(new StreamFrame(StreamFrame.Type.DONE, null, promptTokens, completionTokens, outputLimitReached));
     }
 
     private Long longOrNull(JsonNode node, String field) {

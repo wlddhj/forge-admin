@@ -45,6 +45,10 @@ public final class AgentCreationDtos {
     /** receipt 只在试跑成功后返回给当前向导，expiresAt 为有效期截止的 Unix 秒。 */
     public record Tested(AgentCapabilityDtos.Trial result, String receipt, long expiresAt) {}
 
+    /** 模型调用失败时只回传本次用量和固定原因码，不含正文、凭证或上游异常。未返回的 token 计数为空，耗时单位为毫秒。 */
+    public record TrialFailure(String fingerprint, String reason, Integer inputTokens, Integer outputTokens,
+                               long durationMs, int maxTokens) {}
+
     /** 确认全局创建时重新解析草稿，禁止用前端传入的试跑结果决定是否放行。 */
     public record Publish(@Valid @NotNull Draft draft, @NotBlank @Size(max = 1024) String receipt) {}
 

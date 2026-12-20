@@ -26,6 +26,7 @@ import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Budget;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Draft;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Node;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Tool;
+import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialLimits;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.View;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -138,6 +139,22 @@ public class AgentCapabilityService {
                             tool.definition().risk(), mode);
                 }).toList();
         var budget = budget(config, spec, business);
+        // 新建预览仍展示正式模型的原始绑定。仅在向导试跑时使用低推理强度，避免推理占满短样例的输出额度。
+        TrialLimits trialLimits = null;
+        String stamp = decisionStamp(decision);
+        if (id == null && decision != null) {
+            var fastModel = resolver.forFastResponse(decision);
+            boolean low = "low".equals(fastModel.getReasoningEffort());
+            if (low) decision = fastModel;
+            int seconds = Math.min(20, budget.timeoutSeconds());
+            // 预览向上取整到秒，实际请求仍由客户端执行更精确的毫秒级决策超时。
+            Integer clientMillis = module.getClient().getDecisionTimeout();
+            if (clientMillis != null) seconds = Math.min(seconds, Math.max(1, Math.ceilDiv(clientMillis, 1000)));
+            int tokens = Math.min(1024, resolver.outputTokenLimit(decision));
+            trialLimits = new TrialLimits(seconds, tokens, low);
+            // 将试跑策略也纳入指纹，防止跨版本节点使用不同的调用上限。
+            stamp += json.writeValueAsString(trialLimits);
+        }
         var ceiling = spec == null ? new Budget(business ? null : 50, null, null)
                 : new Budget(spec.maxSteps(), spec.toolsPerStep(), spec.timeoutSeconds());
         var phases = phases(definition, config, decision);
@@ -151,13 +168,13 @@ public class AgentCapabilityService {
         // 绑定身份与候选内容，防止跨租户重放，或模型、授权及阶段发生变化后沿用旧确认。
         var fingerprint = DigestUtil.sha256Hex(json.writeValueAsString(List.of(tenant, UserContext.getCurrentUserId(),
                 revision, configs.revision(config), scheduled, nodes, budget, phases, sources, available, documentCount,
-                selection.inherited(), selection.versions(), visible, issues, decisionStamp(decision),
+                selection.inherited(), selection.versions(), visible, issues, stamp,
                 definition == null ? "" : DigestUtil.sha256Hex(definition.requiredInstructions()
                         + json.writeValueAsString(definition.phases())))));
         var view = new View(revision, fingerprint, config.getAgentName(), enabled, business,
                 definition instanceof ApprovedAgent<?, ?, ?>, globalOnly, scheduled, sources, spec == null ? null : spec.resourceType(),
                 nodes, budget, ceiling, phases, available, documentCount, selection.inherited(), visible, selection.versions().size(),
-                visible ? selection.versions() : List.of(), changes, List.copyOf(issues));
+                visible ? selection.versions() : List.of(), changes, List.copyOf(issues), trialLimits);
         return new Resolved(view, config, decision, definition, selection.prompt());
     }
 

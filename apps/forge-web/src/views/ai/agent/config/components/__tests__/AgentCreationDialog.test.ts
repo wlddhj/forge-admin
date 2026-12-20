@@ -22,6 +22,7 @@ const draft = { template: github.code, agentName: github.name, systemPrompt: git
   maxSteps: 6, modelId: null, skillBindings: ['evidence-check@1'] }
 const view = {
   ...draft, fingerprint: 'preview-1', models: [{ node: 'decision', modelName: '测试模型', maxTokens: 2048 }],
+  trialLimits: { timeoutSeconds: 20, maxTokens: 1024, lowReasoning: true },
   budget: { maxSteps: 6, timeoutSeconds: 30 }, phases: [], skills: github.skills, issues: []
 }
 const tested = {
@@ -72,12 +73,16 @@ describe('从应用模板创建 Agent', () => {
     expect(page.text()).toContain('ai:mcp:invoke')
     expect(page.text()).toContain('全部关闭')
     expect(page.text()).toContain('测试模型')
+    expect(page.get('.limits').text()).toContain('最长 20 秒')
+    expect(page.get('.limits').text()).toContain('输出上限 1024 token')
+    expect(page.get('.limits').text()).toContain('低推理强度')
     expect(api.trial).not.toHaveBeenCalled()
     expect(button('创建并启用').attributes('disabled')).toBeDefined()
     await trial()
     expect(ElMessageBox.confirm).toHaveBeenCalledOnce()
     expect(api.trial).toHaveBeenCalledWith(draft, view.fingerprint, github.sample)
     expect(page.text()).toContain('模拟试跑答案')
+    expect(page.get('.usage').text()).toContain('合计 16 token')
     expect(button('创建并启用').attributes('disabled')).toBeDefined()
     await page.get('.actions input[type=checkbox]').setValue(true)
     await button('创建并启用').trigger('click')
@@ -85,6 +90,70 @@ describe('从应用模板创建 Agent', () => {
     expect(api.publish).toHaveBeenCalledTimes(1)
     expect(api.publish).toHaveBeenCalledWith(draft, 'one-use')
     expect(wrapper.emitted('success')).toEqual([[published]])
+  })
+
+  it('额度用满但无正文时保留本次用量，清除前一次回答和启用凭证', async () => {
+    api.preview.mockResolvedValueOnce({ ...view, trialLimits: { ...view.trialLimits, maxTokens: 512 } })
+    await preview()
+    expect(page.get('.limits').text()).toContain('输出上限 512 token')
+    await trial()
+    await page.get('.actions input[type=checkbox]').setValue(true)
+    api.trial.mockRejectedValueOnce({
+      code: 422, message: '不可展示的上游异常',
+      data: { reason: 'EMPTY_OUTPUT', fingerprint: view.fingerprint, inputTokens: 393, outputTokens: 512, durationMs: 8502, maxTokens: 512 }
+    })
+    await trial()
+    const answer = page.get('.answer').text()
+    for (const text of ['未收到正文', '耗时 8502 毫秒', '输入 393 token', '输出 512 token', '合计 905 token', '成本与预算']) {
+      expect(answer).toContain(text)
+    }
+    expect(answer).not.toContain('模拟试跑答案')
+    expect(answer).not.toContain('不可展示的上游异常')
+    expect(page.find('.actions input').exists()).toBe(false)
+    expect(button('创建并启用').attributes('disabled')).toBeDefined()
+    await page.get('#agent-trial-input').setValue('新样例')
+    expect(page.find('.usage').exists()).toBe(false)
+    expect(page.find('.failure').exists()).toBe(false)
+  })
+
+  it('模型超时且用量不全时区分零值和未知计数，不计算合计', async () => {
+    api.trial.mockRejectedValueOnce({ code: 504, data: {
+      fingerprint: view.fingerprint, reason: 'TIMEOUT', inputTokens: 0, outputTokens: null, durationMs: 20001
+    } })
+    await preview()
+    await trial()
+    expect(page.get('.failure').text()).toContain('模型响应超时')
+    expect(page.get('.usage').text()).toContain('输入 0 token')
+    expect(page.get('.usage').text()).toContain('输出 未返回')
+    expect(page.get('.usage').text()).not.toContain('合计')
+    expect(button('创建并启用').attributes('disabled')).toBeDefined()
+  })
+
+  it.each([
+    [{ code: 409 }, '刷新预览'],
+    [{ response: { status: 403 } }, '试跑权限'],
+    [{ code: 429 }, '预算'],
+    [{ code: 'ECONNABORTED' }, '等待试跑结果超时'],
+    [{ code: 422, data: { fingerprint: 'other', reason: 'OUTPUT_LIMIT', outputTokens: 512 } }, '刷新预览']
+  ] as const)('未取得当前试跑的用量时只提示%s的处理方式', async (error, hint) => {
+    api.trial.mockRejectedValueOnce(error)
+    await preview()
+    await trial()
+    expect(page.get('.failure').text()).toContain(hint)
+    expect(page.find('.usage').exists()).toBe(false)
+    expect(button('创建并启用').attributes('disabled')).toBeDefined()
+  })
+
+  it('收到上游截断标记时提示精简样例，不展示残缺内容', async () => {
+    api.trial.mockRejectedValueOnce({ code: 422, data: {
+      fingerprint: view.fingerprint, reason: 'OUTPUT_LIMIT', output: '残缺内容', outputTokens: 1024, maxTokens: 1024
+    } })
+    await preview()
+    await trial()
+    expect(page.get('.failure').text()).toContain('已被截断')
+    expect(page.get('.usage').text()).toContain('输出 1024 token')
+    expect(page.text()).not.toContain('残缺内容')
+    expect(button('创建并启用').attributes('disabled')).toBeDefined()
   })
 
   it('取消调用不消费模型，编辑样例或回退配置后必须重新确认', async () => {

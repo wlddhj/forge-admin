@@ -66,6 +66,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -94,6 +95,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 真实 H2、租户拦截器、权限及事务代理。模型仅返回虚构内容，任何工具执行均导致测试失败。 */
 class AgentCapabilityIntegrationTest {
@@ -577,6 +580,91 @@ class AgentCapabilityIntegrationTest {
         TenantContextHolder.clear();
         assertThrows(BusinessException.class, () -> creation.preview(draft));
         verifyNoInteractions(llm);
+    }
+
+    @Test
+    void creationUsesLowEffortOnGlmWithoutChangingTheFinalAgentOrOtherTrials() {
+        model.setProvider("glm");
+        model.setModelCode("glm-5.3-flash");
+        var draft = meeting("快速样例");
+        var view = creation.preview(draft).getData();
+        assertTrue(view.trialLimits().lowReasoning());
+        assertEquals(20, view.trialLimits().timeoutSeconds());
+        assertEquals(1024, view.trialLimits().maxTokens());
+        assertEquals(2048, view.models().getFirst().maxTokens());
+        when(llm.chatForDecision(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            ChatRequest request = inv.getArgument(0);
+            AiModelConfig scoped = inv.getArgument(1);
+            assertEquals("low", scoped.getReasoningEffort());
+            assertEquals(1024, scoped.getMaxTokens());
+            assertEquals(1024, request.getMaxTokens());
+            assertEquals(Duration.ofSeconds(20), inv.getArgument(4));
+            var answer = new ChatResponse();
+            answer.setSuccess(true);
+            answer.setContent("完整回答");
+            // 数值恰好等于上限，但上游未声明截断且正文完整时仍然可以启用。
+            answer.setInputTokens(393);
+            answer.setOutputTokens(1024);
+            return answer;
+        });
+        var tested = creation.trial(new AgentCreationDtos.TrialRequest(draft, view.fingerprint(), "样例")).getData();
+        assertEquals(1024, tested.result().outputTokens());
+        var created = creation.publish(new AgentCreationDtos.Publish(draft, tested.receipt())).getData();
+        var active = api.get(created.id(), false).getData();
+        assertNull(active.trialLimits());
+        assertFalse(active.models().getFirst().fastResponse());
+        assertEquals(2048, model.getMaxTokens());
+        assertNull(model.getReasoningEffort());
+        verify(llm).chatForDecision(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void creationFailureIncludesOnlyCurrentUsageAndNeverPermitsPublishing() throws Exception {
+        model.setMaxTokens(512);
+        var draft = meeting("输出限制");
+        var view = creation.preview(draft).getData();
+        assertFalse(view.trialLimits().lowReasoning());
+        assertEquals(512, view.trialLimits().maxTokens());
+        var request = new AgentCreationDtos.TrialRequest(draft, view.fingerprint(), "虚构样例");
+        var empty = new ChatResponse();
+        empty.setSuccess(true);
+        empty.setInputTokens(393);
+        empty.setOutputTokens(512);
+        empty.setContent("  ");
+        var partial = new ChatResponse();
+        partial.setSuccess(true);
+        partial.setContent("不应显示的残缺内容");
+        partial.setOutputLimitReached(true);
+        partial.setOutputTokens(500);
+        var timeout = new ChatResponse();
+        timeout.setSuccess(false);
+        timeout.setErrorCode("TIMEOUT");
+        timeout.setErrorMessage("secret-test-marker");
+        when(llm.chatForDecision(any(), any(), any(), any(), eq(Duration.ofSeconds(20))))
+                .thenReturn(empty, partial, timeout).thenThrow(new IllegalStateException("secret-test-marker"));
+        // 通过实际控制器验证异常映射，防止错误响应丢失用量或将上游内容透传给前端。
+        var mvc = MockMvcBuilders.standaloneSetup(creation).build();
+        record Expected(int code, String reason, Integer input, Integer output) {}
+        for (var expected : List.of(new Expected(422, "EMPTY_OUTPUT", 393, 512),
+                new Expected(422, "OUTPUT_LIMIT", null, 500), new Expected(504, "TIMEOUT", null, null),
+                new Expected(502, "UPSTREAM_FAILURE", null, null))) {
+            var wire = mvc.perform(post("/ai/agent/creation/trial").contentType("application/json")
+                            .content(json.writeValueAsBytes(request)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+            var body = json.readTree(wire);
+            assertEquals(expected.code(), body.path("code").asInt());
+            var failure = body.path("data");
+            assertEquals(expected.reason(), failure.path("reason").asString());
+            assertEquals(view.fingerprint(), failure.path("fingerprint").asString());
+            assertEquals(512, failure.path("maxTokens").asInt());
+            assertTrue(failure.hasNonNull("durationMs"));
+            assertEquals(expected.input(), failure.hasNonNull("inputTokens") ? failure.path("inputTokens").asInt() : null);
+            assertEquals(expected.output(), failure.hasNonNull("outputTokens") ? failure.path("outputTokens").asInt() : null);
+            for (String forbidden : List.of("receipt", "secret-test-marker", "不应显示的残缺内容", "虚构样例")) {
+                assertFalse(body.toString().contains(forbidden));
+            }
+        }
+        assertTrue(configs.listAll().stream().noneMatch(item -> item.getCreationTemplate() != null));
     }
 
     @Test

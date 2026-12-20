@@ -13,6 +13,9 @@ export interface Result<T = any> {
   timestamp: number
 }
 
+/** 个别接口需在页面内展示失败详情。只有显式启用的静默 POST 才保留业务码和脱敏数据，不附带请求头或原请求。 */
+type PostConfig = AxiosRequestConfig & { silent?: boolean; retainErrorData?: boolean }
+
 // 分页响应
 export interface PageResult<T = any> {
   list: T[]
@@ -193,10 +196,13 @@ service.interceptors.response.use(
     }
 
     const res = response.data as Result
-    const isSilent = (response.config as any).silent
+    const { silent: isSilent, retainErrorData } = response.config as PostConfig
 
     // code 不是 200 则为错误
     if (res.code !== 200) {
+      if (isSilent && retainErrorData) {
+        return Promise.reject(Object.assign(new Error(res.message || '请求失败'), { code: res.code, data: res.data }))
+      }
       if (isSilent || isHandlingExpired) {
         return Promise.reject(new Error(res.message || '请求失败'))
       }
@@ -288,7 +294,7 @@ export const request = {
     return service.get(url, { responseType: 'blob', ...config })
   },
 
-  post<T = any>(url: string, data?: any, config?: AxiosRequestConfig & { silent?: boolean }): Promise<Result<T>> {
+  post<T = any>(url: string, data?: any, config?: PostConfig): Promise<Result<T>> {
     return service.post(url, data, config)
   },
 

@@ -395,7 +395,7 @@ public class SpringAiLlmClient implements LlmClient {
                     || message.contains("timeout");
             log.error("LLM 决策调用失败 [{}] timeout={}: {}", modelConfig.getModelName(), timedOut, friendly);
             response.setSuccess(false);
-            response.setErrorCode(timedOut ? "TIMEOUT" : "UPSTREAM_FAILURE");
+            if (response.getErrorCode() == null) response.setErrorCode(timedOut ? "TIMEOUT" : "UPSTREAM_FAILURE");
             response.setErrorMessage(timedOut
                     ? "决策模型响应超时（" + timeout + "ms）"
                     : friendly);
@@ -440,8 +440,11 @@ public class SpringAiLlmClient implements LlmClient {
         if (usage.path("completion_tokens").isIntegralNumber()) response.setOutputTokens(usage.path("completion_tokens").asInt());
         var choice = result.path("choices").path(0);
         var content = choice.path("message").path("content");
-        if (result.hasNonNull("error") || !content.isString() || content.stringValue().isBlank()
-                || "length".equals(choice.path("finish_reason").asString(""))) {
+        response.setOutputLimitReached("length".equalsIgnoreCase(choice.path("finish_reason").asString("")));
+        boolean empty = !content.isString() || content.stringValue().isBlank();
+        if (result.hasNonNull("error") || empty || response.isOutputLimitReached()) {
+            // 保留已收到的计数和安全分类，不能把推理文字或不完整的回答当作可用正文。
+            if (empty && choice.isObject() && !result.hasNonNull("error")) response.setErrorCode("EMPTY_OUTPUT");
             throw new IllegalStateException("模型未返回完整文本");
         }
         response.setContent(content.stringValue());
@@ -480,6 +483,7 @@ public class SpringAiLlmClient implements LlmClient {
         response.setContent(content.toString());
         StreamFrame done = doneRef.get();
         if (done != null) {
+            response.setOutputLimitReached(done.outputLimitReached());
             response.setInputTokens(done.promptTokens() == null ? null : done.promptTokens().intValue());
             response.setOutputTokens(done.completionTokens() == null ? null : done.completionTokens().intValue());
         }

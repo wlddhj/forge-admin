@@ -31,6 +31,7 @@
         <div class="limits">
           <span><el-icon aria-hidden="true"><Timer /></el-icon>最长 {{ seconds }} 秒</span>
           <span>输出上限 {{ tokens }} token</span>
+          <span v-if="limits?.lowReasoning">仅试跑使用低推理强度</span>
         </div>
         <el-button type="primary" :icon="VideoPlay" :loading="busy"
           :disabled="disabled || !input.trim() || view.issues.length > 0" @click="run">
@@ -42,18 +43,11 @@
     <section ref="answer" class="sheet answer" aria-live="polite" :aria-busy="requesting">
       <h3>
         <el-icon aria-hidden="true"><ChatLineSquare /></el-icon>模型回答
-        <small v-if="result">{{ result.durationMs }} 毫秒</small>
+        <small v-if="usage?.durationMs != null">耗时 {{ usage.durationMs }} 毫秒</small>
       </h3>
-      <template v-if="result">
-        <AgentTrialAnswer :output="result.output" />
-        <div class="usage">
-          <span>输入 {{ result.inputTokens ?? '—' }} token</span>
-          <span>输出 {{ result.outputTokens ?? '—' }} token</span>
-          <span v-if="result.truncated" class="truncated">回答过长，已截断展示。</span>
-        </div>
-      </template>
-      <p v-else-if="failed" class="failure" role="alert">
-        <el-icon aria-hidden="true"><Warning /></el-icon>试跑未完成，请核对模型和权限。配置有变更时请刷新预览。
+      <AgentTrialAnswer v-if="result" :output="result.output" />
+      <p v-else-if="failure" class="failure" role="alert">
+        <el-icon aria-hidden="true"><Warning /></el-icon>{{ failure.message }}
       </p>
       <div v-else class="placeholder">
         <template v-if="requesting">
@@ -65,6 +59,13 @@
           试跑后将在这里显示回答、耗时和用量
         </template>
       </div>
+      <div v-if="usage" class="usage">
+        <span>输入 {{ usage.inputTokens == null ? '未返回' : usage.inputTokens + ' token' }}</span>
+        <span>输出 {{ usage.outputTokens == null ? '未返回' : usage.outputTokens + ' token' }}</span>
+        <span v-if="total != null" class="total">合计 {{ total }} token</span>
+        <span v-if="result?.truncated" class="truncated">回答过长，已截断展示。</span>
+        <small v-if="failure">本次试跑可能已产生费用，可在「运行监控 → 成本与预算」核对账单。</small>
+      </div>
     </section>
   </div>
 </template>
@@ -75,6 +76,7 @@ import { ElMessageBox } from 'element-plus'
 import { ChatDotRound, ChatLineSquare, EditPen, Loading, Lock, MagicStick, Timer, VideoPlay, Warning } from '@element-plus/icons-vue'
 import { agentCapabilityApi, type AgentCapability, type AgentDraft, type AgentTrial } from '@/api/ai/agentCapability'
 import { agentCreationApi, type CreationDraft, type TestedAgent } from '@/api/ai/agentCreation'
+import { creationTrialFeedback, type TrialFeedback } from './creationTrialFeedback'
 import AgentTrialAnswer from './AgentTrialAnswer.vue'
 
 /** 一份不可变预览对应一个面板。向导没有现存 id，使用独立试跑接口。修改样例或再次试跑时清空旧凭证。 */
@@ -90,26 +92,33 @@ const input = ref(props.creation?.sample ?? '')
 const phase = ref(props.view.phases[0]?.code)
 const chosen = computed(() => props.view.phases.find(item => item.code === phase.value))
 const decision = computed(() => props.view.models.find(model => model.node === 'decision'))
-const seconds = computed(() => Math.min(12, chosen.value?.timeoutSeconds ?? props.view.budget.timeoutSeconds ?? 12))
-const tokens = computed(() => Math.min(512, chosen.value?.maxTokens ?? decision.value?.maxTokens ?? 512))
+// 优先展示服务端实际试跑上限。旧版服务未下发时保留原来的较低限制。
+const limits = computed(() => props.creation ? props.view.trialLimits : undefined)
+const seconds = computed(() => limits.value?.timeoutSeconds ?? Math.min(12, chosen.value?.timeoutSeconds ?? props.view.budget.timeoutSeconds ?? 12))
+const tokens = computed(() => limits.value?.maxTokens ?? Math.min(512, chosen.value?.maxTokens ?? decision.value?.maxTokens ?? 512))
 // 确认框打开时先锁定输入，确认后才进入等待模型回答的状态。
 const busy = ref(false)
 const requesting = ref(false)
-const failed = ref(false)
+const failure = ref<TrialFeedback>()
 const answer = ref<HTMLElement>()
 const result = ref<AgentTrial>()
+const usage = computed(() => result.value ?? failure.value?.usage)
+const total = computed(() => {
+  const value = usage.value
+  return value?.inputTokens != null && value.outputTokens != null ? value.inputTokens + value.outputTokens : null
+})
 let active = true
 
 onBeforeUnmount(() => { active = false })
 watch([input, phase], () => {
   if (props.creation) emit('tested')
   result.value = undefined
-  failed.value = false
+  failure.value = undefined
 })
 
 // 窄屏下回答可能在首屏之外。只在当前标签可见时定位到回答，避免干扰用户浏览其他标签。
-watch([result, failed], () => {
-  if ((result.value || failed.value) && answer.value?.offsetHeight) {
+watch([result, failure], () => {
+  if ((result.value || failure.value) && answer.value?.offsetHeight) {
     answer.value.scrollIntoView({ block: 'nearest' })
   }
 }, { flush: 'post' })
@@ -135,16 +144,16 @@ async function run() {
     ).catch(() => false)
     // 确认期间切换租户或关闭抽屉时，旧面板不得继续发起请求。
     if (!accepted || !active || props.disabled) return
-    failed.value = false
+    failure.value = undefined
     result.value = undefined
     requesting.value = true
     if (props.creation) {
       emit('tested')
       const tested = await agentCreationApi.trial(props.creation.draft, props.view.fingerprint, input.value.trim())
-      if (active && tested.result.fingerprint === props.view.fingerprint) {
+      if (active && tested.receipt && tested.result?.output?.trim() && tested.result.fingerprint === props.view.fingerprint) {
         result.value = tested.result
         emit('tested', tested)
-      } else if (active) failed.value = true
+      } else if (active) failure.value = { message: '试跑结果无效或与当前配置不一致，请刷新预览后再试跑。' }
       return
     }
     if (props.id == null) return
@@ -152,8 +161,10 @@ async function run() {
       draft: props.draft, fingerprint: props.view.fingerprint, input: input.value.trim(), phase: phase.value
     })
     if (active && response.fingerprint === props.view.fingerprint) result.value = response
-  } catch {
-    if (active) failed.value = true
+  } catch (error) {
+    if (active) failure.value = props.creation
+      ? creationTrialFeedback(error, props.view.fingerprint)
+      : { message: '试跑未完成，请核对模型和权限。配置有变更时请刷新预览。' }
   } finally {
     requesting.value = false
     busy.value = false
@@ -195,11 +206,13 @@ strong { color: var(--el-text-color-primary); font-weight: 600; }
 .run .el-button { height: 36px; padding-inline: 18px; border-radius: 7px; }
 .limits, .usage, .placeholder, h3 small { color: var(--preview-muted); font-size: 13px; }
 .limits .el-icon { font-size: 16px; }
-.limits span + span, .usage span:nth-child(2) { border-left: 1px solid var(--el-border-color); padding-left: 12px; }
+.limits span + span, .usage span + span:not(.truncated) { border-left: 1px solid var(--el-border-color); padding-left: 12px; }
 .answer { scroll-margin-block: var(--preview-gap); }
-.usage { padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); }
+.usage { padding-top: 12px; border-top: 1px solid var(--el-border-color-lighter); font-variant-numeric: tabular-nums; }
+.usage small { flex-basis: 100%; font-size: 12px; line-height: 1.6; }
+.usage .total { color: var(--el-text-color-regular); font-weight: 500; }
 .truncated { color: var(--el-color-warning); }
-.failure { color: var(--el-color-danger); background: var(--el-color-danger-light-9); margin-top: 12px; }
+.failure { color: var(--el-color-danger); background: var(--el-color-danger-light-9); margin: 12px 0; }
 .placeholder { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 24px 0; }
 .placeholder .el-icon { font-size: 28px; color: var(--el-text-color-placeholder); }
 .placeholder .is-loading { color: var(--el-color-primary); }

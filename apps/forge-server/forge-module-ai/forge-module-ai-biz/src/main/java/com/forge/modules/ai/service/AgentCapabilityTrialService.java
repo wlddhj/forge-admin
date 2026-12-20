@@ -9,6 +9,7 @@ import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.Trial;
 import com.forge.modules.ai.dto.agent.AgentCapabilityDtos.TrialRequest;
+import com.forge.modules.ai.dto.agent.AgentCreationDtos.TrialFailure;
 import com.forge.modules.ai.dto.cost.Cost.Origin;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -33,6 +34,20 @@ public class AgentCapabilityTrialService {
     private final AiModelResolver models;
     private final LlmClient llm;
 
+    /** 向导已尝试调用模型但无法签发凭证。这里只传递本次请求的脱敏计数，鉴权和配置错误沿用原异常。 */
+    public static final class CreationTrialException extends BusinessException {
+        private final TrialFailure failure;
+
+        private CreationTrialException(int code, String message, TrialFailure failure) {
+            super(code, message);
+            this.failure = failure;
+        }
+
+        public TrialFailure failure() {
+            return failure;
+        }
+    }
+
     /** 挂起调用方事务，仅调用一次决策模型。计入实际模型账单，不创建会话、运行、待办或通知。 */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public Trial run(long id, boolean scheduled, TrialRequest request) {
@@ -52,9 +67,12 @@ public class AgentCapabilityTrialService {
             phase = phases.stream().filter(item -> item.code().equals(request.phase())).findFirst()
                     .orElseThrow(() -> new BusinessException("请选择当前业务定义中的阶段"));
         }
-        int seconds = Math.min(MAX_SECONDS, view.budget().timeoutSeconds());
+        // 只有无主键的创建向导会生成 trialLimits。普通能力试跑继续使用原有的 12 秒、512 token 限制。
+        var limits = view.trialLimits();
+        int seconds = limits != null ? limits.timeoutSeconds() : Math.min(MAX_SECONDS, view.budget().timeoutSeconds());
         if (phase != null && phase.timeoutSeconds() != null) seconds = Math.min(seconds, phase.timeoutSeconds());
-        int limit = phase == null || phase.maxOutputTokens() == null ? MAX_TOKENS : Math.min(MAX_TOKENS, phase.maxOutputTokens());
+        int limit = limits != null ? limits.maxTokens() : MAX_TOKENS;
+        if (phase != null && phase.maxOutputTokens() != null) limit = Math.min(limit, phase.maxOutputTokens());
         var model = models.withOutputTokenLimit(plan.decision(), limit);
         var message = new ChatRequest.MessageItem();
         message.setRole("system");
@@ -78,10 +96,14 @@ public class AgentCapabilityTrialService {
         } catch (BusinessException denied) {
             throw denied;
         } catch (RuntimeException failure) {
-            throw new BusinessException("试跑模型请求失败，请检查模型状态或超时设置");
+            if (limits == null) throw new BusinessException("试跑模型请求失败，请检查模型状态或超时设置");
+            // 客户端异常退出也不重发，记录已等待的时间，未知计数保持为空。
+            answer = null;
         }
         long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
-        if (answer == null || !Boolean.TRUE.equals(answer.getSuccess())
+        if (limits != null) {
+            checkCreationAnswer(answer, view.fingerprint(), millis, limit);
+        } else if (answer == null || !Boolean.TRUE.equals(answer.getSuccess())
                 || answer.getContent() == null || answer.getContent().isBlank()) {
             throw new BusinessException("试跑未获得有效的文本回答");
         }
@@ -89,6 +111,35 @@ public class AgentCapabilityTrialService {
         return new Trial(view.fingerprint(), output.substring(0, Math.min(output.length(), OUTPUT_CHARS)),
                 output.length() > OUTPUT_CHARS, answer.getInputTokens(), answer.getOutputTokens(), millis,
                 seconds, models.outputTokenLimit(model));
+    }
+
+    /** 供应商可能已经计费。仅明确声明 length 才判定截断，空正文且用满额度时单独提示可能的原因。 */
+    private void checkCreationAnswer(ChatResponse answer, String fingerprint, long millis, int limit) {
+        Integer input = answer == null ? null : answer.getInputTokens();
+        Integer output = answer == null ? null : answer.getOutputTokens();
+        int code = 422;
+        String reason;
+        String message;
+        if (answer != null && answer.isOutputLimitReached()) {
+            reason = "OUTPUT_LIMIT";
+            message = "回答达到输出上限，已被截断。推理也可能占用输出额度，请精简样例或要求模型简短回答。";
+        } else if (answer != null && "TIMEOUT".equals(answer.getErrorCode())) {
+            code = 504;
+            reason = "TIMEOUT";
+            message = "模型响应超时。请缩短样例或切换模型后再试。";
+        } else if (answer == null || (!Boolean.TRUE.equals(answer.getSuccess()) && !"EMPTY_OUTPUT".equals(answer.getErrorCode()))) {
+            code = 502;
+            reason = "UPSTREAM_FAILURE";
+            message = "模型请求失败，请检查模型服务是否可用。";
+        } else if ("EMPTY_OUTPUT".equals(answer.getErrorCode()) || answer.getContent() == null || answer.getContent().isBlank()) {
+            reason = "EMPTY_OUTPUT";
+            message = output != null && output >= limit
+                    ? "已用满输出额度但没有收到正文，推理可能占用了全部额度。请精简样例或切换模型。"
+                    : "模型未返回正文。请调整样例或切换模型。";
+        } else {
+            return;
+        }
+        throw new CreationTrialException(code, message, new TrialFailure(fingerprint, reason, input, output, millis, limit));
     }
 
     /** 仅使用静态指导和虚构样例，不调用 prepare、verifyResult 或任何资源加载器。 */

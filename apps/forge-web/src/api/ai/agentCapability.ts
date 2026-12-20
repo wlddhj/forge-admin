@@ -35,6 +35,8 @@ export interface AgentCapability {
     fastResponse: boolean
   }[]
   budget: CapabilityBudget
+  /** 新建向导试跑的有效上限，单位为秒和 token。普通能力试跑仍按阶段预算执行。 */
+  trialLimits?: { timeoutSeconds: number; maxTokens: number; lowReasoning: boolean } | null
   ceiling: CapabilityBudget
   /** 名称由各业务 Agent 提供。旧版服务缺少 name 时显示编码，试跑始终按 code 选择阶段。 */
   phases: { code: string; name?: string; timeoutSeconds: number; maxTokens: number | null; protocol: string }[]
