@@ -131,7 +131,7 @@ public class McpCallHistory {
             case "CREDENTIAL" -> verification ? "请检查核验令牌的有效期和仓库元数据读取权限。"
                     : "请检查服务凭据的有效期与只读授权。";
             case "ADDRESS" -> "网络地址检查未通过，请检查后端 DNS 和代理的 Fake-IP 排除规则。";
-            case "TIMEOUT" -> verification ? "仓库核验超时，请检查核验服务连通性和整轮剩余时限。"
+            case "TIMEOUT" -> verification ? "请检查核验服务连通性和整轮剩余时限。调高整轮时限不会提高单次核验上限。"
                     : "请核对超时阶段、服务响应速度与整轮时限。";
             case "LIMITED" -> (verification ? "仓库核验已限流。" : last == Phase.PREPARE
                     ? "本租户共享调用额度已用尽。" : "查询已限流。")

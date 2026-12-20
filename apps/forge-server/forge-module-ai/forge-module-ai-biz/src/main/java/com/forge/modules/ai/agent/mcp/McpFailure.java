@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent.mcp;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -84,10 +85,22 @@ final class McpFailure extends RuntimeException {
             case LIMITED -> verificationHost + (authenticated ? " 认证" : " 匿名") + "仓库核验已限流，"
                     + (retryAt == null ? "请稍后重试" : "请于北京时间 " + RETRY_TIME.format(retryAt) + " 后重试");
             case CREDENTIAL -> verificationHost + " 拒绝了认证核验，请检查服务令牌是否有效并允许读取仓库元数据";
-            case TIMEOUT -> "访问 " + verificationHost + " 核验仓库超时，请稍后重试";
+            case TIMEOUT -> verificationHost + " " + (timeoutDetail == null ? "仓库核验超时" : timeoutDetail) + "，请稍后重试";
             case UNAVAILABLE -> "无法访问仓库核验服务 " + verificationHost + "，请检查后端网络";
             default -> "无法通过 " + verificationHost + " 确认该仓库公开，请核对仓库名和公开状态";
         };
+    }
+
+    /** 核验时限包含 DNS。只用启动时的有效预算生成审计，不能从实际耗时倒推是哪项限制。 */
+    static McpFailure verificationTimeout(Duration cap, long budgetNanos) {
+        String limit = budgetNanos >= cap.toNanos() ? "单次核验上限 " + cap.toSeconds() + " 秒"
+                : "核验开始时整轮剩余 " + Math.ceilDiv(Math.max(0L, budgetNanos), 1_000_000L) + " 毫秒";
+        return new McpFailure(Reason.TIMEOUT, "仓库核验超时（" + limit + "）", null, false, null);
+    }
+
+    /** 仓库元数据接口返回超时不代表仓库不可访问或不再公开。 */
+    static McpFailure verificationGatewayTimeout() {
+        return new McpFailure(Reason.TIMEOUT, "仓库核验服务返回超时响应", null, false, null);
     }
 
     /** 区分本地等待超限和远端主动返回的超时，避免将网关超时误判为本地时限不足。 */

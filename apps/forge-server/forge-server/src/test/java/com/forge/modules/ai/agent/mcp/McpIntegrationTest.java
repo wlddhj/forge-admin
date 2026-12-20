@@ -68,6 +68,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -667,7 +668,8 @@ class McpIntegrationTest {
         verify(remote, times(3)).publicRepositoryId(argThat(target ->
                 "https://api.github.com/repos/octocat/Hello-World".equals(target.uri().toString())), eq(expectedToken), anyLong());
         when(remote.publicRepositoryId(any(), eq(expectedToken), anyLong())).thenReturn(999L, 321L)
-                .thenThrow(new McpFailure(McpFailure.Reason.DENIED), new McpFailure(McpFailure.Reason.TIMEOUT));
+                .thenThrow(new McpFailure(McpFailure.Reason.DENIED),
+                        McpFailure.verificationTimeout(Duration.ofSeconds(5), Duration.ofSeconds(5).toNanos()));
         assertEquals(403, assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller)).getCode());
         assertEquals(1, calls.get());
         var revoked = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
@@ -682,7 +684,15 @@ class McpIntegrationTest {
         assertEquals(2, calls.get());
         var timeout = assertThrows(BusinessException.class, () -> run.execute(code, Map.of(), caller));
         assertTrue(timeout.getMessage().contains("api.github.com"));
-        assertEquals("TIMEOUT", api.setting().getData().calls().getFirst().resultCode());
+        var timedOut = api.setting().getData().calls().getFirst();
+        assertEquals("TIMEOUT", timedOut.resultCode());
+        assertEquals("仓库核验超时（单次核验上限 5 秒）", timedOut.timeoutDetail());
+        var detail = history.detail(Long.parseLong(timedOut.id())).getData();
+        assertEquals(timedOut.timeoutDetail(), detail.call().timeoutDetail());
+        assertTrue(detail.advice().contains("调高整轮时限不会提高单次核验上限"));
+        assertFalse(detail.attempted());
+        assertFalse(detail.responded());
+        assertEquals("调用前仓库核验", detail.steps().getLast().title());
         assertEquals(2, calls.get());
         admin.grant(id, new Grant(4, List.of("list_issues"), "github/github-mcp-server", false, false));
         assertNull(history.detail(auditId).getData().repository());

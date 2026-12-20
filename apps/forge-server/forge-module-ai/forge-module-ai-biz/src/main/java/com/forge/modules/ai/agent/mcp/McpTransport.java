@@ -77,12 +77,15 @@ final class McpTransport implements AutoCloseable {
         var request = verificationRequest(target, token);
         // 域名解析计入核验时限，独立连接池确保只使用这次校验通过的公网地址。
         var timeout = Duration.ofSeconds(5);
-        long limit = Math.min(deadline, System.nanoTime() + timeout.toNanos());
+        long start = System.nanoTime();
+        long limit = Math.min(deadline, start + timeout.toNanos());
+        long budget = limit - start;
+        if (budget <= 0) throw McpFailure.verificationTimeout(timeout, budget);
         var connection = connection(request.url().uri(), true, timeout, limit);
         try {
             var call = connection.newCall(request);
             long left = limit - System.nanoTime();
-            if (left <= 0) throw new McpFailure(Reason.TIMEOUT);
+            if (left <= 0) throw McpFailure.verificationTimeout(timeout, budget);
             call.timeout().timeout(left, TimeUnit.NANOSECONDS);
             try (var response = call.execute()) {
                 return readMetadata(response);
@@ -90,8 +93,10 @@ final class McpTransport implements AutoCloseable {
         } catch (CharacterCodingException invalid) {
             throw new McpFailure(Reason.INVALID);
         } catch (InterruptedIOException timeoutError) {
-            throw new McpFailure(Reason.TIMEOUT);
+            throw McpFailure.verificationTimeout(timeout, budget);
         } catch (IOException invalid) {
+            // 读取响应时到期可能表现为连接被关闭，按本次核验实际采用的截止时间归类。
+            if (limit - System.nanoTime() <= 0) throw McpFailure.verificationTimeout(timeout, budget);
             throw new McpFailure(Reason.UNAVAILABLE);
         } finally {
             connection.connectionPool().evictAll();
@@ -100,6 +105,7 @@ final class McpTransport implements AutoCloseable {
 
     /** 只接受完整的 JSON 成功响应。重定向可能指向其他仓库，限流和错误页也不能作为公开证明。 */
     static String readMetadata(Response response) throws IOException {
+        if (response.code() == 408 || response.code() == 504) throw McpFailure.verificationGatewayTimeout();
         if (response.code() == 429 || response.code() == 403
                 && ("0".equals(response.header("X-RateLimit-Remaining")) || response.header("Retry-After") != null)) {
             throw McpFailure.limited(retryAt(response, Instant.now()));

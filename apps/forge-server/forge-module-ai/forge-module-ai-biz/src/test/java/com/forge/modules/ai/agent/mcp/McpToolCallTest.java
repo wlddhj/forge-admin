@@ -18,6 +18,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -181,6 +182,40 @@ class McpToolCallTest {
         response.header("Content-Type", "application/json").body(ResponseBody.create(" ".repeat(McpTransport.MAX_BYTES + 1), null));
         assertEquals(McpFailure.Reason.TOO_LARGE, assertThrows(McpFailure.class,
                 () -> McpTransport.readMetadata(response.build())).reason);
+    }
+
+    /** 本地超时仅记录当次生效的时限，整轮预算已经耗尽时无需解析域名。 */
+    @Test
+    void verificationTimeoutReportsEffectiveBudgetWithoutRequestData() {
+        var target = GITHUB.verification("org/private-name");
+        var cap = Duration.ofSeconds(5);
+        var full = McpFailure.verificationTimeout(cap, cap.toNanos()).duringVerification(target, true);
+        assertEquals("仓库核验超时（单次核验上限 5 秒）", full.timeoutDetail);
+        assertTrue(full.verificationMessage().contains(full.timeoutDetail));
+        assertFalse(full.verificationMessage().contains("private-name"));
+        var shortBudget = McpFailure.verificationTimeout(cap, 350_000_001L);
+        assertEquals("仓库核验超时（核验开始时整轮剩余 351 毫秒）", shortBudget.timeoutDetail);
+        try (var transport = new McpTransport()) {
+            var expired = assertThrows(McpFailure.class,
+                    () -> transport.metadata(target, null, System.nanoTime() - 1));
+            assertEquals(McpFailure.Reason.TIMEOUT, expired.reason);
+            assertEquals("仓库核验超时（核验开始时整轮剩余 0 毫秒）", expired.timeoutDetail);
+        }
+    }
+
+    /** 远端超时响应不能记成权限不足，也不能把响应正文写入诊断。 */
+    @ParameterizedTest
+    @ValueSource(ints = {408, 504})
+    void verificationGatewayTimeoutIsDistinctFromAccessDenial(int status) {
+        var target = GITHUB.verification("org/private-name");
+        try (var response = new Response.Builder().request(McpTransport.verificationRequest(target, "test-token"))
+                .protocol(Protocol.HTTP_1_1).code(status).message("test").body(ResponseBody.create("private-body", null)).build()) {
+            var failure = assertThrows(McpFailure.class, () -> McpTransport.readMetadata(response));
+            assertEquals(McpFailure.Reason.TIMEOUT, failure.reason);
+            assertEquals("仓库核验服务返回超时响应", failure.timeoutDetail);
+            assertEquals("api.github.com 仓库核验服务返回超时响应，请稍后重试",
+                    failure.duringVerification(target, true).verificationMessage());
+        }
     }
 
     /** 即使提供令牌也不能向未声明接收方或相似域名发送。核验不复用 MCP 会话与协议头。 */
