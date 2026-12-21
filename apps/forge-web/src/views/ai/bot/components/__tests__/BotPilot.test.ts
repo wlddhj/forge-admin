@@ -18,6 +18,7 @@ vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { username: '
 vi.mock('../../../agent/run/components/RunDetailDrawer.vue', () => ({ default: { template: '<span />' } }))
 
 const job: BotJob = {
+  capabilities: { serviceIdentity: false, reportable: true, permissionLabel: '流程实例查询', metricLabel: '首位流程积压件数' },
   id: '9007199254740999', botName: '上午巡检', templateCode: 'workflow-backlog-inspection',
   templateName: '流程积压巡检', state: 'PAUSED', ownerName: '本人', firstTime: '09:00',
   intervalHours: 24, quietStart: null, quietEnd: null, dailyLimit: 3,
@@ -28,12 +29,14 @@ const event: BotExecution = {
   attemptNo: 1, retryable: false, triggerType: 'MANUAL', state: 'SUCCEEDED', budgetState: 'USED', dailyLimit: 3,
   runId: '9007199254740997', message: '已生成', revision: 4
 }
-const workflow = { code: job.templateCode, name: job.templateName, description: '检查流程积压', toolName: '流程积压统计', timeoutSeconds: 30 }
-const project = { code: 'github-project-inspection', name: 'GitHub 项目巡检', description: '定时抽样', toolName: 'GitHub 公开仓库', timeoutSeconds: 30 }
+const workflow = { capabilities: job.capabilities!, supportedTools: [],
+  code: job.templateCode, name: job.templateName, description: '检查流程积压', toolName: '流程积压统计', timeoutSeconds: 30 }
+const project = { capabilities: { serviceIdentity: true, reportable: false }, supportedTools: ['list_commits'],
+  code: 'github-project-inspection', name: 'GitHub 项目巡检', description: '定时抽样', toolName: 'GitHub 公开仓库', timeoutSeconds: 30 }
 const binding = { code: 'mcp_list_commits_0123456789abcdef0123', serviceRevision: 1 }
 const identity = { id: '9007199254740988', name: '研发日报', revision: 3, dailyLimit: 10, used: 4, enabled: true, bindings: [binding] }
-const projectJob = { ...job, templateCode: project.code, templateName: project.name, identityId: identity.id, identityRevision: 3 }
-const options = [{ binding, repository: 'example/project', title: '提交记录', authenticatedVerification: true }]
+const projectJob = { ...job, capabilities: project.capabilities, templateCode: project.code, templateName: project.name, identityId: identity.id, identityRevision: 3 }
+const options = [{ binding, toolName: 'list_commits', repository: 'example/project', title: '提交记录', authenticatedVerification: true }]
 const shell = { template: '<div><slot /><footer><slot name="footer" /></footer></div>' }
 const global = {
   plugins: [ElementPlus],
@@ -99,7 +102,7 @@ describe('BOT 巡检', () => {
   })
 
   it('授权改版后不自动沿用新版本，切换为旧模板不能夹带身份', async () => {
-    api.templates.mockResolvedValue([project, { name: job.templateName, code: job.templateCode }])
+    api.templates.mockResolvedValue([project, workflow])
     api.list.mockResolvedValue({ online: true, list: [{ ...identity, revision: 4 }], options })
     const form = mount(BotFormDialog, { props: { modelValue: true, row: projectJob }, global })
     await flushPromises()
@@ -143,6 +146,40 @@ describe('BOT 巡检', () => {
     active.unmount()
     actions.unmount()
     history.unmount()
+  })
+
+  it('新增本地模板独立声明汇报能力，模板下线仍可暂停和查历史', async () => {
+    const row = { ...job, templateCode: 'local.audit', capabilities: { serviceIdentity: false, reportable: false } }
+    const actions = mount(BotActions, { props: { row, busy: false }, global })
+    expect(actions.text()).toContain('记录与结果')
+    expect(actions.text()).toContain('试跑')
+    expect(actions.text()).not.toContain('汇报规则')
+    await actions.setProps({ row: { ...row, capabilities: null, state: 'ACTIVE' } })
+    expect(actions.text()).toContain('暂停')
+    expect(actions.text()).not.toContain('试跑')
+    expect(actions.text()).not.toContain('编辑')
+    actions.unmount()
+  })
+
+  it('切换服务身份模板重新核对工具范围，不能带入旧选择', async () => {
+    api.list.mockResolvedValue({ online: true, list: [identity], options })
+    const issues = { ...project, code: 'issues-only', name: '问题巡检', supportedTools: ['list_issues'] }
+    const preset = { code: project.code, templates: [project, issues] }
+    const form = mount(BotFormDialog, { props: { modelValue: true, preset }, global })
+    await flushPromises()
+    const [kind, picker] = form.findAllComponents({ name: 'ElSelect' })
+    picker.vm.$emit('update:modelValue', identity.id)
+    picker.vm.$emit('change', identity.id)
+    await flushPromises()
+    expect(form.text()).toContain('每轮 1 次 MCP 调用')
+    kind.vm.$emit('update:modelValue', issues.code)
+    kind.vm.$emit('change', issues.code)
+    await flushPromises()
+    expect(form.text()).toContain('请先在「服务身份」')
+    expect(form.text()).not.toContain('每轮 1 次 MCP 调用')
+    await click(form, '保存岗位')
+    expect(api.save).not.toHaveBeenCalled()
+    form.unmount()
   })
 
   it('新建岗位默认暂停，保存时不提交执行人或展示字段', async () => {

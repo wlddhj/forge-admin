@@ -19,6 +19,7 @@ import com.forge.modules.ai.agent.task.TaskDetailService;
 import com.forge.modules.ai.dto.agent.TaskDetail.Snapshot;
 import com.forge.modules.ai.mapper.TaskDetailMapper;
 import com.forge.modules.ai.controller.admin.TaskCenterController;
+import com.forge.modules.ai.dto.agent.BotDtos.Capabilities;
 import com.forge.modules.ai.dto.agent.TaskCenter.*;
 import com.forge.modules.ai.mapper.TaskCenterMapper;
 import com.forge.modules.contract.framework.ai.ContractReviewSource;
@@ -97,7 +98,8 @@ class TaskCenterIntegrationTest {
         var definition = new ContractReviewTaskDefinition(contracts, null, null);
         var jobs = new JobAccess(null, null, tenants, null, null);
         var service = new TaskCenterService(jobs,
-                session.getMapper(TaskCenterMapper.class), List.of(definition, draft, workflow));
+                session.getMapper(TaskCenterMapper.class), List.of(definition, draft, workflow), bots);
+        when(bots.capabilities("github-project-inspection")).thenReturn(new Capabilities(true, false, null, null));
         var detail = new TaskDetailService(service, session.getMapper(TaskCenterMapper.class),
                 session.getMapper(TaskDetailMapper.class), bots);
         var stream = new TaskDetailStream(jobs, tenants, mock(TenantApi.class), actor, detail);
@@ -176,6 +178,8 @@ class TaskCenterIntegrationTest {
         assertTrue(detail(Source.JOB, 1, "").runIds().isEmpty());
         assertEquals("github-project-inspection", all.records().getFirst().taskType());
         assertEquals("github-project-inspection", detail(Source.BOT, 1, "").row().taskType());
+        assertTrue(all.records().getFirst().capabilities().serviceIdentity());
+        assertFalse(detail(Source.BOT, 1, "").row().capabilities().reportable());
         assertEquals(List.of(103L), detail(Source.BOT, 1, "").runIds());
         assertFalse(detail(Source.BOT, 1, "").actions().draft());
         var retry = all.records().get(1);

@@ -7,7 +7,7 @@
     </el-select>
     <p v-if="failure" role="alert" class="help warning">读取失败，请重新打开岗位设置。</p>
     <p v-else-if="!loading && !available.length" class="help">
-      请先在「服务身份」中授权 GitHub 公开仓库列表工具并启用身份。
+      请先在「服务身份」中启用身份，确保所有授权工具均在当前模板支持范围内。
     </p>
     <p v-else-if="stale && !selected" class="help warning">原身份或授权版本已失效，请重新核对后选择。</p>
     <section v-if="current" class="summary">
@@ -30,7 +30,7 @@ import type { BotAssignment, BotJob } from '@/api/ai/bot'
 
 /** 只回传已核对的身份与版本。打开编辑时不自动同名替换，不把仓库、工具或调用参数交给岗位保存接口。 */
 const assignment = defineModel<BotAssignment>()
-const props = defineProps<{ row?: BotJob }>()
+const props = defineProps<{ row?: BotJob; supportedTools: string[] }>()
 const selected = ref<string>()
 const loading = ref(true)
 const stale = ref(false)
@@ -41,6 +41,7 @@ function option(item: BotIdentity, options: BotToolOption[]) {
   const tools = options.filter(o => item.bindings.some(b =>
     b.code === o.binding.code && b.serviceRevision === o.binding.serviceRevision))
   if (!item.enabled || item.invalidCount || !tools.length || tools.length !== item.bindings.length) return []
+  if (!tools.every(tool => props.supportedTools.includes(tool.toolName))) return []
   return [{
     id: item.id, name: item.name, revision: item.revision, dailyLimit: item.dailyLimit, used: item.used,
     repository: tools[0].repository, titles: tools.map(t => t.title),

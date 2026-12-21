@@ -2,7 +2,8 @@ package com.forge.integration;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
-import com.forge.modules.ai.agent.mcp.GitHubSnapshot;
+import com.forge.modules.ai.api.agent.McpBotTemplate.Item;
+import com.forge.modules.ai.api.agent.McpBotTemplate.Snapshot;
 import com.forge.modules.ai.cost.CostAttribution;
 import com.forge.modules.ai.dto.cost.Cost;
 import com.forge.modules.ai.entity.AiCostCall;
@@ -10,6 +11,8 @@ import com.forge.modules.ai.dto.agent.BotDtos.Execution;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.dto.agent.BotDtos.Switch;
 import com.forge.modules.ai.dto.agent.BotDtos.Version;
+import com.forge.modules.ai.dto.agent.BotReportDtos.Rule;
+import com.forge.modules.ai.dto.agent.BotReportDtos.Submit;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.system.dto.user.CachedUserAuth;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -29,10 +33,10 @@ import static org.mockito.Mockito.*;
 
 /** 使用生产调度、岗位持久化、业务编排和权限恢复。外部查询边界与模型返回固定样本，不访问真实服务。 */
 class BotGitHubIntegrationTest extends ScheduleTestSupport {
-    private static final GitHubSnapshot SAMPLE = new GitHubSnapshot("example/project", List.of(
-            new GitHubSnapshot.Item("list_issues", "#110", "不可信标题"),
-            new GitHubSnapshot.Item("list_pull_requests", null, ""),
-            new GitHubSnapshot.Item("list_commits", "a".repeat(40), "外部提交说明")));
+    private static final Snapshot SAMPLE = new Snapshot("example/project", List.of(
+            new Item("list_issues", "#110", "不可信标题"),
+            new Item("list_pull_requests", null, ""),
+            new Item("list_commits", "a".repeat(40), "外部提交说明")));
 
     @BeforeEach
     void project() {
@@ -144,7 +148,7 @@ class BotGitHubIntegrationTest extends ScheduleTestSupport {
     void revokedIdentityAfterAdmissionStopsBeforeModelAndPausesSchedule() {
         api.toggle(id, new Switch(1, true));
         when(github.patrol(any(), any())).thenAnswer(inv -> {
-            doThrow(new BusinessException(403, "授权已撤销")).when(serviceIdentities).checkAssignment(99L, 3);
+            doThrow(new BusinessException(403, "授权已撤销")).when(serviceIdentities).checkAssignment(99L, 3, Set.of("list_issues", "list_pull_requests", "list_commits"));
             return SAMPLE;
         });
         now = now.plusMinutes(1);
@@ -180,6 +184,21 @@ class BotGitHubIntegrationTest extends ScheduleTestSupport {
         assertThrows(BusinessException.class, () -> api.draft(id, second));
         api.update(id, projectSettings(1, 4));
         assertThrows(BusinessException.class, () -> api.retry(id, second, new Version(2)));
+    }
+
+    @Test
+    void serviceTemplateCannotExposeReportsEvenWithAllReportPermissions() {
+        var template = api.templates().getData().stream().filter(t -> GitHubProjectAgent.CODE.equals(t.code()))
+                .findFirst().orElseThrow();
+        assertTrue(template.capabilities().serviceIdentity());
+        assertFalse(template.capabilities().reportable());
+        assertEquals(Set.of("list_issues", "list_pull_requests", "list_commits"), template.supportedTools());
+        assertThrows(BusinessException.class, () -> reportApi.rule(id));
+        assertThrows(BusinessException.class, () -> reportApi.candidates(id));
+        assertThrows(BusinessException.class, () -> reportApi.configure(id, new Rule(1, true, 72L, 73L, null, null)));
+        assertEquals(403, assertThrows(BusinessException.class, () -> reportApi.submit(id, 1, new Submit(72L, 73L))).getCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_bot_report", Integer.class));
+        verifyNoInteractions(llm, github);
     }
 
     @Test

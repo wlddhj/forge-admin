@@ -163,8 +163,8 @@ function endScope() {
   tableData.value = []
   total.value = 0
 }
-// 已打开的正文也受当前流程权限约束，撤权后关闭弹窗并让迟到响应失效。
-watch([() => store.tenantId, () => store.userInfo?.userId, canReview, () => hasPermission('workflow:instance:list')],
+// 已打开的正文也受各模板的业务权限约束，撤权后关闭弹窗并让迟到响应失效。
+watch([() => store.tenantId, () => store.userInfo?.userId, canReview, () => store.userInfo?.permissions?.join(',')],
   () => { endScope(); handleQuery() })
 watch(() => props.focusId, () => { endScope(); handleReset() })
 onBeforeUnmount(endScope)

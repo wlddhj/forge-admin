@@ -4,12 +4,10 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
-import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
-import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.agent.tools.TeamToolPolicy;
 import com.forge.modules.ai.api.agent.BotTemplate;
 import com.forge.modules.ai.dto.agent.ApplicationDtos.Entry;
@@ -39,7 +37,6 @@ public class ApplicationCatalog {
     private final AiAgentTeamMemberMapper members;
     private final AgentCatalog agents;
     private final BotAccess bots;
-    private final AgentAccessPolicy policy;
 
     /** 身份与可见入口一起传递，不允许外部指定租户或用户。 */
     record Scope(long tenant, long user, List<Entry> entries) {}
@@ -64,14 +61,8 @@ public class ApplicationCatalog {
             if (definition == null) continue;
             var app = definition.application();
             if (app == null || !permissions.containsAll(app.permissions())) continue;
-            if (definition instanceof GitHubProjectAgent) {
-                // 项目巡检在新建岗位时选择服务身份，不复用个人业务工具或对话白名单。
-                entries.add(new Entry("template:" + config.getAgentCode(), "BOT", app.name(), app.description()));
-            } else if (definition instanceof BotTemplate<?>) {
-                var template = bots.template(config.getAgentCode());
-                if (!template.sourceTool().allowed()) continue;
-                var allowed = policy.codes(policy.find(tenant, config.getId(), 0));
-                if (allowed != null && !allowed.containsAll(template.spec().toolCodes())) continue;
+            if (definition instanceof BotTemplate<?, ?>) {
+                if (!bots.canOpen(tenant, config)) continue;
                 entries.add(new Entry("template:" + config.getAgentCode(), "BOT", app.name(), app.description()));
             } else {
                 entries.add(new Entry("business:" + config.getAgentCode(), "BUSINESS", app.name(), app.description()));

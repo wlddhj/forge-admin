@@ -22,10 +22,10 @@
               <el-option v-for="user in recipients" :key="user.id" :value="user.id" :label="label(user)" />
             </el-select>
           </el-form-item>
-          <template v-if="!manual">
-            <el-checkbox v-model="escalate">积压达到阈值时改投其他成员</el-checkbox>
+          <template v-if="!manual && row.capabilities?.metricLabel">
+            <el-checkbox v-model="escalate">指标达到阈值时改投其他成员</el-checkbox>
             <section v-if="escalate" class="threshold">
-              <div>首位流程积压达到 <el-input-number v-model="form.threshold" :min="1" :max="1000000" :precision="0" controls-position="right" /> 件</div>
+              <div>{{ row.capabilities?.metricLabel }}达到 <el-input-number v-model="form.threshold" :min="1" :max="1000000" :precision="0" controls-position="right" /></div>
               <el-form-item label="升级接收人" required>
                 <el-select v-model="form.escalationId" filterable clearable placeholder="只向这位成员投递，仍须审批">
                   <el-option v-for="user in escalationRecipients" :key="user.id" :value="user.id" :label="label(user)" />
@@ -34,7 +34,7 @@
             </section>
           </template>
           <p class="note">
-            仅列出有 BOT 巡检和流程实例查询权限，且具备审批汇报或接收汇报权限的成员。
+            仅列出有 BOT 巡检和{{ row.capabilities?.permissionLabel }}权限，且具备审批汇报或接收汇报权限的成员。
             <el-button link type="primary" @click="refreshMembers">刷新人选</el-button>
           </p>
         </template>
@@ -111,7 +111,8 @@ async function load() {
       const rule = await botReportApi.rule(props.row.id)
       if (token !== sequence) return
       form.value = { ...rule }
-      escalate.value = rule.threshold != null
+      // 下线指标后不能在隐藏状态下沿用旧阈值。保留关闭规则的入口，由负责人重新确认。
+      escalate.value = !!props.row.capabilities?.metricLabel && rule.threshold != null
     }
     if (active.value) await refreshMembers()
   } catch {

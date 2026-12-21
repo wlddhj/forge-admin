@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.Getter;
 import lombok.Setter;
+import org.apache.ibatis.annotations.AutomapConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 
 import java.time.LocalDate;
@@ -69,7 +70,23 @@ public final class TaskCenter {
     public record Row(String source, String state, LocalDateTime createdAt, long recordId,
                       String title, String stage, LocalDateTime finishedAt, Integer completed, Integer total,
                       String taskType, String scopeKey, String subjectKey, Long targetId, LocalDateTime windowTime,
-                      Integer attemptNo, String triggerType, Long runId) {}
+                      Integer attemptNo, String triggerType, Long runId, BotDtos.Capabilities capabilities) {
+        /** SQL 只读取来源表的原始投影，模板能力由业务层按当前身份补充。 */
+        @AutomapConstructor
+        public Row(String source, String state, LocalDateTime createdAt, long recordId,
+                   String title, String stage, LocalDateTime finishedAt, Integer completed, Integer total,
+                   String taskType, String scopeKey, String subjectKey, Long targetId, LocalDateTime windowTime,
+                   Integer attemptNo, String triggerType, Long runId) {
+            this(source, state, createdAt, recordId, title, stage, finishedAt, completed, total, taskType,
+                    scopeKey, subjectKey, targetId, windowTime, attemptNo, triggerType, runId, null);
+        }
+
+        /** 列表、详情和事件推送复用同一份能力说明，不携带身份编号或外部资源。 */
+        public Row withCapabilities(BotDtos.Capabilities current) {
+            return new Row(source, state, createdAt, recordId, title, stage, finishedAt, completed, total, taskType,
+                    scopeKey, subjectKey, targetId, windowTime, attemptNo, triggerType, runId, current);
+        }
+    }
 
     /** 一次读取返回当前页和所有视图计数，时间均与原业务记录一致。 */
     public record Page(List<Row> records, Counts counts, long total) {}

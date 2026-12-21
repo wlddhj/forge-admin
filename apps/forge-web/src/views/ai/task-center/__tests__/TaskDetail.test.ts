@@ -171,7 +171,7 @@ describe('详情动作', () => {
 
   it.each(['BOT','JOB'] as const)('%s 调度重试沿用原来源与窗口，成功后定位新尝试', async source => {
     const data = frame('7', 'FAILED', { source, recordId: 55 })
-    if (source === 'BOT') data.row.taskType = 'github-project-inspection'
+    if (source === 'BOT') data.row.capabilities = { serviceIdentity: true, reportable: false }
     data.row.targetId = 11
     data.actions.revision = 4
     const view = await open(data)

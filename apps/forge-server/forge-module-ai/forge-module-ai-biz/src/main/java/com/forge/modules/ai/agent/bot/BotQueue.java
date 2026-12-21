@@ -88,13 +88,12 @@ public class BotQueue {
         var window = previous == null ? new Window(now.truncatedTo(ChronoUnit.MINUTES), 1, MANUAL)
                 : Window.retry(previous);
         // 即使本分钟已经提交，也不能用旧岗位结果代替新身份的试跑。
-        if (BotAccess.project(bot)) access.asOperator(bot, false, () -> true);
+        access.asOperator(bot, false, () -> true);
         var existing = find(bot, window.time(), window.attempt());
         if (existing != null) {
             requireBinding(bot, existing);
             return existing.getId();
         }
-        if (!BotAccess.project(bot)) access.asOperator(bot, false, () -> true);
         return reserve(bot, window, now);
     }
 
@@ -162,15 +161,21 @@ public class BotQueue {
             return null;
         }
         if (!RESERVED.equals(row.getBudgetState())) throw new BusinessException("缺少预留额度");
-        // 最多三次独立 MCP 查询，每个服务上限 60 秒，另外留出模型与收尾时间。
         requireBinding(bot, row);
-        if (!ScheduleLifecycle.claim(row, now, BotAccess.project(bot) ? 240 : 120)) return null;
+        var executor = access.executor(bot.getTemplateCode());
+        // 模板随部署下线时终结旧尝试、释放预留并暂停原版本，不将其误派给另一种执行器。
+        if (executor == null) {
+            end(row, FAILED, "岗位模板不可用，请核对部署配置", null);
+            if (ACTIVE.equals(bot.getState()) && Objects.equals(row.getRevision(), bot.getRevision())) changeState(bot, false);
+            return null;
+        }
+        if (!ScheduleLifecycle.claim(row, now, executor.leaseSeconds())) return null;
         persist(row);
-        return new Claim(bot, row);
+        return new Claim(bot, row, executor);
     }
 
     /** 领取结果只在工作线程中传递，不接收用户指定的身份。 */
-    public record Claim(AiBot bot, AiBotExecution execution) {
+    public record Claim(AiBot bot, AiBotExecution execution, BotExecutor<?, ?> executor) {
         boolean scheduled() { return SCHEDULE.equals(execution.getTriggerType()); }
     }
 
@@ -210,7 +215,7 @@ public class BotQueue {
         }
         end(row, draft == null ? FAILED : SUCCEEDED, message, draft);
         // 只登记成功周期的事件，和草稿一起提交。权限复核、提审及投递在后续独立事务内进行。
-        if (draft != null && claim.scheduled() && !BotAccess.project(bot)) reports.completed(bot, row, metric);
+        if (draft != null && claim.scheduled()) reports.completed(bot, row, metric);
         if (pause && ACTIVE.equals(bot.getState()) && Objects.equals(row.getRevision(), bot.getRevision())) {
             changeState(bot, false);
         }

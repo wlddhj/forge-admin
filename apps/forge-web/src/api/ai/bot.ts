@@ -4,6 +4,14 @@ import type { ExecutionSummary, ScheduleId } from './schedule'
 /** 主键保留服务端的长整数字符串，避免丢失精度。 */
 export type BotId = ScheduleId
 
+/** 仅控制显示。配置、运行、审批和收件仍由后端按实际模板验证。 */
+export interface BotCapabilities {
+  serviceIdentity: boolean
+  reportable: boolean
+  permissionLabel?: string | null
+  metricLabel?: string | null
+}
+
 /** 由已部署的业务 Agent 注册，时限为单次执行秒数上限。 */
 export interface BotTemplate {
   code: string
@@ -11,9 +19,12 @@ export interface BotTemplate {
   description: string
   toolName: string
   timeoutSeconds: number
+  capabilities: BotCapabilities
+  /** 服务身份的每个工具都要匹配模板范围，不能只执行部分授权。 */
+  supportedTools: string[]
 }
 
-/** 只保存用户确认的服务身份编号和版本。原有流程岗位没有绑定。 */
+/** 只保存用户确认的服务身份编号和版本。本地岗位没有绑定。 */
 export interface BotAssignment {
   identityId: BotId
   identityRevision: number
@@ -35,6 +46,8 @@ export interface BotSettings extends Partial<BotAssignment> {
 export interface BotJob extends BotSettings {
   id: BotId
   templateName: string
+  /** 模板已下线或失去可见资格时仅保留历史摘要。 */
+  capabilities: BotCapabilities | null
   ownerName: string
   state: 'ACTIVE' | 'PAUSED'
   occupied: number

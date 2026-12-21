@@ -58,6 +58,7 @@ public class BotReportService implements ScheduleSource {
     @Transactional(readOnly = true)
     public Rule rule(long id) {
         var bot = access.owned(id, false);
+        access.report(bot.getTemplateCode());
         var rule = lookup(bot);
         if (rule == null || !rule.getEnabled()) return new Rule(bot.getRevision(), false, null, null, null, null);
         return new Rule(bot.getRevision(), true, rule.getReviewerId(), rule.getRecipientId(),
@@ -68,7 +69,7 @@ public class BotReportService implements ScheduleSource {
     @Transactional(rollbackFor = Exception.class)
     public void configure(long id, Rule input) {
         var bot = access.owned(id, true);
-        if (BotAccess.project(bot)) throw new BusinessException(403, "GitHub 巡检暂不支持汇报");
+        var report = access.report(bot.getTemplateCode()).report();
         BotQueue.version(bot, input.revision());
         if (!BotQueue.PAUSED.equals(bot.getState()) || executions.exists(BotQueue.scope(bot)
                 .in(AiBotExecution::getState, ScheduleLifecycle.QUEUED, ScheduleLifecycle.RUNNING))) {
@@ -79,6 +80,9 @@ public class BotReportService implements ScheduleSource {
         rule.setTenantId(bot.getTenantId());
         rule.setEnabled(input.enabled());
         if (input.enabled()) {
+            if (input.threshold() != null && report.metricLabel() == null) {
+                throw new BusinessException(400, "当前岗位未声明升级指标");
+            }
             if (input.reviewerId() == null || input.recipientId() == null
                     || (input.threshold() == null) != (input.escalationId() == null)) {
                 throw new BusinessException("请指定审批人和接收人，升级阈值和升级接收人须同时填写");
@@ -111,6 +115,8 @@ public class BotReportService implements ScheduleSource {
     public void completed(AiBot bot, AiBotExecution row, Long metric) {
         if (!ScheduleLifecycle.SCHEDULE.equals(row.getTriggerType()) || !ScheduleLifecycle.SUCCEEDED.equals(row.getState())
                 || !BotQueue.ACTIVE.equals(bot.getState()) || !Objects.equals(row.getRevision(), bot.getRevision())) return;
+        var executor = access.executor(bot.getTemplateCode());
+        if (executor == null || !executor.capabilities().reportable()) return;
         var rule = lookup(bot);
         if (rule == null || !rule.getEnabled()) return;
         boolean escalate = rule.getThreshold() != null && metric != null && metric >= rule.getThreshold();
@@ -147,7 +153,7 @@ public class BotReportService implements ScheduleSource {
     @Transactional(rollbackFor = Exception.class)
     public long submit(long id, long execution, Submit input) {
         var bot = access.owned(id, true);
-        if (BotAccess.project(bot)) throw new BusinessException(403, "GitHub 巡检暂不支持汇报");
+        access.report(bot.getTemplateCode());
         var previous = existing(bot, execution, input.recipientId());
         if (previous != null) {
             if (!previous.getReviewerId().equals(input.reviewerId())) throw new BusinessException(409, "此接收人已提审，不能更换审批人");
@@ -157,7 +163,7 @@ public class BotReportService implements ScheduleSource {
         delivery.targets(bot, false, input.reviewerId(), List.of(input.recipientId()));
         var report = event(bot, row, ScheduleLifecycle.MANUAL, input.reviewerId(), input.recipientId());
         reports.insert(report);
-        request(report, source(row));
+        request(bot, report, source(row));
         return report.getId();
     }
 
@@ -183,7 +189,7 @@ public class BotReportService implements ScheduleSource {
             mark(row, null);
             return;
         }
-        request(row, original);
+        request(bot, row, original);
     }
 
     private AiAgentRun source(AiBotExecution execution) {
@@ -195,7 +201,7 @@ public class BotReportService implements ScheduleSource {
     }
 
     /** 原巡检保持成功。另建不含正文的审批运行，复用原技能快照、人工待办和持久化写命令队列。 */
-    private void request(AiBotReport report, AiAgentRun original) {
+    private void request(AiBot bot, AiBotReport report, AiAgentRun original) {
         var run = new AiAgentRun();
         run.setTenantId(report.getTenantId());
         run.setUserId(report.getOwnerId());
@@ -214,11 +220,11 @@ public class BotReportService implements ScheduleSource {
         op.setSource(BotReportDelivery.SOURCE);
         op.setResourceType(BotReportDelivery.RESOURCE);
         op.setResourceId(report.getId().toString());
-        op.setAgentCode(BotReportDelivery.TEMPLATE);
+        op.setAgentCode(bot.getTemplateCode());
         op.setCommandVersion(BotReportDelivery.VERSION);
         op.setCommandJson(AgentJson.write(BotReportDelivery.Command.of(report)));
         op.setStatus("WAITING");
-        String title = ESCALATED.equals(report.getEventType()) ? "BOT 积压升级汇报" : "BOT 汇报审批";
+        String title = ESCALATED.equals(report.getEventType()) ? "BOT 指标升级汇报" : "BOT 汇报审批";
         String detail = "负责人 #" + report.getOwnerId() + " 申请将巡检 #" + report.getExecutionId()
                 + " 的汇报投递至用户 #" + report.getRecipientId() + " 的站内收件箱。";
         commands.createPending(run, op, title, detail, Set.of(report.getReviewerId()));
@@ -238,8 +244,8 @@ public class BotReportService implements ScheduleSource {
     public PageResult<Summary> page(boolean inbox, long page, long size) {
         long tenant = access.tenant();
         long user = UserContext.getCurrentUserId();
-        if (inbox) delivery.participant(tenant, user, BotReportDelivery.RECEIVE, true);
-        var result = reports.page(new Page<>(page, size), tenant, user, inbox);
+        var codes = inbox ? delivery.inboxTemplates(tenant, user) : List.<String>of();
+        var result = reports.page(new Page<>(page, size), tenant, user, inbox, codes);
         return PageResult.of(result.getRecords(), result.getTotal(), page, size);
     }
 }

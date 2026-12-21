@@ -6,7 +6,7 @@ import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import com.forge.modules.ai.api.agent.EvaluationScenario;
 import com.forge.modules.ai.api.agent.EvaluationScenario.Sample;
 import com.forge.modules.ai.api.agent.AssistantReadTool;
-import com.forge.modules.ai.api.agent.BotTemplate;
+import com.forge.modules.ai.api.agent.LocalBotTemplate;
 import com.forge.modules.ai.api.agent.TypedReadTool;
 import com.forge.modules.ai.api.agent.TypedReadTool.NoArguments;
 import com.forge.modules.workflow.framework.ai.WorkflowBacklogTool.Result;
@@ -22,7 +22,7 @@ import java.util.Set;
 /** 流程积压巡检岗位。工作流库提供事实，模型只选择核对方向，流程名和统计值始终从证据生成。 */
 @Component
 @RequiredArgsConstructor
-public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Conclusion> {
+public class WorkflowBacklogAgent implements LocalBotTemplate<WorkflowBacklogAgent.Conclusion> {
     private static final TypedReadTool<NoArguments, Result> BACKLOG = new TypedReadTool<>(
             "bot_workflow_backlog", "流程积压统计", "workflow",
             "读取近七天发起且未结束的流程，返回排名前十的各项实例数，按数量降序排列。", NoArguments.class, Result.class);
@@ -124,7 +124,17 @@ public class WorkflowBacklogAgent implements BotTemplate<WorkflowBacklogAgent.Co
     }
 
     @Override
-    public String draft(AgentOutcome<Conclusion> outcome) {
+    public Report report() {
+        return new Report("workflow:instance:list", "流程实例查询", "首位流程积压件数");
+    }
+
+    @Override
+    public String delivered(String draft) {
+        return draft.replaceFirst("^流程积压巡检 · 汇报草稿\\n", "流程积压巡检 · 汇报\n");
+    }
+
+    @Override
+    public String draft(Access access, AgentOutcome<Conclusion> outcome) {
         var evidence = Objects.requireNonNull(evidence(outcome.observations()));
         var text = new StringBuilder("流程积压巡检 · 汇报草稿\n")
                 .append(TIME.format(evidence.from())).append(" 至 ").append(TIME.format(evidence.through()))

@@ -19,7 +19,7 @@ export interface ReportSubmit {
   recipientId: BotId
 }
 
-/** 周期规则。关闭时清除人选。阈值按首位积压件数计算，达到后改投升级接收人。 */
+/** 周期规则。关闭时清除人选。阈值按模板声明的业务指标计算，达到后改投升级接收人。 */
 export interface ReportRule {
   revision: number
   enabled: boolean

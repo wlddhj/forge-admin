@@ -25,7 +25,8 @@ const global = {
   plugins: [ElementPlus],
   stubs: { ElDrawer: shell, ElDialog: shell, DictValue: true, TablePagination: true }
 }
-const job = { id: '9007199254740999', botName: '巡检岗位', state: 'PAUSED', revision: 1 } as BotJob
+const job = { capabilities: { serviceIdentity: false, reportable: true, permissionLabel: '流程实例查询', metricLabel: '首位流程积压件数' },
+  id: '9007199254740999', botName: '巡检岗位', state: 'PAUSED', revision: 1 } as BotJob
 const rule = { enabled: true, revision: 4, reviewerId: '72', recipientId: '73', threshold: 5, escalationId: '74' }
 const choices: ReportCandidates = {
   reviewers: [{ id: '72', nickname: '审批人' }, { id: '75', nickname: '兼任' }],
@@ -52,6 +53,18 @@ describe('BOT 汇报', () => {
     api.rule.mockResolvedValue({ ...rule })
     api.candidates.mockResolvedValue(choices)
     api.list.mockResolvedValue({ list: [summary], total: 1 })
+  })
+
+  it('模板未提供升级指标时只显示常规人选与本模板业务权限', async () => {
+    api.rule.mockResolvedValue({ ...rule, threshold: null, escalationId: null })
+    const row = { ...job, capabilities: { serviceIdentity: false, reportable: true, permissionLabel: '专项阅读' } }
+    const form = mount(BotReportDialog, { props: { row, modelValue: true }, global })
+    await flushPromises()
+    expect(form.text()).toContain('专项阅读权限')
+    expect(form.text()).not.toContain('流程实例查询')
+    expect(form.text()).not.toContain('升级接收人')
+    expect(form.findComponent({ name: 'ElCheckbox' }).exists()).toBe(false)
+    form.unmount()
   })
 
   it('以服务器返回的版本覆盖规则，关闭提审时清空人选和升级条件', async () => {

@@ -1,19 +1,18 @@
 package com.forge.modules.ai.agent.bot;
 
-import com.forge.modules.ai.agent.mcp.GitHubSnapshot;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
-import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.McpBotTemplate;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Set;
 
 /** GitHub 项目巡检的业务决策。工具由岗位按授权逐项执行，模型只接收各类样本是否存在，不能选择服务或改变参数。 */
 @Component
-public final class GitHubProjectAgent implements AgentDefinition<GitHubProjectAgent.Inspection, GitHubProjectAgent.Conclusion> {
+public final class GitHubProjectAgent implements McpBotTemplate<GitHubProjectAgent.Conclusion> {
     public static final String CODE = "github-project-inspection";
     private static final Spec SPEC = new Spec(CODE, "GitHub 项目巡检", "bot.github.project", "bot-execution",
             "逐项检查服务身份授权的 GitHub 列表，基于本次抽样选择后续核对方向。", List.of(), 1, 1, 30);
@@ -23,9 +22,6 @@ public final class GitHubProjectAgent implements AgentDefinition<GitHubProjectAg
             若全部已查询列表都为空，hits 为 0 且 next 必须是 MONITOR。不要推算项目总量或增量。
             """, 30, 512, DecisionProtocol.JSON);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
-
-    /** 权限复核回调和本次完整样本，仅保留在业务进程内。 */
-    public record Inspection(RunGuard guard, GitHubSnapshot snapshot) {}
 
     /** 只能选择有证据的核对方向。MONITOR 仅适用于所有列表均为空的情况。 */
     public enum Next { CHECK_ISSUE, CHECK_PR, CHECK_COMMIT, MONITOR }
@@ -37,7 +33,8 @@ public final class GitHubProjectAgent implements AgentDefinition<GitHubProjectAg
     @Override public List<Phase> phases() { return List.of(REVIEW); }
     @Override public Class<Conclusion> resultType() { return Conclusion.class; }
     @Override public boolean preferFastResponse() { return true; }
-    @Override public RunGuard guard(Inspection input) { return input.guard(); }
+    @Override public String sourceName() { return "GitHub 公开仓库"; }
+    @Override public Set<String> supportedTools() { return Set.of("list_issues", "list_pull_requests", "list_commits"); }
 
     @Override
     public Application application() {
@@ -58,7 +55,7 @@ public final class GitHubProjectAgent implements AgentDefinition<GitHubProjectAg
     @Override
     public Completion verifyResult(Inspection input, Conclusion result, List<ToolObservation> observations) {
         var items = input.snapshot().items();
-        var hits = items.stream().filter(i -> i.reference() != null).map(GitHubSnapshot.Item::tool).toList();
+        var hits = items.stream().filter(i -> i.reference() != null).map(Item::tool).toList();
         if (items.isEmpty() || !observations.isEmpty() || result.hits() == null || result.hits() != hits.size()
                 || result.next() == null || !switch (result.next()) {
                     case MONITOR -> hits.isEmpty();
@@ -70,9 +67,12 @@ public final class GitHubProjectAgent implements AgentDefinition<GitHubProjectAg
     }
 
     /** 在本地生成仅负责人可见的纯文本，标明重试所属窗口及本次采样时间，不把头部样本当作窗口内新增量。 */
-    String draft(GitHubSnapshot snapshot, Conclusion result, LocalDateTime window, LocalDateTime sampled) {
-        var body = new StringBuilder("GitHub 项目巡检 · ").append(snapshot.repository())
-                .append("\n调度窗口 ").append(TIME.format(window)).append(" · 采样时间 ").append(TIME.format(sampled))
+    @Override
+    public String draft(Inspection input, AgentOutcome<Conclusion> outcome) {
+        var snapshot = input.snapshot();
+        var result = outcome.value();
+        var body = new StringBuilder("GitHub 项目巡检 · ").append(snapshot.resource())
+                .append("\n调度窗口 ").append(TIME.format(input.windowTime())).append(" · 采样时间 ").append(TIME.format(input.sampledAt()))
                 .append("\n每个授权列表仅取当前首条，不能据此推算新增量或总量。\n");
         for (var item : snapshot.items()) {
             body.append("\n").append(label(item.tool())).append("  ")

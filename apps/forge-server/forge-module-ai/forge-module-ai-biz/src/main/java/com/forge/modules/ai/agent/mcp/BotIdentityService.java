@@ -128,10 +128,17 @@ public class BotIdentityService {
                 clock.now().toLocalDate());
     }
 
+    /** 启动时静态核对模板声明，不能注册身份网关尚未适配的工具。实际使用仍须逐次验证租户授权。 */
+    public static boolean supports(Set<String> tools) {
+        return tools != null && !tools.isEmpty() && tools.stream().allMatch(name -> name != null && LISTS.contains(name));
+    }
+
     /** 仅校验本租户已保存的身份与全部授权。供岗位配置、每轮模型调用前及查阅历史结果时复核。 */
-    public void checkAssignment(Long id, Integer revision) {
+    public void checkAssignment(Long id, Integer revision, Set<String> supportedTools) {
         var identity = assigned(id, revision, false);
         var grants = resolve(TenantSkillScope.current(tenants), bindings(identity));
+        // 不静默忽略超出模板能力的授权，确保随后逐项准入的工具与本次模板完全相容。
+        if (grants.stream().anyMatch(grant -> !supportedTools.contains(grant.tool().name()))) throw denied();
         if (grants.size() > identity.dailyLimit()) throw new BusinessException(400, "服务身份每日上限不足一轮巡检");
     }
 

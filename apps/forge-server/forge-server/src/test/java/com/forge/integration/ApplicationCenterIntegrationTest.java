@@ -16,6 +16,7 @@ import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.application.ApplicationCatalog;
 import com.forge.modules.ai.agent.application.ApplicationService;
 import com.forge.modules.ai.agent.assistant.AssistantService;
+import com.forge.modules.ai.agent.bot.BotTemplateRegistry;
 import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
@@ -116,9 +117,9 @@ class ApplicationCenterIntegrationTest {
                 new WorkflowDiagnosisAgentAdapter(null), new ContractReviewAgent(new ObjectMapper()),
                 new ContractTemplateDraftAgent(), new GitHubProjectAgent()), configs, new ObjectMapper());
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, members, tenants, null);
-        var bots = new BotAccess(tenants, null, null, configs, agents, policy, null, null);
+        var bots = new BotAccess(tenants, null, null, configs, new BotTemplateRegistry(agents, policy, null, null), null);
         var catalog = new ApplicationCatalog(tenants, configs, session.getMapper(AiAgentTeamMapper.class), members,
-                agents, bots, policy);
+                agents, bots);
         var service = new ProxyFactory(new ApplicationService(catalog, session.getMapper(AiApplicationPreferenceMapper.class)));
         var tx = new TransactionInterceptor();
         tx.setTransactionManager(new DataSourceTransactionManager(source));

@@ -25,7 +25,7 @@
             <el-button v-if="canManageIdentity" @click="showIdentities = true">服务身份</el-button>
             <el-button v-if="canViewReports" @click="showReports = true">汇报记录</el-button>
             <router-link v-if="hasPermission('ai:bot:approve')" class="todos" to="/my/agent-todos">我的待办</router-link>
-            <span v-if="!isMobile" class="hint">上海时间 · GitHub 巡检仅本人可见，流程汇报投递前须审批</span>
+            <span v-if="!isMobile" class="hint">上海时间 · 巡检结果默认仅本人可见，汇报投递前须审批</span>
           </template>
           <template #tools>
             <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
@@ -114,7 +114,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import { hasPermission } from '@/directives/permission'
 import BotIdentityDrawer from './components/BotIdentityDrawer.vue'
-import { canBindIdentity, GITHUB_PROJECT } from './projectAccess'
+import { canBindIdentity } from './templateAccess'
 import BotReportDrawer from './components/BotReportDrawer.vue'
 import BotReportDialog from './components/BotReportDialog.vue'
 import BotActions from './components/BotActions.vue'
@@ -217,19 +217,19 @@ function history(row: BotJob) {
 
 // 确认前区分两类巡检的查询范围、用量和结果可见性，暂停时仅取消周期尝试。
 function executionPrompt(row: BotJob, trial: boolean, enable: boolean) {
-  const project = row.templateCode === GITHUB_PROJECT
+  const { serviceIdentity, reportable } = row.capabilities ?? {}
   if (!trial && !enable) {
     return '暂停后停止定时执行，同时取消进行中的周期巡检。手动试跑不受影响。'
-      + (project ? '已计入的 MCP 调用和模型用量仍会保留。' : '尚未投递的周期汇报也将失效。')
+      + (reportable ? '尚未投递的周期汇报也将失效。' : '已计入的调用和模型用量仍会保留。')
   }
   const schedule = '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次。'
-  if (project) {
+  if (serviceIdentity) {
     return (trial ? '本次将' : schedule + '每轮将') + '使用服务身份 #' + row.identityId + ' 的 v' + row.identityRevision
-      + ' 授权，每项向 GitHub 查询一条，分别计入 MCP 额度。全部成功后调用模型并计入岗位额度，可能产生费用。结果仅本人可见。'
+      + ' 授权，每项工具查询一条，分别计入 MCP 额度。全部成功后调用模型并计入岗位额度，可能产生费用。结果仅本人可见。'
   }
   return trial
-    ? '将按本人当前权限读取近 7 天流程积压，调用模型并占用 1 次额度。仅生成草稿，可能产生模型费用。同一分钟重复触发不会重复执行。'
-    : schedule + '可能产生模型费用。已配置的汇报规则会在成功后自动提审。'
+    ? '将按本人当前权限执行「' + row.templateName + '」，调用模型并占用 1 次额度，可能产生费用。同一分钟重复触发不会重复执行。'
+    : schedule + '可能产生模型费用。' + (reportable ? '已配置的汇报规则会在成功后自动提审。' : '结果仅本人可见。')
 }
 
 async function execute(row: BotJob, trial: boolean) {

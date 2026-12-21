@@ -21,6 +21,11 @@
         <choose>
             <when test="inbox">
                 AND r.recipient_id = #{actor} AND r.delivered_time IS NOT NULL
+                <!-- 模板权限须参与分页及计数。审批命令和原岗位同时匹配，不能借其他模板的查询权限收件。 -->
+                AND EXISTS (SELECT 1 FROM ai_bot b WHERE b.id = r.bot_id AND b.tenant_id = r.tenant_id
+                    AND b.owner_id = r.owner_id AND b.deleted = 0 AND b.template_code = o.agent_code
+                    AND b.template_code IN
+                    <foreach collection="codes" item="code" open="(" separator="," close=")">#{code}</foreach>)
                 ORDER BY r.delivered_time DESC, r.id DESC
             </when>
             <otherwise>

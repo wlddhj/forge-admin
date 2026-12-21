@@ -132,6 +132,10 @@ describe('应用中心', () => {
     expect(applicationPath('team:9007199254740993')).toBe('/ai/chat')
     expect(applicationPath('business:contract-template-draft')).toBe('/contract/template')
     expect(applicationPath('template:github-project-inspection')).toBe('/ai/bot')
+    expect(applicationPath('template:custom.audit_1')).toBe('/ai/bot')
+    expect(applicationPath('template:../admin')).toBeUndefined()
+    expect(applicationPath('template:https://example.org')).toBeUndefined()
+    expect(applicationPath('template:' + 'a'.repeat(51))).toBeUndefined()
     expect(applicationPath('business:workflow-callback-diagnosis')).toBe('/workflow/instance')
   })
 

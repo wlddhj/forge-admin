@@ -48,7 +48,7 @@ public class TaskDetailService {
         var history = details.events(reader, row, anchor, WINDOW + 1);
         var window = history.subList(0, Math.min(history.size(), WINDOW)).reversed();
         var actions = actions(source, access, row, anchor, attempts);
-        return replay(row, anchor, attempts, runs, actions, window, history.size() > WINDOW, after);
+        return replay(center.present(row), anchor, attempts, runs, actions, window, history.size() > WINDOW, after);
     }
 
     /**

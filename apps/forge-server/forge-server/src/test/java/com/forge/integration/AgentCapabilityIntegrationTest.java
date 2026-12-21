@@ -178,7 +178,7 @@ class AgentCapabilityIntegrationTest {
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AgentCapabilityController) proxy.getProxy();
-        applications = new ApplicationService(new ApplicationCatalog(tenants, agents, null, null, catalog, null, policy),
+        applications = new ApplicationService(new ApplicationCatalog(tenants, agents, null, null, catalog, null),
                 mock(AiApplicationPreferenceMapper.class));
         var service = managed(new AgentCreationService(tenants, capabilities, trials, agents, crypto));
         var wizard = new ProxyFactory(new AgentCreationController(service));

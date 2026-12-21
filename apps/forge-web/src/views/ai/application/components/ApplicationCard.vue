@@ -39,10 +39,9 @@ const style = computed(() => {
   if (key.startsWith('agent:')) {
     return { icon: ChatLineRound, tone: 'blue', action: '开始对话', hint: '通过智能对话向这个智能体提问。' }
   }
+  if (key.startsWith('template:')) return { icon: AlarmClock, tone: 'green', action: '新建岗位' }
   switch (key) {
     case 'bot:mine': return { icon: Calendar, tone: 'teal', action: '查看岗位' }
-    case 'template:github-project-inspection':
-    case 'template:workflow-backlog-inspection': return { icon: AlarmClock, tone: 'green', action: '新建岗位' }
     case 'business:contract-review': return { icon: DocumentChecked, tone: 'orange', action: '选择合同' }
     case 'business:contract-template-draft': return { icon: EditPen, tone: 'violet', action: '起草模板' }
     default: return { icon: Connection, tone: 'blue', action: '选择流程' }

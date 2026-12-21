@@ -58,7 +58,7 @@ public class AiBotReportController {
     }
 
     /** 在已暂停的岗位上更新周期提审和升级人选。 */
-    @Operation(summary = "配置周期汇报与积压升级")
+    @Operation(summary = "配置周期汇报与指标升级")
     @PutMapping("/{id}/report-rule")
     @PreAuthorize(EDIT)
     @OperationLog(title = "BOT 汇报规则", businessType = OperationLog.BusinessType.UPDATE,

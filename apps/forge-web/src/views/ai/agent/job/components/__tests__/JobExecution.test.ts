@@ -15,6 +15,7 @@ vi.mock('@/api/ai/agent', () => ({ agentJobApi: jobs, getAgentConfigs: jobs.getA
   getAgentRun: jobs.getAgentRun, getAgentSteps: jobs.getAgentSteps }))
 vi.mock('@/api/ai/agentTeam', () => ({ getAgentTeams: jobs.getAgentTeams }))
 vi.mock('@/api/ai/bot', () => ({ botApi: bots }))
+vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { permissions: [] } }) }))
 vi.mock('@/directives/permission', () => ({ hasPermission: jobs.hasPermission }))
 vi.mock('@/views/ai/agent/run/components/AgentCitations.vue', () => ({ default: { template: '<span />' } }))
 
@@ -23,6 +24,7 @@ const job: AgentJob = {
   inputTemplate: '整理 {date}', cronExpression: '0 0 9 * * ?', status: 1, lastRunId: null, createTime: '', updateTime: ''
 }
 const bot: BotJob = {
+  capabilities: { serviceIdentity: false, reportable: true },
   id: job.id, botName: '巡检岗位', templateCode: 'workflow-backlog-inspection', templateName: '巡检',
   ownerName: '本人', state: 'PAUSED', occupied: 1, dailyLimit: 3, firstTime: '09:00', intervalHours: 24,
   quietStart: null, quietEnd: null, nextFireTime: null, revision: 1

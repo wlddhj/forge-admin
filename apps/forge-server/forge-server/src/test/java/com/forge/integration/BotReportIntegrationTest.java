@@ -4,6 +4,8 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.schedule.ScheduleDispatcher;
+import com.forge.modules.ai.api.agent.AgentDefinition;
+import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.dto.agent.BotDtos.Switch;
 import com.forge.modules.ai.dto.agent.BotDtos.Version;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Rule;
@@ -14,6 +16,8 @@ import com.forge.modules.ai.mapper.AiAgentOperationMapper;
 import com.forge.modules.system.dto.user.CachedUserAuth;
 import com.forge.modules.system.dto.user.UserSimpleResponse;
 import com.forge.modules.system.service.SysUserService.MemberPermissions;
+import com.forge.modules.workflow.framework.ai.WorkflowBacklogAgent;
+import com.forge.modules.workflow.framework.ai.WorkflowBacklogTool;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
@@ -43,6 +47,22 @@ class BotReportIntegrationTest extends ScheduleTestSupport {
     private static final String WORKFLOW = "workflow:instance:list";
     private static final String QUERY = "ai:bot:query";
     private static final Submit SUBMIT = new Submit(REVIEWER, RECIPIENT);
+
+    private static final String SCOPED = "test-scoped-backlog";
+    private static final String READ = "test:scoped:read";
+
+    /** 只通过业务 Agent 目录增加第三个岗位。复用统计工具，但要求单独的汇报阅读权限。 */
+    @Override
+    List<AgentDefinition<?, ?>> extraTemplates(WorkflowBacklogTool backlog) {
+        return List.of(new WorkflowBacklogAgent(backlog) {
+            @Override public Spec spec() {
+                var base = super.spec();
+                return new Spec(SCOPED, "专项巡检", "bot.test.scoped", base.resourceType(), base.prompt(),
+                        base.tools(), base.maxSteps(), base.toolsPerStep(), base.timeoutSeconds());
+            }
+            @Override public Report report() { return new Report(READ, "专项阅读", null); }
+        });
+    }
 
     @BeforeEach
     void directory() {
@@ -94,6 +114,46 @@ class BotReportIntegrationTest extends ScheduleTestSupport {
         api.toggle(id, new Switch(2, true));
         now = now.plusMinutes(1);
         worker.poll();
+    }
+
+    @Test
+    void newTemplateUsesItsOwnCommandAndFiltersInboxBeforePagination() {
+        var item = api.templates().getData().stream().filter(t -> SCOPED.equals(t.code())).findFirst().orElseThrow();
+        assertTrue(item.capabilities().reportable());
+        assertFalse(item.capabilities().serviceIdentity());
+        assertNull(item.capabilities().metricLabel());
+        assertEquals("专项阅读", item.capabilities().permissionLabel());
+        id = api.create(new Settings("专项", SCOPED, "09:00", 1, null, null, 2, 0, null, null)).getData();
+        assertEquals(item.capabilities(), api.list("专项", "", 1, 20).getData().getList().getFirst().capabilities());
+        var invalidRule = new Rule(1, true, REVIEWER, RECIPIENT, 1, ESCALATION);
+        assertEquals(400, assertThrows(BusinessException.class, () -> reportApi.configure(id, invalidRule)).getCode());
+        var execution = draft();
+        assertThrows(BusinessException.class, () -> reportApi.submit(id, execution, SUBMIT));
+        member(REVIEWER, QUERY, APPROVE, WORKFLOW, READ);
+        member(RECIPIENT, QUERY, RECEIVE, WORKFLOW, READ);
+        var report = reportApi.submit(id, execution, SUBMIT).getData();
+        var pending = todo();
+        assertEquals(SCOPED, session.getMapper(AiAgentOperationMapper.class).selectById(pending.getRunId()).getAgentCode());
+        reportTodos.handleTodo(pending.getId(), true, "确认");
+        reportCommands.recover();
+        assertEquals("DONE", last().state());
+        login(RECIPIENT, TENANT, QUERY, RECEIVE, WORKFLOW, READ);
+        assertEquals(1L, reportApi.inbox(1, 1).getData().getTotal());
+        assertTrue(reportApi.received(report).getData().contains("采购审批"));
+        // 保留普通流程授权，但撤回专项授权，列表总数和直接按编号读取都必须受限。
+        member(RECIPIENT, QUERY, RECEIVE, WORKFLOW);
+        assertEquals(0L, reportApi.inbox(1, 1).getData().getTotal());
+        assertThrows(BusinessException.class, () -> reportApi.received(report));
+    }
+
+    @Test
+    void changedTemplateCannotReuseAnExistingApproval() {
+        reportApi.submit(id, draft(), SUBMIT);
+        var pending = todo();
+        jdbc.update("UPDATE ai_agent_operation SET agent_code=? WHERE run_id=?", SCOPED, pending.getRunId());
+        assertThrows(BusinessException.class, () -> reportApi.review(pending.getRunId()));
+        assertThrows(BusinessException.class, () -> reportTodos.handleTodo(pending.getId(), true, null));
+        assertNull(last().deliveredTime());
     }
 
     @Test

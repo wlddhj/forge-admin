@@ -7,7 +7,7 @@
       </el-radio-group>
       <el-button :loading="loading" @click="load()">刷新</el-button>
     </div>
-    <p class="note">{{ inbox ? '仅显示已投递给本人的站内汇报。打开时重新校验流程数据权限。' : '每份草稿向同一接收人最多投递一次。待审批的汇报由指定成员在「我的 Agent 待办」办理。' }}</p>
+    <p class="note">{{ inbox ? '仅显示已投递给本人的站内汇报。打开时重新校验对应的业务权限。' : '每份草稿向同一接收人最多投递一次。待审批的汇报由指定成员在「我的 Agent 待办」办理。' }}</p>
     <section v-loading="loading" class="records">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-empty v-else-if="!rows.length && !loading" :description="inbox ? '还没有收到汇报' : '还没有汇报提审记录'" />
@@ -156,7 +156,7 @@ watch(visible, open => {
   reset()
 }, { immediate: true })
 watch([() => store.tenantId, () => store.userInfo?.userId, receive, report,
-  () => hasPermission('ai:bot:query'), () => hasPermission('workflow:instance:list')],
+  () => hasPermission('ai:bot:query'), () => store.userInfo?.permissions?.join(',')],
   () => { clear(); visible.value = false })
 onBeforeUnmount(clear)
 </script>

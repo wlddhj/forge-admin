@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.mcp;
 
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.api.agent.McpBotTemplate.Item;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -8,13 +9,8 @@ import java.util.List;
 import java.util.Locale;
 
 /** 单次巡检的结构化样本。只接受授权列表的首条编号与简短标题，不提取正文、账号、链接等独立字段或保存原始响应。 */
-public record GitHubSnapshot(String repository, List<Item> items) {
-    /** reference 为空表示该列表明确返回空数组，和未授权、查询失败严格区分。 */
-    public record Item(String tool, String reference, String title) {}
-
-    public GitHubSnapshot {
-        items = List.copyOf(items);
-    }
+final class GitHubSnapshot {
+    private GitHubSnapshot() {}
 
     /** 兼容 GitHub 列表数组和带分页信息的外壳。未知结构、多条结果、截断文本均拒绝，不能按空列表汇报。 */
     static Item read(String tool, String result) {

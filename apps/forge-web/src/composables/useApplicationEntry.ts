@@ -8,10 +8,9 @@ import { hasPermission } from '@/directives/permission'
 /** 只映射随前端发布的站内页面。目录数据、地址栏和个人收藏均不能指定跳转 URL。 */
 export function applicationPath(key: string): string | undefined {
   if (/^(agent|team):[1-9]\d*$/.test(key)) return '/ai/chat'
+  // 模板只允许合法的业务 Agent 编码。岗位页再次核验当前目录和可选模板，不能指定其他路径。
+  if (key === 'bot:mine' || /^template:[a-zA-Z0-9_.-]{1,50}$/.test(key)) return '/ai/bot'
   switch (key) {
-    case 'bot:mine':
-    case 'template:github-project-inspection':
-    case 'template:workflow-backlog-inspection': return '/ai/bot'
     case 'business:contract-review': return '/contract/contract'
     case 'business:contract-template-draft': return '/contract/template'
     case 'business:workflow-callback-diagnosis': return '/workflow/instance'

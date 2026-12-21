@@ -123,6 +123,7 @@ class McpIntegrationTest {
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
+    private BotIdentityService identities;
     private BotMcpGateway gateway;
     private AiBotIdentityController bots;
     private final ScheduleClock botClock = mock(ScheduleClock.class);
@@ -200,7 +201,7 @@ class McpIntegrationTest {
         var management = new ProxyFactory(new AiMcpServiceController(directory, service));
         management.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         admin = (AiMcpServiceController) management.getProxy();
-        var identities = transactional(new BotIdentityService(session.getMapper(AiBotIdentityMapper.class),
+        identities = transactional(new BotIdentityService(session.getMapper(AiBotIdentityMapper.class),
                 session.getMapper(AiMcpMapper.class), session.getMapper(AiMcpServiceMapper.class), directory,
                 properties, tenants, mock(TenantApi.class), botClock));
         gateway = transactional(new BotMcpGateway(identities, service));
@@ -412,6 +413,11 @@ class McpIntegrationTest {
             verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
             var saved = bots.list(1, 20).getData().list().getFirst();
             long id = Long.parseLong(saved.id());
+            // 同一身份含两项合法授权。只接受其中一项的模板不能少查或多查，也不能占用额度。
+            assertEquals(403, assertThrows(BusinessException.class,
+                    () -> identities.checkAssignment(id, 1, Set.of("list_issues"))).getCode());
+            identities.checkAssignment(id, 1, Set.of("list_issues", name));
+            assertEquals(0, bots.list(1, 20).getData().list().getFirst().used());
             var job = attempt(id, 407);
             bots.edit(id, new BotIdentityDtos.Save(1, "巡检", true, 1, saved.bindings()));
             job.setIdentityRevision(2);
@@ -427,7 +433,7 @@ class McpIntegrationTest {
                 return "[]";
             });
             var evidence = gateway.patrol(job, () -> {});
-            assertEquals(List.of("list_issues", name), evidence.items().stream().map(GitHubSnapshot.Item::tool).toList());
+            assertEquals(List.of("list_issues", name), evidence.items().stream().map(item -> item.tool()).toList());
             assertEquals(2, bots.list(1, 20).getData().list().getFirst().used());
             verify(remote, times(2)).invoke(any(), any(), any(), any(), any());
         }

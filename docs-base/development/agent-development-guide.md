@@ -10,6 +10,7 @@
 | 运行中查询当前资源的证据 | 在 `AgentDefinition` 中绑定 `TypedReadTool` | [流程终态回调诊断](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowDiagnosisAgentAdapter.java) |
 | 根据模型建议生成待办，审批通过后修改业务数据 | `ApprovedAgent<I, R, C>` | [合同标题建议](../../apps/forge-server/forge-module-contract/forge-module-contract-biz/src/main/java/com/forge/modules/contract/framework/ai/ContractTitleAgent.java) |
 | 批量或分阶段执行，保存进度并支持重试 | `AgentTaskDefinition<I, C, R>` + `AgentTaskRuntime.submit` | [流程批量诊断](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowBatchDiagnosisTask.java)、[合同分章起草](../../apps/forge-server/forge-module-contract/forge-module-contract-biz/src/main/java/com/forge/modules/contract/framework/ai/ContractDraftTaskDefinition.java) |
+| 创建支持手动试跑和周期执行的只读巡检岗位 | [注册 BOT 岗位模板](#35-注册-bot-岗位模板) | 流程积压巡检、GitHub 项目巡检 |
 | 在 AI 对话、Agent 团队或定时任务中使用 | `ai_agent_config` 的 `LEGACY` 配置，按 `graph_key` 选择编排图 | [内置对话助手配置](../../sql/init-ai.sql)、[Agent 编排架构](../modules/ai-module.md#26-agent-编排架构langgraph4j) |
 
 单次文本生成或结构化决策也可以直接使用 `AiTextRuntime.generate`。流程 AI 审批和路由采用这个入口。[模型选择与业务接入](../modules/ai-module.md#23-模型选择与业务接入)
@@ -126,6 +127,23 @@ private record PageArgument(int size) {
 - 选择 `EvaluationScenario.Strategy`。默认 `FACT` 按 `summary/evidence/next` 判分。进度摘要 `SUMMARY` 核对 `stage/text`，标题 `TITLE` 只核对 `title`，模板 `TEMPLATE` 检查 `name/sections/fields` 和变量引用，技能 `SKILL` 检查 `code/name/description/instructions`。协议和评分见[评测中心](../modules/ai-module.md#224-评测中心)。
 - 新增协议时同步补齐服务端 `EvaluationFormats`、`EvaluationRules`、前端填写提示和报告字段对比。改变判分行为时调整 `EvaluationRules.version`，保持旧版指纹拒绝静默换规则。测试覆盖合规回答、业务错误、异常 JSON、跨租户访问和双侧复测。
 - 部署并启用业务 Agent 后，`GET /ai/evaluation/scenarios` 自动返回相应模板，复用已有协议时无需注册数据字典或增加前端场景分支。目录查询不运行 `prepare`。检查停用后新建和运行不可选，已有版本和报告仍能查询。
+
+### 3.5 注册 BOT 岗位模板
+
+一个模板对应一个只读业务 Agent。开发者在业务模块注册 Spring Bean，负责人在「BOT 巡检」用模板创建自己的岗位。[BotTemplateRegistry](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotTemplateRegistry.java) 从业务 Agent 目录发现模板并绑定执行器，[BotWorker](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotWorker.java) 统一关联尝试、启动模型、核验结果和写回草稿。
+
+| 数据来源 | 实现接口 | 参考实现 |
+| --- | --- | --- |
+| 负责人有权查询的业务数据 | [`LocalBotTemplate<R>`](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/LocalBotTemplate.java) | [WorkflowBacklogAgent](../../apps/forge-server/forge-module-workflow/forge-module-workflow-biz/src/main/java/com/forge/modules/workflow/framework/ai/WorkflowBacklogAgent.java) |
+| 服务身份授权的 MCP 列表 | [`McpBotTemplate<R>`](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/McpBotTemplate.java) | [GitHubProjectAgent](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/GitHubProjectAgent.java) |
+
+1. **声明岗位。** 两个接口都继承 [`BotTemplate<I, R>`](../../apps/forge-server/forge-module-ai/forge-module-ai-api/src/main/java/com/forge/modules/ai/api/agent/BotTemplate.java)。给 `spec()` 设置唯一且稳定的编码、来源和 `bot-execution` 资源类型。同一个编码不能改作其他数据来源。普通业务 Agent 不会自动成为岗位。直接实现基础接口、复用审批写入定义或声明不匹配的工具会在启动时被拒绝。
+2. **限定查询范围。** 本地模板的 `sourceTool()` 返回一个低风险只读来源，`spec().tools()` 声明一个业务只读工具。在 `prepare` 中用 `bindOnce` 绑定 `access.read().get()`，保留平台提供的权限复核回调。MCP 模板通过 `sourceName()`、`supportedTools()` 声明来源和可接受的工具集合，模型工具列表必须为空。当前网关只支持公开仓库的 `list_issues`、`list_pull_requests`、`list_commits`。身份的全部授权都要符合模板范围。新增外部协议还需适配网关和证据解析。
+3. **核验证据。** 定义 `resultType()`、`prepare`、`verifyResult` 和 `draft(input, outcome)`。本地模板从工具观察中取证。MCP 模板从本次 `Inspection.snapshot()` 取证，区分原调度窗口和实际采样时间。模型只接收最小投影，业务标题、仓库名等展示信息在本地拼入纯文本。模板不自行调度、计费或投递。
+4. **按需开放入口。** `application()` 声明应用卡片与所需权限，编码自动映射到 `template:<code>`。应用中心复核启用状态和权限，岗位页从 `/ai/bot/templates` 再次核对预选项。复用现有策略时无需增加前端路由或模板编码判断。
+5. **按需开放汇报。** 本地模板默认仅本人可见。需要审批投递时，覆盖 `report()` 返回业务权限和显示名。没有数值升级时让 `metricLabel` 为 `null`。提供指标时，用 `reportMetric` 读取已核验的数据。可通过 `delivered` 调整冻结草稿的固定标题。审批、投递和收件均复核权限。当前 MCP 模板仅支持本人查阅。
+
+验证时可参照 [BotTemplateRegistryTest](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/test/java/com/forge/modules/ai/agent/bot/BotTemplateRegistryTest.java) 和 [BotReportIntegrationTest](../../apps/forge-server/forge-server/src/test/java/com/forge/integration/BotReportIntegrationTest.java)。后者只在测试目录追加一个模板，覆盖岗位创建、试跑、审批、投递和撤权后收件箱计数。上线前还要核对无权、无证据、取消、额度不足、模板下线和原有岗位回归。
 
 ## 4. 新增通用对话 Agent 或编排图
 

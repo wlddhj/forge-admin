@@ -15,6 +15,7 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.bot.BotTemplateRegistry;
 import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
 import com.forge.modules.ai.agent.mcp.BotIdentityService;
 import com.forge.modules.ai.agent.mcp.BotMcpGateway;
@@ -54,6 +55,7 @@ import com.forge.modules.ai.config.AiModuleConfig;
 import com.forge.modules.ai.controller.admin.AiBotController;
 import com.forge.modules.ai.controller.admin.AiBotReportController;
 import com.forge.modules.ai.cost.CostAdmission;
+import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.dto.agent.BotDtos.Settings;
 import com.forge.modules.ai.dto.request.ChatRequest;
 import com.forge.modules.ai.dto.response.ChatResponse;
@@ -106,6 +108,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -203,7 +206,9 @@ abstract class ScheduleTestSupport {
                 session.getMapper(AiTenantSkillVersionMapper.class), session.getMapper(AiSkillGrantMapper.class),
                 session.getMapper(AiTenantSkillBindingMapper.class), tenants, json));
         var backlog = new WorkflowBacklogTool(session.getMapper(WfInstanceQueryMapper.class));
-        var catalog = new AgentCatalog(List.of(new WorkflowBacklogAgent(backlog), new GitHubProjectAgent()), configs, json);
+        var definitions = new ArrayList<AgentDefinition<?, ?>>(List.of(new WorkflowBacklogAgent(backlog), new GitHubProjectAgent()));
+        definitions.addAll(extraTemplates(backlog));
+        var catalog = new AgentCatalog(definitions, configs, json);
         catalog.run(null);
         var owner = user(REQUESTER);
         when(users.getById(REQUESTER)).thenReturn(owner);
@@ -215,7 +220,8 @@ abstract class ScheduleTestSupport {
         // 模拟应用启动时的统一目录注册，通用助手和业务工具的编码及安全范围不可冲突。
         var directory = new AgentToolCatalogService(tools, catalog, mock(AiAgentConfigService.class), json);
         assertEquals("bot_workflow_backlog", directory.candidates(configs.selectList(null).stream().filter(c -> CODE.equals(c.getAgentCode())).findFirst().orElseThrow()).getFirst().code());
-        access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers, serviceIdentities);
+        var registry = new BotTemplateRegistry(catalog, policy, serviceIdentities, github);
+        access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, registry, callers);
         runner = graph(configs, session.getMapper(AiAgentRunStepMapper.class), tools);
         var runtime = new AgentRuntimeImpl(configs, runner,
                 tenants, json, catalog, null,
@@ -236,7 +242,7 @@ abstract class ScheduleTestSupport {
         reportApi = (AiBotReportController) reporting.getProxy();
         queue = transactional(new BotQueue(access, clock, bots, executions, reports, mock(CostAdmission.class)));
         service = transactional(new BotService(access, clock, queue, bots, executions));
-        botSource = new BotWorker(bots, executions, clock, queue, access, runtime, github);
+        botSource = new BotWorker(bots, executions, clock, queue, access, runtime);
         worker = new ScheduleDispatcher(List.of(botSource), Runnable::run);
         var secured = new ProxyFactory(new AiBotController(service, queue, access));
         secured.setProxyTargetClass(true);
@@ -244,6 +250,9 @@ abstract class ScheduleTestSupport {
         api = (AiBotController) secured.getProxy();
         id = api.create(settings(0, 2)).getData();
     }
+
+    /** 测试可追加普通业务定义，注册、分发和审批均沿用生产路径。 */
+    List<AgentDefinition<?, ?>> extraTemplates(WorkflowBacklogTool backlog) { return List.of(); }
 
     Settings settings(int revision, int limit) {
         return new Settings("流程巡检", CODE, "09:00", 1, "22:00", "08:00", limit, revision, null, null);

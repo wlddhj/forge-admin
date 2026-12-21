@@ -78,6 +78,23 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
 
 
     @Test
+    void removedTemplateReleasesTheQueuedAttemptAndNeverFallsBackToAnotherExecutor() {
+        api.toggle(id, new Switch(1, true));
+        now = now.plusMinutes(1);
+        botSource.registerDue();
+        assertEquals("RESERVED", last().budgetState());
+        jdbc.update("UPDATE ai_bot SET template_code='retired-template' WHERE id=?", id);
+        worker.poll();
+        assertEquals("FAILED", last().state());
+        assertEquals("RELEASED", last().budgetState());
+        assertEquals("PAUSED", job().state());
+        assertNull(job().capabilities());
+        assertFalse(access.canUse(id, last().id()));
+        assertThrows(BusinessException.class, () -> api.trial(id, new Version(job().revision())));
+        verifyNoInteractions(llm, github);
+    }
+
+    @Test
     void midnightSilenceMissedSlotsAndBudgetAreCheckedOnEveryCycle() {
         now = now.withHour(21);
         api.toggle(id, new Switch(1, true));

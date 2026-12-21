@@ -46,13 +46,17 @@ public class BotService {
             records.usage(tenant, owner, ids, clock.now().toLocalDate())
                     .forEach(row -> used.put(row.botId(), row.occupied()));
         }
-        var names = access.templates().stream().collect(Collectors.toMap(Template::code, Template::name));
+        var templates = access.templates().stream().collect(Collectors.toMap(Template::code, t -> t));
         String nickname = UserContext.get().getNickname();
         String user = nickname == null || nickname.isBlank() ? UserContext.getCurrentUsername() : nickname;
-        var jobs = result.getRecords().stream().map(b -> new Job(b.getId(), b.getBotName(), b.getTemplateCode(),
-                names.getOrDefault(b.getTemplateCode(), "模板不可用"), user, b.getState(), b.getFirstTime(),
-                b.getIntervalHours(), b.getQuietStart(), b.getQuietEnd(), b.getDailyLimit(), used.getOrDefault(b.getId(), 0),
-                b.getNextFireTime(), b.getRevision(), b.getIdentityId(), b.getIdentityRevision())).toList();
+        var jobs = result.getRecords().stream().map(b -> {
+            var template = templates.get(b.getTemplateCode());
+            return new Job(b.getId(), b.getBotName(), b.getTemplateCode(),
+                    template == null ? "模板不可用" : template.name(), user, b.getState(), b.getFirstTime(),
+                    b.getIntervalHours(), b.getQuietStart(), b.getQuietEnd(), b.getDailyLimit(), used.getOrDefault(b.getId(), 0),
+                    b.getNextFireTime(), b.getRevision(), b.getIdentityId(), b.getIdentityRevision(),
+                    template == null ? null : template.capabilities());
+        }).toList();
         return PageResult.of(jobs, result.getTotal(), page, size);
     }
 

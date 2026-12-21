@@ -57,7 +57,7 @@ import type { TaskDetail, TaskKey, TaskRow } from '@/api/ai/taskCenter'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
-import { actor, elapsed, isProjectInspection } from '../presentation'
+import { actor, elapsed } from '../presentation'
 import { useTaskDetail } from '../useTaskDetail'
 import TaskActions from './TaskActions.vue'
 import TaskStage from './TaskStage.vue'
@@ -107,11 +107,11 @@ async function execute(action: 'retry' | 'cancel', snapshot: TaskDetail) {
   }
 }
 
-// 仅 GitHub 巡检会重新消耗服务身份额度，按当前详情说明取消与重试的影响。
+// 按服务身份能力提示调用额度，按当前详情说明取消与重试的影响。
 function confirmMessage(row: TaskRow, cancel: boolean) {
-  if (isProjectInspection(row)) {
+  if (row.source === 'BOT' && row.capabilities?.serviceIdentity) {
     return cancel ? '确认取消巡检？已计入的 MCP 调用和模型用量仍会保留。'
-      : '在原窗口重新巡检？将按原授权重新查询 GitHub 公开仓库，消耗 MCP 额度并可能产生模型费用。'
+      : '在原窗口重新巡检？将按原授权重新查询授权数据，消耗 MCP 额度并可能产生模型费用。'
   }
   if (cancel) return '确认取消这次任务？已经发出的模型调用仍可能产生用量。'
   return row.source === 'TASK' ? '从已保存的进度继续执行？没有检查点时将从头执行。'

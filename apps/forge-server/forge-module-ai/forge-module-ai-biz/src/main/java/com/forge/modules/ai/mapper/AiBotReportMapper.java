@@ -19,5 +19,5 @@ public interface AiBotReportMapper extends BaseMapper<AiBotReport> {
 
     /** 根据请求身份投影本人发起或已向本人投递的记录，状态沿用原审批命令。 */
     Page<Summary> page(Page<Summary> page, @Param("tenant") long tenant, @Param("actor") long actor,
-                       @Param("inbox") boolean inbox);
+                       @Param("inbox") boolean inbox, @Param("codes") List<String> codes);
 }

@@ -1,5 +1,6 @@
 import { request } from '@/utils/request'
 import { createSSE, parseSSEData } from '@/utils/sse'
+import type { BotCapabilities } from './bot'
 import type { ScheduleId } from './schedule'
 
 /** 切换视图只改变列表范围，角标始终按相同的来源、状态和日期统计。 */
@@ -28,8 +29,9 @@ export interface TaskRow {
   finishedAt?: number | null
   completed?: number | null
   total?: number | null
-  /** 业务任务类型。BOT 记录返回不可变的岗位模板编码，仅供区分操作和提示。 */
+  /** 业务任务类型。BOT 记录返回不可变的岗位模板编码，能力由后端按当前身份另行投影。 */
   taskType?: string | null
+  capabilities?: BotCapabilities | null
   scopeKey?: string | null
   subjectKey?: string | null
   /** 岗位或定时任务主键。只与本行所属来源和执行记录配合使用。 */

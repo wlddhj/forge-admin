@@ -125,7 +125,7 @@ describe('结果与办理入口', () => {
     const router = routerForTest()
     await router.push('/ai/task-center')
     user.userInfo.permissions = ['ai:task-center:query','ai:bot:query']
-    const bot = { ...row('BOT','岗位'), targetId: 8, runId: 17 }
+    const bot = { ...row('BOT','岗位'), capabilities: { serviceIdentity: false, reportable: true }, targetId: 8, runId: 17 }
     wrapper = mount(TaskActions, { props: { row: bot }, global: { plugins: [router, ElementPlus] } })
     expect(wrapper.text()).toBe('仅摘要')
     user.userInfo.permissions.push('ai:bot:run')
@@ -142,7 +142,8 @@ describe('结果与办理入口', () => {
     const router = routerForTest()
     await router.push('/ai/task-center')
     user.userInfo.permissions = ['ai:task-center:query', 'ai:bot:query', 'ai:bot:run', 'ai:agent:run']
-    const bot = { ...row('BOT', '自定义名称'), taskType: 'github-project-inspection', targetId: 8 }
+    const bot = { ...row('BOT', '自定义名称'), taskType: 'new-mcp-patrol',
+      capabilities: { serviceIdentity: true, reportable: false }, targetId: 8 }
     wrapper = mount(TaskActions, { props: { row: bot }, global: { plugins: [router, ElementPlus] } })
     expect(wrapper.text()).toBe('仅摘要')
     user.userInfo.permissions.push('ai:bot:identity', 'ai:mcp:query', 'ai:mcp:manage', 'ai:mcp:debug')

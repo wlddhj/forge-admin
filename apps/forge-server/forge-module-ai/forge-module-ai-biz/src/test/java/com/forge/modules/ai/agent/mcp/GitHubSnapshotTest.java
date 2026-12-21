@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent.mcp;
 
+import com.forge.modules.ai.api.agent.McpBotTemplate.Item;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -15,12 +16,12 @@ class GitHubSnapshotTest {
         var pr = GitHubSnapshot.read("list_pull_requests", """
                 {"data":{"pullRequests":{"nodes":[{"number":42,"title":"改动","body":"外部正文"}]}}}
                 """);
-        assertEquals(new GitHubSnapshot.Item("list_pull_requests", "#42", "改动"), pr);
+        assertEquals(new Item("list_pull_requests", "#42", "改动"), pr);
         String sha = "a".repeat(40);
         var commit = GitHubSnapshot.read("list_commits", """
                 [{"sha":"%s","commit":{"message":"更新依赖\\n不可展示","author":{"name":"个人姓名"}}}]
                 """.formatted(sha));
-        assertEquals(new GitHubSnapshot.Item("list_commits", sha, "更新依赖"), commit);
+        assertEquals(new Item("list_commits", sha, "更新依赖"), commit);
         assertNull(GitHubSnapshot.read("list_issues", "{\"issues\":[]}").reference());
     }
 

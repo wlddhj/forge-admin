@@ -4,7 +4,14 @@
     <select id="matchingAttempt" resultType="int">
         SELECT COUNT(*) FROM ai_bot_execution WHERE deleted=0 AND tenant_id=#{bot.tenantId}
           AND owner_id=#{bot.ownerId} AND bot_id=#{bot.id} AND id=#{execution}
-          AND identity_id=#{bot.identityId} AND identity_revision=#{bot.identityRevision}
+        <choose>
+            <when test="bot.identityId == null">
+                AND identity_id IS NULL AND identity_revision IS NULL
+            </when>
+            <otherwise>
+                AND identity_id=#{bot.identityId} AND identity_revision=#{bot.identityRevision}
+            </otherwise>
+        </choose>
     </select>
     <select id="due" resultType="com.forge.modules.ai.entity.AiBot">
         SELECT id, tenant_id FROM ai_bot

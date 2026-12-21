@@ -12,6 +12,7 @@ import com.forge.modules.ai.agent.command.AgentOperationService.LocalCommand;
 import com.forge.modules.ai.agent.schedule.ScheduleDispatcher;
 import com.forge.modules.ai.agent.schedule.ScheduleLifecycle;
 import com.forge.modules.ai.agent.task.AgentTaskActor;
+import com.forge.modules.ai.api.agent.LocalBotTemplate;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Candidate;
 import com.forge.modules.ai.dto.agent.BotReportDtos.Candidates;
 import com.forge.modules.ai.entity.AiAgentOperation;
@@ -43,10 +44,8 @@ import java.util.stream.Collectors;
 public class BotReportDelivery implements LocalCommand {
     /** 审批运行的固定来源和节点标识。 */
     public static final String SOURCE = "bot.report";
-    static final String TEMPLATE = "workflow-backlog-inspection";
     static final String RESOURCE = "bot-report";
     private static final String QUERY = "ai:bot:query";
-    private static final String WORKFLOW = "workflow:instance:list";
     static final String APPROVE = "ai:bot:approve";
     static final String RECEIVE = "ai:bot:receive";
     static final int VERSION = 1;
@@ -80,17 +79,17 @@ public class BotReportDelivery implements LocalCommand {
         if (!granted("ai:bot:report")) throw new BusinessException(403, "岗位负责人缺少提交汇报权限");
     }
 
-    /** 仅对本人的岗位开放。候选资格按当前模板的流程实例查询权筛选，最终保存、审批和投递仍按真实身份复核。 */
+    /** 仅对本人的岗位开放。候选资格按当前模板声明的业务查询权筛选，最终保存、审批和投递仍按真实身份复核。 */
     public Candidates candidates(long id) {
         var bot = access.owned(id, false);
-        if (!TEMPLATE.equals(bot.getTemplateCode())) throw new BusinessException("当前岗位不支持汇报");
-        return access.asOwner(bot, false, template -> {
+        var permission = access.report(bot.getTemplateCode()).report().permission();
+        return access.asOperator(bot, false, () -> {
             requireReport();
             var reviewers = new ArrayList<Candidate>();
             var recipients = new ArrayList<Candidate>();
-            for (var member : users.visibleMemberPermissions(Set.of(QUERY, WORKFLOW, APPROVE, RECEIVE))) {
+            for (var member : users.visibleMemberPermissions(Set.copyOf(List.of(QUERY, permission, APPROVE, RECEIVE)))) {
                 var codes = member.permissions();
-                if (!codes.contains(QUERY) || !codes.contains(WORKFLOW)) continue;
+                if (!codes.contains(QUERY) || !codes.contains(permission)) continue;
                 var candidate = new Candidate(member.id(), member.nickname());
                 if (codes.contains(APPROVE) && !bot.getOwnerId().equals(member.id())) reviewers.add(candidate);
                 if (codes.contains(RECEIVE)) recipients.add(candidate);
@@ -99,23 +98,38 @@ public class BotReportDelivery implements LocalCommand {
         });
     }
 
-    /** 接收和审批均不要求有调用模型的权限。独立恢复租户内的用户，不能借用平台跨租户身份。 */
-    void participant(long tenant, long user, String permission, boolean read) {
-        participant(tenant, user, permission, read, null);
+    /** 接收和审批均不要求有调用模型的权限。仅在隔离上下文内恢复租户成员，不能借用平台跨租户身份。 */
+    private void restore(long tenant, long user) {
+        actors.restore(user, tenant);
+        if (!Objects.equals(UserContext.getCurrentUserId(), user)
+                || Boolean.TRUE.equals(tenants.getEnable()) && !Objects.equals(UserContext.get().getTenantId(), tenant)) {
+            throw new BusinessException(403, "汇报仅限本租户成员");
+        }
     }
 
-    private void participant(long tenant, long user, String permission, boolean read, String role) {
+    private static boolean readable(LocalBotTemplate<?> template) {
+        return granted(template.report().permission()) && template.sourceTool().allowed();
+    }
+
+    /** 分页前按收件人最新权限限定模板，防止通过总数或事件类型探测其他业务的数据。 */
+    List<String> inboxTemplates(long tenant, long user) {
+        return ScheduleDispatcher.isolated(tenant, () -> {
+            restore(tenant, user);
+            if (!granted(QUERY) || !granted(RECEIVE)) throw new BusinessException(403, "缺少汇报接收权限");
+            var codes = access.reportCodes().stream().filter(code -> readable(access.report(code))).toList();
+            if (codes.isEmpty()) throw new BusinessException(403, "缺少汇报业务查询权限");
+            return codes;
+        });
+    }
+
+    private void participant(long tenant, long user, String permission, LocalBotTemplate<?> template, String role) {
         ScheduleDispatcher.isolated(tenant, () -> {
-            actors.restore(user, tenant);
-            if (!Objects.equals(UserContext.getCurrentUserId(), user)
-                    || Boolean.TRUE.equals(tenants.getEnable()) && !Objects.equals(UserContext.get().getTenantId(), tenant)) {
-                throw new BusinessException(403, "汇报仅限本租户成员");
-            }
+            restore(tenant, user);
             var missing = new ArrayList<String>();
             if (!granted(QUERY)) missing.add("BOT 巡检");
             if (!granted(permission)) missing.add(APPROVE.equals(permission) ? "审批汇报" : "接收汇报");
-            // 驳回已失效的待办无须再读取流程内容，其他路径均以业务工具实时鉴权为准。
-            if (read && !access.template(TEMPLATE).sourceTool().allowed()) missing.add("流程实例查询");
+            // 仅驳回失效的待办可不读取正文。其他路径都检查本模板的业务查询权限。
+            if (template != null && !readable(template)) missing.add(template.report().permissionLabel());
             if (!missing.isEmpty()) {
                 // 仅在负责人保存或提审时说明哪个可见人选失权，不向审批人透露其他成员的权限。
                 if (role == null) throw new BusinessException(403, "成员已不具备汇报所需权限");
@@ -133,11 +147,12 @@ public class BotReportDelivery implements LocalCommand {
     }
 
     private void targets(AiBot bot, boolean scheduled, long reviewer, List<Long> recipients, boolean explain) {
-        if (!TEMPLATE.equals(bot.getTemplateCode()) || bot.getOwnerId() == reviewer || recipients.contains(reviewer)
+        var template = access.report(bot.getTemplateCode());
+        if (bot.getOwnerId() == reviewer || recipients.contains(reviewer)
                 || recipients.size() != new HashSet<>(recipients).size()) {
             throw new BusinessException("审批人须独立于负责人和接收人，常规与升级接收人不能相同");
         }
-        access.asOwner(bot, scheduled, template -> {
+        access.asOperator(bot, scheduled, () -> {
             requireReport();
             var visible = users.getAllUsersSimple().stream().map(UserSimpleResponse::getId).collect(Collectors.toSet());
             if (!visible.contains(reviewer) || !visible.containsAll(recipients)) {
@@ -145,10 +160,10 @@ public class BotReportDelivery implements LocalCommand {
             }
             return null;
         });
-        participant(bot.getTenantId(), reviewer, APPROVE, true, explain ? "审批人" : null);
+        participant(bot.getTenantId(), reviewer, APPROVE, template, explain ? "审批人" : null);
         for (int i = 0; i < recipients.size(); i++) {
             String role = i > 0 ? "升级接收人" : scheduled ? "常规接收人" : "接收人";
-            participant(bot.getTenantId(), recipients.get(i), RECEIVE, true, explain ? role : null);
+            participant(bot.getTenantId(), recipients.get(i), RECEIVE, template, explain ? role : null);
         }
     }
 
@@ -177,7 +192,7 @@ public class BotReportDelivery implements LocalCommand {
 
     private AiBotReport frozen(AiAgentOperation op, Long reviewer) {
         if (!SOURCE.equals(op.getSource()) || !RESOURCE.equals(op.getResourceType())
-                || !TEMPLATE.equals(op.getAgentCode()) || !Integer.valueOf(VERSION).equals(op.getCommandVersion())
+                || !Integer.valueOf(VERSION).equals(op.getCommandVersion())
                 || !Objects.equals(op.getTenantId(), TenantContextHolder.getTenantId()) && Boolean.TRUE.equals(tenants.getEnable())) {
             throw new BusinessException(409, "汇报命令版本或来源不匹配");
         }
@@ -185,7 +200,8 @@ public class BotReportDelivery implements LocalCommand {
                 .eq(AiBotReport::getApprovalRunId, op.getRunId()).eq(AiBotReport::getBlocked, false));
         if (row == null || !row.getReviewerId().equals(reviewer) || !row.getOwnerId().equals(op.getRequesterId())
                 || !row.getId().toString().equals(op.getResourceId()) || row.getDeliveredTime() != null
-                || !Command.of(row).equals(AgentJson.readCommand(op.getCommandJson(), Command.class))) {
+                || !Command.of(row).equals(AgentJson.readCommand(op.getCommandJson(), Command.class))
+                || !access.reportSource(row).getTemplateCode().equals(op.getAgentCode())) {
             throw new BusinessException(409, "汇报与审批时的内容不一致");
         }
         return row;
@@ -196,7 +212,7 @@ public class BotReportDelivery implements LocalCommand {
     public void checkDecision(AiAgentOperation operation, long actor, boolean approved) {
         var row = frozen(operation, actor);
         if (approved) verify(access.locked(row.getBotId(), row.getTenantId()), row);
-        else participant(row.getTenantId(), actor, APPROVE, false);
+        else participant(row.getTenantId(), actor, APPROVE, null, null);
     }
 
     /** READY 命令持锁时写入站内凭据。没有事务外网络发送，崩溃后凭据和命令只能一同存在或一起回滚。 */
@@ -236,12 +252,11 @@ public class BotReportDelivery implements LocalCommand {
         }
         if (Boolean.TRUE.equals(tenants.getEnable())) tenantApi.validTenant(tenant);
         // 已投递的汇报按接收人当前权限打开。待审内容还须满足这次投递的全部前提。
-        if (!review) participant(tenant, user, RECEIVE, true);
         var bot = access.reportSource(row);
-        if (!TEMPLATE.equals(bot.getTemplateCode())) throw new BusinessException(404, "汇报不存在");
-        // 预览和收件使用相同正文。只移除模板固定标题中的草稿标记，证据原文和指纹不变。
+        var template = access.report(bot.getTemplateCode());
+        if (!review) participant(tenant, user, RECEIVE, template, null);
+        // 预览和收件使用相同正文，由原模板处理固定标题，证据原文和指纹不变。
         var original = review ? verify(bot, row) : execution(bot, row.getExecutionId(), row.getDraftHash());
-        String text = original.getDraft();
-        return text.replaceFirst("^流程积压巡检 · 汇报草稿\\n", "流程积压巡检 · 汇报\n");
+        return template.delivered(original.getDraft());
     }
 }
