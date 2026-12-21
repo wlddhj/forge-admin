@@ -130,7 +130,7 @@ private record PageArgument(int size) {
 
 ### 3.5 注册 BOT 岗位模板
 
-一个内置模板对应一个只读业务 Agent。开发者在业务模块注册 Spring Bean，负责人在「BOT 巡检」用模板创建自己的岗位。[BotTemplateRegistry](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotTemplateRegistry.java) 从业务 Agent 目录发现模板并绑定执行器，[BotWorker](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotWorker.java) 统一关联尝试、启动模型、核验结果和写回草稿。
+一个岗位模板对应一个只读业务 Agent。开发者在后端业务模块中注册 Spring Bean 并部署后，负责人在「AI 自动化中心 → 岗位模板」或「BOT 巡检」选择模板创建岗位。[BotTemplateRegistry](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotTemplateRegistry.java) 从业务 Agent 目录发现模板并绑定执行器，[BotWorker](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotWorker.java) 统一关联尝试、启动模型、核验结果和写回巡检结果草稿。
 
 | 数据来源 | 实现接口 | 参考实现 |
 | --- | --- | --- |
@@ -142,7 +142,6 @@ private record PageArgument(int size) {
 3. **核验证据。** 定义 `resultType()`、`prepare`、`verifyResult` 和 `draft(input, outcome)`。本地模板从工具观察中取证。MCP 模板从本次 `Inspection.snapshot()` 取证，区分原调度窗口和实际采样时间。模型只接收最小投影，业务标题、仓库名等展示信息在本地拼入纯文本。模板不自行调度、计费或投递。
 4. **按需开放入口。** `application()` 声明应用卡片与所需权限，编码自动映射到 `template:<code>`。应用中心复核启用状态和权限，岗位页从 `/ai/bot/templates` 再次核对预选项。复用现有策略时无需增加前端路由或模板编码判断。
 5. **按需开放汇报。** 本地模板默认仅本人可见。需要审批投递时，覆盖 `report()` 返回业务权限和显示名。没有数值升级时让 `metricLabel` 为 `null`。提供指标时，用 `reportMetric` 读取已核验的数据。可通过 `delivered` 调整冻结草稿的固定标题。审批、投递和收件均复核权限。当前 MCP 模板仅支持本人查阅。
-6. **按需提供租户草稿来源。** 通过 `draftProfile()` 提供公开的统计范围、列表选项和分析示例，默认返回空值，不影响原有建岗。排名来源设置正数 `maxRank` 且列表为空，列表来源设置 `maxRank=0` 且选项须在 `supportedTools()` 内。不要在能力声明里查询业务表、服务凭据或样本。[草稿服务](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/java/com/forge/modules/ai/agent/bot/BotTemplateDraftService.java) 会在当前请求中重新核对租户、来源和业务权限。草稿编号不进入 `AgentCatalog` 或 `BotTemplateRegistry`。需要新参数类型时，先增加对应的受控输入和业务校验，再开放页面选项。
 
 验证时可参照 [BotTemplateRegistryTest](../../apps/forge-server/forge-module-ai/forge-module-ai-biz/src/test/java/com/forge/modules/ai/agent/bot/BotTemplateRegistryTest.java) 和 [BotReportIntegrationTest](../../apps/forge-server/forge-server/src/test/java/com/forge/integration/BotReportIntegrationTest.java)。后者只在测试目录追加一个模板，覆盖岗位创建、试跑、审批、投递和撤权后收件箱计数。上线前还要核对无权、无证据、取消、额度不足、模板下线和原有岗位回归。
 

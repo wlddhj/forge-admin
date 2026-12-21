@@ -1,6 +1,6 @@
 <template>
   <el-dialog v-model="visible" :title="templatesOnly ? '岗位模板' : '新建自动化任务'"
-    :width="library ? 'min(760px, 95vw)' : 'min(570px, 95vw)'" align-center append-to-body destroy-on-close>
+    width="min(570px, 95vw)" align-center append-to-body destroy-on-close>
     <section v-if="!templatesOnly && canCreateJob" class="choices">
       <h4>租户定时任务</h4>
       <p>按 Cron 表达式发送指令，不使用个人身份或个人文档。</p>
@@ -15,10 +15,7 @@
         <el-icon><ArrowRight /></el-icon>
       </button>
     </section>
-    <!-- 草稿只出现在管理入口。普通新建任务始终只接收原岗位接口返回的可执行模板。 -->
-    <BotTemplateLibrary v-if="library && visible" :templates="templates" :loading="loading" :failed="failed"
-      @reload="load" @choose="chooseBot" />
-    <section v-else-if="canViewBots && !library" class="choices">
+    <section v-if="canViewBots" class="choices">
       <h4>BOT 巡检 · 已部署模板</h4>
       <p>{{ hasPermission('ai:bot:edit') ? '选择模板后设置周期、静默时段与每日额度。保存后默认暂停。' : '当前仅可查看模板。' }}</p>
       <p v-if="loading" role="status">正在读取岗位模板…</p>
@@ -40,18 +37,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { AlarmClock, ArrowRight, ChatDotRound, UserFilled } from '@element-plus/icons-vue'
 import { botApi, type BotTemplate } from '@/api/ai/bot'
 import { hasPermission } from '@/directives/permission'
-import BotTemplateLibrary from './BotTemplateLibrary.vue'
 import type { BotTemplatePreset } from '../../bot/components/BotFormDialog.vue'
 
-/** 新建入口只选择执行方式。岗位模板入口按独立授权提供草稿管理，只有内置模板可传给岗位表单。 */
+/** 岗位模板入口和新建任务共用后端已部署的模板。选择只预填岗位表单，不保存或执行任务。 */
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ templatesOnly: boolean; canCreateJob: boolean; canViewBots: boolean }>()
 const emit = defineEmits<{ job: [target: 'agent' | 'team']; bot: [preset: BotTemplatePreset] }>()
-const library = computed(() => props.templatesOnly && props.canViewBots && hasPermission('ai:bot-template:query'))
 const templates = ref<BotTemplate[]>([])
 const failed = ref(false)
 const loading = ref(false)

@@ -108,6 +108,23 @@ describe('AI 自动化中心', () => {
     expect(api.trial).not.toHaveBeenCalled()
   })
 
+  it('保留旧草稿权限的用户也只能从后端已部署模板预选岗位', async () => {
+    user.userInfo.permissions = [...all, 'ai:bot-template:query', 'ai:bot-template:edit']
+    api.templates.mockResolvedValue([
+      { code: 'local', name: '流程积压巡检', capabilities: bot.bot?.capabilities },
+      { code: 'github', name: 'GitHub 项目巡检', capabilities: { serviceIdentity: true, reportable: false } }
+    ])
+    await mountCenter()
+    await wrapper.findAll('.commands button')[1].trigger('click')
+    await flushPromises()
+    const dialog = wrapper.getComponent(AutomationCreateDialog)
+    expect(dialog.findAll('.choice strong').map(item => item.text())).toEqual(['流程积压巡检', 'GitHub 项目巡检'])
+    expect(dialog.text()).not.toMatch(/新建模板|租户草稿|复制为草稿/)
+    await dialog.findAll('.choice')[1].trigger('click')
+    expect(wrapper.text()).toContain('预选 github')
+    expect(api.trial).not.toHaveBeenCalled()
+  })
+
   it('无岗位权限不加载模板，失去租户或来源权限时清空列表', async () => {
     user.userInfo.permissions = ['ai:automation:query', ...agentRights]
     api.list.mockResolvedValue({ list: [job], total: 1, counts: { AGENT: 1 } })

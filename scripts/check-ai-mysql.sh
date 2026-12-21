@@ -2,7 +2,6 @@
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
 # 7B-2.1 检查自动化中心入口和类型字典。保留原菜单及套餐权限，重复升级不恢复已撤销的入口。
-# 7B-2.2 同时检查草稿表、按租户唯一名称、首次授权和重复升级不恢复已撤销的按钮。
 # 7B-2 检查岗位和尝试的可空身份快照、MCP 调用去重及升级兼容性。
 # 7B-1 验证身份与调用预算的表、授权、历史数据及重复升级。
 # 7A 核对向导来源字段可重复迁移，既有配置保持空值。
@@ -60,9 +59,6 @@ done
 # 用旧字段、旧合同任务和卡在执行中的已批准待办构造升级入口。
 sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
 sql agent_upgrade <<'SQL'
-DROP TABLE ai_bot_template_draft;
-DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission LIKE 'ai:bot-template:%');
-DELETE FROM sys_menu WHERE permission LIKE 'ai:bot-template:%';
 DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:automation:query');
 DELETE FROM sys_menu WHERE permission='ai:automation:query';
 DELETE FROM sys_dict_data WHERE dict_type='ai_automation_kind';
@@ -161,7 +157,6 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
-cmp sql/upgrade-20261221-ai-bot-template-draft.sql "$ai_migrations/V2026122102__ai_bot_template_draft.sql"
 cmp sql/upgrade-20261221-ai-automation-center.sql "$ai_migrations/V2026122101__ai_automation_center.sql"
 cmp sql/upgrade-20261220-ai-bot-github.sql "$ai_migrations/V2026122004__ai_bot_github.sql"
 cmp sql/upgrade-20261220-ai-bot-identity.sql "$ai_migrations/V2026122003__ai_bot_identity.sql"
@@ -198,8 +193,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql sql/upgrade-20261221-ai-automation-center.sql \
-        sql/upgrade-20261221-ai-bot-template-draft.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql sql/upgrade-20261221-ai-automation-center.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -361,10 +355,6 @@ SQL
     assert_sql "$database" '3:1' "SELECT CONCAT(COUNT(*),':',COUNT(favorite_time)) FROM ai_application_preference"
     assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON r.menu_id=m.id WHERE m.route_path='/ai/automation-center' AND m.permission='ai:automation:query' AND m.component_path='/views/ai/automation-center/index'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON p.menu_id=m.id WHERE m.permission='ai:automation:query'"
-    assert_sql "$database" '3:1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id),':',MAX(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id JOIN sys_menu p ON p.id=m.parent_id WHERE m.permission LIKE 'ai:bot-template:%' AND p.permission='ai:automation:query'"
-    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON p.menu_id=m.id WHERE m.permission LIKE 'ai:bot-template:%'"
-    sql "$database" -e "INSERT INTO ai_bot_template_draft(tenant_id,template_name,source_code,rules_json) VALUES(7,'同名','example','{}'),(8,'同名','example','{}')"
-    assert_sql "$database" 'tenant_id,template_name,deleted' "SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='ai_bot_template_draft' AND index_name='uk_tenant_template_name' AND non_unique=0"
     assert_sql "$database" 'AGENT,TEAM,BOT' "SELECT GROUP_CONCAT(dict_value ORDER BY dict_sort) FROM sys_dict_data WHERE dict_type='ai_automation_kind' AND deleted=0"
     assert_sql "$database" 'AI 自动化中心,智能体管理,智能体团队,定时任务,BOT 巡检,MCP 工具' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
@@ -373,10 +363,6 @@ SQL
     assert_sql "$database" '模型配置,SQL 白名单' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=383"
     assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE r.role_id=1 AND m.parent_id=300 AND m.menu_type=0 AND m.permission IS NULL"
 done
-sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:bot-template:edit')"
-sql agent_upgrade < "$ai_migrations/V2026122102__ai_bot_template_draft.sql"
-assert_sql agent_upgrade 2 "SELECT COUNT(*) FROM ai_bot_template_draft WHERE template_name='同名'"
-assert_sql agent_upgrade 0 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission='ai:bot-template:edit'"
 sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:automation:query')"
 sql agent_upgrade < "$ai_migrations/V2026122101__ai_automation_center.sql"
 assert_sql agent_upgrade 0 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission='ai:automation:query'"

@@ -36,15 +36,6 @@ public final class GitHubProjectAgent implements McpBotTemplate<GitHubProjectAge
     @Override public String sourceName() { return "GitHub 公开仓库"; }
     @Override public Set<String> supportedTools() { return Set.of("list_issues", "list_pull_requests", "list_commits"); }
 
-    /** 仅开放列表选择。仓库与授权在绑定岗位时确定，草稿不能指定地址和凭据。 */
-    @Override
-    public DraftProfile draftProfile() {
-        return new DraftProfile("每个已选列表仅抽查当前首条。不能据此统计新增量或总量。", 0,
-                List.of(new ListOption("list_issues", "Issue 列表"), new ListOption("list_pull_requests", "PR 列表"),
-                        new ListOption("list_commits", "提交记录")),
-                "标明哪些列表有记录，优先建议核对一项有样本的内容。全部为空时继续观察。");
-    }
-
     @Override
     public Application application() {
         return new Application(SPEC.name(), "绑定本租户服务身份，定时查看公开仓库的 Issue、PR 或提交样本。",

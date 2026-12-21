@@ -18,8 +18,7 @@ import java.util.List;
 public class WorkflowBacklogTool implements AssistantReadTool {
 
     private static final int DAYS = 7;
-    /** 统计查询与模板可选排名共用同一上限。 */
-    static final int LIMIT = 10;
+    private static final int LIMIT = 10;
     private static final AgentToolDefinition DEFINITION = AgentToolDefinition.assistantLookup(
             "workflow_backlog", "流程积压统计", "workflow",
             "统计当前租户近 7 天内发起且尚未结束的流程实例。同一流程编码的各版本合并，"
