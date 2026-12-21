@@ -28,6 +28,7 @@ const event: BotExecution = {
   attemptNo: 1, retryable: false, triggerType: 'MANUAL', state: 'SUCCEEDED', budgetState: 'USED', dailyLimit: 3,
   runId: '9007199254740997', message: '已生成', revision: 4
 }
+const workflow = { code: job.templateCode, name: job.templateName, description: '检查流程积压', toolName: '流程积压统计', timeoutSeconds: 30 }
 const project = { code: 'github-project-inspection', name: 'GitHub 项目巡检', description: '定时抽样', toolName: 'GitHub 公开仓库', timeoutSeconds: 30 }
 const binding = { code: 'mcp_list_commits_0123456789abcdef0123', serviceRevision: 1 }
 const identity = { id: '9007199254740988', name: '研发日报', revision: 3, dailyLimit: 10, used: 4, enabled: true, bindings: [binding] }
@@ -46,14 +47,37 @@ describe('BOT 巡检', () => {
   beforeEach(() => {
     Object.values(api).forEach(fn => fn.mockReset())
     api.hasPermission.mockReturnValue(true)
-    api.templates.mockResolvedValue([{ name: job.templateName, code: job.templateCode, toolName: '流程积压统计' }])
+    api.templates.mockResolvedValue([workflow])
     api.history.mockResolvedValue({ list: [event], total: 1 })
   })
   afterEach(() => { vi.restoreAllMocks() })
 
+  it('应用中心预选流程巡检时仍可切换至 GitHub，重新打开后只显示当前接口授权的模板', async () => {
+    const preset = { code: workflow.code, templates: [workflow, project] }
+    const form = mount(BotFormDialog, { props: { modelValue: true, preset }, global })
+    await flushPromises()
+    expect(api.templates).not.toHaveBeenCalled()
+    expect(form.findAllComponents({ name: 'ElOption' }).map(o => o.props('value'))).toEqual([workflow.code, project.code])
+    expect(api.list).not.toHaveBeenCalled()
+    api.list.mockResolvedValue({ online: true, list: [], options })
+    const select = form.getComponent({ name: 'ElSelect' })
+    select.vm.$emit('update:modelValue', project.code)
+    select.vm.$emit('change', project.code)
+    await flushPromises()
+    expect(form.text()).toContain('请先在「服务身份」')
+    expect(api.save).not.toHaveBeenCalled()
+    await form.setProps({ modelValue: false, preset: undefined })
+    await form.setProps({ modelValue: true })
+    await flushPromises()
+    expect(api.templates).toHaveBeenCalledTimes(1)
+    expect(form.findAllComponents({ name: 'ElOption' }).map(o => o.props('value'))).toEqual([workflow.code])
+    form.unmount()
+  })
+
   it('应用中心打开 GitHub 新建页不默认授权，手选后仅提交服务身份编号和版本', async () => {
     api.list.mockResolvedValue({ online: true, list: [identity, { ...identity, id: '5', enabled: false }], options })
-    const form = mount(BotFormDialog, { props: { modelValue: true, initialTemplate: project }, global })
+    const preset = { code: project.code, templates: [workflow, project] }
+    const form = mount(BotFormDialog, { props: { modelValue: true, preset }, global })
     await flushPromises()
     expect(api.templates).not.toHaveBeenCalled()
     await click(form, '保存岗位')

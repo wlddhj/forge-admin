@@ -58,10 +58,15 @@ import { useUserStore } from '@/stores/user'
 import BotProjectBinding from './BotProjectBinding.vue'
 import { GITHUB_PROJECT } from '../projectAccess'
 
-// row 为空时新建，保存成功后通知列表刷新。禁止将展示字段或身份原样回传。
+/** 应用中心本次打开时，岗位接口返回的完整可选列表和卡片对应的预选编码。 */
+export interface BotTemplatePreset {
+  code: string
+  templates: BotTemplate[]
+}
+
+// row 为空时新建，preset 仅用于应用中心新建。编辑保持原模板，保存成功后通知列表刷新。
 const visible = defineModel<boolean>({ required: true })
-// 从应用卡片新建时使用本次已复核的唯一模板，不能自动换用列表首项。
-const props = defineProps<{ row?: BotJob; initialTemplate?: BotTemplate }>()
+const props = defineProps<{ row?: BotJob; preset?: BotTemplatePreset }>()
 const emit = defineEmits<{ success: [] }>()
 const user = useUserStore()
 const owner = computed(() => props.row?.ownerName || user.userInfo?.nickname || user.userInfo?.username || '当前用户')
@@ -105,12 +110,14 @@ watch([visible, () => props.row], async ([open, row]) => {
   }
   formRef.value?.clearValidate()
   try {
-    const data = !row && props.initialTemplate ? [props.initialTemplate] : await botApi.templates()
+    // 卡片只决定预选项。保留同一次授权查询返回的其他模板，目标失效时不能自动切到首项。
+    const preset = row ? undefined : props.preset
+    const data = preset?.templates ?? await botApi.templates()
     if (current !== generation) return
     templates.value = data
-    if (!row && data.length) {
-      form.templateCode = data[0].code
-      defaultName = form.botName = data[0].name
+    if (!row) {
+      form.templateCode = preset?.code ?? data[0]?.code ?? ''
+      defaultName = form.botName = chosen.value?.name ?? ''
     }
     if (!chosen.value) error.value = '没有可用的岗位模板，请检查模板部署及当前权限。'
   } catch {

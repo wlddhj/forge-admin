@@ -89,7 +89,7 @@
       <BotReportDialog v-if="ruleRow && configuring" v-model="configuring" :row="ruleRow" @success="getList" />
       <BotIdentityDrawer v-if="showIdentities && canManageIdentity" v-model="showIdentities" />
       <BotReportDrawer v-if="showReports && canViewReports" v-model="showReports" />
-      <BotFormDialog v-model="editing" :row="editRow" :initial-template="initialTemplate" @success="reset" />
+      <BotFormDialog v-model="editing" :row="editRow" :preset="templatePreset" @success="reset" />
       <ExecutionHistoryDrawer v-model="viewing" :row="historyRow" @success="getList" />
     </template>
   </div>
@@ -100,7 +100,7 @@ import { computed, nextTick, onDeactivated, onMounted, reactive, ref, watch } fr
 import { Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { botApi, type BotJob, type BotTemplate } from '@/api/ai/bot'
+import { botApi, type BotJob } from '@/api/ai/bot'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
@@ -118,7 +118,7 @@ import { canBindIdentity, GITHUB_PROJECT } from './projectAccess'
 import BotReportDrawer from './components/BotReportDrawer.vue'
 import BotReportDialog from './components/BotReportDialog.vue'
 import BotActions from './components/BotActions.vue'
-import BotFormDialog from './components/BotFormDialog.vue'
+import BotFormDialog, { type BotTemplatePreset } from './components/BotFormDialog.vue'
 import ExecutionHistoryDrawer from '../components/ExecutionHistoryDrawer.vue'
 
 defineOptions({ name: 'AiBot' })
@@ -139,7 +139,7 @@ const total = ref(0)
 const rows = ref<BotJob[]>([])
 const { selectedRow, handleCurrentChange, clearCurrentRow, closeMobileActions } = useTableCurrentRow<BotJob>(tableRef, isMobile)
 const editRow = ref<BotJob>()
-const initialTemplate = ref<BotTemplate>()
+const templatePreset = ref<BotTemplatePreset>()
 const historyRow = ref<BotJob>()
 const editing = ref(false)
 const viewing = ref(false)
@@ -185,9 +185,9 @@ function reset() {
   resetState()
 }
 
-function edit(row?: BotJob, template?: BotTemplate) {
+function edit(row?: BotJob, preset?: BotTemplatePreset) {
   closeMobileActions()
-  initialTemplate.value = template
+  templatePreset.value = preset
   editRow.value = row
   editing.value = true
 }
@@ -201,7 +201,7 @@ function openRule(row: BotJob) {
 // 同一页面切换操作租户时不能复用原岗位、人选、历史或迟到的列表响应。
 watch([() => store.tenantId, () => store.userInfo?.userId], () => {
   requestId++
-  initialTemplate.value = undefined
+  templatePreset.value = undefined
   editing.value = viewing.value = configuring.value = showReports.value = showIdentities.value = false
   rows.value = []
   total.value = 0
@@ -265,9 +265,9 @@ async function execute(row: BotJob, trial: boolean) {
 // 浏览器后退时隐藏应用中心打开的模板。缓存页面再次进入「我的巡检岗位」不能残留新建弹窗。
 onDeactivated(() => {
   showIdentities.value = false
-  if (initialTemplate.value) {
+  if (templatePreset.value) {
     editing.value = false
-    initialTemplate.value = undefined
+    templatePreset.value = undefined
   }
 })
 
@@ -286,7 +286,7 @@ const fromApplication = useApplicationEntry('/ai/bot', async (key, current) => {
   const templates = await botApi.templates()
   const selected = templates.find(t => 'template:' + t.code === key)
   if (!current() || !selected || editing.value) return false
-  edit(undefined, selected)
+  edit(undefined, { code: selected.code, templates })
   return true
 })
 
