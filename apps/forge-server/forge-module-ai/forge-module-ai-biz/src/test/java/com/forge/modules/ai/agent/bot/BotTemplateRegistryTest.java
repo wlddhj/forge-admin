@@ -31,7 +31,7 @@ class BotTemplateRegistryTest {
     }
 
     private BotTemplateRegistry registry(AgentDefinition<?, ?> definition) {
-        return new BotTemplateRegistry(new AgentCatalog(List.of(definition), null, null), null, null, null);
+        return new BotTemplateRegistry(new AgentCatalog(List.of(definition), null, null), null, null);
     }
 
     @Test

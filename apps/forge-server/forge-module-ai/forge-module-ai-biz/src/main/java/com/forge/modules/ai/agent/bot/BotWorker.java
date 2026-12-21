@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.bot;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.bot.BotQueue.Claim;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.agent.mcp.BotMcpGateway;
 import com.forge.modules.ai.agent.schedule.ScheduleSource;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
@@ -25,6 +26,7 @@ public class BotWorker implements ScheduleSource {
     private final BotQueue queue;
     private final BotAccess access;
     private final AgentRuntime runtime;
+    private final BotMcpGateway gateway;
 
     /** 周期和静默仅由岗位决定，登记与推进窗口在同一事务完成。 */
     @Override
@@ -56,7 +58,7 @@ public class BotWorker implements ScheduleSource {
 
     private void run(Claim claim) {
         try {
-            execute(claim.executor(), new BotAttempt(claim, queue, access, clock));
+            execute(claim.executor(), new BotAttempt(claim, queue, access, clock, gateway));
         } catch (BusinessException denied) {
             var message = claim.executor().transientFailure(denied.getCode());
             // 只有策略明确识别的单次故障保留周期。权限、模板、身份或租户失效时暂停。

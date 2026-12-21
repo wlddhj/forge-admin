@@ -3,7 +3,6 @@ package com.forge.modules.ai.agent.bot;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.mcp.BotIdentityService;
-import com.forge.modules.ai.agent.mcp.BotMcpGateway;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
 import com.forge.modules.ai.api.agent.AgentToolDefinition.Effect;
 import com.forge.modules.ai.api.agent.ApprovedAgent;
@@ -25,9 +24,8 @@ import java.util.stream.Collectors;
 public final class BotTemplateRegistry {
     private final Map<String, BotExecutor<?, ?>> executors;
 
-    /** 只绑定静态声明和依赖，不在启动时恢复任何用户身份或访问租户的外部资源。 */
-    public BotTemplateRegistry(AgentCatalog catalog, AgentAccessPolicy policy,
-                               BotIdentityService identities, BotMcpGateway gateway) {
+    /** 工具目录会经待办和汇报依赖此注册表。这里只绑定模板和授权策略，执行网关由工作线程提供。 */
+    public BotTemplateRegistry(AgentCatalog catalog, AgentAccessPolicy policy, BotIdentityService identities) {
         var entries = new ArrayList<BotExecutor<?, ?>>();
         for (var bean : catalog.definitions()) {
             if (!(bean instanceof BotTemplate<?, ?> template)) continue;
@@ -42,7 +40,7 @@ public final class BotTemplateRegistry {
             } else if (template instanceof McpBotTemplate<?> mcp && spec.tools().isEmpty()
                     && mcp.sourceName() != null && !mcp.sourceName().isBlank()
                     && BotIdentityService.supports(mcp.supportedTools())) {
-                entries.add(new McpBotExecutor<>(mcp, identities, gateway));
+                entries.add(new McpBotExecutor<>(mcp, identities));
             } else {
                 throw new IllegalArgumentException("岗位模板来源或工具声明不合法 " + spec.code());
             }

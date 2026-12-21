@@ -117,7 +117,7 @@ class ApplicationCenterIntegrationTest {
                 new WorkflowDiagnosisAgentAdapter(null), new ContractReviewAgent(new ObjectMapper()),
                 new ContractTemplateDraftAgent(), new GitHubProjectAgent()), configs, new ObjectMapper());
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, members, tenants, null);
-        var bots = new BotAccess(tenants, null, null, configs, new BotTemplateRegistry(agents, policy, null, null), null);
+        var bots = new BotAccess(tenants, null, null, configs, new BotTemplateRegistry(agents, policy, null), null);
         var catalog = new ApplicationCatalog(tenants, configs, session.getMapper(AiAgentTeamMapper.class), members,
                 agents, bots);
         var service = new ProxyFactory(new ApplicationService(catalog, session.getMapper(AiApplicationPreferenceMapper.class)));

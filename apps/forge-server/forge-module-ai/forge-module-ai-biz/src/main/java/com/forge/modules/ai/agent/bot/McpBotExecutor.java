@@ -3,7 +3,6 @@ package com.forge.modules.ai.agent.bot;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.assistant.AssistantAccess;
 import com.forge.modules.ai.agent.mcp.BotIdentityService;
-import com.forge.modules.ai.agent.mcp.BotMcpGateway;
 import com.forge.modules.ai.api.agent.McpBotTemplate;
 import com.forge.modules.ai.dto.agent.BotDtos.Capabilities;
 import com.forge.modules.ai.entity.AiBot;
@@ -11,7 +10,7 @@ import com.forge.modules.ai.entity.AiBot;
 import java.util.Set;
 
 /** 服务身份策略。先按授权逐项查询，全部成功才允许启动无工具的模型，任何部分结果均不交付。 */
-record McpBotExecutor<R>(McpBotTemplate<R> template, BotIdentityService identities, BotMcpGateway gateway)
+record McpBotExecutor<R>(McpBotTemplate<R> template, BotIdentityService identities)
         implements BotExecutor<McpBotTemplate.Inspection, R> {
     @Override public String sourceName() { return template.sourceName(); }
     @Override public Set<String> supportedTools() { return Set.copyOf(template.supportedTools()); }
@@ -43,7 +42,7 @@ record McpBotExecutor<R>(McpBotTemplate<R> template, BotIdentityService identiti
     public McpBotTemplate.Inspection prepare(BotAttempt attempt) {
         var row = attempt.claim().execution();
         attempt.check();
-        var snapshot = gateway.patrol(row, attempt::check);
+        var snapshot = attempt.gateway().patrol(row, attempt::check);
         return new McpBotTemplate.Inspection(attempt.guard(), snapshot, row.getWindowTime(), attempt.clock().now());
     }
 

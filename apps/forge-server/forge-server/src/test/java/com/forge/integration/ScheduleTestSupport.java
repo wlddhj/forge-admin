@@ -220,7 +220,7 @@ abstract class ScheduleTestSupport {
         // 模拟应用启动时的统一目录注册，通用助手和业务工具的编码及安全范围不可冲突。
         var directory = new AgentToolCatalogService(tools, catalog, mock(AiAgentConfigService.class), json);
         assertEquals("bot_workflow_backlog", directory.candidates(configs.selectList(null).stream().filter(c -> CODE.equals(c.getAgentCode())).findFirst().orElseThrow()).getFirst().code());
-        var registry = new BotTemplateRegistry(catalog, policy, serviceIdentities, github);
+        var registry = new BotTemplateRegistry(catalog, policy, serviceIdentities);
         access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, registry, callers);
         runner = graph(configs, session.getMapper(AiAgentRunStepMapper.class), tools);
         var runtime = new AgentRuntimeImpl(configs, runner,
@@ -242,7 +242,7 @@ abstract class ScheduleTestSupport {
         reportApi = (AiBotReportController) reporting.getProxy();
         queue = transactional(new BotQueue(access, clock, bots, executions, reports, mock(CostAdmission.class)));
         service = transactional(new BotService(access, clock, queue, bots, executions));
-        botSource = new BotWorker(bots, executions, clock, queue, access, runtime);
+        botSource = new BotWorker(bots, executions, clock, queue, access, runtime, github);
         worker = new ScheduleDispatcher(List.of(botSource), Runnable::run);
         var secured = new ProxyFactory(new AiBotController(service, queue, access));
         secured.setProxyTargetClass(true);

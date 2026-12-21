@@ -2,12 +2,16 @@ package com.forge.modules.ai.agent.bot;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.agent.mcp.BotMcpGateway;
 import com.forge.modules.ai.api.agent.AgentDefinition.RunGuard;
 
 import java.util.function.Supplier;
 
-/** 一次领取的运行边界。模型和工具可以在不同线程运行，每次都要恢复原租户及负责人，核对取消和身份版本。 */
-record BotAttempt(BotQueue.Claim claim, BotQueue queue, BotAccess access, BotSchedule clock) {
+/**
+ * 一次领取的运行边界。仅向本次尝试传入执行网关，注册模板时无需构建 MCP 调用链。
+ * 模型和工具可以在不同线程运行，每次都要恢复原租户及负责人，核对取消和身份版本。
+ */
+record BotAttempt(BotQueue.Claim claim, BotQueue queue, BotAccess access, BotSchedule clock, BotMcpGateway gateway) {
     RunGuard guard() {
         return new RunGuard(runId -> queue.started(claim, runId), this::check);
     }
