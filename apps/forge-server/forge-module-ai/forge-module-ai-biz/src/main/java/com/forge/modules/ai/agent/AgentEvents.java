@@ -1,5 +1,6 @@
 package com.forge.modules.ai.agent;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -18,6 +19,21 @@ public final class AgentEvents {
     }
 
     public record AgentEvent(Type type, String node, String name, Map<String, Object> payload) {
+    }
+
+    /**
+     * 团队分派在运行内的位置。轮次和分派序号均从 1 起，来自主管队列，成员名称取当时的配置。
+     * 同一成员可能并行领取多项任务，不能以名字、工具名或事件顺序推断归属。
+     */
+    public record TeamTask(int round, int assignment, String agentName) {
+        /** 返回附加了分派位置的独立可写副本。原始审计字段由对话出口过滤。 */
+        public Map<String, Object> stamp(Map<String, Object> payload) {
+            var data = new LinkedHashMap<>(payload);
+            data.put("round", round);
+            data.put("assignment", assignment);
+            data.put("agentName", agentName);
+            return data;
+        }
     }
 
     private AgentEvents() {

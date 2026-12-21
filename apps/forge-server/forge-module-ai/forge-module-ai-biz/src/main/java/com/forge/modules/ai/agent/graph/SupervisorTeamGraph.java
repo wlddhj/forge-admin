@@ -3,6 +3,7 @@ package com.forge.modules.ai.agent.graph;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.AgentEvents.TeamTask;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
@@ -67,6 +68,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     public static final String NODE_EXPERT_POOL = "expert_pool";
     public static final String NODE_EXPERT_DECIDE = "expert_decide";
     public static final String NODE_EXPERT_APPROVAL = "expert_approval";
+    /** 仅记录专家实际收到的审批决定，不改变子图节点和检查点。 */
+    private static final String EVENT_EXPERT_RESUME = "expert_resume";
 
     /** 专家工具组并行等待上限（分钟） */
     private static final long EXPERT_TOOL_WAIT_MINUTES = 5;
@@ -149,7 +152,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     if ("dispatch".equals(decision.get("action")) && rounds >= maxRounds) {
                         // 轮次达上限强制收束:可见提示(不再静默)
                         ctx.emit(AgentEvents.Type.STEP_END, NODE_SUPERVISOR, "调度决策", Map.of(
-                                "seq", ctx.nextSeq(), "status", "SKIPPED",
+                                "seq", ctx.nextSeq(), "status", "SKIPPED", "round", rounds,
                                 "output", "已达最大调度轮次 " + maxRounds + ",基于现有汇报总结回答"));
                     }
                     return "dispatch".equals(decision.get("action")) && rounds < maxRounds
@@ -215,7 +218,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     throw e;
                 }
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_SUPERVISOR, "调度决策", Map.of(
-                        "seq", seq, "status", "SKIPPED",
+                        "seq", seq, "status", "SKIPPED", "round", rounds + 1,
                         "output", "调度模型调用失败，基于已收集的专家汇报降级总结: "
                                 + decisionJsonParser.truncate(String.valueOf(e.getMessage()))));
                 Map<String, Object> fallback = new LinkedHashMap<>();
@@ -226,7 +229,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             }
             ChatResponse last = (ChatResponse) decision.remove("__response");
             ctx.emit(AgentEvents.Type.STEP_END, NODE_SUPERVISOR, "调度决策", Map.of(
-                    "seq", seq, "status", "SUCCESS",
+                    "seq", seq, "status", "SUCCESS", "round", rounds + 1,
                     "output", decisionJsonParser.truncate(String.valueOf(decision.get("__raw"))),
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
                     "tokensOut", last != null ? nullToZero(last.getOutputTokens()) : 0,
@@ -245,13 +248,15 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (queue.isEmpty()) {
                 throw new BusinessException("分派的专家不在团队清单内: " + decision.get("agent"));
             }
-            for (Map<String, Object> dispatch : queue) {
-                ctx.emit(AgentEvents.Type.STEP_END, NODE_SUPERVISOR, "任务分派", Map.of(
+            int round = state.value(AgentGraphState.EXPERT_ROUND).map(v -> (Integer) v).orElse(0);
+            for (int i = 0; i < queue.size(); i++) {
+                var dispatch = queue.get(i);
+                var task = new TeamTask(round + 1, i + 1, str(dispatch, "agentName"));
+                ctx.emit(AgentEvents.Type.STEP_END, NODE_SUPERVISOR, "任务分派", task.stamp(Map.of(
                         "seq", ctx.nextSeq(), "status", "SUCCESS",
                         "output", "分派给 [" + dispatch.get("agentName") + "]：" + dispatch.get("task"),
-                        "agentCode", dispatch.get("agentCode"), "agentName", dispatch.get("agentName")));
+                        "agentCode", dispatch.get("agentCode"))));
             }
-            int round = state.value(AgentGraphState.EXPERT_ROUND).map(v -> (Integer) v).orElse(0);
             return Map.of(
                     AgentGraphState.DECISION, decision,
                     AgentGraphState.STEPS, rounds + 1,
@@ -469,6 +474,8 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             for (int i = 0; i < queue.size(); i++) {
                 Map<?, ?> dispatch = (Map<?, ?>) queue.get(i);
                 String threadKey = subThreadId(ctx.getRunId(), round, i);
+                // 恢复时由同一队列位置重建，兼容未写入展示字段的旧检查点。专家线程之间没有共享的当前任务。
+                var task = new TeamTask(round, i + 1, str(dispatch, "agentName"));
                 futures.add(CompletableFuture.supplyAsync(() -> {
                     if (tenantSnapshot != null) {
                         TenantContextHolder.setTenantId(tenantSnapshot);
@@ -480,7 +487,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         }
                         try {
                             ctx.remainingBudget();
-                            return runExpertSubgraph(ctx, dispatch, threadKey, approval, state);
+                            return runExpertSubgraph(ctx, dispatch, threadKey, approval, state, task);
                         } finally {
                             permits.release();
                         }
@@ -495,6 +502,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                             throw new CompletionException(e);
                         }
                         log.error("专家子图执行失败 threadKey={}: {}", threadKey, e.getMessage(), e);
+                        // 主管仍可依据其他专家作答。单独标出该任务失败，异常正文不进入进度事件。
+                        ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "专家执行失败", task.stamp(Map.of(
+                                "seq", ctx.nextSeq(), "status", "FAILED")));
                         return new SubResult(degradedReport(dispatch, "专家执行异常: " + e.getMessage()), null);
                     } finally {
                         if (tenantSnapshot != null) {
@@ -524,14 +534,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (!interruptDetails.isEmpty()) {
                 String detail = String.join("\n\n", interruptDetails);
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                        "seq", poolSeq, "status", "INTERRUPTED",
+                        "seq", poolSeq, "status", "INTERRUPTED", "round", round,
                         "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(
                         RunnableConfig.builder().threadId("run-" + ctx.getRunId()).build(),
                         "专家工具调用需要人工确认（通过/驳回作用于本轮全部待确认专家）：\n" + detail);
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                    "seq", poolSeq, "status", "SUCCESS",
+                    "seq", poolSeq, "status", "SUCCESS", "round", round,
                     "calls", reports.size(), "durationMs", System.currentTimeMillis() - start));
             return Map.of(
                     AgentGraphState.AGENT_REPORTS, reports,
@@ -584,7 +594,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
      * 无检查点 → 全新执行。子图 END 后写 EXPERT_DONE 标记（含汇报，恢复依据）。
      */
     private SubResult runExpertSubgraph(AgentGraphContext ctx, Map<?, ?> dispatch,
-                                        String threadKey, String approval, AgentGraphState outerState) throws Exception {
+                                        String threadKey, String approval, AgentGraphState outerState, TeamTask task) throws Exception {
         // 恢复分类
         var done = loadDoneReport(ctx, threadKey);
         if (done.isPresent()) {
@@ -593,7 +603,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         }
 
         // 构建子图
-        StateGraph<AgentGraphState> subGraph = buildExpertSubgraph(ctx, threadKey);
+        StateGraph<AgentGraphState> subGraph = buildExpertSubgraph(ctx, threadKey, task);
         MysqlCheckpointSaver saver = ctx.subSaver(threadKey);
         int maxSteps = asInt(dispatch.get("maxSteps"), 8);
         CompiledGraph<AgentGraphState> app = subGraph.compile(CompileConfig.builder()
@@ -653,21 +663,21 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         }
         report.put("output", finalAnswer);
         saver.markDone(threadKey, report);
-        ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "[" + report.get("agent") + "] 汇报", Map.of(
+        ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "[" + report.get("agent") + "] 汇报", task.stamp(Map.of(
                 "seq", ctx.nextSeq(), "status", "SUCCESS",
                 "output", decisionJsonParser.truncate(finalAnswer),
-                "agentCode", report.get("agentCode"), "agentName", report.get("agent")));
+                "agentCode", report.get("agentCode"))));
         return new SubResult(report, null);
     }
 
     /** 单专家子图：decide →（approval→）tools 循环 → report */
-    private StateGraph<AgentGraphState> buildExpertSubgraph(AgentGraphContext ctx, String threadKey)
+    private StateGraph<AgentGraphState> buildExpertSubgraph(AgentGraphContext ctx, String threadKey, TeamTask task)
             throws org.bsc.langgraph4j.GraphStateException {
         return new StateGraph<>(AgentGraphState::new)
-                .addNode(NODE_EXPERT_DECIDE, expertDecideNode(ctx))
+                .addNode(NODE_EXPERT_DECIDE, expertDecideNode(ctx, task))
                 .addNode(NODE_EXPERT_APPROVAL,
-                        org.bsc.langgraph4j.action.AsyncNodeActionWithConfig.node_async(expertApprovalNode(ctx)))
-                .addNode(NODE_EXPERT_TOOLS, expertToolsNode(ctx, threadKey))
+                        org.bsc.langgraph4j.action.AsyncNodeActionWithConfig.node_async(expertApprovalNode(ctx, task)))
+                .addNode(NODE_EXPERT_TOOLS, expertToolsNode(ctx, threadKey, task))
                 .addNode(NODE_EXPERT_REPORT, expertReportNode(ctx))
                 .addEdge(StateGraph.START, NODE_EXPERT_DECIDE)
                 .addConditionalEdges(NODE_EXPERT_DECIDE, AsyncEdgeAction.edge_async(state -> {
@@ -720,7 +730,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
 
     // ========== 专家决策节点（子图内） ==========
 
-    private AsyncNodeAction<AgentGraphState> expertDecideNode(AgentGraphContext ctx) {
+    private AsyncNodeAction<AgentGraphState> expertDecideNode(AgentGraphContext ctx, TeamTask task) {
         return AsyncNodeAction.node_async(state -> {
             Map<?, ?> dispatch = state.value(SUB_DISPATCH)
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
@@ -735,25 +745,25 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             // 降级路径：专家不可用或达步数上限，不调用模型直接产出汇报性结论
             String degraded = degradedReason(ctx, agent, limit, expertSteps);
             if (degraded != null) {
-                ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", Map.of(
+                ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", task.stamp(Map.of(
                         "seq", ctx.nextSeq(), "status", "SKIPPED", "output", degraded,
-                        "agentCode", agentCode, "agentName", agentName));
+                        "agentCode", agentCode)));
                 return Map.of(
                         AgentGraphState.DECISION, finalDecision(degraded),
                         AgentGraphState.EXPERT_STEPS, expertSteps + 1);
             }
 
-            Map<String, Object> decision = decideExpert(ctx, state, agent, dispatch, allowedTools, expertSteps, 0);
+            Map<String, Object> decision = decideExpert(ctx, state, agent, dispatch, allowedTools, expertSteps, 0, task);
             ChatResponse last = (ChatResponse) decision.remove("__response");
             String raw = String.valueOf(decision.remove("__raw"));
-            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", Map.of(
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", task.stamp(Map.of(
                     "seq", ((Number) decision.remove("__seq")).intValue(), "status", "SUCCESS",
                     "output", decisionJsonParser.truncate(raw),
                     "tokensIn", last != null ? nullToZero(last.getInputTokens()) : 0,
                     "tokensOut", last != null ? nullToZero(last.getOutputTokens()) : 0,
                     "durationMs", decision.remove("__durationMs"),
                     "modelId", decision.remove("__modelId"),
-                    "agentCode", agentCode, "agentName", agentName));
+                    "agentCode", agentCode)));
             return Map.of(
                     AgentGraphState.DECISION, decision,
                     AgentGraphState.EXPERT_STEPS, expertSteps + 1);
@@ -791,15 +801,16 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     }
 
     private Map<String, Object> decideExpert(AgentGraphContext ctx, AgentGraphState state, AiAgentConfig agent,
-                                             Map<?, ?> dispatch, List<String> allowedTools, int expertSteps, int retry) {
+                                             Map<?, ?> dispatch, List<String> allowedTools, int expertSteps, int retry,
+                                             TeamTask progress) {
         String agentCode = str(dispatch, "agentCode");
         String agentName = str(dispatch, "agentName", agentCode);
         String task = str(dispatch, "task");
         AiModelConfig model = resolveDecisionModel(ctx, agent);
         int seq = ctx.nextSeq();
-        ctx.emit(AgentEvents.Type.STEP_START, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", Map.of(
+        ctx.emit(AgentEvents.Type.STEP_START, NODE_EXPERT_DECIDE, "[" + agentName + "] 决策", progress.stamp(Map.of(
                 "seq", seq, "model", model.getModelName(), "step", expertSteps + 1,
-                "agentCode", agentCode, "agentName", agentName));
+                "agentCode", agentCode)));
         long start = System.currentTimeMillis();
 
         Consumer<String> onDelta = delta -> ctx.emit(AgentEvents.Type.THOUGHT, NODE_EXPERT_DECIDE,
@@ -968,34 +979,31 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
 
     // ========== 专家审批节点（子图内，按策略中断） ==========
 
-    private org.bsc.langgraph4j.action.NodeActionWithConfig<AgentGraphState> expertApprovalNode(AgentGraphContext ctx) {
+    private org.bsc.langgraph4j.action.NodeActionWithConfig<AgentGraphState> expertApprovalNode(AgentGraphContext ctx,
+                                                                                              TeamTask task) {
         return (state, config) -> {
             String approval = state.value(AgentGraphState.EXPERT_APPROVAL)
                     .map(String::valueOf).orElse("");
             if (!"APPROVED".equals(approval) && !"REJECTED".equals(approval)) {
                 var dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElse(Map.of());
                 String detail = GraphSupport.describePendingCalls(state, objectMapper, ctx.toolsFor(asLong(dispatch.get("agentId"))));
-                String agentName = dispatchedAgentName(state);
-                ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_APPROVAL, "[" + agentName + "] 人工确认", Map.of(
+                String agentName = task.agentName();
+                ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_APPROVAL, "[" + agentName + "] 人工确认", task.stamp(Map.of(
                         "seq", ctx.nextSeq(), "status", "INTERRUPTED",
-                        "output", "工具调用等待人工确认：" + detail));
+                        "output", "工具调用等待人工确认：" + detail)));
                 throw new org.bsc.langgraph4j.GraphInterruptException(config,
                         "专家 [" + agentName + "] 的工具调用需要人工确认：\n" + detail);
             }
+            // 仅当该专家的检查点实际接收了决定才记录。单列恢复步骤，避免任务中心将它记为又一次中断。
+            ctx.emit(AgentEvents.Type.STEP_END, EVENT_EXPERT_RESUME, "审批结果", task.stamp(Map.of(
+                    "seq", ctx.nextSeq(), "status", "SUCCESS", "approval", approval)));
             return Map.of();
         };
     }
 
-    private String dispatchedAgentName(AgentGraphState state) {
-        return state.value(SUB_DISPATCH)
-                .map(v -> (Map<?, ?>) v)
-                .map(d -> str(d, "agentName", "专家"))
-                .orElse("专家");
-    }
-
     // ========== 专家工具执行节点（子图内，白名单校验 + 并行执行） ==========
 
-    private AsyncNodeAction<AgentGraphState> expertToolsNode(AgentGraphContext ctx, String threadKey) {
+    private AsyncNodeAction<AgentGraphState> expertToolsNode(AgentGraphContext ctx, String threadKey, TeamTask task) {
         return AsyncNodeAction.node_async(state -> {
             Map<?, ?> decision = state.value(AgentGraphState.DECISION)
                     .map(v -> (Map<?, ?>) v).orElse(Map.of());
@@ -1013,14 +1021,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             long start = System.currentTimeMillis();
             var invocation = new ToolParallelExecutor.Invocation(threadKey,
                     state.<Integer>value(AgentGraphState.EXPERT_STEPS).orElse(0), allowedTools, asLong(dispatch.get("agentId")),
-                    "APPROVED".equals(state.value(AgentGraphState.EXPERT_APPROVAL).orElse("")));
+                    "APPROVED".equals(state.value(AgentGraphState.EXPERT_APPROVAL).orElse("")), task);
             var newHistory = toolParallelExecutor.runParallel(ctx, NODE_EXPERT_TOOLS, calls, ctx.toolContext(), agentCode,
                     agentName, ctx::nextSeq, decisionJsonParser::truncate, EXPERT_TOOL_WAIT_MINUTES, invocation);
             history.addAll(newHistory);
-            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_TOOLS, "[" + agentName + "] 工具执行", Map.of(
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_TOOLS, "[" + agentName + "] 工具执行", task.stamp(Map.of(
                     "seq", ctx.nextSeq(), "status", "SUCCESS",
                     "calls", newHistory.size(), "durationMs", System.currentTimeMillis() - start,
-                    "agentCode", agentCode, "agentName", agentName));
+                    "agentCode", agentCode)));
             return Map.of(AgentGraphState.TOOL_HISTORY, history, AgentGraphState.EXPERT_APPROVAL, "");
         });
     }

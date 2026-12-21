@@ -31,6 +31,29 @@ class AgentChatProgressTest {
     }
 
     @Test
+    void teamProjectionAcceptsOnlyServerPositionsAndApprovalDecisions() {
+        var payload = Map.<String, Object>of("seq", 12, "round", 2, "assignment", 1, "agentName", "甲",
+                "agentCode", "secret", "task", "secret", "approval", "APPROVED", "output", "secret", "status", "SUCCESS");
+        var event = AgentChatProgress.live(7, new AgentEvent(Type.STEP_END, "expert_resume", "secret", payload));
+        assertEquals("", event.name());
+        assertEquals(Map.of("runId", "7", "seq", 12, "round", 2, "assignment", 1, "agentName", "甲",
+                "approval", "APPROVED", "status", "SUCCESS"), event.payload());
+        var step = new AiAgentRunStep();
+        step.setRunId(7L);
+        step.setSeq(12);
+        step.setNodeName("expert_resume");
+        step.setStatus("SUCCESS");
+        step.setStepOutput(AgentJson.write(payload));
+        assertEquals(event.payload(), AgentChatProgress.archived(step).data());
+        step.setStepOutput("""
+                {"round":2,"assignment":-1,"approval":"secret","output":"secret"}
+                """);
+        assertEquals(Map.of("runId", "7", "seq", 12, "status", "SUCCESS"), AgentChatProgress.archived(step).data());
+        var single = AgentChatProgress.live(7, new AgentEvent(Type.STEP_END, "decision", "", payload));
+        assertEquals(Map.of("runId", "7", "seq", 12, "status", "SUCCESS"), single.payload());
+    }
+
+    @Test
     void malformedAndOldRecordsUseOnlyKnownColumns() {
         var step = new AiAgentRunStep();
         step.setRunId(71L);

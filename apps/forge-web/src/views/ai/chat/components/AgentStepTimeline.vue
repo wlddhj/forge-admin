@@ -1,31 +1,39 @@
 <template>
-  <section v-if="visible" class="agent-timeline" aria-label="Agent 执行过程">
+  <section v-if="visible" class="agent-timeline" :aria-label="isTeam ? '团队协作过程' : 'Agent 执行过程'">
     <button class="process-toggle" type="button" :aria-expanded="open" @click="toggle">
       <el-icon :class="{ spinning: tracking }" aria-hidden="true">
         <component :is="tracking ? Loading : Operation" />
       </el-icon>
-      <span class="heading">执行过程</span>
-      <span class="summary" :class="{ warn: failed > 0 || state === 'FAILED' }" aria-live="polite">{{ summary }}</span>
+      <span class="heading">{{ isTeam ? '团队协作' : '执行过程' }}</span>
+      <span class="summary" :class="{ waiting: state === 'WAITING', warn: state === 'FAILED' || (state === 'DONE' && failed) }"
+        aria-live="polite">{{ summary }}</span>
       <el-icon class="chevron" :class="{ open }" aria-hidden="true"><ArrowRight /></el-icon>
     </button>
     <div v-if="open" class="process-body">
       <ol v-if="steps.length">
-        <li v-for="step in steps" :key="step.seq" :class="{ tool: step.tool }">
-          <el-icon class="marker" :class="tone(step)" aria-hidden="true">
-            <component :is="icon(step)" />
-          </el-icon>
-          <AgentToolCard v-if="step.tool" :step="step" :active="active(step)" :seconds="elapsed(step)" />
-          <div v-else class="node">
-            <span class="step-title">{{ step.title }}</span>
-            <span v-if="step.cacheHit" class="detail">缓存命中</span>
-            <span v-if="step.state === 'INTERRUPTED'" class="detail">已提交</span>
-            <span v-else-if="(step.state === 'RUNNING' && !tracking) || step.state === 'UNKNOWN'" class="detail">未收到结束记录</span>
-            <DictValue v-else-if="step.state === 'FAILED' || step.state === 'SKIPPED'"
-              :dict-type="DICT_TYPE.AI_TASK_STATE" :value="step.state" />
-            <span v-if="step.firstDeltaMs != null" class="detail">首个片段 {{ stepDuration(step.firstDeltaMs) }}</span>
-            <span v-if="step.durationMs != null" class="time">{{ stepDuration(step.durationMs) }}</span>
-            <span v-else-if="active(step) && elapsed(step)" class="time">已等待 {{ elapsed(step) }} 秒</span>
-          </div>
+        <li v-for="step in process.items" :key="'tasks' in step ? 'round-' + step.round : step.seq"
+          :class="{ tool: 'tool' in step && step.tool }">
+          <template v-if="'tasks' in step">
+            <el-icon class="marker leader" aria-hidden="true"><UserFilled /></el-icon>
+            <TeamRoundCard :round="step" :tracking="tracking" :now="now" :waiting="state === 'WAITING'" />
+          </template>
+          <template v-else>
+            <el-icon class="marker" :class="tone(step)" aria-hidden="true">
+              <component :is="icon(step)" />
+            </el-icon>
+            <AgentToolCard v-if="step.tool" :step="step" :active="active(step)" :seconds="elapsed(step)" />
+            <div v-else class="node">
+              <span class="step-title">{{ step.title }}</span>
+              <span v-if="step.cacheHit" class="detail">缓存命中</span>
+              <span v-if="step.state === 'INTERRUPTED'" class="detail">已提交</span>
+              <span v-else-if="(step.state === 'RUNNING' && !tracking) || step.state === 'UNKNOWN'" class="detail">未收到结束记录</span>
+              <DictValue v-else-if="step.state === 'FAILED' || step.state === 'SKIPPED'"
+                :dict-type="DICT_TYPE.AI_TASK_STATE" :value="step.state" />
+              <span v-if="step.firstDeltaMs != null" class="detail">首个片段 {{ stepDuration(step.firstDeltaMs) }}</span>
+              <span v-if="step.durationMs != null" class="time">{{ stepDuration(step.durationMs) }}</span>
+              <span v-else-if="active(step) && elapsed(step)" class="time">已等待 {{ elapsed(step) }} 秒</span>
+            </div>
+          </template>
         </li>
       </ol>
       <p v-if="history === 'loading'" class="message">正在读取执行过程…</p>
@@ -40,31 +48,43 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, CircleCheckFilled, CircleCloseFilled, Clock, Loading, Operation, RemoveFilled } from '@element-plus/icons-vue'
+import { ArrowRight, CircleCheckFilled, CircleCloseFilled, Clock, Loading, Operation, RemoveFilled, UserFilled } from '@element-plus/icons-vue'
 import DictValue from '@/components/DictValue.vue'
 import { DICT_TYPE } from '@/constants/dict'
 import AgentToolCard from './AgentToolCard.vue'
+import TeamRoundCard from './TeamRoundCard.vue'
 import { stepDuration, type AgentStep, type ReplyState } from '../agentProgress'
+import { teamProgress } from '../teamProgress'
 
-/** 一条回复对应一个过程。历史按需加载，实时默认展开，结束后尊重用户手动选择。 */
+/** 一条回复对应一个过程。对话历史按需加载，运行详情的 snapshot 模式只展示已经归档的步骤。 */
 const props = defineProps<{
   steps: AgentStep[]
   state: ReplyState
   history?: 'idle' | 'loading' | 'loaded' | 'error'
   syncing?: boolean
+  team?: boolean
+  snapshot?: boolean
 }>()
 const emit = defineEmits<{ load: [] }>()
+const process = computed(() => teamProgress(props.steps))
+const isTeam = computed(() => props.team || process.value.team)
 const manual = ref<boolean>()
-const tracking = computed(() => props.state === 'RUNNING' && !props.syncing)
+const tracking = computed(() => props.state === 'RUNNING' && !props.syncing && !props.snapshot)
 const failed = computed(() => props.steps.filter(step => step.state === 'FAILED').length)
 const visible = computed(() => props.steps.length || props.history || props.state !== 'DONE')
-const open = computed(() => manual.value ?? (props.history !== 'idle'
-  && (props.state !== 'DONE' || failed.value > 0 || props.history === 'error')))
+const open = computed(() => manual.value ?? (props.snapshot || (props.history !== 'idle'
+  && (props.state !== 'DONE' || failed.value > 0 || props.history === 'error'))))
 const active = (step: AgentStep) => tracking.value && step.state === 'RUNNING'
 const summary = computed(() => {
+  const { total, reported, waiting } = process.value
   if (props.syncing) return '正在同步执行记录'
+  if (props.state === 'WAITING' && waiting) return waiting + ' 项分派等待审批'
   if (props.state === 'WAITING') return '等待人工确认'
+  if (props.snapshot && props.state === 'RUNNING') return '运行中 · 仅显示已归档步骤'
   if (tracking.value) {
+    if (total && reported < total && !props.steps.some(step => step.node === 'summary')) {
+      return '已汇报 ' + reported + ' / ' + total
+    }
     const running = props.steps.filter(active)
     const last = running[running.length - 1]
     return running.length > 1 ? running.length + ' 个步骤进行中' : last?.phase || last?.title || '正在处理'
@@ -75,6 +95,7 @@ const summary = computed(() => {
   if (props.steps.some(step => step.state === 'RUNNING' || step.state === 'UNKNOWN')) return '部分步骤缺少结果'
   if (!props.steps.length) return ''
   const tools = props.steps.filter(step => step.tool).length
+  if (total) return '已汇报 ' + reported + ' / ' + total + (tools ? ' · ' + tools + ' 次工具调用' : '')
   return props.steps.length + ' 步' + (tools ? ' · ' + tools + ' 次工具调用' : '')
 })
 function toggle() {
@@ -144,6 +165,7 @@ li {
 }
 .marker { position: absolute; left: 0; top: 8px; font-size: 15px; background: var(--el-bg-color); }
 .tool .marker { top: 17px; }
+.leader { color: var(--el-color-primary); }
 .node { display: flex; align-items: baseline; gap: 3px 10px; flex-wrap: wrap; }
 .time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .message { margin: 3px 0; }

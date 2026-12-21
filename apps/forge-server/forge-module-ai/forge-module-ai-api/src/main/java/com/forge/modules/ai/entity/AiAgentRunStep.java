@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -49,4 +50,8 @@ public class AiAgentRunStep {
     private Long tenantId;
 
     private LocalDateTime createTime;
+
+    /** 仅团队的授权运行详情附带与对话一致的安全展示字段。兼容无分派位置的旧记录。 */
+    @TableField(exist = false)
+    private AgentProgressFrame teamProgress;
 }

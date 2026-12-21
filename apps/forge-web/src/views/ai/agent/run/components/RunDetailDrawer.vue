@@ -41,7 +41,14 @@
         type="error" :closable="false" show-icon />
       <span v-if="run.finalAnswer" class="final-answer">结论：{{ run.finalAnswer }}</span>
     </div>
-    <el-timeline v-if="parsedSteps.length" class="step-timeline">
+    <!-- 团队默认展示安全摘要，原始审计仍在已获运行授权的详情内单独展开。 -->
+    <template v-if="run && teamSteps.length">
+      <AgentStepTimeline :key="String(run.id)" :steps="teamSteps" :state="teamState" team snapshot />
+      <button type="button" class="audit-toggle" :aria-expanded="showAudit" @click="showAudit = !showAudit">
+        {{ showAudit ? '收起步骤明细' : '展开步骤明细' }}
+      </button>
+    </template>
+    <el-timeline v-if="(!teamSteps.length || showAudit) && parsedSteps.length" class="step-timeline">
       <el-timeline-item v-for="(step, i) in parsedSteps" :key="i"
         :type="step.tagType" :hollow="step.status === 'RUNNING'">
         <div class="step-card">
@@ -68,7 +75,7 @@
         </div>
       </el-timeline-item>
     </el-timeline>
-    <el-empty v-else description="无步骤记录" />
+    <el-empty v-else-if="!steps.length" description="无步骤记录" />
     <McpHistoryDrawer v-if="history && canTrace && run" v-model="history" :run-id="String(run.id)" />
   </el-drawer>
 </template>
@@ -82,6 +89,8 @@ import DatasetDialog from '@/views/ai/evaluation/components/DatasetDialog.vue'
 import ExperienceAction from '@/views/ai/components/ExperienceAction.vue'
 import McpHistoryDrawer from '@/views/ai/mcp/components/McpHistoryDrawer.vue'
 import AgentCitations from './AgentCitations.vue'
+import AgentStepTimeline from '@/views/ai/chat/components/AgentStepTimeline.vue'
+import { recordAgentStep, type AgentStep, type ReplyState } from '@/views/ai/chat/agentProgress'
 import { ref, computed } from 'vue'
 import { getAgentRun, getAgentSteps } from '@/api/ai/agent'
 import type { AgentRun, AgentRunStep } from '@/api/ai/agent'
@@ -92,6 +101,23 @@ const { isMobile } = useResponsive()
 const visible = ref(false)
 const run = ref<AgentRun | null>(null)
 const steps = ref<AgentRunStep[]>([])
+const showAudit = ref(false)
+// 运行详情可由任务中心进入，不请求仅限本人对话的进度接口，也不从审计正文推断分派关系。
+const teamSteps = computed(() => {
+  const result: AgentStep[] = []
+  if (!run.value?.teamId) return result
+  for (const row of steps.value) {
+    const frame = row.teamProgress
+    if (frame && String(frame.data.runId) === String(run.value.id)) recordAgentStep(result, frame)
+  }
+  return result.some(step => step.round) ? result : []
+})
+const teamState = computed<ReplyState>(() => {
+  const status = run.value?.status
+  if (status === 'RUNNING') return 'RUNNING'
+  if (status === 'WAITING_APPROVAL') return 'WAITING'
+  return status === 'SUCCEEDED' ? 'DONE' : 'FAILED'
+})
 const importing = ref(false)
 const history = ref(false)
 // 独立对话只允许查看本轮调用，历史抽屉不允许移除运行条件。
@@ -144,6 +170,7 @@ const open = async (target: AgentRun | number | string) => {
     if (current !== requestId) return
     const rows = await getAgentSteps(id)
     if (current !== requestId) return
+    showAudit.value = false
     run.value = detail
     steps.value = rows
     visible.value = true
@@ -188,9 +215,11 @@ const NODE_TITLES: Record<string, string> = {
   approval: '人工确认',
   summary: '总结回答',
   supervisor: '调度决策',
+  expert_pool: '专家协作',
   expert_decide: '专家决策',
   expert_tools: '专家工具执行',
   expert_approval: '专家人工确认',
+  expert_resume: '审批结果',
   expert_report: '专家汇报'
 }
 
@@ -214,7 +243,8 @@ const parseSteps = (rows: AgentRunStep[]): ParsedStep[] => {
       approved: row.stepType === 'TOOL' ? payload.approved : undefined,
       agentId: payload.agentId,
       citations: row.toolName === 'document_search' && Array.isArray(payload.citations) ? payload.citations : [],
-      title: row.nodeName === 'tools' ? '工具执行' : (NODE_TITLES[row.nodeName] || row.nodeName),
+      title: row.nodeName === 'supervisor' && row.teamProgress?.data.assignment
+        ? '任务分派' : (NODE_TITLES[row.nodeName] || row.nodeName),
       status,
       statusLabel: STATUS_LABELS[status] || status,
       tagType: status === 'FAILED' ? 'danger' : status === 'SKIPPED' ? 'info'
@@ -287,6 +317,14 @@ const triggerLabel = (t: string) => ({ CONVERSATION: '会话', MANUAL: '手动',
   }
 }
 
+.audit-toggle {
+  cursor: pointer;
+  color: var(--el-color-primary);
+  background: transparent;
+  border: none;
+  padding: 6px 0;
+  margin-bottom: 10px;
+}
 .step-timeline {
   .step-card {
     .step-head {

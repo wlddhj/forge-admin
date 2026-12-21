@@ -8,7 +8,7 @@
           <DictValue v-if="badge" :dict-type="DICT_TYPE.AI_TASK_STATE" :value="badge" />
         </div>
         <div class="tool-source">
-          <span v-if="step.expert">{{ step.expert }} · </span>
+          <span v-if="step.expert && !grouped">{{ step.expert }} · </span>
           <span v-if="step.service">MCP · {{ step.service }}</span>
           <span v-else-if="step.title !== '工具调用'">内置工具</span>
           <span v-else>工具步骤 #{{ step.seq }}</span>
@@ -28,8 +28,8 @@ import DictValue from '@/components/DictValue.vue'
 import { DICT_TYPE } from '@/constants/dict'
 import { stepDuration, type AgentStep } from '../agentProgress'
 
-/** 单次工具调用的只读摘要。active 只在实时跟踪期间为真，seconds 是浏览器观察到的等待秒数。 */
-const props = defineProps<{ step: AgentStep; active: boolean; seconds: number }>()
+/** 单次调用的只读摘要。seconds 是实时等待秒数，grouped 表示所属成员已在分派标题显示。 */
+const props = defineProps<{ step: AgentStep; active: boolean; seconds: number; grouped?: boolean }>()
 const badge = computed(() => {
   const state = props.step.state
   if (state === 'RUNNING') return props.active ? state : undefined

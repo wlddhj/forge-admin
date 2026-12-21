@@ -381,6 +381,128 @@ describe('应用中心与个人助手进入对话', () => {
     expect(chat.text()).not.toContain('不可展示的外部结果')
   })
 
+  it('团队同一专家的两个分派独立更新，跨节点审批补录只合并原分派的工具和汇报', async () => {
+    const id = '9007199254740998'
+    const event = (node: string, seq: number, assignment?: number, data: object = {}, type = 'STEP_END') => ({
+      node, event: type, name: '内部指令', data: { runId: id, seq, round: 1, assignment, status: 'SUCCESS',
+        agentName: '审核专家', output: '内部汇报', args: '内部参数', ...data }
+    })
+    const first = event('supervisor', 2, 1)
+    const second = event('supervisor', 3, 2)
+    const report = event('expert_report', 7, 2)
+    const interrupted = event('expert_approval', 6, 1, { status: 'INTERRUPTED' })
+    const approved = event('expert_resume', 9, 1, { approval: 'APPROVED' })
+    const tool = event('expert_tools', 10, 1, { toolTitle: '文档检索', matchCount: 3 }, 'TOOL_RESULT')
+    const complete = event('expert_report', 11, 1)
+    api.stream.mockImplementation(async (_, send) => {
+      send(event('supervisor', 1))
+      send(second)
+      send(first)
+      send(report)
+      send(interrupted)
+      send({ event: 'APPROVAL_REQUIRED', data: { runId: id } })
+    })
+    api.steps.mockResolvedValue([first, second, interrupted, report, approved, tool, complete])
+    await enter('team:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    expect(chat.get('.process-toggle').text()).toContain('1 项分派等待审批')
+    expect(chat.findAll('.assignment').map(row => row.get('.ordinal').text())).toEqual(['#1', '#2'])
+    expect(chat.findAll('.outcome').map(row => row.text())).toEqual(['等待审批', '已汇报'])
+    const notify = (frame: object) => api.listen.mock.calls[0][0]({
+      type: 'AGENT_RUN_EVENT', relatedId: id, content: JSON.stringify(frame)
+    })
+    await notify(event('expert_pool', 4, undefined, { status: 'INTERRUPTED' }))
+    expect(chat.get('.process-toggle').text()).toContain('1 项分派等待审批')
+    await notify(approved)
+    await notify(event('expert_tools', 10, 1, { toolTitle: '文档检索' }, 'TOOL_CALL'))
+    expect(chat.findAll('.assignment')[0].get('.tool-card').text()).toContain('文档检索')
+    expect(chat.findAll('.assignment')[1].find('.tool-card').exists()).toBe(false)
+    await notify(tool)
+    await notify({ event: 'FINAL', data: { runId: id, answer: '团队完成' } })
+    await vi.advanceTimersByTimeAsync(3100)
+    expect(chat.get('.process-toggle').text()).toContain('已汇报 2 / 2')
+    await chat.get('.process-toggle').trigger('click')
+    await chat.findAll('.task-head')[0].trigger('click')
+    expect(chat.findAll('.tool-card')).toHaveLength(1)
+    expect(chat.get('.tool-card').text()).toContain('命中 3 篇文档')
+    expect(chat.text()).not.toMatch(/内部|等待审批/)
+    expect(api.stream).toHaveBeenCalledTimes(1)
+    expect(api.steps.mock.calls).toEqual([[id]])
+  })
+
+  it('断线后发现团队待办时立即补齐分派，同一个待办不反复拉取步骤', async () => {
+    const runId = '532'
+    api.stream.mockImplementation(async (_, send, error) => {
+      send({ event: 'STEP_START', node: 'supervisor', data: { runId, seq: 1, round: 1 } })
+      error('断开连接')
+    })
+    api.run.mockResolvedValue({ id: runId, status: 'WAITING_APPROVAL' })
+    const data = { runId, round: 1, assignment: 1, agentName: '单据专家' }
+    api.steps.mockResolvedValue([
+      { event: 'STEP_END', node: 'supervisor', data: { runId, seq: 1, round: 1, status: 'SUCCESS' } },
+      { event: 'STEP_END', node: 'supervisor', data: { ...data, seq: 2, status: 'SUCCESS' } },
+      { event: 'STEP_END', node: 'expert_approval', data: { ...data, seq: 4, status: 'INTERRUPTED' } }
+    ])
+    await enter('team:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(chat.get('.member').text()).toBe('单据专家')
+    expect(chat.get('.outcome').text()).toBe('等待审批')
+    expect(api.run).toHaveBeenCalledTimes(3)
+    expect(api.steps.mock.calls).toEqual([[runId]])
+    expect(api.stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('历史团队回放按轮次分开同序号分派，审批驳回和跳过不计为已汇报', async () => {
+    const id = '527'
+    api.runs.mockResolvedValue({ records: [{ id, teamId: '7', inputSummary: '分析', finalAnswer: '已完成', status: 'SUCCEEDED' }] })
+    const step = (seq: number, node: string, round: number, data: object = {}) => ({
+      event: 'STEP_END', node, data: { runId: id, seq, round, assignment: 1, agentName: '审核专家', status: 'SUCCESS', ...data }
+    })
+    api.steps.mockResolvedValue([
+      step(1, 'supervisor', 1), step(2, 'expert_resume', 1, { approval: 'REJECTED' }),
+      step(3, 'expert_report', 1), step(4, 'supervisor', 2), step(5, 'expert_decide', 2, { status: 'SKIPPED' }),
+      step(6, 'expert_report', 2), step(7, 'expert_report', 3, { runId: 'other' })
+    ])
+    await enter('team:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    expect(api.steps).not.toHaveBeenCalled()
+    expect(chat.get('.process-toggle').text()).toContain('团队协作')
+    await chat.get('.process-toggle').trigger('click')
+    await flushPromises()
+    expect(chat.findAll('.round')).toHaveLength(2)
+    expect(chat.findAll('.outcome').map(row => row.text())).toEqual(['审批驳回', '已跳过'])
+    expect(chat.get('.process-toggle').text()).toContain('已汇报 0 / 2')
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
+  it('主管给出最终回答时区别工具失败、成员失败和超过轮次上限未执行的分派', async () => {
+    api.stream.mockImplementation(async (_, send) => {
+      const step = (seq: number, node: string, round: number, assignment?: number, status = 'SUCCESS') =>
+        send({ event: node === 'expert_tools' ? 'TOOL_RESULT' : 'STEP_END', node,
+          data: { runId, round, assignment, seq, status, agentName: '业务核验', toolTitle: '文档检索' } })
+      step(1, 'supervisor', 1, 1)
+      step(2, 'supervisor', 1, 2)
+      step(3, 'expert_pool', 1)
+      step(4, 'expert_tools', 1, 1, 'FAILED')
+      step(5, 'expert_report', 1, 2, 'FAILED')
+      step(6, 'expert_report', 1, 1)
+      step(7, 'supervisor', 2, 1)
+      step(8, 'supervisor', 2, undefined, 'SKIPPED')
+      send({ event: 'FINAL', data: { runId, answer: '基于已有结果作答' } })
+    })
+    await enter('team:7')
+    await sendQuestion()
+    expect(chat.findAll('.outcome').map(row => row.text())).toEqual(['已汇报 · 工具失败', '执行失败', '已跳过'])
+    expect(chat.findAll('.count').map(row => row.text())).toEqual(['已汇报 1 / 2', '已汇报 0 / 1'])
+    expect(chat.findAll('.tool-card')).toHaveLength(1)
+    expect(chat.text()).toContain('基于已有结果作答')
+    expect(chat.find('.spinning').exists()).toBe(false)
+  })
+
   it('团队同名工具乱序上报时按序号合并，迟到事件和最终回答不掩盖失败', async () => {
     let push!: (event: unknown) => void
     let close!: () => void

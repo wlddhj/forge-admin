@@ -69,8 +69,14 @@ public class ToolParallelExecutor {
         }
     }
 
-    /** 检查点内的决策位置、专家范围和本轮人工批准状态。不得从模型返回的调用参数读取批准状态。 */
-    public record Invocation(String graphThread, int step, List<String> allowedTools, Long agentId, boolean approved) {
+    /** 检查点内的决策位置、专家范围和本轮人工批准状态。teamTask 仅用于团队展示，不参与授权和工具去重。 */
+    public record Invocation(String graphThread, int step, List<String> allowedTools, Long agentId, boolean approved,
+                             AgentEvents.TeamTask teamTask) {
+        /** 非团队调用没有分派位置。 */
+        public Invocation(String graphThread, int step, List<String> allowedTools, Long agentId, boolean approved) {
+            this(graphThread, step, allowedTools, agentId, approved, null);
+        }
+
         /** 独立 Agent 沿用本轮目录。 */
         public Invocation(String graphThread, int step, List<String> allowedTools) {
             this(graphThread, step, allowedTools, null, false);
@@ -182,7 +188,9 @@ public class ToolParallelExecutor {
                                    ToolExecutionContext context, UnaryOperator<String> truncate, boolean business,
                                    Invocation invocation, Map<String, Object> callDetails) {
         var allowedTools = invocation.allowedTools();
-        var card = new LinkedHashMap<>(callDetails);
+        // 在工具线程内沿用分派时的快照，开始、阶段、结果以及归档使用同一归属。
+        var card = !business && invocation.teamTask() != null
+                ? invocation.teamTask().stamp(callDetails) : new LinkedHashMap<>(callDetails);
         // 只使用当前成员已获授权的本地目录。不能把模型提交的未知工具名当作卡片标题。
         if (!business && registry.isAllowed(tool, allowedTools)) {
             var registered = registry.get(tool);

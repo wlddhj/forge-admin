@@ -91,7 +91,7 @@
                   <div v-if="item.approvalNotice" class="approval-notice">
                     <el-icon style="margin-right: 4px"><Checked /></el-icon>{{ item.approvalNotice }}
                   </div>
-                  <AgentStepTimeline :steps="item.steps" :state="item.status" :history="item.history"
+                  <AgentStepTimeline :steps="item.steps" :state="item.status" :history="item.history" :team="item.team"
                     :syncing="item.syncing" @load="loadProgress(item)" />
                   <AgentApprovalCard v-if="item.runId && (item.status === 'WAITING' || item.approval)"
                     :run-id="item.runId" :state="item.status" :todo="item.approval"
@@ -585,7 +585,7 @@ const loadAgentHistory = async (conversationId?: number) => {
       // 只在展开时读取本人可看的步骤，尚在审批的历史运行也可回看已归档部分。
       const reply: AgentSessionItem = reactive({
         role: 'assistant', runId: run.id, content: '', steps: [], answer: run.finalAnswer || '', status: 'DONE',
-        archived: true, history: 'idle', approval: run.chatApproval || undefined, issue: run.chatIssue ?? undefined,
+        archived: true, history: 'idle', team: !!run.teamId, approval: run.chatApproval || undefined, issue: run.chatIssue ?? undefined,
         retryOfRunId: run.retryOfRunId ?? undefined, retryRunId: retries.get(String(run.id))
       })
       if (run.status === 'WAITING_APPROVAL') {
@@ -714,7 +714,8 @@ const handleAgentSend = async (retry?: ConfirmedRetry, original?: AgentSessionIt
   agentSessions.value.push({ role: 'user', content, images, steps: [], answer: '', status: 'RUNNING' })
   // reactive：SSE/审批轮询等异步回调会跨渲染周期修改该对象，普通对象不触发视图更新
   const reply: AgentSessionItem = reactive({
-    role: 'assistant', content: '', steps: [], answer: '', status: 'RUNNING', retryOfRunId: retry?.retryOfRunId
+    role: 'assistant', content: '', steps: [], answer: '', status: 'RUNNING', retryOfRunId: retry?.retryOfRunId,
+    team: retry ? original?.team : !!selectedTeamCode.value
   })
   agentSessions.value.push(reply)
   scrollToBottom()

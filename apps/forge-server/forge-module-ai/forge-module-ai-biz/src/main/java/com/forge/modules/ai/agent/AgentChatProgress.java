@@ -14,6 +14,8 @@ import java.util.Set;
 /** 对话流、审批恢复推送与历史回看共用的展示字段。运行审计和模型上下文仍使用原始事件。 */
 public final class AgentChatProgress {
     private static final Set<String> STATUSES = Set.of("SUCCESS", "FAILED", "SKIPPED", "INTERRUPTED");
+    private static final Set<String> TEAM_NODES = Set.of("supervisor", "expert_pool", "expert_decide",
+            "expert_approval", "expert_resume", "expert_tools", "expert_report");
     private static final Set<String> TOOLS = Set.of("document_search", "http_fetch", "sql_query", "my_todos", "workflow_backlog");
 
     private AgentChatProgress() {}
@@ -50,8 +52,8 @@ public final class AgentChatProgress {
             try {
                 Map<?, ?> snapshot = AgentJson.readCommand(raw, Map.class);
                 if (snapshot != null) {
-                    for (String key : Set.of("status", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
-                            "serviceCode", "matchCount", "phase", "rowCount", "textLength")) {
+                    for (String key : Set.of("status", "durationMs", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
+                            "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval")) {
                         data.put(key, snapshot.get(key));
                     }
                 }
@@ -60,7 +62,10 @@ public final class AgentChatProgress {
             }
         }
         data.put("seq", step.getSeq());
-        data.put("durationMs", step.getDurationMs());
+        // 未计时的分派、汇报和中断也会被步骤表填成 0。仅原事件确实计过时才展示零毫秒。
+        if (data.get("durationMs") != null || !Integer.valueOf(0).equals(step.getDurationMs())) {
+            data.put("durationMs", step.getDurationMs());
+        }
         data.put("failureCode", step.getErrorMsg());
         // 原步骤表把中断、跳过都存作 SUCCESS，优先保留这些更精确的事件状态。
         if (!"SUCCESS".equals(step.getStatus()) || tool
@@ -86,6 +91,8 @@ public final class AgentChatProgress {
         }
         if (source.get("status") instanceof String status && STATUSES.contains(status)) safe.put("status", status);
         if (Boolean.TRUE.equals(source.get("cacheHit"))) safe.put("cacheHit", true);
+        boolean team = node != null && TEAM_NODES.contains(node);
+        if (team) projectTeam(node, source, safe);
         if (type == Type.TOOL_CALL || type == Type.TOOL_PROGRESS || type == Type.TOOL_RESULT) {
             for (String key : new String[]{"toolTitle", "agentName"}) {
                 if (source.get(key) instanceof String text && !text.isBlank() && text.length() <= 100) safe.put(key, text);
@@ -102,7 +109,29 @@ public final class AgentChatProgress {
             if ("TIMEOUT".equals(source.get("failureCode"))) safe.put("failureCode", "TIMEOUT");
             // 模型可能填入任意名称。旧工具只保留固定内置编码，动态 MCP 标识无需展示。
             if (name == null || !TOOLS.contains(name)) name = "tool";
+        } else if (team && safe.containsKey("round")) {
+            // 专家步骤原始名称含自由文本。实时和回看都以固定节点及受控名称展示。
+            name = "";
         }
         return new AgentEvent(type, node, name, Map.copyOf(safe));
+    }
+
+    /** 只取执行图生成的轮次和分派位置。缺失时保留旧时间线，不解析模型输出、分派指令、汇报或审批详情。 */
+    private static void projectTeam(String node, Map<String, Object> source, Map<String, Object> safe) {
+        if (!(source.get("round") instanceof Integer round) || round <= 0) return;
+        if ("expert_pool".equals(node) || ("supervisor".equals(node) && source.get("assignment") == null)) {
+            safe.put("round", round);
+            return;
+        }
+        if (!(source.get("assignment") instanceof Integer assignment) || assignment <= 0) return;
+        safe.put("round", round);
+        safe.put("assignment", assignment);
+        if (source.get("agentName") instanceof String name && !name.isBlank() && name.length() <= 100) {
+            safe.put("agentName", name);
+        }
+        if ("expert_resume".equals(node) && source.get("approval") instanceof String decision
+                && ("APPROVED".equals(decision) || "REJECTED".equals(decision))) {
+            safe.put("approval", decision);
+        }
     }
 }

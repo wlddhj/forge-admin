@@ -1060,6 +1060,104 @@ class AgentApprovalRecoveryIntegrationTest {
         assertEquals(0, toolCalls.get());
     }
 
+    /** 同一成员接两项任务，一项等待审批，另一项先汇报。恢复不能重派或把工具归给另一项。 */
+    @Test
+    void teamProgressFollowsDispatchAcrossApprovalAndReplay() {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            ChatRequest request = inv.getArgument(0);
+            if (request.getContent().contains("团队专家清单")) {
+                return supervisorCalls.incrementAndGet() == 1 ? response("""
+                        {"action":"dispatch","calls":[{"agent":"approval-test","task":"内部任务甲"},
+                        {"agent":"approval-test","task":"内部任务乙"}]}
+                        """) : response("""
+                        {"action":"final","answer":"团队完成"}
+                        """);
+            }
+            if (request.getContent().contains("内部任务甲") && decisions.incrementAndGet() == 1) {
+                return response("""
+                        {"action":"tool","calls":[{"tool":"approval_read","args":{}}]}
+                        """);
+            }
+            return response("""
+                    {"action":"final","answer":"内部汇报"}
+                    """);
+        });
+        var events = new CopyOnWriteArrayList<AgentEvents.AgentEvent>();
+        var run = runner.runTeamStream(team, null, USER, "CONVERSATION", "检查记录", null, events::add, null);
+        Long id = run.getId();
+        assertEquals("WAITING_APPROVAL", run.getStatus(), run.getErrorMsg());
+        var initial = inbox.getChatProgress(id);
+        assertEquals(List.of(1, 2), initial.stream().filter(f -> "supervisor".equals(f.node()))
+                .map(f -> f.data().get("assignment")).filter(Objects::nonNull).toList());
+        assertEquals(1, initial.stream().filter(f -> "expert_approval".equals(f.node())).findFirst().orElseThrow()
+                .data().get("assignment"));
+        assertEquals(2, initial.stream().filter(f -> "expert_report".equals(f.node())).findFirst().orElseThrow()
+                .data().get("assignment"));
+        for (var frame : initial) {
+            assertEquals(1, frame.data().get("round"));
+            assertTrue(events.stream().anyMatch(e -> e.type().name().equals(frame.event()) && e.payload().equals(frame.data())),
+                    frame.toString());
+        }
+        var decision = new Decision(pending(id).getId(), chatApprovals.review(id).version(), true, null);
+        transaction.executeWithoutResult(tx -> chatApprovals.decide(id, decision));
+        worker().recover();
+        var frames = inbox.getChatProgress(id);
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus());
+        assertEquals(List.of(2, 1), frames.stream().filter(f -> "expert_report".equals(f.node()))
+                .map(f -> f.data().get("assignment")).toList());
+        assertEquals("APPROVED", frames.stream().filter(f -> "expert_resume".equals(f.node()))
+                .findFirst().orElseThrow().data().get("approval"));
+        var tool = frames.stream().filter(f -> "TOOL_RESULT".equals(f.event())).findFirst().orElseThrow().data();
+        assertEquals(1, tool.get("round"));
+        assertEquals(1, tool.get("assignment"));
+        assertEquals("验收助手", tool.get("agentName"));
+        assertFalse(frames.toString().contains("内部") || frames.toString().contains("approval-test"));
+        var detail = inbox.getSteps(id);
+        assertEquals(frames.size(), detail.size());
+        assertTrue(detail.stream().allMatch(row -> frames.contains(row.getTeamProgress())));
+        assertEquals(1, toolCalls.get());
+        UserContext.get().setUserId(USER + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getChatProgress(id)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getSteps(id)).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getChatProgress(id)).getCode());
+        assertEquals(404, assertThrows(BusinessException.class, () -> inbox.getSteps(id)).getCode());
+    }
+
+    /** 主管采纳另一项汇报后仍可作答，失败分派的归属和状态必须保留，不能把异常原文交给协作卡片。 */
+    @Test
+    void teamProgressKeepsMemberFailureWhenSupervisorFinishes() {
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            ChatRequest request = inv.getArgument(0);
+            if (request.getContent().contains("团队专家清单")) {
+                return supervisorCalls.incrementAndGet() == 1 ? response("""
+                        {"action":"dispatch","calls":[{"agent":"approval-test","task":"核验甲"},
+                        {"agent":"approval-test","task":"核验乙"}]}
+                        """) : response("""
+                        {"action":"final","answer":"已收集部分结果"}
+                        """);
+            }
+            if (request.getContent().contains("核验甲")) {
+                var failed = new ChatResponse();
+                failed.setSuccess(false);
+                failed.setErrorMessage("模拟异常原文");
+                return failed;
+            }
+            return response("""
+                    {"action":"final","answer":"核验乙完成"}
+                    """);
+        });
+        var run = start(true);
+        assertEquals("SUCCEEDED", run.getStatus(), run.getErrorMsg());
+        var frames = inbox.getChatProgress(run.getId());
+        var reports = frames.stream().filter(frame -> "expert_report".equals(frame.node()))
+                .collect(java.util.stream.Collectors.toMap(f -> f.data().get("assignment"), f -> f.data().get("status")));
+        assertEquals(Map.of(1, "FAILED", 2, "SUCCESS"), reports);
+        assertFalse(frames.toString().contains("模拟异常原文"));
+        assertEquals(0, toolCalls.get());
+    }
+
     /** 后续专家再次暂停时，上一张卡片即使在另一个浏览器中仍处于确认步骤也不能批准新待办。 */
     @Test
     void chatApprovalDoesNotTransferToTheNextExpertInterruption() {
@@ -1081,6 +1179,8 @@ class AgentApprovalRecoveryIntegrationTest {
         worker().recover();
         assertEquals(1, toolCalls.get());
         assertEquals("REJECTED", inbox.getRun(id).getChatApproval().status());
+        assertEquals(List.of("APPROVED", "REJECTED"), inbox.getChatProgress(id).stream()
+                .filter(f -> "expert_resume".equals(f.node())).map(f -> f.data().get("approval")).toList());
     }
 
     /** 预览只读取最新待批检查点。参数或白名单版本改变时，旧请求不能批准另一组内容。 */

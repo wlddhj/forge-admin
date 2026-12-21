@@ -10,6 +10,11 @@ export interface AgentStep {
   tool: boolean
   title: string
   expert?: string
+  /** 团队主管轮次及该轮的分派位置，均从 1 起。成员名称仅用于展示。 */
+  round?: number
+  assignment?: number
+  /** 仅在该分派的检查点已收到审批结论时存在。 */
+  approval?: 'APPROVED' | 'REJECTED'
   service?: string
   phase?: string
   state: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED' | 'INTERRUPTED' | 'UNKNOWN'
@@ -28,7 +33,7 @@ export interface AgentStep {
 const nodes: Record<string, string> = {
   multimodal: '图片理解', decision: '工具决策', approval: '人工确认', tools: '工具执行', summary: '总结回答',
   supervisor: '调度决策', expert_pool: '专家池', expert_decide: '专家决策', expert_tools: '专家工具执行',
-  expert_approval: '专家人工确认', expert_report: '专家汇报'
+  expert_approval: '专家人工确认', expert_resume: '审批结果', expert_report: '专家汇报'
 }
 
 // 旧记录没有当时的工具标题。仅识别固定内置编码，不使用今天的 MCP 授权反推旧记录。
@@ -58,13 +63,18 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
   const finished = event === 'STEP_END' || event === 'TOOL_RESULT'
   const state = !finished ? 'RUNNING' : data.status === 'SUCCESS' ? 'SUCCEEDED'
     : data.status === 'FAILED' || data.status === 'SKIPPED' || data.status === 'INTERRUPTED' ? data.status : 'UNKNOWN'
+  const round = integer(data.round) || previous?.round
+  const assignment = round ? integer(data.assignment) || previous?.assignment : undefined
   const title = tool
     ? label(data.toolTitle) || previous?.title || (Object.prototype.hasOwnProperty.call(builtins, name) ? builtins[name] : '工具调用')
-    : label(name) || previous?.title || (Object.prototype.hasOwnProperty.call(nodes, node) ? nodes[node] : '执行步骤')
+    : (!round && label(name)) || previous?.title || (Object.prototype.hasOwnProperty.call(nodes, node) ? nodes[node] : '执行步骤')
   const step: AgentStep = {
     seq, tool, node, title, state, since: previous?.since ?? Date.now(),
     service: label(data.serviceCode) || previous?.service,
     expert: label(data.agentName) || previous?.expert,
+    round, assignment,
+    approval: node === 'expert_resume' && (data.approval === 'APPROVED' || data.approval === 'REJECTED')
+      ? data.approval : undefined,
     phase: event === 'TOOL_CALL' ? previous?.phase : label(data.phase) || previous?.phase,
     durationMs: integer(data.durationMs), firstDeltaMs: integer(data.firstDeltaMs),
     matchCount: integer(data.matchCount), rowCount: integer(data.rowCount), textLength: integer(data.textLength),

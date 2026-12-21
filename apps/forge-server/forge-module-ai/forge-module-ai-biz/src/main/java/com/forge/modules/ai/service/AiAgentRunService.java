@@ -30,7 +30,7 @@ public interface AiAgentRunService {
      */
     void deleteConversation(Long conversationId);
 
-    /** 按运行归属或任务执行授权独立校验，步骤中可能含有工具输入输出。 */
+    /** 按运行归属或任务执行授权独立校验，步骤中可能含有工具输入输出。团队视图只使用附带的 teamProgress。 */
     List<AiAgentRunStep> getSteps(Long runId);
 
     /** 仅限当前租户本人的对话运行。按序号回放展示事件，不恢复执行或查询外部服务。 */

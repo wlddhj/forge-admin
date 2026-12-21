@@ -3,7 +3,7 @@ import type { MethodSelection } from './assistant'
 import type { KnowledgeCitation } from './agentAccess'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
-/** SSE、审批恢复和对话历史共用的事件。seq 仅在本次运行内唯一，阶段更新沿用工具序号。 */
+/** SSE、审批恢复和回看共用的事件。seq 在运行内唯一。团队 round 为调度轮次，assignment 为轮内分派序号，均从 1 开始。 */
 export interface AgentEventFrame {
   event: 'STEP_START' | 'STEP_END' | 'THOUGHT' | 'REASONING' | 'TOOL_CALL' | 'TOOL_PROGRESS' | 'TOOL_RESULT' | 'APPROVAL_REQUIRED' | 'CONTENT' | 'FINAL' | 'ERROR'
   node: string | null
@@ -156,6 +156,8 @@ export interface AgentRun {
 
 /** Agent 运行步骤 */
 export interface AgentRunStep {
+  /** 已授权团队运行的展示事件。旧记录可能没有分派位置，不能从 stepOutput 猜测。 */
+  teamProgress?: AgentEventFrame | null
   id: number
   runId: number
   seq: number

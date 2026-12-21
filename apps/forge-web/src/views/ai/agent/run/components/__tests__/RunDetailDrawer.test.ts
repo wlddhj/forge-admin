@@ -1,10 +1,41 @@
 import { mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { expect, it, vi } from 'vitest'
-import type { AgentRun } from '@/api/ai/agent'
+import { getAgentSteps, type AgentRun, type AgentRunStep } from '@/api/ai/agent'
 import RunDetailDrawer from '../RunDetailDrawer.vue'
 
 vi.mock('@/api/ai/agent', () => ({ getAgentSteps: vi.fn().mockResolvedValue([]) }))
+
+it('团队调度复用已授权步骤，默认只显示协作摘要，切换运行时收起审计正文', async () => {
+  const wrapper = mount(RunDetailDrawer, { global: {
+    plugins: [ElementPlus],
+    stubs: { ElDrawer: { template: '<section><slot /></section>' }, DictValue: true, ElEmpty: true }
+  } })
+  const show = (id: number, legacy = false) => {
+    const row: AgentRunStep = {
+      id, runId: id, seq: 1, nodeName: 'supervisor', status: 'SUCCESS', stepOutput: '{"output":"内部指令"}',
+      stepType: 'LLM', modelId: null, toolName: null, stepInput: null, errorMsg: null,
+      tokensIn: 0, tokensOut: 0, durationMs: 0, createTime: '2026-12-21 09:00:00',
+      teamProgress: legacy ? null : { event: 'STEP_END', name: '', node: 'supervisor',
+        data: { runId: String(id), seq: 1, status: 'SUCCESS', round: 1, assignment: 1, agentName: '专家' + id } }
+    }
+    vi.mocked(getAgentSteps).mockResolvedValueOnce([row])
+    return wrapper.vm.open({ id, teamId: 7, status: 'RUNNING', triggerType: 'SCHEDULED' } as AgentRun)
+  }
+  await show(3)
+  expect(wrapper.text()).toContain('专家3')
+  expect(wrapper.text()).toContain('仅显示已归档步骤')
+  expect(wrapper.text()).not.toContain('内部指令')
+  await wrapper.get('.audit-toggle').trigger('click')
+  expect(wrapper.text()).toContain('内部指令')
+  await show(4)
+  expect(wrapper.text()).toContain('专家4')
+  expect(wrapper.text()).not.toMatch(/内部指令|专家3/)
+  await show(5, true)
+  expect(wrapper.find('.agent-timeline').exists()).toBe(false)
+  expect(wrapper.get('.step-timeline').text()).toContain('内部指令')
+  wrapper.unmount()
+})
 
 /** 运行详情仅依赖该轮快照，切换不同年代的运行不保留上次的技能或预算。 */
 it('按注入顺序显示技能指纹，兼容仅有阶段的业务运行和无快照的旧运行', async () => {

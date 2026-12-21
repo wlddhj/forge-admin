@@ -6,6 +6,8 @@ import { recordAgentStep, type AgentStep, type ReplyState } from './agentProgres
 /** 一轮对话的用户消息或回复。每条回复独立持有展示步骤，跨节点只按原运行号关联。 */
 export interface AgentSessionItem {
   runId?: string | number
+  /** 记录本轮目标，切换输入区的团队选择不会改变已发送的气泡。 */
+  team?: boolean
   role: 'user' | 'assistant'
   content: string
   images?: string[]
@@ -113,6 +115,8 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.status = 'WAITING'
       reply.syncing = false
       reply.approvalNotice = undefined
+      // 断线期间可能已完成其他分派。轮询首次发现新待办时补读一次，未展开的历史仍按需读取。
+      if (reply.team && reply.history !== 'idle') void loadProgress(reply)
     }
     if (finished(reply)) {
       reply.syncing = false
@@ -164,6 +168,11 @@ export function useAgentProgress(canRead: ComputedRef<boolean>, scroll: () => vo
       reply.runId = id
     }
     if (frame.event === 'THOUGHT' || frame.event === 'REASONING') return
+    // 审批暂停时可能迟收到另一个专家的步骤或专家池收尾。合并旧序号，不据此撤掉等待状态。
+    if (reply.team && reply.status === 'WAITING' && Number(data.seq) <= reply.steps[reply.steps.length - 1]?.seq) {
+      recordAgentStep(reply.steps, frame)
+      return
+    }
     if (frame.event === 'APPROVAL_REQUIRED' && reply.runId && data.todoId != null
       && !acceptApproval(reply, { runId: String(reply.runId), todoId: String(data.todoId), status: 'PENDING' })) return
     reply.approvalNotice = undefined

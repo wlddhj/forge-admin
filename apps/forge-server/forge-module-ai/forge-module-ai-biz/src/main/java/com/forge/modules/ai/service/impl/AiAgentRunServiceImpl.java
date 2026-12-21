@@ -133,10 +133,15 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
     public List<AiAgentRunStep> getSteps(Long runId) {
         // 步骤含工具调用入参/出参（可含 SQL 查询结果）：随运行记录一并做归属校验
         var run = requireReadableRun(runId);
-        return runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
+        var steps = runStepMapper.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
                 .eq(AiAgentRunStep::getRunId, runId)
                 .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
                 .orderByAsc(AiAgentRunStep::getId));
+        // 任务中心也可按运行权限回看团队调度。复用已授权步骤，不用定时任务权限访问个人对话接口。
+        if (run.getTeamId() != null) {
+            steps.forEach(step -> step.setTeamProgress(AgentChatProgress.archived(step)));
+        }
+        return steps;
     }
 
     @Override
