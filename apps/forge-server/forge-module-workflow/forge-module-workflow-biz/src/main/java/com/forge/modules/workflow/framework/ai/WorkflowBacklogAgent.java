@@ -77,6 +77,13 @@ public class WorkflowBacklogAgent implements LocalBotTemplate<WorkflowBacklogAge
     @Override public Spec spec() { return SPEC; }
     @Override public EvaluationScenario evaluationScenario() { return EVALUATION; }
 
+    /** 只裁剪真实排名，固定统计窗口，模板不能指定任意查询条件。 */
+    @Override
+    public DraftProfile draftProfile() {
+        return new DraftProfile("近 7 天内发起且尚未结束的流程，按流程编码合并，按积压件数降序排列。",
+                WorkflowBacklogTool.LIMIT, List.of(), "关注积压最多的流程，列出件数和核对建议。没有积压时继续观察。");
+    }
+
     @Override
     public Application application() {
         return new Application("流程积压巡检", "创建个人巡检岗位，定期查看近七天的流程积压与核对建议。",
