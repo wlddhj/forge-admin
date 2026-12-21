@@ -42,6 +42,7 @@ import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Trial;
 import com.forge.modules.ai.dto.agent.McpDtos.Change;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
+import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.mapper.AiAgentAccessMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
@@ -122,6 +123,7 @@ class McpIntegrationTest {
     private final McpProperties properties = spy(new McpProperties());
     private final McpClient remote = mock(McpClient.class);
     private final McpReceiptSource proof = mock(McpReceiptSource.class);
+    private BotMcpGateway gateway;
     private AiBotIdentityController bots;
     private final ScheduleClock botClock = mock(ScheduleClock.class);
     private AiMcpCallController history;
@@ -137,7 +139,7 @@ class McpIntegrationTest {
         var data = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
-                new ClassPathResource("ai-mcp-h2.sql")).execute(data);
+                new ClassPathResource("ai-mcp-h2.sql"), new ClassPathResource("bot-pilot-h2.sql")).execute(data);
         jdbc = new JdbcTemplate(data);
         var tenants = new TenantProperties();
         tenants.setIgnoreTables(Set.of("ai_agent_config"));
@@ -201,8 +203,8 @@ class McpIntegrationTest {
         var identities = transactional(new BotIdentityService(session.getMapper(AiBotIdentityMapper.class),
                 session.getMapper(AiMcpMapper.class), session.getMapper(AiMcpServiceMapper.class), directory,
                 properties, tenants, mock(TenantApi.class), botClock));
-        var botController = new ProxyFactory(new AiBotIdentityController(identities,
-                transactional(new BotMcpGateway(identities, service))));
+        gateway = transactional(new BotMcpGateway(identities, service));
+        var botController = new ProxyFactory(new AiBotIdentityController(identities, gateway));
         botController.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         bots = (AiBotIdentityController) botController.getProxy();
     }
@@ -256,6 +258,89 @@ class McpIntegrationTest {
         private long identity(Binding binding, int limit) {
             bots.create(new BotIdentityDtos.Save(0, "巡检", true, limit, List.of(binding)));
             return Long.parseLong(bots.list(1, 20).getData().list().getFirst().id());
+        }
+
+        private AiBotExecution attempt(long identityId, long executionId) {
+            var row = new AiBotExecution();
+            row.setTenantId(7L);
+            row.setOwnerId(71L);
+            row.setId(executionId);
+            row.setIdentityId(identityId);
+            row.setIdentityRevision(1);
+            row.setBudgetDay(now.toLocalDate());
+            row.setBotId(80L);
+            jdbc.update("""
+                    INSERT INTO ai_bot_execution(id,tenant_id,bot_id,owner_id,identity_id,identity_revision,
+                        window_time,attempt_no,trigger_type,revision,state,budget_day,budget_state,daily_limit,deadline_time)
+                    VALUES(?,7,80,71,?,1,?,1,'SCHEDULE',1,'RUNNING',?,'RESERVED',3,?)
+                    """, executionId, identityId, now.plusSeconds(executionId), row.getBudgetDay(), now.plusMinutes(2));
+            return row;
+        }
+
+        @Test
+        void expiredOrPreviousDayAttemptCannotConsumeIdentityQuota() {
+            long id = identity(eligible(), 2);
+            var row = attempt(id, 307);
+            when(botClock.now()).thenReturn(now.plusMinutes(2));
+            assertEquals(408, assertThrows(BusinessException.class, () -> gateway.patrol(row, () -> {})).getCode());
+            // 零点时尚未超过库内截止时刻，仍须拒绝用前一天的尝试扣新一天的额度。
+            jdbc.update("UPDATE ai_bot_execution SET deadline_time=? WHERE id=307", now.plusMinutes(6));
+            when(botClock.now()).thenReturn(now.plusMinutes(5));
+            assertEquals(408, assertThrows(BusinessException.class, () -> gateway.patrol(row, () -> {})).getCode());
+            assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_mcp_call WHERE bot_execution_id=307", Integer.class));
+            verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
+        }
+
+        @Test
+        void repositoryChangedAfterProjectQueryRejectsTheEntireSnapshot() {
+            long id = identity(eligible(), 2);
+            when(remote.publicRepositoryId(any(), isNull(), anyLong())).thenReturn(321L, 432L);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                return "[]";
+            });
+            var row = attempt(id, 306);
+            assertEquals(403, assertThrows(BusinessException.class, () -> gateway.patrol(row, () -> {})).getCode());
+            assertEquals("DENIED", jdbc.queryForObject("SELECT result_code FROM ai_mcp_call WHERE bot_execution_id=306", String.class));
+            assertEquals(1, bots.list(1, 20).getData().list().getFirst().used());
+        }
+
+        @Test
+        void projectChargesOncePerAttemptAndRejectsReplayAndInvalidResults() {
+            var binding = eligible();
+            long id = identity(binding, 3);
+            var first = attempt(id, 301);
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+                assertNull(UserContext.get());
+                assertNull(SecurityContextHolder.getContext().getAuthentication());
+                inv.getArgument(4, Runnable.class).run();
+                assertEquals(Map.of("owner", "octocat", "repo", "Hello-World", "perPage", 1), inv.getArgument(3));
+                return """
+                        {"issues":[{"number":110,"title":"项目样本","body":"不可传递的正文"}]}
+                        """;
+            }).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                return "invalid";
+            });
+            var evidence = gateway.patrol(first, () -> assertNull(UserContext.get()));
+            assertEquals("#110", evidence.items().getFirst().reference());
+            assertFalse(evidence.toString().contains("正文"));
+            assertEquals(409, assertThrows(BusinessException.class, () -> gateway.patrol(first, () -> {})).getCode());
+            assertEquals(502, assertThrows(BusinessException.class, () -> gateway.patrol(attempt(id, 302), () -> {})).getCode());
+            assertEquals(2, bots.list(1, 10).getData().list().getFirst().used());
+            assertEquals("INVALID", jdbc.queryForObject("SELECT result_code FROM ai_mcp_call WHERE bot_execution_id=302", String.class));
+            var call = jdbc.queryForMap("SELECT * FROM ai_mcp_call WHERE bot_execution_id=301");
+            assertEquals(0L, call.get("user_id"));
+            assertEquals("301", history.detail((Long) call.get("id")).getData().call().botExecutionId());
+            var cancelled = attempt(id, 303);
+            jdbc.update("UPDATE ai_bot_execution SET state='CANCELLED' WHERE id=303");
+            assertThrows(BusinessException.class, () -> gateway.patrol(cancelled, () -> {}));
+            assertEquals(2, bots.list(1, 20).getData().list().getFirst().used());
+            assertEquals(71L, UserContext.getCurrentUserId());
+            login(8, VERIFY);
+            assertThrows(BusinessException.class, () -> gateway.patrol(first, () -> {}));
+            verify(remote, times(2)).invoke(any(), any(), any(), any(), any());
         }
 
         private BotIdentityDtos.Trial request(Binding binding) {
@@ -325,6 +410,26 @@ class McpIntegrationTest {
             assertEquals(2, bots.list(1, 20).getData().list().getFirst().bindings().size());
             assertEquals(409, assertThrows(BusinessException.class, () -> identity(issues, 3)).getCode());
             verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
+            var saved = bots.list(1, 20).getData().list().getFirst();
+            long id = Long.parseLong(saved.id());
+            var job = attempt(id, 407);
+            bots.edit(id, new BotIdentityDtos.Save(1, "巡检", true, 1, saved.bindings()));
+            job.setIdentityRevision(2);
+            jdbc.update("update ai_bot_execution set identity_revision=2 where id=407");
+            assertEquals(429, assertThrows(BusinessException.class, () -> gateway.patrol(job, () -> {})).getCode());
+            verify(remote, times(0)).invoke(any(), any(), any(), any(), any());
+            jdbc.update("update ai_mcp_setting set call_count=0 where tenant_id=7");
+            bots.edit(id, new BotIdentityDtos.Save(2, "巡检", true, 2, saved.bindings()));
+            job.setIdentityRevision(3);
+            jdbc.update("update ai_bot_execution set identity_revision=3 where id=407");
+            when(remote.invoke(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+                inv.getArgument(4, Runnable.class).run();
+                return "[]";
+            });
+            var evidence = gateway.patrol(job, () -> {});
+            assertEquals(List.of("list_issues", name), evidence.items().stream().map(GitHubSnapshot.Item::tool).toList());
+            assertEquals(2, bots.list(1, 20).getData().list().getFirst().used());
+            verify(remote, times(2)).invoke(any(), any(), any(), any(), any());
         }
 
         @Test

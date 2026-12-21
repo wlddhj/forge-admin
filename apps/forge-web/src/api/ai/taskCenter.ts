@@ -28,6 +28,7 @@ export interface TaskRow {
   finishedAt?: number | null
   completed?: number | null
   total?: number | null
+  /** 业务任务类型。BOT 记录返回不可变的岗位模板编码，仅供区分操作和提示。 */
   taskType?: string | null
   scopeKey?: string | null
   subjectKey?: string | null

@@ -52,7 +52,7 @@ public class BotService {
         var jobs = result.getRecords().stream().map(b -> new Job(b.getId(), b.getBotName(), b.getTemplateCode(),
                 names.getOrDefault(b.getTemplateCode(), "模板不可用"), user, b.getState(), b.getFirstTime(),
                 b.getIntervalHours(), b.getQuietStart(), b.getQuietEnd(), b.getDailyLimit(), used.getOrDefault(b.getId(), 0),
-                b.getNextFireTime(), b.getRevision())).toList();
+                b.getNextFireTime(), b.getRevision(), b.getIdentityId(), b.getIdentityRevision())).toList();
         return PageResult.of(jobs, result.getTotal(), page, size);
     }
 
@@ -65,7 +65,10 @@ public class BotService {
             var bot = new AiBot();
             bot.setTenantId(access.tenant());
             bot.setOwnerId(UserContext.getCurrentUserId());
-            bot.setTemplateCode(access.template(request.templateCode()).spec().code());
+            access.configure(request);
+            bot.setTemplateCode(request.templateCode());
+            bot.setIdentityId(request.identityId());
+            bot.setIdentityRevision(request.identityRevision());
             bot.setBotName(request.botName().strip());
             bot.setState(BotQueue.PAUSED);
             bot.setRevision(1);
@@ -83,9 +86,11 @@ public class BotService {
         if (!BotQueue.PAUSED.equals(bot.getState()) || queue.active(bot) != null) {
             throw new BusinessException(409, "请先暂停岗位并结束当前巡检");
         }
+        access.configure(request);
         if (bots.update(null, new LambdaUpdateWrapper<AiBot>().eq(AiBot::getId, id)
                 .eq(AiBot::getTenantId, bot.getTenantId()).eq(AiBot::getOwnerId, bot.getOwnerId())
                 .eq(AiBot::getRevision, request.revision()).set(AiBot::getBotName, request.botName().strip())
+                .set(AiBot::getIdentityId, request.identityId()).set(AiBot::getIdentityRevision, request.identityRevision())
                 .set(AiBot::getFirstTime, request.firstTime()).set(AiBot::getIntervalHours, request.intervalHours())
                 .set(AiBot::getQuietStart, request.quietStart()).set(AiBot::getQuietEnd, request.quietEnd())
                 .set(AiBot::getDailyLimit, request.dailyLimit()).set(AiBot::getRevision, request.revision() + 1)) != 1) {
@@ -104,8 +109,9 @@ public class BotService {
     /** 查阅时重验原岗位的工具、Agent 和用户权限，不通过通用运行历史返回业务数据。 */
     public String draft(long id, long executionId) {
         var bot = access.owned(id, false);
-        return access.asOwner(bot, false, template -> {
+        return access.asOperator(bot, false, () -> {
             var row = queue.get(bot, executionId);
+            BotQueue.requireBinding(bot, row);
             if (!ScheduleLifecycle.SUCCEEDED.equals(row.getState()) || row.getDraft() == null) {
                 throw new BusinessException(404, "草稿不存在");
             }

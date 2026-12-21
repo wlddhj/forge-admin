@@ -138,6 +138,23 @@ describe('结果与办理入口', () => {
     expect(wrapper.emitted('run')).toBeUndefined()
   })
 
+  it('GitHub 岗位结果需保留服务身份与调用权限，详情复核不通过时隐藏', async () => {
+    const router = routerForTest()
+    await router.push('/ai/task-center')
+    user.userInfo.permissions = ['ai:task-center:query', 'ai:bot:query', 'ai:bot:run', 'ai:agent:run']
+    const bot = { ...row('BOT', '自定义名称'), taskType: 'github-project-inspection', targetId: 8 }
+    wrapper = mount(TaskActions, { props: { row: bot }, global: { plugins: [router, ElementPlus] } })
+    expect(wrapper.text()).toBe('仅摘要')
+    user.userInfo.permissions.push('ai:bot:identity', 'ai:mcp:query', 'ai:mcp:manage', 'ai:mcp:debug')
+    await nextTick()
+    expect(wrapper.text()).toBe('查看结果')
+    await wrapper.setProps({ detail: {
+      row: bot, cursor: '', reset: false, truncated: false, events: [], attempts: [], runIds: [],
+      actions: { draft: false, cancel: false, retry: false }
+    } })
+    expect(wrapper.text()).toBe('仅摘要')
+  })
+
   it('待办只带原编号回办理页，未知类型和未部署业务页面没有结果链接', async () => {
     const router = routerForTest()
     await router.push('/ai/task-center')

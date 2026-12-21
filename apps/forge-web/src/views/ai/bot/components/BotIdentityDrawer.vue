@@ -1,7 +1,7 @@
 <template>
   <el-drawer v-model="visible" title="BOT 服务身份" size="min(680px, 100%)" append-to-body destroy-on-close>
     <div class="bar">
-      <span>本租户共享，不继承个人权限。当前仅支持手动验证。</span>
+      <span>本租户共享，不继承个人权限。启用后可绑定到 GitHub 巡检岗位。</span>
       <div class="actions">
         <el-button :loading="loading" @click="load()">刷新</el-button>
         <el-button type="primary" :disabled="!directory || loading || !!trying" @click="edit()">新建身份</el-button>

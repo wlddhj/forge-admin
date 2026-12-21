@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.ai.mapper.AiBotMapper">
+    <select id="matchingAttempt" resultType="int">
+        SELECT COUNT(*) FROM ai_bot_execution WHERE deleted=0 AND tenant_id=#{bot.tenantId}
+          AND owner_id=#{bot.ownerId} AND bot_id=#{bot.id} AND id=#{execution}
+          AND identity_id=#{bot.identityId} AND identity_revision=#{bot.identityRevision}
+    </select>
     <select id="due" resultType="com.forge.modules.ai.entity.AiBot">
         SELECT id, tenant_id FROM ai_bot
         WHERE deleted = 0 AND state = 'ACTIVE' AND next_fire_time &lt;= #{now}

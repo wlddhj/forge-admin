@@ -171,6 +171,7 @@ describe('详情动作', () => {
 
   it.each(['BOT','JOB'] as const)('%s 调度重试沿用原来源与窗口，成功后定位新尝试', async source => {
     const data = frame('7', 'FAILED', { source, recordId: 55 })
+    if (source === 'BOT') data.row.taskType = 'github-project-inspection'
     data.row.targetId = 11
     data.actions.revision = 4
     const view = await open(data)
@@ -180,6 +181,7 @@ describe('详情动作', () => {
     api.detail.mockResolvedValue(frame('8', 'QUEUED', { source, recordId: 56 }))
     await view.get('button.el-button--primary').trigger('click')
     await flushPromises()
+    expect(String(vi.mocked(ElMessageBox.confirm).mock.calls[0][0]).includes('MCP 额度')).toBe(source === 'BOT')
     if (source === 'BOT') expect(api.retryBot).toHaveBeenCalledWith({ id: 11, revision: 4 }, 55)
     else expect(api.retry).toHaveBeenCalledWith(11, 55)
     expect(api.detail.mock.lastCall?.slice(0,2)).toEqual([{ source, recordId: 56 }, ''])

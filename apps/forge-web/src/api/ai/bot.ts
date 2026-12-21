@@ -13,8 +13,14 @@ export interface BotTemplate {
   timeoutSeconds: number
 }
 
+/** 只保存用户确认的服务身份编号和版本。原有流程岗位没有绑定。 */
+export interface BotAssignment {
+  identityId: BotId
+  identityRevision: number
+}
+
 /** 新建版本为 0，时间为上海时间 HH:mm。静默起止同时为空表示关闭。 */
-export interface BotSettings {
+export interface BotSettings extends Partial<BotAssignment> {
   botName: string
   templateCode: string
   firstTime: string
@@ -36,7 +42,7 @@ export interface BotJob extends BotSettings {
 }
 
 /** 尝试记录。窗口、创建、完成时间均为秒级时间戳，草稿只在打开时拉取。 */
-export interface BotExecution extends ExecutionSummary {
+export interface BotExecution extends ExecutionSummary, Partial<BotAssignment> {
   state: Exclude<ExecutionSummary['state'], 'WAITING_APPROVAL'>
   budgetState: 'USED' | 'RESERVED' | 'RELEASED'
   dailyLimit: number
@@ -66,7 +72,7 @@ export const botApi = {
   /** 分页读取巡检记录及预算状态。 */
   history: (id: BotId, pageNum: number, pageSize: number) =>
     request.get<Page<BotExecution>>(events(id), { params: { pageNum, pageSize } }).then(res => res.data),
-  /** 核验当前工作流权限后读取纯文本草稿。 */
+  /** 复核岗位业务权限或原服务身份授权后读取本人纯文本结果。 */
   draft: (id: BotId, execution: BotId) =>
     request.get<string>(events(id) + '/' + execution + '/draft').then(res => res.data),
   /** 用当前配置在原失败窗口下新增一次尝试。 */

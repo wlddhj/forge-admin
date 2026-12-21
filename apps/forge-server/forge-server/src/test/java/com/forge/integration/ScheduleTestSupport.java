@@ -15,6 +15,9 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.AgentProperties;
+import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
+import com.forge.modules.ai.agent.mcp.BotIdentityService;
+import com.forge.modules.ai.agent.mcp.BotMcpGateway;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.bot.BotQueue;
 import com.forge.modules.ai.agent.bot.BotReportDelivery;
@@ -146,6 +149,8 @@ abstract class ScheduleTestSupport {
     long id;
     SqlSessionTemplate session;
     AgentGraphRunner runner;
+    final BotIdentityService serviceIdentities = mock(BotIdentityService.class);
+    final BotMcpGateway github = mock(BotMcpGateway.class);
     BotWorker botSource;
     BotReportService reports;
     BotReportDelivery delivery;
@@ -198,7 +203,7 @@ abstract class ScheduleTestSupport {
                 session.getMapper(AiTenantSkillVersionMapper.class), session.getMapper(AiSkillGrantMapper.class),
                 session.getMapper(AiTenantSkillBindingMapper.class), tenants, json));
         var backlog = new WorkflowBacklogTool(session.getMapper(WfInstanceQueryMapper.class));
-        var catalog = new AgentCatalog(List.of(new WorkflowBacklogAgent(backlog)), configs, json);
+        var catalog = new AgentCatalog(List.of(new WorkflowBacklogAgent(backlog), new GitHubProjectAgent()), configs, json);
         catalog.run(null);
         var owner = user(REQUESTER);
         when(users.getById(REQUESTER)).thenReturn(owner);
@@ -209,8 +214,8 @@ abstract class ScheduleTestSupport {
         var tools = new ToolRegistry(List.of(backlog), null, callers, policy);
         // 模拟应用启动时的统一目录注册，通用助手和业务工具的编码及安全范围不可冲突。
         var directory = new AgentToolCatalogService(tools, catalog, mock(AiAgentConfigService.class), json);
-        assertEquals("bot_workflow_backlog", directory.candidates(configs.selectList(null).getFirst()).getFirst().code());
-        access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers);
+        assertEquals("bot_workflow_backlog", directory.candidates(configs.selectList(null).stream().filter(c -> CODE.equals(c.getAgentCode())).findFirst().orElseThrow()).getFirst().code());
+        access = new BotAccess(tenants, mock(TenantApi.class), bots, configs, catalog, policy, callers, serviceIdentities);
         runner = graph(configs, session.getMapper(AiAgentRunStepMapper.class), tools);
         var runtime = new AgentRuntimeImpl(configs, runner,
                 tenants, json, catalog, null,
@@ -231,7 +236,7 @@ abstract class ScheduleTestSupport {
         reportApi = (AiBotReportController) reporting.getProxy();
         queue = transactional(new BotQueue(access, clock, bots, executions, reports, mock(CostAdmission.class)));
         service = transactional(new BotService(access, clock, queue, bots, executions));
-        botSource = new BotWorker(bots, executions, clock, queue, access, runtime);
+        botSource = new BotWorker(bots, executions, clock, queue, access, runtime, github);
         worker = new ScheduleDispatcher(List.of(botSource), Runnable::run);
         var secured = new ProxyFactory(new AiBotController(service, queue, access));
         secured.setProxyTargetClass(true);
@@ -241,7 +246,7 @@ abstract class ScheduleTestSupport {
     }
 
     Settings settings(int revision, int limit) {
-        return new Settings("流程巡检", CODE, "09:00", 1, "22:00", "08:00", limit, revision);
+        return new Settings("流程巡检", CODE, "09:00", 1, "22:00", "08:00", limit, revision, null, null);
     }
 
     AgentGraphRunner graph(AiAgentConfigMapper configs, AiAgentRunStepMapper steps, ToolRegistry tools) {

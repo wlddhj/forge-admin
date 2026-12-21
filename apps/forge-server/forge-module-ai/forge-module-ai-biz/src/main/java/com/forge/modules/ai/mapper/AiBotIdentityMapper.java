@@ -1,11 +1,13 @@
 package com.forge.modules.ai.mapper;
 
+import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.dto.agent.BotIdentityDtos.Save;
 import com.forge.modules.ai.dto.agent.BotIdentityDtos.Stored;
 import com.forge.modules.ai.dto.agent.BotIdentityDtos.Usage;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.time.LocalDateTime;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -36,8 +38,11 @@ public interface AiBotIdentityMapper {
     /** 按上海日期批量统计非空身份集合，列表和准入共用相同口径。 */
     List<Usage> usage(@Param("tenant") long tenant, @Param("ids") List<Long> ids, @Param("day") LocalDate day);
 
-    /** 先写 PENDING 审计占用一次额度，系统身份为 0，发起管理员只记录到创建人。 */
+    /** 仅在准入事务内锁定仍可采样的巡检。返回库内截止时刻，供等待身份锁结束后再次判断是否超时。 */
+    LocalDateTime lockAttempt(@Param("tenant") long tenant, @Param("row") AiBotExecution row);
+
+    /** 先写 PENDING 审计占用一次额度，系统身份为 0，发起管理员只记录到创建人。人工验证的 execution 为空。 */
     int begin(@Param("tenant") long tenant, @Param("actor") long actor, @Param("identity") Stored identity,
               @Param("day") LocalDate day, @Param("key") String key, @Param("service") String service,
-              @Param("tool") String tool);
+              @Param("tool") String tool, @Param("execution") Long execution);
 }

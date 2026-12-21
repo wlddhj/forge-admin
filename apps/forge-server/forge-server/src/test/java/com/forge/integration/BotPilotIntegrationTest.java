@@ -61,7 +61,7 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         assertEquals("USED", result.budgetState());
         assertEquals(1, job().occupied());
         assertEquals(1, api.history(id, 1, 20).getData().getTotal());
-        assertTrue(access.canUse(id));
+        assertTrue(access.canUse(id, result.id()));
         var draft = api.draft(id, result.id()).getData();
         assertTrue(draft.contains("采购审批") && draft.contains("1 件") && !draft.contains("乙租户"));
         var run = runs.selectById(result.runId());
@@ -72,7 +72,7 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_todo", Integer.class));
         assertEquals(REQUESTER, UserContext.getCurrentUserId());
         when(users.getById(REQUESTER)).thenReturn(null);
-        assertFalse(access.canUse(id));
+        assertFalse(access.canUse(id, result.id()));
         assertThrows(BusinessException.class, () -> api.draft(id, result.id()));
     }
 
@@ -238,9 +238,9 @@ class BotPilotIntegrationTest extends ScheduleTestSupport {
         assertThrows(BusinessException.class, () -> api.update(id, settings(1, 2)));
         assertThrows(BusinessException.class, () -> api.toggle(id, new Switch(1, true)));
         assertThrows(BusinessException.class, () -> api.create(new Settings("坏配置", CODE, "10:00", 1,
-                "10:00", "10:00", 1, 0)));
+                "10:00", "10:00", 1, 0, null, null)));
         assertThrows(BusinessException.class, () -> api.create(new Settings("换入口", "conversational-assistant",
-                "10:00", 1, null, null, 1, 0)));
+                "10:00", 1, null, null, 1, 0, null, null)));
     }
 
     @Test

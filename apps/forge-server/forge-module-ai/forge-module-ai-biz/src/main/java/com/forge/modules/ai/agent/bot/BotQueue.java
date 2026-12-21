@@ -59,6 +59,14 @@ public class BotQueue {
         if (revision != bot.getRevision()) throw new BusinessException(409, "岗位已更新，请刷新后重试");
     }
 
+    /** 不允许把旧仓库的结果或重试窗口转移到后来绑定的服务身份或授权版本。 */
+    static void requireBinding(AiBot bot, AiBotExecution row) {
+        if (!Objects.equals(bot.getIdentityId(), row.getIdentityId())
+                || !Objects.equals(bot.getIdentityRevision(), row.getIdentityRevision())) {
+            throw new BusinessException(409, "岗位服务身份或授权已变化，请重新试跑");
+        }
+    }
+
     AiBotExecution get(AiBot bot, long id) {
         var row = records.selectOne(scope(bot).eq(AiBotExecution::getId, id));
         if (row == null) throw new BusinessException(404, "巡检记录不存在");
@@ -75,11 +83,18 @@ public class BotQueue {
         var bot = access.owned(id, true);
         version(bot, revision);
         var now = clock.now();
-        var window = retryId == null ? new Window(now.truncatedTo(ChronoUnit.MINUTES), 1, MANUAL)
-                : Window.retry(get(bot, retryId));
+        var previous = retryId == null ? null : get(bot, retryId);
+        if (previous != null) requireBinding(bot, previous);
+        var window = previous == null ? new Window(now.truncatedTo(ChronoUnit.MINUTES), 1, MANUAL)
+                : Window.retry(previous);
+        // 即使本分钟已经提交，也不能用旧岗位结果代替新身份的试跑。
+        if (BotAccess.project(bot)) access.asOperator(bot, false, () -> true);
         var existing = find(bot, window.time(), window.attempt());
-        if (existing != null) return existing.getId();
-        access.asOwner(bot, false, template -> true);
+        if (existing != null) {
+            requireBinding(bot, existing);
+            return existing.getId();
+        }
+        if (!BotAccess.project(bot)) access.asOperator(bot, false, () -> true);
         return reserve(bot, window, now);
     }
 
@@ -119,6 +134,8 @@ public class BotQueue {
         ScheduleLifecycle.enqueue(row, bot.getTenantId(), window, now, skip);
         row.setBotId(bot.getId());
         row.setOwnerId(bot.getOwnerId());
+        row.setIdentityId(bot.getIdentityId());
+        row.setIdentityRevision(bot.getIdentityRevision());
         row.setRevision(bot.getRevision());
         row.setBudgetDay(now.toLocalDate());
         row.setBudgetState(skip == null ? RESERVED : RELEASED);
@@ -145,7 +162,9 @@ public class BotQueue {
             return null;
         }
         if (!RESERVED.equals(row.getBudgetState())) throw new BusinessException("缺少预留额度");
-        if (!ScheduleLifecycle.claim(row, now, 120)) return null;
+        // 最多三次独立 MCP 查询，每个服务上限 60 秒，另外留出模型与收尾时间。
+        requireBinding(bot, row);
+        if (!ScheduleLifecycle.claim(row, now, BotAccess.project(bot) ? 240 : 120)) return null;
         persist(row);
         return new Claim(bot, row);
     }
@@ -171,6 +190,7 @@ public class BotQueue {
     /** 工具执行前重读当前记录，不接受工作线程内的旧状态。 */
     AiBotExecution running(AiBot bot, long id) {
         var row = get(bot, id);
+        requireBinding(bot, row);
         ScheduleLifecycle.requireRunning(row, clock.now());
         return row;
     }
@@ -190,7 +210,7 @@ public class BotQueue {
         }
         end(row, draft == null ? FAILED : SUCCEEDED, message, draft);
         // 只登记成功周期的事件，和草稿一起提交。权限复核、提审及投递在后续独立事务内进行。
-        if (draft != null && claim.scheduled()) reports.completed(bot, row, metric);
+        if (draft != null && claim.scheduled() && !BotAccess.project(bot)) reports.completed(bot, row, metric);
         if (pause && ACTIVE.equals(bot.getState()) && Objects.equals(row.getRevision(), bot.getRevision())) {
             changeState(bot, false);
         }
@@ -224,7 +244,7 @@ public class BotQueue {
         version(bot, revision);
         if (enabled == ACTIVE.equals(bot.getState())) return;
         if (enabled) {
-            access.asOwner(bot, true, template -> true);
+            access.asOperator(bot, true, () -> true);
         } else {
             var current = active(bot);
             if (current != null && SCHEDULE.equals(current.getTriggerType())) {

@@ -12,15 +12,19 @@ import lombok.EqualsAndHashCode;
 
 import java.time.LocalDateTime;
 
-/** BOT 租户岗位实例。试点中不允许更换租户或执行人。 */
+/** BOT 租户岗位实例。租户及负责人固定，服务身份单独绑定。 */
 @Data
 @EqualsAndHashCode(callSuper = true)
 @TableName("ai_bot")
 public class AiBot extends TenantBaseDO {
     @TableId(type = IdType.AUTO)
     private Long id;
-    /** 负责人兼执行用户，取当前登录人。 */
+    /** 负责人用于管理岗位及归集费用，GitHub 查询只使用服务身份。 */
     private Long ownerId;
+    /** GitHub 岗位绑定的不可登录身份，流程巡检为空。 */
+    private Long identityId;
+    /** 已确认的授权版本。每个尝试冻结原值，禁止改配后读取旧授权下的结果。 */
+    private Integer identityRevision;
     /** 岗位模板编码，对应受控业务 Agent。 */
     private String templateCode;
     /** 本人设置的岗位名称。 */

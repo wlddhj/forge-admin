@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
+# 7B-2 检查岗位和尝试的可空身份快照、MCP 调用去重及升级兼容性。
 # 7B-1 验证身份与调用预算的表、授权、历史数据及重复升级。
 # 7A 核对向导来源字段可重复迁移，既有配置保持空值。
 # 6F-3 检查旧运行兼容、原运行重试唯一性和重复升级。
@@ -151,6 +152,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261220-ai-bot-github.sql "$ai_migrations/V2026122004__ai_bot_github.sql"
 cmp sql/upgrade-20261220-ai-bot-identity.sql "$ai_migrations/V2026122003__ai_bot_identity.sql"
 cmp sql/upgrade-20261220-ai-agent-creation.sql "$ai_migrations/V2026122002__ai_agent_creation.sql"
 cmp sql/upgrade-20261220-ai-chat-retry.sql "$ai_migrations/V2026122001__ai_chat_retry.sql"
@@ -185,7 +187,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -236,6 +238,12 @@ for database in agent_fresh agent_upgrade; do
     sql "$database" < "$ai_migrations/V2026122003__ai_bot_identity.sql"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call c JOIN ai_bot_identity i ON c.bot_identity_id=i.id AND c.tenant_id=i.tenant_id
         WHERE c.user_id=0 AND c.create_by=71 AND c.bot_revision=1 AND c.budget_date='2026-12-20' AND c.result_code='PENDING'"
+    sql "$database" -e "UPDATE ai_mcp_call SET bot_execution_id=11,remote_tool='list_issues' WHERE request_key='bot-pending'"
+    sql "$database" < "$ai_migrations/V2026122004__ai_bot_github.sql"
+    sql "$database" -e "INSERT IGNORE INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,result_code,bot_execution_id,remote_tool)
+        VALUES (7,0,'duplicate-attempt','MCP_BOT','PENDING',11,'list_issues')"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE tenant_id=7 AND bot_execution_id=11"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE request_key='legacy-trace' AND bot_execution_id IS NULL"
     sql "$database" -e "DELETE FROM ai_mcp_call WHERE request_key='bot-pending'"
     assert_sql "$database" '0:3' "SELECT CONCAT(enabled,':',daily_limit) FROM ai_bot_identity WHERE tenant_id=7 AND identity_name='pilot'"
     assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_mcp_call WHERE bot_identity_id IS NULL AND bot_revision IS NULL AND budget_date IS NULL"
@@ -388,6 +396,8 @@ INSERT INTO ai_bot_execution(tenant_id,bot_id,owner_id,window_time,attempt_no,tr
 VALUES (7,1,71,NOW(),1,'MANUAL',1,'QUEUED',CURRENT_DATE,'RESERVED',3,NOW());
 SQL
     sql "$database" < "$ai_migrations/V2026121606__bot_pilot.sql"
+    assert_sql "$database" 1 "SELECT COUNT(*) FROM ai_bot b JOIN ai_bot_execution e ON e.bot_id=b.id AND e.tenant_id=b.tenant_id
+        WHERE b.identity_id IS NULL AND b.identity_revision IS NULL AND e.identity_id IS NULL AND e.identity_revision IS NULL"
     assert_sql "$database" 'PAUSED:RESERVED' "SELECT CONCAT(b.state,':',e.budget_state) FROM ai_bot b JOIN ai_bot_execution e ON e.bot_id=b.id AND e.tenant_id=b.tenant_id"
     assert_sql "$database" 8 "SELECT COUNT(*) FROM sys_menu m JOIN sys_role_menu r ON m.id=r.menu_id WHERE r.role_id=1 AND m.permission LIKE 'ai:bot:%'"
     assert_sql "$database" 14 "SELECT COUNT(*) FROM sys_dict_data WHERE dict_type IN ('ai_bot_state','ai_bot_execution_state','ai_bot_trigger','ai_bot_budget_state')"

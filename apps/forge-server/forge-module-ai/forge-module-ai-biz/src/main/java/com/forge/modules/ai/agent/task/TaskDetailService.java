@@ -86,7 +86,7 @@ public class TaskDetailService {
                 && (source != Source.JOB || anchor.runId() == null || "RUNNING".equals(anchor.runState()));
         // 岗位的管理权仅够取消在途结果。重试和草稿还依赖当前业务数据与工具授权。
         boolean useBot = source == Source.BOT && manage && permissions.contains("ai:agent:run")
-                && ("FAILED".equals(row.state()) || "SUCCEEDED".equals(row.state())) && bots.canUse(row.targetId());
+                && ("FAILED".equals(row.state()) || "SUCCEEDED".equals(row.state())) && bots.canUse(row.targetId(), row.recordId());
         boolean retry = manage && "FAILED".equals(anchor.originalState())
                 && (source != Source.BOT || useBot)
                 && (source == Source.TASK || !attempts.isEmpty() && attempts.getLast().recordId() == row.recordId());

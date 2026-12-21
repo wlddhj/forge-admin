@@ -57,7 +57,7 @@ import type { TaskDetail, TaskKey, TaskRow } from '@/api/ai/taskCenter'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
 import { formatDateTime } from '@/utils/dateFormat'
-import { actor, elapsed } from '../presentation'
+import { actor, elapsed, isProjectInspection } from '../presentation'
 import { useTaskDetail } from '../useTaskDetail'
 import TaskActions from './TaskActions.vue'
 import TaskStage from './TaskStage.vue'
@@ -107,6 +107,17 @@ async function execute(action: 'retry' | 'cancel', snapshot: TaskDetail) {
   }
 }
 
+// 仅 GitHub 巡检会重新消耗服务身份额度，按当前详情说明取消与重试的影响。
+function confirmMessage(row: TaskRow, cancel: boolean) {
+  if (isProjectInspection(row)) {
+    return cancel ? '确认取消巡检？已计入的 MCP 调用和模型用量仍会保留。'
+      : '在原窗口重新巡检？将按原授权重新查询 GitHub 公开仓库，消耗 MCP 额度并可能产生模型费用。'
+  }
+  if (cancel) return '确认取消这次任务？已经发出的模型调用仍可能产生用量。'
+  return row.source === 'TASK' ? '从已保存的进度继续执行？没有检查点时将从头执行。'
+    : '使用当前配置，在原时间窗口新增一次尝试？'
+}
+
 // 用户确认期间可能已切换身份或接收终态。丢弃过期确认，写入冲突时同样重新拉取原记录。
 async function submit(action: 'retry' | 'cancel') {
   const target = current.value
@@ -114,9 +125,7 @@ async function submit(action: 'retry' | 'cancel') {
   if (busy.value || !target || !snapshot?.actions[action]) return
   busy.value = true
   const cancel = action === 'cancel'
-  const message = cancel ? '确认取消这次任务？已经发出的模型调用仍可能产生用量。'
-    : target.source === 'TASK' ? '从已保存的进度继续执行？没有检查点时将从头执行。'
-      : '使用当前配置，在原时间窗口新增一次尝试？'
+  const message = confirmMessage(snapshot.row, cancel)
   try {
     await ElMessageBox.confirm(message, cancel ? '取消任务' : '重试任务', {
       confirmButtonText: cancel ? '确认取消' : '确认重试', cancelButtonText: '返回', type: 'warning'

@@ -16,6 +16,7 @@ import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.modules.ai.agent.application.ApplicationCatalog;
 import com.forge.modules.ai.agent.application.ApplicationService;
 import com.forge.modules.ai.agent.assistant.AssistantService;
+import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.tools.AgentAccessPolicy;
@@ -113,9 +114,9 @@ class ApplicationCenterIntegrationTest {
         var members = session.getMapper(AiAgentTeamMemberMapper.class);
         var agents = new AgentCatalog(List.of(new WorkflowBacklogAgent(new WorkflowBacklogTool(instances)),
                 new WorkflowDiagnosisAgentAdapter(null), new ContractReviewAgent(new ObjectMapper()),
-                new ContractTemplateDraftAgent()), configs, new ObjectMapper());
+                new ContractTemplateDraftAgent(), new GitHubProjectAgent()), configs, new ObjectMapper());
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, members, tenants, null);
-        var bots = new BotAccess(tenants, null, null, configs, agents, policy, null);
+        var bots = new BotAccess(tenants, null, null, configs, agents, policy, null, null);
         var catalog = new ApplicationCatalog(tenants, configs, session.getMapper(AiAgentTeamMapper.class), members,
                 agents, bots, policy);
         var service = new ProxyFactory(new ApplicationService(catalog, session.getMapper(AiApplicationPreferenceMapper.class)));
@@ -262,6 +263,18 @@ class ApplicationCenterIntegrationTest {
         db.update("UPDATE ai_agent_config SET status=0 WHERE id=7");
         assertFalse(keys().contains("business:workflow-callback-diagnosis"));
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM ai_agent_run", Integer.class));
+    }
+
+    @Test
+    void projectTemplateRequiresIdentityAdministrationAndDoesNotReadRepository() {
+        db.update("INSERT INTO ai_agent_config(id,agent_code,agent_name,graph_key,execution_mode,status) "
+                + "VALUES(90,'github-project-inspection','项目巡检','conversational-assistant','BUSINESS',1)");
+        login(7, 71, ACCESS, "ai:bot:query", "ai:bot:edit", "ai:mcp:query", "ai:mcp:manage");
+        assertFalse(keys().contains("template:github-project-inspection"));
+        login(7, 71, ACCESS, "ai:bot:query", "ai:bot:edit", "ai:mcp:query", "ai:mcp:manage", "ai:bot:identity");
+        assertTrue(keys().contains("template:github-project-inspection"));
+        api.visit(new Visit("template:github-project-inspection"));
+        verifyNoInteractions(instances);
     }
 
     @Test

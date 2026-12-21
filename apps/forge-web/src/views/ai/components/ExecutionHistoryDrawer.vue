@@ -12,7 +12,8 @@
       </div>
       <el-button :loading="loading" :disabled="acting" @click="load()">刷新</el-button>
     </div>
-    <p v-if="bot" class="note">按时间倒序展示。重试沿用原窗口，重新查询当前数据。排队时预留 1 次，启动后计入当日额度。</p>
+    <p v-if="project" class="note">每次尝试按原窗口重新抽样，已发出的 MCP 调用计次。全部查询成功后才启动模型。更换绑定后旧结果不可读。</p>
+    <p v-else-if="bot" class="note">按时间倒序展示。重试沿用原窗口，重新查询当前数据。排队时预留 1 次，启动后计入当日额度。</p>
     <p v-else class="note">按提交时间倒序。需要审批时请在人工待办处理，审批后这里会自动更新。有明细权限时可点击运行编号查看结果。</p>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <div v-loading="loading" class="log">
@@ -31,6 +32,7 @@
           </template>
           <template v-if="bot && 'budgetState' in item">
             <span>配置 v{{ item.revision }}</span>
+            <span v-if="item.identityId">身份 #{{ item.identityId }} · v{{ item.identityRevision }}</span>
             <span>当日上限 {{ item.dailyLimit }} 次</span>
             <dict-value :dict-type="DICT_TYPE.AI_BOT_BUDGET_STATE" :value="item.budgetState" />
           </template>
@@ -44,11 +46,11 @@
             运行 #{{ item.runId }}
           </el-button>
           <span v-else-if="!bot && item.runId" class="meta">运行 #{{ item.runId }} · 仅摘要</span>
-          <el-button v-if="bot && item.state === 'SUCCEEDED' && canRun" type="primary" link
+          <el-button v-if="bot && item.state === 'SUCCEEDED' && canRun && sameBinding(item)" type="primary" link
             :loading="draftLoading === item.id" @click="view(item)">
-            {{ expanded === item.id ? '收起草稿' : '查看草稿' }}
+            {{ expanded === item.id ? '收起' : '查看' }}{{ project ? '结果' : '草稿' }}
           </el-button>
-          <el-button v-if="item.state === 'FAILED' && item.retryable && !item.approvalHandoff && canRun" type="primary" link :disabled="acting"
+          <el-button v-if="item.state === 'FAILED' && item.retryable && !item.approvalHandoff && canRun && sameBinding(item)" type="primary" link :disabled="acting"
             @click="act(item, true)">
             重试
           </el-button>
@@ -59,7 +61,7 @@
         </div>
         <!-- 业务名称是外部数据，只按纯文本排版，收起即清除。 -->
         <section v-if="expanded === item.id" class="draft">{{ draft }}</section>
-        <el-button v-if="expanded === item.id && bot && canRun && hasPermission('ai:bot:report')" class="submit"
+        <el-button v-if="expanded === item.id && bot && !project && canRun && hasPermission('ai:bot:report')" class="submit"
           size="small" type="primary" plain @click="reporting = true">
           提交汇报审批
         </el-button>
@@ -68,7 +70,7 @@
     <template #footer>
       <TablePagination v-if="total" v-model:page-num="pageNum" v-model:page-size="pageSize" :total="total" @change="load()" />
     </template>
-    <BotReportDialog v-if="reporting && expanded != null && row && isBot(row) && canRun && hasPermission('ai:bot:report')"
+    <BotReportDialog v-if="!project && reporting && expanded != null && row && isBot(row) && canRun && hasPermission('ai:bot:report')"
       v-model="reporting"
       :row="row" :execution-id="expanded" />
     <RunDetailDrawer ref="runDrawer" />
@@ -85,6 +87,7 @@ import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import { formatDateTime } from '@/utils/dateFormat'
 import BotReportDialog from '../bot/components/BotReportDialog.vue'
+import { canQueryProject, GITHUB_PROJECT } from '../bot/projectAccess'
 import RunDetailDrawer from '../agent/run/components/RunDetailDrawer.vue'
 
 /** 共用执行记录抽屉。传入原岗位或任务行，按来源隔离权限、接口和展示。执行变化后通知父页刷新。 */
@@ -93,6 +96,13 @@ const isBot = (row: Target): row is BotJob => 'botName' in row
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ row?: Target }>()
 const bot = computed(() => !!props.row && isBot(props.row))
+const project = computed(() => !!props.row && isBot(props.row) && props.row.templateCode === GITHUB_PROJECT)
+// 原绑定变更后不提供旧结果或重试入口，服务端仍按已保存快照复核权限。
+function sameBinding(item: ExecutionSummary | BotExecution) {
+  const row = props.row
+  return !project.value || (!!row && isBot(row) && 'identityId' in item && item.identityId != null
+    && String(item.identityId) === String(row.identityId) && item.identityRevision === row.identityRevision)
+}
 const title = computed(() => {
   const row = props.row
   if (!row) return ''
@@ -117,7 +127,8 @@ const pending = (item: ExecutionSummary) => active(item) || (item.state === 'WAI
 const canCancel = computed(() => bot.value
   ? hasPermission('ai:bot:run')
   : hasPermission('ai:agent:query') && hasPermission('ai:agent:job:run'))
-const canRun = computed(() => canCancel.value && (!bot.value || hasPermission('ai:agent:run')))
+const canRun = computed(() => canCancel.value && (!bot.value || hasPermission('ai:agent:run'))
+  && (!project.value || canQueryProject()))
 let timer: ReturnType<typeof setTimeout> | undefined
 let requestId = 0
 let draftId = 0
@@ -217,7 +228,8 @@ async function act(item: ExecutionSummary, retry: boolean) {
   try {
     const actionName = (retry ? '重试' : '取消') + (isBot(row) ? '巡检' : '执行')
     const prompt = retry
-      ? '将使用当前配置重新执行，可能产生模型费用。确认重试吗？'
+      ? project.value ? '将重新查询当前公开仓库样本，消耗 MCP 额度并可能产生模型费用。确认重试吗？'
+        : '将使用当前配置重新执行，可能产生模型费用。确认重试吗？'
       : '已发出的请求和已执行的操作无法撤回。确认取消吗？'
     const confirmed = await ElMessageBox.confirm(prompt, actionName).then(() => true, () => false)
     if (!confirmed || current !== session) return

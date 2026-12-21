@@ -221,17 +221,19 @@ public class McpService {
     }
 
     /** BOT 准入已同事务登记审计与租户限流。只允许公开仓库双核验，绝不借用个人审批或重复扣减配额。 */
-    Outcome botTrial(BotIdentityService.Permit permit, Runnable guard) {
+    Outcome botQuery(BotIdentityService.Permit permit, Runnable guard, Consumer<String> collect) {
         var row = permit.service();
         var tool = permit.tool();
         try (var trace = new McpTrace()) {
             return audited(permit.tenant(), permit.key(), "MCP_BOT", null, () -> {
                 McpTrace.bind(tool.form().agentCode());
                 var checked = McpArguments.validate(McpAdapters.resolve(row.endpoint()), tool, Map.of("perPage", 1));
-                invoke(permit.tenant(), row, tool, checked, true, guard, () -> directory.token(permit.tenant(), row));
+                var response = invoke(permit.tenant(), row, tool, checked, true, guard, () -> directory.token(permit.tenant(), row));
+                // 在审计内完成结构校验，损坏或截断的响应不能记为成功。手动验证不提取业务数据。
+                if (collect != null) collect.accept(response.message());
                 // 验证只报告授权可用性，不把外部正文带回管理端或交给模型。
                 return new Outcome(true, "只读验证成功，已计入今日额度");
-            }, trace);
+            }, trace, collect != null);
         }
     }
 
@@ -322,11 +324,12 @@ public class McpService {
         try (var trace = new McpTrace()) {
             if (mapper.beginCall(tenant, UserContext.getCurrentUserId(), key, tool, service, remoteTool,
                     origin == null ? null : origin.runId()) != 1) throw auditError();
-            return audited(tenant, key, tool, origin, work, trace);
+            return audited(tenant, key, tool, origin, work, trace, false);
         }
     }
 
-    private Outcome audited(long tenant, String key, String tool, Origin origin, Supplier<Outcome> work, McpTrace trace) {
+    private Outcome audited(long tenant, String key, String tool, Origin origin, Supplier<Outcome> work,
+                            McpTrace trace, boolean patrol) {
         String result = Reason.UNAVAILABLE.name();
         String timeoutDetail = null;
         try {
@@ -337,6 +340,11 @@ public class McpService {
             result = failure.reason.name();
             timeoutDetail = failure.timeoutDetail;
             trace.limitedUntil(failure.retryEpochSecond());
+            // 仓库转私有、编号变化或凭据被撤销时阻止后续周期。finally 仍保存本次失败和用量。
+            if (patrol && (failure.reason == Reason.DENIED || failure.reason == Reason.CREDENTIAL
+                    || failure.reason == Reason.DISABLED)) {
+                throw new BusinessException(403, "GitHub 仓库或服务授权已失效");
+            }
             // 仓库核验与 MCP 请求可能使用不同的域名。只在本轮提示中区分，审计沿用本地分类。
             if (failure.verificationHost != null) return missing(tool, failure.reason, failure.verificationMessage());
             if (timeoutDetail != null) return missing(tool, failure.reason, timeoutDetail + "，已耗时 " + trace.elapsed() + " 毫秒");

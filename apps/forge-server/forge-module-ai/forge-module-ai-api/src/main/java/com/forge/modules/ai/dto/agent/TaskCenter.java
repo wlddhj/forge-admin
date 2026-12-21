@@ -64,7 +64,7 @@ public final class TaskCenter {
 
     /**
      * recordId 是来源表的原编号。业务任务保留类型、范围和对象键，调度保留所属任务或岗位编号、
-     * 窗口与尝试号。runId 仅为当前有权打开的运行。正文、草稿、输入和检查点均不进入列表。
+     * 窗口与尝试号。BOT 的 taskType 为岗位模板编码，不暴露仓库或工具。runId 仅为当前有权打开的运行。正文、草稿、输入和检查点均不进入列表。
      */
     public record Row(String source, String state, LocalDateTime createdAt, long recordId,
                       String title, String stage, LocalDateTime finishedAt, Integer completed, Integer total,

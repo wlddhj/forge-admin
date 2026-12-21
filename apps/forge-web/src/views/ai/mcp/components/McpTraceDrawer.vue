@@ -29,6 +29,9 @@
           <dt>调用类型</dt><dd>{{ toolName(detail.call.toolCode) }}</dd>
           <template v-if="detail.call.botIdentityId">
             <dt>服务身份</dt><dd>BOT #{{ detail.call.botIdentityId }} · 授权版本 {{ detail.call.botRevision }}</dd>
+            <template v-if="detail.call.botExecutionId">
+              <dt>巡检尝试</dt><dd>#{{ detail.call.botExecutionId }}</dd>
+            </template>
           </template>
           <template v-if="detail.repository">
             <dt>目标仓库</dt><dd>{{ detail.repository }}</dd>

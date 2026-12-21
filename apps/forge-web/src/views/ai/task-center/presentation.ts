@@ -1,4 +1,5 @@
 import type { TaskRow, TaskView } from '@/api/ai/taskCenter'
+import { GITHUB_PROJECT } from '../bot/projectAccess'
 
 /** 角标按同一筛选条件读取，任务可能同时出现在本人、状态和调度视图。 */
 export const views: { id: TaskView; label: string; hint: string }[] = [
@@ -9,6 +10,11 @@ export const views: { id: TaskView; label: string; hint: string }[] = [
   { id: 'COMPLETED', label: '已完成', hint: '仅显示已成功结束的任务' },
   { id: 'SCHEDULED', label: '定时执行记录', hint: '租户定时任务与本人 BOT 的执行记录，同一窗口的重试按尝试号区分' }
 ]
+
+/** 仅依赖服务端固定的来源与模板，不从用户可编辑的任务名称猜测查询范围。 */
+export function isProjectInspection(row: TaskRow) {
+  return row.source === 'BOT' && row.taskType === GITHUB_PROJECT
+}
 
 /** 租户任务始终无个人身份，即使本次由用户手动触发。 */
 export function actor(source: TaskRow['source']) {

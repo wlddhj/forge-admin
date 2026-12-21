@@ -145,7 +145,7 @@ class TaskCenterIntegrationTest {
                 """);
         db.update("""
                 INSERT INTO ai_bot(id,tenant_id,owner_id,template_code,bot_name,first_time,interval_hours,daily_limit)
-                VALUES(11,7,71,'sample','我的岗位','09:00',24,1)
+                VALUES(11,7,71,'github-project-inspection','我的岗位','09:00',24,1)
                 """);
         db.update("""
                 INSERT INTO ai_bot_execution(id,tenant_id,owner_id,bot_id,window_time,attempt_no,trigger_type,state,deadline_time,
@@ -174,6 +174,8 @@ class TaskCenterIntegrationTest {
         assertEquals(2, job.attempts().size());
         assertEquals(List.of(102L), job.runIds());
         assertTrue(detail(Source.JOB, 1, "").runIds().isEmpty());
+        assertEquals("github-project-inspection", all.records().getFirst().taskType());
+        assertEquals("github-project-inspection", detail(Source.BOT, 1, "").row().taskType());
         assertEquals(List.of(103L), detail(Source.BOT, 1, "").runIds());
         assertFalse(detail(Source.BOT, 1, "").actions().draft());
         var retry = all.records().get(1);
@@ -399,7 +401,7 @@ class TaskCenterIntegrationTest {
         assertFalse(detail(Source.BOT, 1, "").actions().retry());
         login(7, 71, ACCESS, BOT, "ai:bot:run", "ai:agent:run");
         assertFalse(detail(Source.BOT, 1, "").actions().retry());
-        when(bots.canUse(11L)).thenReturn(true);
+        when(bots.canUse(11L, 1L)).thenReturn(true);
         var retry = detail(Source.BOT, 1, "").actions();
         assertTrue(retry.retry());
         assertEquals(1, retry.revision());

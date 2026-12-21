@@ -10,6 +10,7 @@ export function applicationPath(key: string): string | undefined {
   if (/^(agent|team):[1-9]\d*$/.test(key)) return '/ai/chat'
   switch (key) {
     case 'bot:mine':
+    case 'template:github-project-inspection':
     case 'template:workflow-backlog-inspection': return '/ai/bot'
     case 'business:contract-review': return '/contract/contract'
     case 'business:contract-template-draft': return '/contract/template'

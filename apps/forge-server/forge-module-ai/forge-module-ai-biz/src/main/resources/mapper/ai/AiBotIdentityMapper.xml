@@ -33,10 +33,18 @@
         <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         GROUP BY bot_identity_id
     </select>
+    <!-- 先锁尝试再锁身份，避免取消已提交后才为旧任务扣费。仅在本地准入事务中持锁。 -->
+    <select id="lockAttempt" resultType="java.time.LocalDateTime" flushCache="true" useCache="false">
+        SELECT deadline_time FROM ai_bot_execution
+        WHERE tenant_id=#{tenant} AND deleted=0 AND id=#{row.id} AND bot_id=#{row.botId} AND owner_id=#{row.ownerId}
+          AND identity_id=#{row.identityId} AND identity_revision=#{row.identityRevision} AND budget_day=#{row.budgetDay}
+          AND state='RUNNING' AND budget_state='RESERVED' AND run_id IS NULL
+        FOR UPDATE
+    </select>
     <insert id="begin">
         INSERT INTO ai_mcp_call(tenant_id,user_id,request_key,tool_code,service_code,remote_tool,result_code,
-            bot_identity_id,bot_revision,budget_date,create_by,update_by)
+            bot_identity_id,bot_revision,bot_execution_id,budget_date,create_by,update_by)
         VALUES(#{tenant},0,#{key},'MCP_BOT',#{service},#{tool},'PENDING',#{identity.id},#{identity.revision},
-            #{day},#{actor},#{actor})
+            #{execution},#{day},#{actor},#{actor})
     </insert>
 </mapper>

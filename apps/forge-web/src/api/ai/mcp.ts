@@ -17,6 +17,8 @@ export interface McpCall {
   /** 仅 BOT 调用记录服务身份编号与本次确认的授权版本。 */
   botIdentityId?: string | null
   botRevision?: number | null
+  /** 巡检尝试编号。手动验证没有此编号。 */
+  botExecutionId?: string | null
   remoteTool?: string | null
   serviceCode: string | null
   resultCode: string

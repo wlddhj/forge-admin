@@ -41,6 +41,7 @@ const style = computed(() => {
   }
   switch (key) {
     case 'bot:mine': return { icon: Calendar, tone: 'teal', action: '查看岗位' }
+    case 'template:github-project-inspection':
     case 'template:workflow-backlog-inspection': return { icon: AlarmClock, tone: 'green', action: '新建岗位' }
     case 'business:contract-review': return { icon: DocumentChecked, tone: 'orange', action: '选择合同' }
     case 'business:contract-template-draft': return { icon: EditPen, tone: 'violet', action: '起草模板' }

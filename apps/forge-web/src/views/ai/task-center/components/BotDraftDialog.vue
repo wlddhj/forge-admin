@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" :title="row.title + ' · 巡检草稿'" width="min(650px, 94vw)" append-to-body destroy-on-close>
+  <el-dialog v-model="visible" :title="row.title + (isProjectInspection(row) ? ' · 巡检结果' : ' · 巡检草稿')" width="min(650px, 94vw)" append-to-body destroy-on-close>
     <div v-loading="loading" class="draft">{{ text }}</div>
     <template #footer><el-button @click="visible = false">关闭</el-button></template>
   </el-dialog>
@@ -9,6 +9,7 @@
 import { ref, watch } from 'vue'
 import { botApi } from '@/api/ai/bot'
 import type { TaskRow } from '@/api/ai/taskCenter'
+import { isProjectInspection } from '../presentation'
 
 defineOptions({ name: 'BotDraftDialog' })
 const visible = defineModel<boolean>({ required: true })

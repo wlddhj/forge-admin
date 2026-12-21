@@ -7,11 +7,12 @@ import BotFormDialog from '../BotFormDialog.vue'
 import ExecutionHistoryDrawer from '../../../components/ExecutionHistoryDrawer.vue'
 
 const api = vi.hoisted(() => ({
-  templates: vi.fn(), save: vi.fn(), history: vi.fn(), draft: vi.fn(),
+  list: vi.fn(), templates: vi.fn(), save: vi.fn(), history: vi.fn(), draft: vi.fn(),
   retry: vi.fn(), cancel: vi.fn(), hasPermission: vi.fn()
 }))
 vi.mock('@/api/ai/agent', () => ({ agentJobApi: {} }))
 vi.mock('@/api/ai/bot', () => ({ botApi: api }))
+vi.mock('@/api/ai/botIdentity', () => ({ botIdentityApi: api }))
 vi.mock('@/directives/permission', () => ({ hasPermission: api.hasPermission }))
 vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { username: '本人' } }) }))
 vi.mock('../../../agent/run/components/RunDetailDrawer.vue', () => ({ default: { template: '<span />' } }))
@@ -27,6 +28,11 @@ const event: BotExecution = {
   attemptNo: 1, retryable: false, triggerType: 'MANUAL', state: 'SUCCEEDED', budgetState: 'USED', dailyLimit: 3,
   runId: '9007199254740997', message: '已生成', revision: 4
 }
+const project = { code: 'github-project-inspection', name: 'GitHub 项目巡检', description: '定时抽样', toolName: 'GitHub 公开仓库', timeoutSeconds: 30 }
+const binding = { code: 'mcp_list_commits_0123456789abcdef0123', serviceRevision: 1 }
+const identity = { id: '9007199254740988', name: '研发日报', revision: 3, dailyLimit: 10, used: 4, enabled: true, bindings: [binding] }
+const projectJob = { ...job, templateCode: project.code, templateName: project.name, identityId: identity.id, identityRevision: 3 }
+const options = [{ binding, repository: 'example/project', title: '提交记录', authenticatedVerification: true }]
 const shell = { template: '<div><slot /><footer><slot name="footer" /></footer></div>' }
 const global = {
   plugins: [ElementPlus],
@@ -44,6 +50,76 @@ describe('BOT 巡检', () => {
     api.history.mockResolvedValue({ list: [event], total: 1 })
   })
   afterEach(() => { vi.restoreAllMocks() })
+
+  it('应用中心打开 GitHub 新建页不默认授权，手选后仅提交服务身份编号和版本', async () => {
+    api.list.mockResolvedValue({ online: true, list: [identity, { ...identity, id: '5', enabled: false }], options })
+    const form = mount(BotFormDialog, { props: { modelValue: true, initialTemplate: project }, global })
+    await flushPromises()
+    expect(api.templates).not.toHaveBeenCalled()
+    await click(form, '保存岗位')
+    expect(api.save).not.toHaveBeenCalled()
+    const picker = form.findAllComponents({ name: 'ElSelect' })[1]
+    picker.vm.$emit('update:modelValue', identity.id)
+    picker.vm.$emit('change', identity.id)
+    await flushPromises()
+    expect(form.text()).toContain('example/project')
+    expect(form.text()).toContain('今日剩余 6 / 10 次')
+    expect(form.text()).toContain('每轮 1 次 MCP 调用')
+    await click(form, '保存岗位')
+    await flushPromises()
+    expect(api.save).toHaveBeenCalledWith(undefined, {
+      botName: project.name, templateCode: project.code, firstTime: '09:00', dailyLimit: 3,
+      intervalHours: 24, revision: 0, quietStart: null, quietEnd: null, identityId: identity.id, identityRevision: 3
+    })
+    form.unmount()
+  })
+
+  it('授权改版后不自动沿用新版本，切换为旧模板不能夹带身份', async () => {
+    api.templates.mockResolvedValue([project, { name: job.templateName, code: job.templateCode }])
+    api.list.mockResolvedValue({ online: true, list: [{ ...identity, revision: 4 }], options })
+    const form = mount(BotFormDialog, { props: { modelValue: true, row: projectJob }, global })
+    await flushPromises()
+    expect(form.text()).toContain('原身份或授权版本已失效')
+    await click(form, '保存岗位')
+    expect(api.save).not.toHaveBeenCalled()
+    await form.setProps({ row: undefined })
+    await flushPromises()
+    const [kind, picker] = form.findAllComponents({ name: 'ElSelect' })
+    picker.vm.$emit('update:modelValue', identity.id)
+    picker.vm.$emit('change', identity.id)
+    await flushPromises()
+    kind.vm.$emit('update:modelValue', job.templateCode)
+    kind.vm.$emit('change', job.templateCode)
+    await flushPromises()
+    await click(form, '保存岗位')
+    await flushPromises()
+    expect(api.save.mock.calls[0][1]).not.toHaveProperty('identityId')
+    expect(api.save.mock.calls[0][1].botName).toBe(job.templateName)
+    form.unmount()
+  })
+
+  it('GitHub 只展示原授权下的本人结果，关闭流程汇报动作，失去调用权限仍能暂停', async () => {
+    api.history.mockResolvedValue({ list: [
+      { ...event, identityId: identity.id, identityRevision: 3 },
+      { ...event, id: '9', identityId: identity.id, identityRevision: 2 }
+    ], total: 2 })
+    api.draft.mockResolvedValue('GitHub 项目巡检')
+    const history = mount(ExecutionHistoryDrawer, { props: { modelValue: true, row: projectJob }, global })
+    await flushPromises()
+    expect(history.findAll('button').filter(b => b.text() === '查看结果')).toHaveLength(1)
+    await click(history, '查看结果')
+    await flushPromises()
+    expect(history.text()).not.toContain('提交汇报审批')
+    const actions = mount(BotActions, { props: { row: projectJob, busy: false }, global })
+    expect(actions.text()).not.toContain('汇报规则')
+    api.hasPermission.mockImplementation((name: string) => name !== 'ai:mcp:debug')
+    const active = mount(BotActions, { props: { row: { ...projectJob, state: 'ACTIVE' }, busy: false }, global })
+    expect(active.text()).toContain('暂停')
+    expect(active.text()).not.toContain('试跑')
+    active.unmount()
+    actions.unmount()
+    history.unmount()
+  })
 
   it('新建岗位默认暂停，保存时不提交执行人或展示字段', async () => {
     const form = mount(BotFormDialog, { props: { modelValue: true }, global })

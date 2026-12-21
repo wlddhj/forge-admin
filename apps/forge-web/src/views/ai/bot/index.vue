@@ -25,7 +25,7 @@
             <el-button v-if="canManageIdentity" @click="showIdentities = true">服务身份</el-button>
             <el-button v-if="canViewReports" @click="showReports = true">汇报记录</el-button>
             <router-link v-if="hasPermission('ai:bot:approve')" class="todos" to="/my/agent-todos">我的待办</router-link>
-            <span v-if="!isMobile" class="hint">上海时间 · 默认保留草稿，投递前须审批</span>
+            <span v-if="!isMobile" class="hint">上海时间 · GitHub 巡检仅本人可见，流程汇报投递前须审批</span>
           </template>
           <template #tools>
             <vxe-button circle icon="vxe-icon-refresh" style="margin-right: 10px" @click="getList" />
@@ -44,7 +44,12 @@
           <vxe-column field="state" title="调度状态" width="88">
             <template #default="{ row }"><dict-value :dict-type="DICT_TYPE.AI_BOT_STATE" :value="row.state" /></template>
           </vxe-column>
-          <vxe-column field="templateName" title="岗位模板" min-width="115" />
+          <vxe-column field="templateName" title="岗位模板" min-width="142">
+            <template #default="{ row }">
+              {{ row.templateName }}
+              <div v-if="row.identityId" class="identity">身份 #{{ row.identityId }} · v{{ row.identityRevision }}</div>
+            </template>
+          </vxe-column>
           <vxe-column field="ownerName" title="负责人" min-width="88" />
           <vxe-column field="intervalHours" title="执行周期" width="104">
             <template #default="{ row }">每 {{ row.intervalHours }} 小时</template>
@@ -109,6 +114,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import { hasPermission } from '@/directives/permission'
 import BotIdentityDrawer from './components/BotIdentityDrawer.vue'
+import { canBindIdentity, GITHUB_PROJECT } from './projectAccess'
 import BotReportDrawer from './components/BotReportDrawer.vue'
 import BotReportDialog from './components/BotReportDialog.vue'
 import BotActions from './components/BotActions.vue'
@@ -141,8 +147,7 @@ const ruleRow = ref<BotJob>()
 const showReports = ref(false)
 const showIdentities = ref(false)
 // 同时要求岗位身份管理和租户 MCP 授权权限，避免把个人岗位编辑权当作服务授权。
-const canManageIdentity = computed(() =>
-  ['ai:bot:query', 'ai:bot:identity', 'ai:mcp:query', 'ai:mcp:manage'].every(code => hasPermission(code)))
+const canManageIdentity = computed(canBindIdentity)
 const configuring = ref(false)
 const canViewReports = computed(() => hasPermission('ai:bot:report') || hasPermission('ai:bot:receive'))
 let requestId = 0
@@ -210,30 +215,48 @@ function history(row: BotJob) {
   viewing.value = true
 }
 
+// 确认前区分两类巡检的查询范围、用量和结果可见性，暂停时仅取消周期尝试。
+function executionPrompt(row: BotJob, trial: boolean, enable: boolean) {
+  const project = row.templateCode === GITHUB_PROJECT
+  if (!trial && !enable) {
+    return '暂停后停止定时执行，同时取消进行中的周期巡检。手动试跑不受影响。'
+      + (project ? '已计入的 MCP 调用和模型用量仍会保留。' : '尚未投递的周期汇报也将失效。')
+  }
+  const schedule = '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次。'
+  if (project) {
+    return (trial ? '本次将' : schedule + '每轮将') + '使用服务身份 #' + row.identityId + ' 的 v' + row.identityRevision
+      + ' 授权，每项向 GitHub 查询一条，分别计入 MCP 额度。全部成功后调用模型并计入岗位额度，可能产生费用。结果仅本人可见。'
+  }
+  return trial
+    ? '将按本人当前权限读取近 7 天流程积压，调用模型并占用 1 次额度。仅生成草稿，可能产生模型费用。同一分钟重复触发不会重复执行。'
+    : schedule + '可能产生模型费用。已配置的汇报规则会在成功后自动提审。'
+}
+
 async function execute(row: BotJob, trial: boolean) {
   if (busy.value) return
   busy.value = true
   const enable = row.state === 'PAUSED'
   const title = trial ? '手动试跑' : enable ? '启用周期巡检' : '暂停周期巡检'
-  const prompt = trial
-    ? '将按本人当前权限读取近 7 天流程积压，调用模型并占用 1 次额度。仅生成草稿，可能产生模型费用。同一分钟重复触发不会重复执行。'
-    : enable
-      ? '从下一个 ' + row.firstTime + ' 开始，每 ' + row.intervalHours + ' 小时执行一次。每日最多 ' + row.dailyLimit + ' 次，可能产生模型费用。已配置的汇报规则会在成功后自动提审。'
-      : '暂停后不再定时执行，同时取消本次尚未完成的周期巡检。尚未投递的周期汇报也将失效。手动试跑不受影响。'
+  const tenant = store.tenantId
+  const user = store.userInfo?.userId
+  const current = () => tenant === store.tenantId && user === store.userInfo?.userId
+  const prompt = executionPrompt(row, trial, enable)
   try {
     const confirmed = await ElMessageBox.confirm(prompt, title, { confirmButtonText: title, cancelButtonText: '取消' })
       .then(() => true, () => false)
-    if (!confirmed) return
+    if (!confirmed || !current()) return
     if (trial) {
       await botApi.trial(row)
+      if (!current()) return
       history(row)
     } else {
       await botApi.toggle(row, enable)
+      if (!current()) return
       ElMessage.success(enable ? '周期巡检已启用' : '周期巡检已暂停')
     }
     await getList()
   } catch {
-    await getList()
+    if (current()) await getList()
   } finally {
     busy.value = false
   }
@@ -278,6 +301,7 @@ onMounted(async () => {
 
 <style scoped>
 .todos { color: var(--el-color-primary); font-size: 14px; margin-left: 12px; text-decoration: none; }
+.identity { color: var(--el-text-color-secondary); font-size: 12px; line-height: 16px; }
 .hint { margin-left: 14px; color: var(--el-text-color-secondary); font-size: 13px; }
 .exhausted { color: var(--el-color-warning); font-weight: 600; }
 /* 手机底栏保留取消和五个岗位动作。 */

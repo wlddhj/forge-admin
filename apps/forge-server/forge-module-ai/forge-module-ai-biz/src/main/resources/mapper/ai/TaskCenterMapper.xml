@@ -92,7 +92,7 @@
                 SELECT 'BOT', e.state, e.create_time
                 <if test="details">
                      , e.id, b.bot_name, e.message, e.finish_time,
-                       NULL, NULL, NULL, NULL, NULL, e.bot_id, e.window_time, e.attempt_no, e.trigger_type,
+                       NULL, NULL, b.template_code, NULL, NULL, e.bot_id, e.window_time, e.attempt_no, e.trigger_type,
                        <choose><when test="access.runs">r.id</when><otherwise>NULL</otherwise></choose>
                 </if>
                 FROM ai_bot_execution e

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     run_id bigint DEFAULT NULL,
     bot_identity_id bigint DEFAULT NULL,
     bot_revision int DEFAULT NULL,
+    bot_execution_id bigint DEFAULT NULL,
     budget_date date DEFAULT NULL,
     trace_json text,
     request_key char(36) NOT NULL,
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS ai_mcp_call (
     deleted tinyint NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     UNIQUE KEY uk_mcp_request (tenant_id, request_key),
+    UNIQUE KEY uk_mcp_bot_attempt (tenant_id, bot_execution_id, remote_tool),
     KEY idx_mcp_bot_budget (tenant_id, bot_identity_id, budget_date, deleted),
     KEY idx_mcp_run (tenant_id, deleted, run_id, id),
     KEY idx_mcp_recent (tenant_id, deleted, id)

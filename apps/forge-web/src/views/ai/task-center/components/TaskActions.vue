@@ -2,7 +2,9 @@
   <div class="actions">
     <el-button v-if="todoId" link type="primary" @click.stop="locateTodo">前往办理</el-button>
     <el-button v-else-if="resultPath" link type="primary" @click.stop="openResult">查看结果</el-button>
-    <el-button v-if="canReadDraft" link type="primary" @click.stop="emit('draft', row)">查看草稿</el-button>
+    <el-button v-if="canReadDraft" link type="primary" @click.stop="emit('draft', row)">
+      {{ project ? '查看结果' : '查看草稿' }}
+    </el-button>
     <el-button v-for="id in runs" :key="id" link type="primary" @click.stop="emit('run', id)">
       运行 #{{ id }}
     </el-button>
@@ -17,6 +19,8 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { hasPermission } from '@/directives/permission'
 import { taskResultPath } from '@/composables/useTaskResult'
+import { isProjectInspection } from '../presentation'
+import { canQueryProject } from '../../bot/projectAccess'
 import type { TaskDetail, TaskRow } from '@/api/ai/taskCenter'
 import type { ScheduleId } from '@/api/ai/schedule'
 
@@ -29,8 +33,9 @@ const todoId = computed(() => props.detail ? props.detail.actions.todoId
   : props.row.source === 'TODO' ? props.row.recordId : undefined)
 const runs = computed(() => hasPermission('ai:agent:query')
   ? props.detail?.runIds ?? (props.row.runId ? [props.row.runId] : []) : [])
+const project = computed(() => isProjectInspection(props.row))
 const canReadDraft = computed(() => props.row.source === 'BOT' && props.row.state === 'SUCCEEDED'
-  && (!props.detail || props.detail.actions.draft)
+  && (!project.value || canQueryProject()) && (!props.detail || props.detail.actions.draft)
   && !!props.row.targetId && hasPermission('ai:agent:run') && hasPermission('ai:bot:run') && hasPermission('ai:bot:query'))
 
 // 缺少业务页面的用户保留获授权的进度摘要，不跳到无权限页面。

@@ -36,6 +36,7 @@
         <div>
           <strong>启用服务身份</strong>
           <p class="note">允许在授权范围内免审批查询。保存不会发起查询或启动定时任务。</p>
+          <p v-if="row" class="note">保存后版本会更新。已绑定的岗位需重新选择身份，旧版本的结果将不可读。</p>
         </div>
         <el-switch v-model="enabled" aria-label="启用服务身份" :disabled="!enabled && !selected.length" />
       </div>

@@ -68,6 +68,7 @@ public class BotReportService implements ScheduleSource {
     @Transactional(rollbackFor = Exception.class)
     public void configure(long id, Rule input) {
         var bot = access.owned(id, true);
+        if (BotAccess.project(bot)) throw new BusinessException(403, "GitHub 巡检暂不支持汇报");
         BotQueue.version(bot, input.revision());
         if (!BotQueue.PAUSED.equals(bot.getState()) || executions.exists(BotQueue.scope(bot)
                 .in(AiBotExecution::getState, ScheduleLifecycle.QUEUED, ScheduleLifecycle.RUNNING))) {
@@ -146,6 +147,7 @@ public class BotReportService implements ScheduleSource {
     @Transactional(rollbackFor = Exception.class)
     public long submit(long id, long execution, Submit input) {
         var bot = access.owned(id, true);
+        if (BotAccess.project(bot)) throw new BusinessException(403, "GitHub 巡检暂不支持汇报");
         var previous = existing(bot, execution, input.recipientId());
         if (previous != null) {
             if (!previous.getReviewerId().equals(input.reviewerId())) throw new BusinessException(409, "此接收人已提审，不能更换审批人");

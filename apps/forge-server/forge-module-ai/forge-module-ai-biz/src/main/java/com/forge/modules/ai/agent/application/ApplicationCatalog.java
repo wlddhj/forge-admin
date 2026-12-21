@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.bot.GitHubProjectAgent;
 import com.forge.modules.ai.agent.bot.BotAccess;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
@@ -63,7 +64,10 @@ public class ApplicationCatalog {
             if (definition == null) continue;
             var app = definition.application();
             if (app == null || !permissions.containsAll(app.permissions())) continue;
-            if (definition instanceof BotTemplate<?>) {
+            if (definition instanceof GitHubProjectAgent) {
+                // 项目巡检在新建岗位时选择服务身份，不复用个人业务工具或对话白名单。
+                entries.add(new Entry("template:" + config.getAgentCode(), "BOT", app.name(), app.description()));
+            } else if (definition instanceof BotTemplate<?>) {
                 var template = bots.template(config.getAgentCode());
                 if (!template.sourceTool().allowed()) continue;
                 var allowed = policy.codes(policy.find(tenant, config.getId(), 0));

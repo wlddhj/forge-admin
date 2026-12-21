@@ -35,7 +35,7 @@
         WHERE tenant_id = #{tenant} AND request_key = #{key} AND result_code = 'PENDING' AND deleted = 0
     </update>
     <sql id="summary">
-        id, tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time, timeout_detail, bot_identity_id, bot_revision
+        id, tool_code, remote_tool, service_code, result_code, elapsed_ms, create_time, timeout_detail, bot_identity_id, bot_revision, bot_execution_id
     </sql>
     <select id="recent" resultType="com.forge.modules.ai.dto.agent.McpDtos$Call">
         SELECT <include refid="summary"/> FROM ai_mcp_call

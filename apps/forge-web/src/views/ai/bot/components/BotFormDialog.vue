@@ -3,17 +3,21 @@
     :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving" destroy-on-close>
     <el-form ref="formRef" v-loading="loading" class="bot-settings" :model="form" label-position="top" :disabled="saving">
       <el-form-item label="岗位模板" prop="templateCode" :rules="[{ required: true, message: '请选择岗位模板' }]">
-        <el-select v-model="form.templateCode" :disabled="!!row" placeholder="请选择已部署的模板">
+        <el-select v-model="form.templateCode" :disabled="!!row" placeholder="请选择已部署的模板" @change="templateChanged">
           <el-option v-for="item in templates" :key="item.code" :label="item.name" :value="item.code" />
         </el-select>
       </el-form-item>
-      <section v-if="chosen" class="scope">
+      <template v-if="project">
+        <BotProjectBinding v-if="visible" v-model="assignment" :row="row" />
+        <p class="help project-note">每项仅查当前首条。模型只核对哪些列表有记录，结果仅 {{ owner }} 可查看，暂不投递汇报。更换绑定后旧结果不可读。</p>
+      </template>
+      <section v-else-if="chosen" class="scope">
         <strong>{{ chosen.toolName }} · 只读</strong>
         <p>{{ chosen.description }} 单次最长 {{ chosen.timeoutSeconds }} 秒，默认只保存草稿。</p>
         <p>负责人及执行账号为 {{ owner }}，仅本人可查看和维护。</p>
       </section>
       <el-form-item label="岗位名称" prop="botName" :rules="[{ required: true, whitespace: true, message: '请输入岗位名称' }]">
-        <el-input v-model.trim="form.botName" maxlength="80" show-word-limit placeholder="例如，每日流程巡检" />
+        <el-input v-model.trim="form.botName" maxlength="80" show-word-limit :placeholder="project ? '例如，每日项目巡检' : '例如，每日流程巡检'" />
       </el-form-item>
       <div class="pair">
         <el-form-item label="首次执行（上海时间）" required>
@@ -41,7 +45,7 @@
     </el-form>
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="loading || !chosen" @click="save">保存岗位</el-button>
+      <el-button type="primary" :loading="saving" :disabled="loading || !chosen || (project && !assignment)" @click="save">保存岗位</el-button>
     </template>
   </el-dialog>
 </template>
@@ -49,8 +53,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance } from 'element-plus'
-import { botApi, type BotJob, type BotSettings, type BotTemplate } from '@/api/ai/bot'
+import { botApi, type BotAssignment, type BotJob, type BotSettings, type BotTemplate } from '@/api/ai/bot'
 import { useUserStore } from '@/stores/user'
+import BotProjectBinding from './BotProjectBinding.vue'
+import { GITHUB_PROJECT } from '../projectAccess'
 
 // row 为空时新建，保存成功后通知列表刷新。禁止将展示字段或身份原样回传。
 const visible = defineModel<boolean>({ required: true })
@@ -64,6 +70,16 @@ const initial = (): BotSettings => ({
   dailyLimit: 3, quietStart: '22:00', quietEnd: '08:00'
 })
 const form = reactive(initial())
+const assignment = ref<BotAssignment>()
+const project = computed(() => chosen.value?.code === GITHUB_PROJECT)
+let defaultName = ''
+// 只更新未被用户修改的默认名称。切换回业务模板时必须丢弃未保存的授权。
+function templateChanged() {
+  assignment.value = undefined
+  if (chosen.value && (!form.botName || form.botName === defaultName)) {
+    defaultName = form.botName = chosen.value.name
+  }
+}
 const formRef = ref<FormInstance>()
 const quiet = ref(false)
 const templates = ref<BotTemplate[]>([])
@@ -80,6 +96,7 @@ watch([visible, () => props.row], async ([open, row]) => {
   error.value = ''
   templates.value = []
   quiet.value = !!row?.quietStart
+  assignment.value = undefined
   Object.assign(form, initial())
   if (row) {
     const { botName, templateCode, firstTime, intervalHours, dailyLimit, revision } = row
@@ -93,9 +110,9 @@ watch([visible, () => props.row], async ([open, row]) => {
     templates.value = data
     if (!row && data.length) {
       form.templateCode = data[0].code
-      form.botName = data[0].name
+      defaultName = form.botName = data[0].name
     }
-    if (!chosen.value) error.value = '没有可用的岗位模板，请检查工作流模块。'
+    if (!chosen.value) error.value = '没有可用的岗位模板，请检查模板部署及当前权限。'
   } catch {
     if (current === generation) error.value = '模板加载失败，请关闭后重新打开。'
   } finally {
@@ -104,7 +121,9 @@ watch([visible, () => props.row], async ([open, row]) => {
 }, { immediate: true })
 
 async function save() {
+  const current = generation
   if (saving.value || !chosen.value || !await formRef.value?.validate().catch(() => false)) return
+  if (current !== generation || !visible.value || saving.value || (project.value && !assignment.value)) return
   if (!form.intervalHours || !form.dailyLimit || !form.firstTime) {
     error.value = '请填写首次执行时间、间隔和每日额度'
     return
@@ -116,8 +135,9 @@ async function save() {
   saving.value = true
   error.value = ''
   try {
-    await botApi.save(props.row?.id, { ...form,
+    await botApi.save(props.row?.id, { ...form, ...(project.value ? assignment.value : {}),
       quietStart: quiet.value ? form.quietStart : null, quietEnd: quiet.value ? form.quietEnd : null })
+    if (current !== generation) return
     ElMessage.success('岗位已保存，当前为暂停状态')
     visible.value = false
     emit('success')
@@ -133,7 +153,11 @@ async function save() {
 .bot-settings { max-height: calc(100dvh - 145px); overflow-y: auto; padding: 1px 4px; }
 .scope { margin: 0 0 16px; padding: 12px 14px; border-radius: 6px; background: var(--el-fill-color-light); font-size: 14px; }
 .scope p, .help { width: 100%; margin: 5px 0 0; font-size: 13px; line-height: 1.6; color: var(--el-text-color-secondary); }
-.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
 .pair :deep(.el-date-editor), .pair :deep(.el-input-number) { width: 100%; }
+.project-note { margin: -8px 0 14px; }
 .error { color: var(--el-color-danger); }
+@media (max-width: 350px) {
+  .pair :deep(.el-form-item__label) { font-size: 12px; }
+}
 </style>

@@ -17,6 +17,7 @@ import com.forge.modules.ai.dto.agent.BotIdentityDtos.Trial;
 import com.forge.modules.ai.dto.agent.BotIdentityDtos.Usage;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Row;
 import com.forge.modules.ai.dto.agent.McpDirectoryDtos.Tool;
+import com.forge.modules.ai.entity.AiBotExecution;
 import com.forge.modules.ai.mapper.AiBotIdentityMapper;
 import com.forge.modules.ai.mapper.AiMcpMapper;
 import com.forge.modules.ai.mapper.AiMcpServiceMapper;
@@ -30,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -53,7 +55,7 @@ public class BotIdentityService {
     private final ScheduleClock clock;
 
     /** 一次准入的服务端快照。只有事务提交后才能交给执行器，不接受客户端传入。 */
-    record Permit(long tenant, long identity, int revision, String key, Row service, Tool tool) {}
+    record Permit(long tenant, long identity, int revision, String key, Row service, Tool tool, int remaining) {}
 
     /** 同一编码绑定租户、服务、仓库及契约。服务版本变动也要求操作者重新确认。 */
     private record Candidate(Row service, Tool tool) {
@@ -122,23 +124,66 @@ public class BotIdentityService {
         if (!identity.enabled()) throw new BusinessException(403, "服务身份已停用");
         var target = resolve(tenant, bindings(identity)).stream().filter(c -> c.binding().equals(input.binding()))
                 .findFirst().orElseThrow(BotIdentityService::denied);
-        // 在身份锁内取上海日期，按所有版本统计。READ_COMMITTED 避免等锁后沿用早于上次提交的快照。
-        var day = clock.now().toLocalDate();
+        return admit(tenant, identity, target, UserContext.getCurrentUserId(), null, input.requestId().toString(), 1,
+                clock.now().toLocalDate());
+    }
+
+    /** 仅校验本租户已保存的身份与全部授权。供岗位配置、每轮模型调用前及查阅历史结果时复核。 */
+    public void checkAssignment(Long id, Integer revision) {
+        var identity = assigned(id, revision, false);
+        var grants = resolve(TenantSkillScope.current(tenants), bindings(identity));
+        if (grants.size() > identity.dailyLimit()) throw new BusinessException(400, "服务身份每日上限不足一轮巡检");
+    }
+
+    private Stored assigned(Long id, Integer revision, boolean lock) {
+        if (id == null || revision == null) throw denied();
+        long tenant = TenantSkillScope.current(tenants);
+        var identity = require(tenant, id, revision, lock);
+        if (!identity.enabled() || bindings(identity).isEmpty()) throw denied();
+        return identity;
+    }
+
+    /** 按已领取的尝试一次准入一个工具。锁内核对剩余工具所需次数，已知日额度不足时不开始部分查询。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    public Permit reservePatrol(AiBotExecution attempt, int index) {
+        long tenant = TenantSkillScope.current(tenants);
+        if (tenant != attempt.getTenantId() || attempt.getId() == null || UserContext.get() != null) throw denied();
+        if (Boolean.TRUE.equals(tenants.getEnable())) tenantApi.validTenant(tenant);
+        var deadline = identities.lockAttempt(tenant, attempt);
+        if (deadline == null) throw denied();
+        var identity = assigned(attempt.getIdentityId(), attempt.getIdentityRevision(), true);
+        var grants = resolve(tenant, bindings(identity));
+        if (index < 0 || index >= grants.size()) throw denied();
+        // 等锁可能跨越截止时刻或上海零点。只取一次时钟，检查与记账必须使用同一预算日。
+        var now = clock.now();
+        if (!now.isBefore(deadline) || !now.toLocalDate().equals(attempt.getBudgetDay())) {
+            throw new BusinessException(408, "巡检已超时或跨日");
+        }
+        var target = grants.get(index);
+        String key = "patrol:" + attempt.getId() + ":" + target.tool().name();
+        return admit(tenant, identity, target, attempt.getOwnerId(), attempt.getId(), key, grants.size() - index, now.toLocalDate());
+    }
+
+    /** 在服务身份锁内统一登记手动验证和巡检尝试，全部版本共用同一预算。 */
+    private Permit admit(long tenant, Stored identity, Candidate target, long actor, Long execution,
+                         String requestId, int remaining, LocalDate day) {
+        long id = identity.id();
+        // 使用持锁时确定的上海日期，按所有版本统计。READ_COMMITTED 避免等锁后沿用早于上次提交的快照。
         int used = identities.usage(tenant, List.of(id), day).stream().mapToInt(Usage::used).sum();
-        if (used >= identity.dailyLimit()) throw new BusinessException(429, "该服务身份今日的 MCP 调用额度已用完");
-        String key = UUID.nameUUIDFromBytes(("BOT:" + tenant + ":" + id + ":" + input.requestId())
+        if (used + remaining > identity.dailyLimit()) throw new BusinessException(429, "该服务身份今日的 MCP 调用额度不足");
+        String key = UUID.nameUUIDFromBytes(("BOT:" + tenant + ":" + id + ":" + requestId)
                 .getBytes(StandardCharsets.UTF_8)).toString();
         // 本地审计、身份预算和租户共享限流原子提交。重放或限流失败回滚整次准入，外呼失败则保留次数。
         try {
-            if (identities.begin(tenant, UserContext.getCurrentUserId(), identity, day, key,
-                    target.service().code(), target.tool().name()) != 1) throw conflict();
+            if (identities.begin(tenant, actor, identity, day, key,
+                    target.service().code(), target.tool().name(), execution) != 1) throw conflict();
         } catch (DuplicateKeyException duplicate) {
-            throw new BusinessException(409, "本次验证已提交，请查看 MCP 调用记录");
+            throw new BusinessException(409, "本次调用已提交，请查看 MCP 调用记录");
         }
         if (calls.acquire(tenant, null, McpService.PER_MINUTE) != 1) {
             throw new BusinessException(429, "租户 MCP 调用过于频繁或限流设置不可用");
         }
-        return new Permit(tenant, id, identity.revision(), key, target.service(), target.tool());
+        return new Permit(tenant, id, identity.revision(), key, target.service(), target.tool(), remaining);
     }
 
     /** 执行中不依赖登录用户。每次都读取原租户、原身份和原服务版本，阻断停用后再启用及撤销再授权。 */

@@ -131,6 +131,7 @@ describe('应用中心', () => {
     expect(applicationPath('agent:9/../admin')).toBeUndefined()
     expect(applicationPath('team:9007199254740993')).toBe('/ai/chat')
     expect(applicationPath('business:contract-template-draft')).toBe('/contract/template')
+    expect(applicationPath('template:github-project-inspection')).toBe('/ai/bot')
     expect(applicationPath('business:workflow-callback-diagnosis')).toBe('/workflow/instance')
   })
 
