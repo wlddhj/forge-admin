@@ -46,9 +46,9 @@ const data = (): TaskCenterPage => ({
   total: 2
 })
 let wrapper: VueWrapper
-async function openCenter() {
+async function openCenter(path = '/ai/task-center') {
   const router = routerForTest()
-  await router.push('/ai/task-center')
+  await router.push(path)
   wrapper = mount(TaskCenter, { global: {
     plugins: [router, ElementPlus],
     stubs: { VxeTable: table, VxeColumn: true, VxeToolbar: true, VxeButton: true, TablePagination: true, ElDatePicker: true }
@@ -67,6 +67,11 @@ afterEach(() => {
 })
 
 describe('任务中心视图', () => {
+  it('自动化中心只预选定时执行记录，忽略外部传入的来源与编号', async () => {
+    await openCenter('/ai/task-center?view=SCHEDULED&source=BOT&id=9')
+    expect(api.list.mock.lastCall?.[0]).toEqual({ view: 'SCHEDULED', pageNum: 1, pageSize: 20 })
+  })
+
   it('来源与编号共同构成行标识，角标取同次查询，切换视图从第一页开始', async () => {
     await openCenter()
     await wrapper.get('.views button:last-child').trigger('click')

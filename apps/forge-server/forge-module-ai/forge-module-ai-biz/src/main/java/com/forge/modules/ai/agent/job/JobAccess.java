@@ -52,6 +52,18 @@ public class JobAccess {
         return new Reader(tenant, user.getUserId(), user.isAdmin());
     }
 
+    /** 在当前租户内批量补齐自动化中心的计划摘要，不查询指令、调度器编号等配置。 */
+    public List<AiAgentJob> summaries(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        var rows = jobs.selectList(new LambdaQueryWrapper<AiAgentJob>()
+                .select(AiAgentJob::getId, AiAgentJob::getJobName, AiAgentJob::getAgentCode,
+                        AiAgentJob::getTeamCode, AiAgentJob::getCronExpression, AiAgentJob::getStatus,
+                        AiAgentJob::getLastRunId)
+                .eq(AiAgentJob::getTenantId, tenant()).in(AiAgentJob::getId, ids));
+        fillRunAccess(rows);
+        return rows;
+    }
+
     /** 按页批量判断最近运行的可见性，需同时匹配任务和运行，避免误用其他任务的结果。 */
     void fillRunAccess(List<AiAgentJob> page) {
         var ids = page.stream().map(AiAgentJob::getLastRunId).filter(Objects::nonNull).distinct().toList();

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.ai.mapper.AutomationCenterMapper">
+    <!-- 计数和分页共用范围。按名称字面查找，百分号和下划线也只匹配自身。
+         两种调度实例编号可以相同，按来源保留全部记录。 -->
+    <sql id="visible">
+        <if test="scope.jobs">
+            SELECT CASE WHEN j.team_code IS NULL OR j.team_code = '' THEN 'AGENT' ELSE 'TEAM' END AS kind,
+                   j.id, j.update_time AS updated_at
+            FROM ai_agent_job j
+            WHERE j.deleted = 0 AND j.tenant_id = #{scope.reader.tenantId}
+            <if test="q.keyword != null and q.keyword != ''">AND LOCATE(#{q.keyword}, j.job_name) &gt; 0</if>
+            <if test="q.state != null">
+                <choose>
+                    <when test="q.state.name() == 'ACTIVE'">AND j.status = 1</when>
+                    <otherwise>AND j.status = 0</otherwise>
+                </choose>
+            </if>
+        </if>
+        <if test="scope.jobs and scope.bots">UNION ALL</if>
+        <if test="scope.bots">
+            SELECT 'BOT' AS kind, b.id, b.update_time AS updated_at
+            FROM ai_bot b
+            WHERE b.deleted = 0 AND b.tenant_id = #{scope.reader.tenantId} AND b.owner_id = #{scope.reader.userId}
+            <if test="q.keyword != null and q.keyword != ''">AND LOCATE(#{q.keyword}, b.bot_name) &gt; 0</if>
+            <if test="q.state != null">AND b.state = #{q.state}</if>
+        </if>
+    </sql>
+    <select id="counts" resultType="com.forge.modules.ai.dto.agent.AutomationCenter$Count">
+        SELECT kind, COUNT(*) AS amount FROM (<include refid="visible"/>) plans GROUP BY kind
+    </select>
+    <select id="keys" resultType="com.forge.modules.ai.dto.agent.AutomationCenter$Key">
+        SELECT kind, id, updated_at FROM (<include refid="visible"/>) plans
+        <if test="q.kind != null">WHERE kind = #{q.kind}</if>
+        ORDER BY updated_at DESC, kind ASC, id DESC
+        LIMIT #{q.pageSize} OFFSET #{offset}
+    </select>
+</mapper>

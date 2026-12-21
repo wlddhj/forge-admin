@@ -57,13 +57,13 @@ import { botApi, type BotAssignment, type BotJob, type BotSettings, type BotTemp
 import { useUserStore } from '@/stores/user'
 import BotIdentityBinding from './BotIdentityBinding.vue'
 
-/** 应用中心本次打开时，岗位接口返回的完整可选列表和卡片对应的预选编码。 */
+/** 应用中心或自动化中心本次打开时，岗位接口返回的完整可选列表和卡片对应的预选编码。 */
 export interface BotTemplatePreset {
   code: string
   templates: BotTemplate[]
 }
 
-// row 为空时新建，preset 仅用于应用中心新建。编辑保持原模板，保存成功后通知列表刷新。
+// row 为空时新建，preset 只预选当前有权使用的模板。编辑保持原模板，保存成功后通知列表刷新。
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ row?: BotJob; preset?: BotTemplatePreset }>()
 const emit = defineEmits<{ success: [] }>()

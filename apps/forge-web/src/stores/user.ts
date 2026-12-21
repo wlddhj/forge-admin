@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { login, getUserInfo, getUserMenus, logout, heartbeat } from '@/api/auth'
 import type { LoginRequest, UserInfo } from '@/types/auth'
+import { automationMenus } from '@/utils/automationMenu'
 import { isPlatformAdmin } from '@/utils/adminIdentity'
 import type { MenuTree } from '@/types/system'
 import { usePermissionStore } from '@/stores/permission'
@@ -205,7 +206,7 @@ export const useUserStore = defineStore('user', () => {
 
   // 获取用户菜单
   const getMenusAction = async () => {
-    const res = await getUserMenus()
+    const res = automationMenus(await getUserMenus(), userInfo.value?.permissions ?? [])
     menus.value = res
     return res
   }

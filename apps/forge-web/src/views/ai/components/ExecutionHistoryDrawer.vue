@@ -92,7 +92,7 @@ import { useUserStore } from '@/stores/user'
 import RunDetailDrawer from '../agent/run/components/RunDetailDrawer.vue'
 
 /** 共用执行记录抽屉。传入原岗位或任务行，按来源隔离权限、接口和展示。执行变化后通知父页刷新。 */
-type Target = BotJob | AgentJob
+type Target = BotJob | Pick<AgentJob, 'id' | 'jobName' | 'teamCode' | 'agentCode' | 'lastRunId'>
 const isBot = (row: Target): row is BotJob => 'botName' in row
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ row?: Target }>()

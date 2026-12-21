@@ -199,6 +199,19 @@ describe('调度执行记录', () => {
     drawer.unmount()
   })
 
+  it('自动化中心可预选团队，新建单个任务时不会沿用团队', async () => {
+    const wrapper = mount(AgentJobForm, { global })
+    expect(jobs.getAgentConfigs).not.toHaveBeenCalled()
+    expect(jobs.getAgentTeams).not.toHaveBeenCalled()
+    wrapper.vm.open('create', undefined, 'team')
+    await flushPromises()
+    expect(wrapper.text()).toContain('请选择已启用的团队')
+    wrapper.vm.open('create')
+    await flushPromises()
+    expect(wrapper.text()).toContain('请选择 Agent')
+    wrapper.unmount()
+  })
+
   it('编辑团队任务保留团队目标，保存时清空另一编码', async () => {
     const wrapper = mount(AgentJobForm, { global })
     wrapper.vm.open('update', job)

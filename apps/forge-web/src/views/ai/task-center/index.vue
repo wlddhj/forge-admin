@@ -105,6 +105,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRoute } from 'vue-router'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { taskCenterApi, type TaskCenterPage, type TaskCenterQuery, type TaskRow, type TaskView } from '@/api/ai/taskCenter'
 import type { ScheduleId } from '@/api/ai/schedule'
@@ -136,7 +137,10 @@ const { tableHeight } = useTableHeight()
 const tableRef = ref<VxeTableInstance>()
 const toolbarRef = ref<VxeToolbarInstance>()
 const { handleCurrentChange, clearCurrentRow } = useTableCurrentRow<TaskRow>(tableRef, isMobile)
-const view = ref<TaskView>('MINE')
+// 自动化中心只可预选定时执行视图，记录范围和详情权限仍由任务中心判定。
+const route = useRoute()
+const scheduledEntry = computed(() => route.path === '/ai/task-center' && route.query.view === 'SCHEDULED')
+const view = ref<TaskView>(scheduledEntry.value ? 'SCHEDULED' : 'MINE')
 const pageNum = ref(1)
 const pageSize = ref(20)
 const { seqMethod } = useTableSeq({ currentPage: pageNum, pageSize })
@@ -255,6 +259,12 @@ watch([() => user.tenantId, () => user.userInfo?.userId, () => user.userInfo?.pe
   view.value = 'MINE'
   reset()
 }, { flush: 'sync' })
+watch(scheduledEntry, scheduled => {
+  if (scheduled) {
+    view.value = 'SCHEDULED'
+    reset()
+  }
+})
 watch([tableRef, toolbarRef], ([table, toolbar]) => {
   if (table && toolbar) table.connect(toolbar)
 }, { flush: 'post' })

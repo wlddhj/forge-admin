@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
+# 7B-2.1 检查自动化中心入口和类型字典。保留原菜单及套餐权限，重复升级不恢复已撤销的入口。
 # 7B-2 检查岗位和尝试的可空身份快照、MCP 调用去重及升级兼容性。
 # 7B-1 验证身份与调用预算的表、授权、历史数据及重复升级。
 # 7A 核对向导来源字段可重复迁移，既有配置保持空值。
@@ -58,6 +59,10 @@ done
 # 用旧字段、旧合同任务和卡在执行中的已批准待办构造升级入口。
 sql agent_upgrade < sql/upgrade-20261209-contract-draft-task.sql
 sql agent_upgrade <<'SQL'
+DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:automation:query');
+DELETE FROM sys_menu WHERE permission='ai:automation:query';
+DELETE FROM sys_dict_data WHERE dict_type='ai_automation_kind';
+DELETE FROM sys_dict_type WHERE dict_type='ai_automation_kind';
 ALTER TABLE ai_agent_config DROP COLUMN creation_template;
 ALTER TABLE ai_agent_run DROP INDEX uk_retry_of_run_id, DROP COLUMN retry_of_run_id;
 DROP TRIGGER IF EXISTS ai_task_event_task_insert;
@@ -152,6 +157,7 @@ ai_migrations=apps/forge-server/forge-module-ai/forge-module-ai-biz/src/main/res
 sql agent_upgrade < sql/upgrade-20261025-ai-usage-menu.sql
 sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id FROM sys_menu WHERE route_path='/ai/usage'"
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
+cmp sql/upgrade-20261221-ai-automation-center.sql "$ai_migrations/V2026122101__ai_automation_center.sql"
 cmp sql/upgrade-20261220-ai-bot-github.sql "$ai_migrations/V2026122004__ai_bot_github.sql"
 cmp sql/upgrade-20261220-ai-bot-identity.sql "$ai_migrations/V2026122003__ai_bot_identity.sql"
 cmp sql/upgrade-20261220-ai-agent-creation.sql "$ai_migrations/V2026122002__ai_agent_creation.sql"
@@ -187,7 +193,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-task-center.sql sql/upgrade-20261217-ai-task-detail.sql sql/upgrade-20261217-ai-evaluation.sql \
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
-        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql; do
+        sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql sql/upgrade-20261221-ai-automation-center.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -347,13 +353,19 @@ SQL
     sql "$database" -e "INSERT INTO ai_application_preference(tenant_id,user_id,app_key,favorite_time) VALUES(7,71,'agent:1',NOW()),(7,72,'agent:1',NULL),(8,71,'agent:1',NULL)"
     sql "$database" < "$ai_migrations/V2026121706__ai_application.sql"
     assert_sql "$database" '3:1' "SELECT CONCAT(COUNT(*),':',COUNT(favorite_time)) FROM ai_application_preference"
-    assert_sql "$database" '智能体管理,智能体团队,定时任务,BOT 巡检,MCP 工具' \
+    assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON r.menu_id=m.id WHERE m.route_path='/ai/automation-center' AND m.permission='ai:automation:query' AND m.component_path='/views/ai/automation-center/index'"
+    assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON p.menu_id=m.id WHERE m.permission='ai:automation:query'"
+    assert_sql "$database" 'AGENT,TEAM,BOT' "SELECT GROUP_CONCAT(dict_value ORDER BY dict_sort) FROM sys_dict_data WHERE dict_type='ai_automation_kind' AND deleted=0"
+    assert_sql "$database" 'AI 自动化中心,智能体管理,智能体团队,定时任务,BOT 巡检,MCP 工具' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
     assert_sql "$database" '310,357,350' "SELECT GROUP_CONCAT(id ORDER BY sort_order) FROM sys_menu WHERE parent_id=381"
     assert_sql "$database" '运行历史,用量统计,评测中心,成本与预算' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=382"
     assert_sql "$database" '模型配置,SQL 白名单' "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=383"
     assert_sql "$database" 4 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE r.role_id=1 AND m.parent_id=300 AND m.menu_type=0 AND m.permission IS NULL"
 done
+sql agent_upgrade -e "DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permission='ai:automation:query')"
+sql agent_upgrade < "$ai_migrations/V2026122101__ai_automation_center.sql"
+assert_sql agent_upgrade 0 "SELECT COUNT(*) FROM sys_role_menu r JOIN sys_menu m ON m.id=r.menu_id WHERE m.permission='ai:automation:query'"
 assert_sql agent_upgrade '我的资料:0' "SELECT CONCAT(menu_name,':',visible) FROM sys_menu WHERE id=310"
 assert_sql agent_upgrade 0 'SELECT COUNT(*) FROM sys_role_menu WHERE menu_id IN (380,385,386)'
 assert_sql agent_upgrade '/ai/agent/config,/ai/automation' "SELECT GROUP_CONCAT(route_path ORDER BY route_path) FROM sys_menu m JOIN sys_role_menu r ON r.menu_id=m.id WHERE r.role_id=9901"

@@ -1,7 +1,7 @@
 <template>
   <el-dialog v-model="dialogVisible" :title="dialogTitle" width="600px" class="dialog-form-responsive">
     <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px"
-      title="按租户运行通用 Agent，不读取个人文档。需要按本人权限检查流程积压时，请使用 BOT 巡检。" />
+      title="按租户执行，不读取个人文档。需要按本人权限检查流程积压时，请新建 BOT 巡检。" />
     <el-form ref="formRef" :model="formData" :rules="formRules" label-width="110px">
       <el-form-item label="任务名称" prop="jobName">
         <el-input v-model="formData.jobName" placeholder="请输入任务名称" />
@@ -44,10 +44,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { agentJobApi, getAgentConfigs, type AgentConfig, type AgentJob } from '@/api/ai/agent'
+import type { JobSettings } from '@/api/ai/automationCenter'
 import { getAgentTeams, type AgentTeam } from '@/api/ai/agentTeam'
 import { hasPermission } from '@/directives/permission'
 
@@ -80,17 +81,21 @@ const formRules: FormRules = {
   cronExpression: [{ required: true, message: '请输入 cron 表达式', trigger: 'blur' }]
 }
 
-onMounted(() => {
-  getAgentConfigs(1).then(list => {
-    agentList.value = list.filter(item => item.executionMode !== 'BUSINESS')
-  }).catch(() => { })
-})
-
-/** 编辑时回显原目标。仅有团队查询权限时读取团队目录，业务 Agent 不进入通用调度。 */
-const open = (type: 'create' | 'update', row?: AgentJob) => {
+// 只有真正打开编辑器才加载选项。多次切换目标时丢弃前一次目录响应。
+let generation = 0
+/** 旧入口默认单个 Agent，自动化中心可以预选团队。仅在拥有团队查询权限时加载目录，编辑时以原任务为准。 */
+const open = (type: 'create' | 'update', row?: JobSettings, initial: 'agent' | 'team' = 'agent') => {
   formRef.value?.resetFields()
-  target.value = row?.teamCode ? 'team' : 'agent'
-  if (canChooseTeam.value) getAgentTeams(1).then(list => { teams.value = list }).catch(() => { teams.value = [] })
+  target.value = row?.teamCode || (type === 'create' && initial === 'team' && canChooseTeam.value) ? 'team' : 'agent'
+  const current = ++generation
+  agentList.value = []
+  teams.value = []
+  getAgentConfigs(1).then(list => {
+    if (current === generation) agentList.value = list.filter(item => item.executionMode !== 'BUSINESS')
+  }).catch(() => {})
+  if (canChooseTeam.value) getAgentTeams(1).then(list => {
+    if (current === generation) teams.value = list
+  }).catch(() => {})
   if (type === 'create') {
     dialogTitle.value = '新增 Agent 任务'
     isEdit.value = false

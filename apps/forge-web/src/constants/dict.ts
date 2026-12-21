@@ -80,6 +80,8 @@ export const DICT_TYPE = {
   AI_MEMORY_ACTION: 'ai_memory_action',
   /** 经验候选的审阅结果和受控驳回原因。 */
   AI_APPLICATION_CATEGORY: 'ai_application_category',
+  /** 自动化计划类型，同一任务的多次执行仍使用 AI_TASK_SOURCE。 */
+  AI_AUTOMATION_KIND: 'ai_automation_kind',
   AI_TASK_SOURCE: 'ai_task_source',
   AI_TASK_STATE: 'ai_task_state',
   AI_MCP_TOOL: 'ai_mcp_tool',

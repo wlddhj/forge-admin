@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -40,7 +41,21 @@ public class BotService {
                 .eq(AiBot::getTenantId, tenant).eq(AiBot::getOwnerId, owner)
                 .like(!keyword.isBlank(), AiBot::getBotName, keyword.strip())
                 .eq(!state.isBlank(), AiBot::getState, state).orderByDesc(AiBot::getId));
-        var ids = result.getRecords().stream().map(AiBot::getId).toList();
+        return PageResult.of(present(result.getRecords(), tenant, owner), result.getTotal(), page, size);
+    }
+
+    /** 只补齐自动化中心当前页的本人岗位，复查归属并沿用原列表的模板资格与当日额度。 */
+    public List<Job> ownedJobs(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        var tenant = access.tenant();
+        var owner = UserContext.getCurrentUserId();
+        var rows = bots.selectList(new LambdaQueryWrapper<AiBot>().eq(AiBot::getTenantId, tenant)
+                .eq(AiBot::getOwnerId, owner).in(AiBot::getId, ids));
+        return present(rows, tenant, owner);
+    }
+
+    private List<Job> present(List<AiBot> rows, long tenant, long owner) {
+        var ids = rows.stream().map(AiBot::getId).toList();
         var used = new HashMap<Long, Integer>();
         if (!ids.isEmpty()) {
             records.usage(tenant, owner, ids, clock.now().toLocalDate())
@@ -49,7 +64,7 @@ public class BotService {
         var templates = access.templates().stream().collect(Collectors.toMap(Template::code, t -> t));
         String nickname = UserContext.get().getNickname();
         String user = nickname == null || nickname.isBlank() ? UserContext.getCurrentUsername() : nickname;
-        var jobs = result.getRecords().stream().map(b -> {
+        return rows.stream().map(b -> {
             var template = templates.get(b.getTemplateCode());
             return new Job(b.getId(), b.getBotName(), b.getTemplateCode(),
                     template == null ? "模板不可用" : template.name(), user, b.getState(), b.getFirstTime(),
@@ -57,7 +72,6 @@ public class BotService {
                     b.getNextFireTime(), b.getRevision(), b.getIdentityId(), b.getIdentityRevision(),
                     template == null ? null : template.capabilities());
         }).toList();
-        return PageResult.of(jobs, result.getTotal(), page, size);
     }
 
     /** 新建默认暂停，负责人固定为当前用户。修改前必须暂停周期并等待手动尝试结束。 */

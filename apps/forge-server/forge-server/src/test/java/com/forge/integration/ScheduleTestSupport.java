@@ -183,6 +183,7 @@ abstract class ScheduleTestSupport {
         factory.setGlobalConfig(GlobalConfigUtils.defaults().setMetaObjectHandler(new MybatisPlusConfig(null).metaObjectHandler()));
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
                 new ClassPathResource("mapper/ai/AiBotMapper.xml"),
+                new ClassPathResource("mapper/ai/AutomationCenterMapper.xml"),
                 new ClassPathResource("mapper/ai/AiBotExecutionMapper.xml"),
                 new ClassPathResource("mapper/ai/AiBotReportMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentOperationMapper.xml"),
