@@ -503,6 +503,33 @@ describe('应用中心与个人助手进入对话', () => {
     expect(chat.find('.spinning').exists()).toBe(false)
   })
 
+  it('团队回看关联指定上游坐标，只展示交付要求，不把未交付和未接收误标为成功', async () => {
+    api.runs.mockResolvedValue({ records: [{ id: runId, teamId: '7', status: 'SUCCEEDED', finalAnswer: '完成' }] })
+    const step = (seq: number, node: string, round: number, assignment: number, agentName: string, data = {}) => ({
+      event: 'STEP_END', node, data: { runId, seq, round, assignment, status: 'SUCCESS', agentName, output: '秘密原文', ...data }
+    })
+    api.steps.mockResolvedValue([
+      step(8, 'expert_report', 2, 2, '复核员', { delivered: false }),
+      step(7, 'expert_handoff', 2, 2, '复核员', { status: 'SKIPPED', sources: [] }),
+      step(6, 'expert_report', 2, 1, '汇总员', { delivered: true }),
+      step(5, 'expert_handoff', 2, 1, '汇总员', { sources: [{ round: 1, assignment: 1, answer: '秘密正文' }] }),
+      step(4, 'supervisor', 2, 2, '复核员', { deliverable: '复核时限' }),
+      step(3, 'supervisor', 2, 1, '汇总员', { deliverable: '分级建议' }),
+      step(2, 'expert_report', 1, 1, '统计员', { delivered: true }),
+      step(1, 'supervisor', 1, 1, '统计员', { deliverable: '统计数量' })
+    ])
+    await enter('team:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    await chat.get('.process-toggle').trigger('click')
+    await flushPromises()
+    expect(chat.findAll('.deliverable').map(item => item.text())).toEqual(['统计数量', '分级建议', '复核时限'])
+    expect(chat.findAll('.received').map(item => item.text())).toEqual(['接收自 第 1 轮 #1 统计员'])
+    expect(chat.get('.process-toggle').text()).toContain('已汇报 2 / 3')
+    expect(chat.text()).toContain('前置交付缺失或当前无权接收')
+    expect(chat.text()).not.toContain('秘密')
+  })
+
   it('团队同名工具乱序上报时按序号合并，迟到事件和最终回答不掩盖失败', async () => {
     let push!: (event: unknown) => void
     let close!: () => void

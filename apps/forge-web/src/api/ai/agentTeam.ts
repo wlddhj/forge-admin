@@ -4,6 +4,13 @@ import type { AgentConfig } from './agent'
 /** 继承可用目录、禁用所有工具，或仅允许指定工具。 */
 export type TeamToolMode = 'INHERIT' | 'NONE' | 'SELECTED'
 
+/** 按 Agent 编号保存的分工约定。每位接收方最多有四个必需来源，无来源时独立执行。 */
+export interface TeamTaskRule {
+  agentId: number
+  deliverable: string
+  inputAgentIds: number[]
+}
+
 /** Agent 团队成员 */
 export interface TeamMember {
   agentId: number
@@ -31,6 +38,8 @@ export interface AgentTeam {
   remark: string | null
   createTime: string
   members: TeamMember[]
+  /** 空数组或旧接口未返回时沿用普通调度。 */
+  taskPlan?: TeamTaskRule[]
 }
 
 /** 团队保存请求（新增/编辑同构） */
@@ -44,6 +53,8 @@ export interface TeamSaveRequest {
   status?: number
   remark?: string
   members: TeamMember[]
+  /** 关闭时显式传空数组，省略不能覆盖已开启的分工。 */
+  taskPlan?: TeamTaskRule[]
 }
 
 export const agentTeamApi = {

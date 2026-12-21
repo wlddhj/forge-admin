@@ -65,6 +65,12 @@ final class GraphSupport {
     /** 使用原生结束帧保留上游用量。只向调用方交付正文增量，知识引用仍由各图核验后统一推送。 */
     static Summary summarize(AgentGraphContext ctx, LlmClient client, AiModelConfig model, String prompt,
                              long timeoutMs, Consumer<String> onContent) {
+        return summarize(ctx, client, model, prompt, timeoutMs, onContent, () -> {});
+    }
+
+    /** 流式总结没有正文时，允许调用方在重发同一份汇报前复查其来源是否仍可读。 */
+    static Summary summarize(AgentGraphContext ctx, LlmClient client, AiModelConfig model, String prompt,
+                             long timeoutMs, Consumer<String> onContent, Runnable beforeRetry) {
         ChatRequest request = new ChatRequest();
         request.setTemperature(0.5);
         ctx.checkModelAccess();
@@ -93,6 +99,7 @@ final class GraphSupport {
 
         // 空正文回退仍是同一个总结步骤。再次核验权限、重新读取参考资料，并计入两次调用的已知用量。
         ctx.checkModelAccess();
+        beforeRetry.run();
         request.setContent(ctx.references() + prompt);
         var response = client.chat(ctx.budgeted(request), model);
         if (!Boolean.TRUE.equals(response.getSuccess())) {

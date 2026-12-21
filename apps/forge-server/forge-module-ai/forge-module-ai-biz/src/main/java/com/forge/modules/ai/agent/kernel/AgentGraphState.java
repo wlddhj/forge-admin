@@ -20,9 +20,11 @@ public class AgentGraphState extends AgentState {
 
     /** 团队协作：团队 ID */
     public static final String TEAM_ID = "teamId";
+    /** 结构化分工的团队配置及成员版本，审批恢复必须与原检查点一致。旧运行无此字段。 */
+    public static final String TASK_PLAN_VERSION = "teamTaskPlanVersion";
     /** 团队协作：当前分派 {agentId, agentCode, agentName, task, maxSteps, allowedTools} */
     public static final String CURRENT_DISPATCH = "currentDispatch";
-    /** 团队协作：各专家汇报累积 [{agent, task, output}] */
+    /** 各专家汇报。结构化分工还保留服务端分派坐标、可交付标记和实际使用工具，供后续分轮核验。 */
     public static final String AGENT_REPORTS = "agentReports";
     /** 团队协作：当前专家内循环步数 */
     public static final String EXPERT_STEPS = "expertSteps";

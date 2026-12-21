@@ -220,6 +220,7 @@ const NODE_TITLES: Record<string, string> = {
   expert_tools: '专家工具执行',
   expert_approval: '专家人工确认',
   expert_resume: '审批结果',
+  expert_handoff: '接收前置交付',
   expert_report: '专家汇报'
 }
 

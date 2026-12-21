@@ -13,6 +13,10 @@ export interface AgentStep {
   /** 团队主管轮次及该轮的分派位置，均从 1 起。成员名称仅用于展示。 */
   round?: number
   assignment?: number
+  /** 仅接收配置中的公开交付要求、此前的分派坐标和交付结果，绝不保留交接正文。 */
+  deliverable?: string
+  sources?: { round: number; assignment: number }[]
+  delivered?: boolean
   /** 仅在该分派的检查点已收到审批结论时存在。 */
   approval?: 'APPROVED' | 'REJECTED'
   service?: string
@@ -33,7 +37,7 @@ export interface AgentStep {
 const nodes: Record<string, string> = {
   multimodal: '图片理解', decision: '工具决策', approval: '人工确认', tools: '工具执行', summary: '总结回答',
   supervisor: '调度决策', expert_pool: '专家池', expert_decide: '专家决策', expert_tools: '专家工具执行',
-  expert_approval: '专家人工确认', expert_resume: '审批结果', expert_report: '专家汇报'
+  expert_approval: '专家人工确认', expert_resume: '审批结果', expert_report: '专家汇报', expert_handoff: '接收前置交付'
 }
 
 // 旧记录没有当时的工具标题。仅识别固定内置编码，不使用今天的 MCP 授权反推旧记录。
@@ -46,6 +50,19 @@ const integer = (value: unknown) => {
   if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return
   const n = Number(value)
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined
+}
+
+/** 交接只能引用当前运行的先前轮次。所有坐标均有效时才展示，不能从正文或额外字段推断。 */
+function sourcePositions(value: unknown, round: number) {
+  if (!Array.isArray(value) || value.length > 8) return
+  const refs = []
+  for (const item of value) {
+    const position = integer(item?.round)
+    const slot = integer(item?.assignment)
+    if (!position || !slot || slot > 8 || position >= round) return
+    refs.push({ round: position, assignment: slot })
+  }
+  return refs
 }
 
 /** 序号由运行分配。重复开始、乱序到达和跨节点补录都不能把结束卡片改回执行中。 */
@@ -73,6 +90,9 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     service: label(data.serviceCode) || previous?.service,
     expert: label(data.agentName) || previous?.expert,
     round, assignment,
+    deliverable: node === 'supervisor' && assignment ? label(data.deliverable) : undefined,
+    sources: node === 'expert_handoff' && round && assignment ? sourcePositions(data.sources, round) : undefined,
+    delivered: node === 'expert_report' && typeof data.delivered === 'boolean' ? data.delivered : undefined,
     approval: node === 'expert_resume' && (data.approval === 'APPROVED' || data.approval === 'REJECTED')
       ? data.approval : undefined,
     phase: event === 'TOOL_CALL' ? previous?.phase : label(data.phase) || previous?.phase,

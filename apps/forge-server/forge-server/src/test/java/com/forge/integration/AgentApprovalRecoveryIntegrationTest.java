@@ -13,6 +13,9 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
 import com.forge.framework.web.websocket.NotificationService;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.TeamTaskPlan;
+import com.forge.modules.ai.dto.team.TeamTaskRule;
 import com.forge.modules.ai.agent.AgentProperties;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.DecisionJsonParser;
@@ -187,6 +190,9 @@ class AgentApprovalRecoveryIntegrationTest {
     private AiAgentConfig config;
     private AiAgentTeam team;
     private AiAgentTeamMember member;
+    private AiAgentConfigMapper configs;
+    private AiAgentTeamMemberMapper members;
+    private AiAgentTeamMemberMapper roles;
     private String failingNode;
     private final AtomicBoolean failCheckpointOnce = new AtomicBoolean();
 
@@ -233,7 +239,7 @@ class AgentApprovalRecoveryIntegrationTest {
             session.getConfiguration().addMapper(type);
         }
         var steps = session.getMapper(AiAgentRunStepMapper.class);
-        var configs = session.getMapper(AiAgentConfigMapper.class);
+        configs = session.getMapper(AiAgentConfigMapper.class);
         runs = session.getMapper(AiAgentRunMapper.class);
         todos = session.getMapper(AiAgentTodoMapper.class);
         resumeRows = session.getMapper(AiAgentApprovalResumeMapper.class);
@@ -299,9 +305,9 @@ class AgentApprovalRecoveryIntegrationTest {
         when(teams.selectById(5L)).thenReturn(team);
         when(teams.selectBatchIds(any())).thenReturn(List.of(team));
         inbox = new AiAgentRunServiceImpl(runs, steps, todos, teams, null, queue, null, tenants, null);
-        var members = mock(AiAgentTeamMemberMapper.class);
+        members = mock(AiAgentTeamMemberMapper.class);
         when(members.selectList(any())).thenReturn(List.of(member));
-        var roles = session.getMapper(AiAgentTeamMemberMapper.class);
+        roles = session.getMapper(AiAgentTeamMemberMapper.class);
         roles.insert(member);
         var bindings = session.getMapper(AiAgentAccessMapper.class);
         documents = session.getMapper(AiDocumentMapper.class);
@@ -1058,6 +1064,144 @@ class AgentApprovalRecoveryIntegrationTest {
         assertNotNull(pending(id));
         assertNull(resumeRows.selectById(todo.getId()));
         assertEquals(0, toolCalls.get());
+    }
+
+    /** 两项上游任务、一个无关成员、一个须审批的接收方。前置编号只能来自同一团队的配置。 */
+    private void structuredTeam() {
+        var upstream = new AiAgentTeamMember();
+        var sibling = new AiAgentTeamMember();
+        for (var role : List.of(upstream, sibling)) {
+            String name = role == upstream ? "upstream" : "sibling";
+            var agent = new AiAgentConfig();
+            agent.setAgentCode(name);
+            agent.setAgentName(name);
+            agent.setGraphKey(config.getGraphKey());
+            agent.setSystemPrompt(name + " 专家提示词");
+            agent.setModelBindings(config.getModelBindings());
+            agent.setStatus(1);
+            configs.insert(agent);
+            role.setTeamId(team.getId());
+            role.setAgentId(agent.getId());
+            role.setMemberRole(name + " 职责");
+            roles.insert(role);
+        }
+        when(members.selectList(any())).thenReturn(List.of(member, sibling, upstream));
+        team.setTaskPlan(AgentJson.write(new TeamTaskPlan(List.of(
+                new TeamTaskRule(upstream.getAgentId(), "统计数量", List.of()),
+                new TeamTaskRule(sibling.getAgentId(), "核实口径", List.of()),
+                new TeamTaskRule(config.getId(), "分级建议", List.of(upstream.getAgentId()))))));
+        when(llm.streamFrames(any(), any())).thenAnswer(inv -> {
+            prompts.add(inv.<ChatRequest>getArgument(0).getContent());
+            return Flux.just(StreamFrame.content("已综合"), StreamFrame.done(21L, 4L));
+        });
+    }
+
+    private AiAgentRun startHandoff() {
+        structuredTeam();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String prompt = inv.<ChatRequest>getArgument(0).getContent();
+            prompts.add(prompt);
+            if (prompt.contains("团队专家清单")) {
+                return switch (supervisorCalls.incrementAndGet()) {
+                    case 1 -> response("""
+                            {"action":"dispatch","calls":[{"agent":"upstream","task":"内部任务甲"},
+                            {"agent":"sibling","task":"内部任务乙"},{"agent":"upstream","task":"内部任务丙"}]}
+                            """);
+                    case 2 -> response("""
+                            {"action":"dispatch","agent":"approval-test","task":"评估影响"}
+                            """);
+                    default -> response("""
+                            {"action":"final","answer":"请汇总"}
+                            """);
+                };
+            }
+            if (prompt.startsWith("upstream")) return response(prompt.contains("内部任务甲")
+                    ? "{\"action\":\"final\",\"answer\":\"上游结论甲\"}" : "{\"action\":\"final\",\"answer\":\"上游结论丙\"}");
+            if (prompt.startsWith("sibling")) return response("{\"action\":\"final\",\"answer\":\"未授权结论乙\"}");
+            return response(decisions.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"下游已交付\"}");
+        });
+        return start(true);
+    }
+
+    /** 运行图、审批恢复和步骤归档共用同一份分工。只交付结论，调度与展示层均不接触交接正文。 */
+    @Test
+    void handoffSurvivesApprovalAndOnlySharesDesignatedResults() {
+        var run = startHandoff();
+        assertEquals("WAITING_APPROVAL", run.getStatus(), run.getErrorMsg());
+        var id = run.getId();
+        var decision = new Decision(pending(id).getId(), chatApprovals.review(id).version(), true, null);
+        transaction.executeWithoutResult(tx -> chatApprovals.decide(id, decision));
+        worker().recover();
+        var done = runs.selectById(id);
+        assertEquals("SUCCEEDED", done.getStatus(), done.getErrorMsg());
+        assertEquals("已综合", done.getFinalAnswer());
+        assertEquals(1, toolCalls.get());
+        var recipients = prompts.stream().filter(text -> text.startsWith("专家提示词")).toList();
+        assertEquals(2, recipients.size());
+        for (String text : recipients) {
+            assertTrue(text.contains("上游结论甲") && text.contains("上游结论丙") && text.contains("分级建议"));
+            assertFalse(text.contains("未授权结论乙") || text.contains("内部任务"));
+        }
+        assertTrue(prompts.stream().filter(text -> text.contains("团队专家清单"))
+                .noneMatch(text -> text.contains("上游结论") || text.contains("未授权结论")));
+        assertTrue(prompts.getLast().contains("下游已交付"));
+        var frames = inbox.getChatProgress(id);
+        var receipts = frames.stream().filter(f -> "expert_handoff".equals(f.node())).toList();
+        assertEquals(1, receipts.size());
+        assertEquals(List.of(Map.of("round", 1, "assignment", 1), Map.of("round", 1, "assignment", 3)),
+                receipts.getFirst().data().get("sources"));
+        assertTrue(frames.toString().contains("分级建议"));
+        assertFalse(frames.toString().contains("内部任务") || frames.toString().contains("上游结论"));
+    }
+
+    @Test
+    void handoffRejectsModelSuppliedSourcesBeforeExpertWork() {
+        structuredTeam();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            supervisorCalls.incrementAndGet();
+            return response("""
+                    {"action":"dispatch","calls":[{"agent":"approval-test","task":"评估影响","sources":[42]}]}
+                    """);
+        });
+        var run = start(true);
+        assertEquals("FAILED", run.getStatus(), run.getErrorMsg());
+        assertEquals(2, supervisorCalls.get());
+        assertEquals(0, toolCalls.get());
+        assertTrue(inbox.getChatProgress(run.getId()).stream().noneMatch(f -> f.node().startsWith("expert_")));
+    }
+
+    @Test
+    void handoffSkipsPrematureDispatchWithoutStartingTheRecipient() {
+        structuredTeam();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (!text.contains("团队专家清单")) decisions.incrementAndGet();
+            return response(supervisorCalls.incrementAndGet() == 1
+                    ? "{\"action\":\"dispatch\",\"agent\":\"approval-test\",\"task\":\"评估影响\"}"
+                    : "{\"action\":\"final\",\"answer\":\"总结\"}");
+        });
+        var run = start(true);
+        assertEquals("SUCCEEDED", run.getStatus(), run.getErrorMsg());
+        assertEquals(0, decisions.get());
+        assertEquals(0, toolCalls.get());
+        var frames = inbox.getChatProgress(run.getId());
+        assertTrue(frames.stream().anyMatch(f -> "expert_handoff".equals(f.node()) && "SKIPPED".equals(f.data().get("status"))));
+        assertTrue(frames.stream().anyMatch(f -> "expert_report".equals(f.node()) && Boolean.FALSE.equals(f.data().get("delivered"))));
+    }
+
+    @Test
+    void handoffRevokedDuringApprovalCannotStartThePendingTool() {
+        var run = startHandoff();
+        assertEquals("WAITING_APPROVAL", run.getStatus(), run.getErrorMsg());
+        var id = run.getId();
+        transaction.executeWithoutResult(tx -> inbox.handleTodo(pending(id).getId(), true, "通过"));
+        team.setTaskPlan(null);
+        worker().recover();
+        assertEquals(0, toolCalls.get());
+        assertEquals(1, decisions.get());
+        assertFalse(AiAgentRun.STATUS_SUCCEEDED.equals(runs.selectById(id).getStatus()));
     }
 
     /** 同一成员接两项任务，一项等待审批，另一项先汇报。恢复不能重派或把工具归给另一项。 */

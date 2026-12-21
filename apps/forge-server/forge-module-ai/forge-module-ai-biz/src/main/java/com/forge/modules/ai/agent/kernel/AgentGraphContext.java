@@ -1,6 +1,7 @@
 package com.forge.modules.ai.agent.kernel;
 
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.TeamTaskPlan;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
@@ -77,6 +78,17 @@ public class AgentGraphContext {
 
     /** 团队成员快照（团队协作运行时） */
     private List<AiAgentTeamMember> teamMembers;
+
+    /** 仅本轮已校验的交接规则，旧团队保留原调度方式。 */
+    private TeamTaskPlan taskPlan = TeamTaskPlan.OFF;
+
+    /** 当前执行入口读取到的团队分工版本，用于校验旧检查点。 */
+    private String taskPlanVersion = "";
+
+    /** 仅显式启用结构化分工的团队需要校验跨轮交接。 */
+    public boolean structuredTeam() {
+        return !taskPlan.rules().isEmpty();
+    }
 
     /** run 级配置缓存（Agent/模型配置整 run 复用，消灭循环内查库） */
     private RunScopedCache runCache;

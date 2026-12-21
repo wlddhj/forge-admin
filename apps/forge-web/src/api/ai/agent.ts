@@ -3,7 +3,10 @@ import type { MethodSelection } from './assistant'
 import type { KnowledgeCitation } from './agentAccess'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
-/** SSE、审批恢复和回看共用的事件。seq 在运行内唯一。团队 round 为调度轮次，assignment 为轮内分派序号，均从 1 开始。 */
+/**
+ * SSE、审批恢复和回看共用的事件。seq 在运行内唯一。团队 round 为调度轮次，assignment 为轮内分派序号，均从 1 开始。
+ * 结构化分工的 sources 仅含上游坐标，deliverable 是公开交付要求，delivered 标识能否交付。
+ */
 export interface AgentEventFrame {
   event: 'STEP_START' | 'STEP_END' | 'THOUGHT' | 'REASONING' | 'TOOL_CALL' | 'TOOL_PROGRESS' | 'TOOL_RESULT' | 'APPROVAL_REQUIRED' | 'CONTENT' | 'FINAL' | 'ERROR'
   node: string | null

@@ -552,6 +552,7 @@ CREATE TABLE IF NOT EXISTS `ai_agent_team` (
   `team_name` varchar(100) NOT NULL COMMENT '团队名称',
   `description` varchar(500) DEFAULT NULL COMMENT '团队描述',
   `supervisor_prompt` text NOT NULL COMMENT 'Supervisor 系统提示词(含路由规则)',
+  `task_plan` json DEFAULT NULL COMMENT '成员交付要求与上游依赖，空表示原调度方式',
   `model_bindings` json DEFAULT NULL COMMENT '模型绑定({"supervisor":{modelId|modelType},"summary":{...}})',
   `max_rounds` int NOT NULL DEFAULT 6 COMMENT 'Supervisor 最大调度轮次',
   `status` tinyint NOT NULL DEFAULT 1 COMMENT '状态(0:停止 1:启用)',

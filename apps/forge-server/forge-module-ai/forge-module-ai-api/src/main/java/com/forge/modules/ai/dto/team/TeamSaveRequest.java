@@ -32,6 +32,9 @@ public class TeamSaveRequest {
     /** {"supervisor":{modelId|modelType},"summary":{...}} */
     private String modelBindings;
 
+    /** 有配置时须覆盖所有成员。空数组显式关闭，旧客户端省略不能覆盖已有规则。 */
+    private List<TeamTaskRule> taskPlan;
+
     @NotNull(message = "最大调度轮次不能为空")
     private Integer maxRounds;
 

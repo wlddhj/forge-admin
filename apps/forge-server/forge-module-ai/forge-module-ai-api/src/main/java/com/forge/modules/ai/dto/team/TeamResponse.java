@@ -23,6 +23,9 @@ public class TeamResponse {
 
     private String modelBindings;
 
+    /** 结构化分工与接收范围。未开启时返回空数组。 */
+    private List<TeamTaskRule> taskPlan;
+
     private Integer maxRounds;
 
     private Integer status;

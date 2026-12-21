@@ -31,6 +31,9 @@ public class AiAgentTeam extends TenantBaseDO {
     /** {"supervisor":{modelId|modelType},"summary":{...}} */
     private String modelBindings;
 
+    /** 结构化分工与交接约定 JSON。历史 NULL 和空规则均保留原调度方式。 */
+    private String taskPlan;
+
     private Integer maxRounds;
 
     private Integer status;

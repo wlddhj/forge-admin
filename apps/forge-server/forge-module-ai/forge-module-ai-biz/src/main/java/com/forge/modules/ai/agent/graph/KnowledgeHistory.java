@@ -97,6 +97,16 @@ record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence
         boolean searched = false;
         boolean other = false;
         for (Object item : history) {
+            if (ctx.structuredTeam()) {
+                // 不把任务正文、内部编号或失效的衍生结论送入总结。文档坐标仍交由下面的证据核验处理。
+                if (!(item instanceof Map<?, ?> report) || !TeamHandoff.validForSummary(ctx, state, report)) {
+                    reports.add("一项分派未交付或输入已失效，不得据此作答");
+                    continue;
+                }
+                var summary = new LinkedHashMap<Object, Object>(report);
+                for (var key : List.of("task", "agentId", "agentCode", "usedTools", "delivered")) summary.remove(key);
+                item = summary;
+            }
             if (!(item instanceof Map<?, ?> row) || !row.containsKey("knowledgeRefs")) {
                 reports.add(item);
                 other = true;

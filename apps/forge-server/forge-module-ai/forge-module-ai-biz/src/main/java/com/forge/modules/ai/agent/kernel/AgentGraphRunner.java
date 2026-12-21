@@ -7,6 +7,7 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentChatIssue;
 import com.forge.modules.ai.agent.AgentChatProgress;
 import com.forge.modules.ai.agent.AgentEvents;
+import com.forge.modules.ai.agent.TeamTaskPlan;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
@@ -283,6 +284,7 @@ public class AgentGraphRunner {
         }
 
         requireLegacyMembers(members);
+        var plan = TeamTaskPlan.open(team, members);
         AiAgentRun run = new AiAgentRun();
         run.setTeamId(team.getId());
         run.setConversationId(conversationId);
@@ -298,6 +300,9 @@ public class AgentGraphRunner {
             if (guard != null) guard.started().accept(run.getId());
             Map<String, Object> state = initialState(input, images);
             state.put(AgentGraphState.TEAM_ID, team.getId());
+            if (!plan.rules().isEmpty()) {
+                state.put(AgentGraphState.TASK_PLAN_VERSION, plan.version(members));
+            }
             state.put(AgentGraphState.AGENT_REPORTS, List.of());
             state.put(AgentGraphState.EXPERT_STEPS, 0);
             state.put(AgentGraphState.DISPATCH_QUEUE, List.of());
@@ -410,6 +415,22 @@ public class AgentGraphRunner {
         if (!ids.isEmpty()) {
             agentConfigMapper.selectByIds(ids).forEach(this::requireLegacy);
         }
+    }
+
+    /** 结构化分派跨越模型、审批与工具执行。按运行租户重新读取成员和规则，撤销或替换任一角色后禁止沿用旧交接。 */
+    private void checkTeamPlan(Long teamId, String version) {
+        var current = teamMapper.selectById(teamId);
+        var roles = teamMemberMapper.selectList(new LambdaQueryWrapper<AiAgentTeamMember>()
+                .eq(AiAgentTeamMember::getTeamId, teamId));
+        if (current == null || !Integer.valueOf(1).equals(current.getStatus())
+                || !version.equals(TeamTaskPlan.open(current, roles).version(roles))) {
+            throw new BusinessException(403, "团队分工已变更，请重新发起运行");
+        }
+        var agents = agentConfigMapper.selectByIds(roles.stream().map(AiAgentTeamMember::getAgentId).toList());
+        if (agents.size() != roles.size() || agents.stream().anyMatch(a -> !Integer.valueOf(1).equals(a.getStatus()))) {
+            throw new BusinessException(403, "团队成员已失效");
+        }
+        agents.forEach(this::requireLegacy);
     }
 
     // ========== 内部 ==========
@@ -549,6 +570,20 @@ public class AgentGraphRunner {
         if (team != null) {
             ctx.setTeam(team);
             ctx.setTeamMembers(teamMembers);
+            var plan = TeamTaskPlan.open(team, teamMembers);
+            if (!plan.rules().isEmpty()) {
+                ctx.setTaskPlan(plan);
+                ctx.setTaskPlanVersion(plan.version(teamMembers));
+                var original = ctx.getBeforeModel();
+                // 保留任务入口的授权及取消检查，框架线程不继承请求的租户上下文。
+                ctx.setBeforeModel(() -> {
+                    if (original != null) original.run();
+                    AgentApprovalQueue.withTenant(ctx.getTenantId(), () -> {
+                        checkTeamPlan(team.getId(), ctx.getTaskPlanVersion());
+                        return null;
+                    });
+                });
+            }
         }
 
         AgentGraphDefinition definition = registry.get(agentConfig.getGraphKey());

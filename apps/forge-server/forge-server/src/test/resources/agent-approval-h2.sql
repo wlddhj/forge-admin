@@ -199,7 +199,7 @@ CREATE TABLE ai_document (
 
 CREATE TABLE ai_agent_team (
     id bigint PRIMARY KEY, tenant_id bigint NOT NULL, team_code varchar, team_name varchar, description varchar,
-    supervisor_prompt varchar, model_bindings varchar, max_rounds int, status int, remark varchar, deleted int DEFAULT 0,
+    supervisor_prompt varchar, task_plan varchar, model_bindings varchar, max_rounds int, status int, remark varchar, deleted int DEFAULT 0,
     create_time datetime, update_time datetime, create_by bigint, update_by bigint
 );
 CREATE TABLE ai_agent_team_member (

@@ -14,7 +14,11 @@
         <button type="button" class="task-head" :disabled="!task.steps.length"
           :aria-expanded="expanded(task)" @click="manual[task.number] = !expanded(task)">
           <span class="ordinal">#{{ task.number }}</span>
-          <strong class="member">{{ task.name }}</strong>
+          <span class="member">
+            <strong>{{ task.name }}</strong>
+            <span v-if="task.deliverable" class="deliverable">{{ task.deliverable }}</span>
+            <span v-if="task.received?.length" class="received">接收自 {{ task.received.join('、') }}</span>
+          </span>
           <span v-if="task.tools" class="tool-count">{{ task.tools }} 次工具调用</span>
           <span class="outcome" :class="tone(task)">{{ description(task) }}</span>
           <el-icon class="arrow" :class="{ open: expanded(task) }" aria-hidden="true"><ArrowRight /></el-icon>
@@ -57,12 +61,13 @@ const active = (task: TeamAssignment, step: AgentStep) => props.tracking && !end
 const elapsed = (step: AgentStep) => Math.max(0, Math.floor((props.now - step.since) / 1000))
 const pending = (task: TeamAssignment) => last(task)?.node === 'expert_approval'
 const expanded = (task: TeamAssignment) => !!task.steps.length && (manual[task.number]
-  ?? (task.failed || task.rejected || pending(task) || (props.tracking && !ended(task))))
+  ?? (task.failed || task.rejected || last(task)?.delivered === false || pending(task) || (props.tracking && !ended(task))))
 
 // 成员可能在工具失败后仍交付汇报，必须同时保留两种结果。断线与终态均不能继续显示执行中。
 function description(task: TeamAssignment) {
   if (task.rejected) return '审批驳回'
   if (task.skipped) return '已跳过'
+  if (last(task)?.delivered === false) return '未形成交付'
   if (task.reported) return task.failed ? '已汇报 · 工具失败' : '已汇报'
   if (ended(task)) return '执行失败'
   if (pending(task)) return props.waiting || props.tracking ? '等待审批' : '已申请审批'
@@ -74,17 +79,21 @@ function description(task: TeamAssignment) {
 }
 function tone(task: TeamAssignment) {
   if (task.failed) return 'failed'
-  if (task.rejected || pending(task)) return 'warn'
+  if (task.rejected || last(task)?.delivered === false || pending(task)) return 'warn'
   if (task.reported) return 'ok'
   return props.tracking && !task.skipped ? 'running' : ''
 }
 function activity(task: TeamAssignment, step: AgentStep) {
+  if (step.node === 'expert_handoff') {
+    return step.state === 'SKIPPED' ? '前置交付缺失或当前无权接收' : '已接收前置交付'
+  }
   if (step.node === 'expert_approval') return '申请工具审批'
   if (step.node === 'expert_resume') return '审批结果'
   if (step.node === 'expert_report') {
     if (step.state === 'FAILED') return '专家执行'
     if (task.rejected) return '已向主管反馈驳回结果'
     if (task.skipped) return '已向主管反馈跳过原因'
+    if (step.delivered === false) return '结论缺失、超长或工具未成功，无法交接'
     return '汇报给主管'
   }
   return step.title
@@ -121,6 +130,9 @@ strong { font-weight: 550; color: var(--el-text-color-primary); }
 }
 .ordinal { color: var(--el-text-color-regular); }
 .member { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.deliverable, .received { display: block; font-size: 12px; line-height: 1.55; margin-top: 2px; }
+.deliverable { color: var(--el-text-color-regular); }
+.received { color: var(--el-color-primary-dark-2); }
 .outcome { font-size: 12px; }
 .arrow { color: var(--el-text-color-secondary); font-size: 12px; }
 .open { transform: rotate(90deg); }

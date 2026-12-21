@@ -18,7 +18,14 @@
       <vxe-table id="agentTeamTable" ref="tableRef" :data="tableData" :height="tableHeight" :loading="loading"
         :row-config="{ isHover: true }" stripe show-overflow="tooltip">
         <vxe-column type="seq" title="序号" width="60" />
-        <vxe-column field="teamName" title="团队名称" min-width="140" />
+        <vxe-column field="teamName" title="团队名称" min-width="160">
+          <template #default="{ row }">
+            {{ row.teamName }}
+            <small v-if="row.taskPlan?.length" class="team-plan-count">
+              {{ planLabel(row.taskPlan) }}
+            </small>
+          </template>
+        </vxe-column>
         <vxe-column field="teamCode" title="编码" min-width="130" />
         <vxe-column title="成员" min-width="220">
           <template #default="{ row }">
@@ -54,7 +61,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { getAgentTeams, agentTeamApi } from '@/api/ai/agentTeam'
-import type { AgentTeam } from '@/api/ai/agentTeam'
+import type { AgentTeam, TeamTaskRule } from '@/api/ai/agentTeam'
 import { getAgentConfigs } from '@/api/ai/agent'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { hasPermission } from '@/directives/permission'
@@ -80,7 +87,7 @@ const tableData = ref<AgentTeam[]>([])
 const agentConfigs = ref<{ id: number; agentName: string; agentCode: string }[]>([])
 
 const agentOptions = computed(() =>
-  agentConfigs.value.map(c => ({ value: c.id, label: `${c.agentName}（${c.agentCode}）` }))
+  agentConfigs.value.map(c => ({ value: c.id, name: c.agentName, label: `${c.agentName}（${c.agentCode}）` }))
 )
 
 const getList = async () => {
@@ -93,6 +100,10 @@ const getList = async () => {
 }
 
 const handleAdd = () => formRef.value?.open()
+const planLabel = (rules: TeamTaskRule[]) => {
+  const count = rules.reduce((sum, rule) => sum + rule.inputAgentIds.length, 0)
+  return count ? count + ' 项交接' : '结构化分工'
+}
 const handleEdit = (row: AgentTeam) => formRef.value?.open(row)
 
 const handleDelete = (row: AgentTeam) => {
@@ -111,3 +122,7 @@ onMounted(() => {
   getAgentConfigs(1).then(list => (agentConfigs.value = list))
 })
 </script>
+
+<style scoped>
+.team-plan-count { margin-left: 6px; color: var(--el-text-color-secondary); }
+</style>

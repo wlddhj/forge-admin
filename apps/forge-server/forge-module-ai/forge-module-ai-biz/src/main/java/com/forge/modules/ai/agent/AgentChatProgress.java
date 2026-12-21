@@ -7,7 +7,9 @@ import com.forge.modules.ai.dto.response.AgentProgressFrame;
 import com.forge.modules.ai.entity.AiAgentRunStep;
 import tools.jackson.core.JacksonException;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -15,7 +17,7 @@ import java.util.Set;
 public final class AgentChatProgress {
     private static final Set<String> STATUSES = Set.of("SUCCESS", "FAILED", "SKIPPED", "INTERRUPTED");
     private static final Set<String> TEAM_NODES = Set.of("supervisor", "expert_pool", "expert_decide",
-            "expert_approval", "expert_resume", "expert_tools", "expert_report");
+            "expert_approval", "expert_resume", "expert_tools", "expert_report", "expert_handoff");
     private static final Set<String> TOOLS = Set.of("document_search", "http_fetch", "sql_query", "my_todos", "workflow_backlog");
 
     private AgentChatProgress() {}
@@ -53,7 +55,8 @@ public final class AgentChatProgress {
                 Map<?, ?> snapshot = AgentJson.readCommand(raw, Map.class);
                 if (snapshot != null) {
                     for (String key : Set.of("status", "durationMs", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
-                            "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval")) {
+                            "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval",
+                            "deliverable", "sources", "delivered")) {
                         data.put(key, snapshot.get(key));
                     }
                 }
@@ -128,6 +131,22 @@ public final class AgentChatProgress {
         safe.put("assignment", assignment);
         if (source.get("agentName") instanceof String name && !name.isBlank() && name.length() <= 100) {
             safe.put("agentName", name);
+        }
+        if ("supervisor".equals(node) && source.get("deliverable") instanceof String label
+                && !label.isBlank() && label.length() <= 100) safe.put("deliverable", label);
+        if ("expert_report".equals(node) && source.get("delivered") instanceof Boolean delivered) {
+            safe.put("delivered", delivered);
+        }
+        // 仅复制先前轮次的分派坐标，不能原样透传包含结论、参数或其他标识的对象。
+        if ("expert_handoff".equals(node) && source.get("sources") instanceof List<?> refs && refs.size() <= 8) {
+            var positions = new ArrayList<Map<String, Integer>>();
+            for (var ref : refs) {
+                if (!(ref instanceof Map<?, ?> row) || !(row.get("round") instanceof Integer prior)
+                        || prior <= 0 || prior >= round || !(row.get("assignment") instanceof Integer slot)
+                        || slot <= 0 || slot > 8) return;
+                positions.add(Map.of("round", prior, "assignment", slot));
+            }
+            safe.put("sources", List.copyOf(positions));
         }
         if ("expert_resume".equals(node) && source.get("approval") instanceof String decision
                 && ("APPROVED".equals(decision) || "REJECTED".equals(decision))) {

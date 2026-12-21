@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
+import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.TeamTaskPlan;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.AgentTool;
 import com.forge.modules.ai.agent.tools.TeamToolPolicy;
@@ -225,6 +227,14 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
     }
 
     private void copy(AiAgentTeam team, TeamSaveRequest request) {
+        // 旧页面保存时不会带分工字段，不能在重建成员的同时无声取消接收限制。
+        if (request.getTaskPlan() == null && !TeamTaskPlan.read(team).rules().isEmpty()) {
+            throw new BusinessException("当前团队已配置结构化分工，请刷新页面后重新编辑");
+        }
+        var plan = TeamTaskPlan.validate(request.getTaskPlan(),
+                request.getMembers().stream().map(TeamMemberItem::getAgentId).toList(), request.getMaxRounds());
+        // 空规则显式写回，避免 updateById 跳过 null 后仍保留已关闭的交接授权。
+        team.setTaskPlan(AgentJson.write(plan));
         team.setTeamCode(request.getTeamCode());
         team.setTeamName(request.getTeamName());
         team.setDescription(request.getDescription());
@@ -268,6 +278,7 @@ public class AiAgentTeamServiceImpl implements AiAgentTeamService {
         response.setDescription(team.getDescription());
         response.setSupervisorPrompt(team.getSupervisorPrompt());
         response.setModelBindings(team.getModelBindings());
+        response.setTaskPlan(TeamTaskPlan.read(team).rules());
         response.setMaxRounds(team.getMaxRounds());
         response.setStatus(team.getStatus());
         response.setRemark(team.getRemark());

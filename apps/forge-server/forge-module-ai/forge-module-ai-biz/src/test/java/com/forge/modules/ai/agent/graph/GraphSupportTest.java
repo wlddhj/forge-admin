@@ -103,6 +103,17 @@ class GraphSupportTest {
     }
 
     @Test
+    @DisplayName("总结流为空且交接来源失效时不再发送旧汇报")
+    void invalidatedSummaryCannotRetryWithOldReports() {
+        when(client.streamFrames(any(), any())).thenReturn(Flux.just(StreamFrame.done(8L, 1L)));
+        var denied = assertThrows(BusinessException.class, () ->
+                GraphSupport.summarize(context, client, model, "旧汇报", 1000, delta -> {},
+                        () -> { throw new BusinessException(403, "已撤销交接"); }));
+        assertEquals(403, denied.getCode());
+        verify(client, never()).chat(any(), any());
+    }
+
+    @Test
     @DisplayName("传输失败不重发，隐藏上游报文并保留超时和权限分类")
     void summaryDoesNotRetryStreamErrors() {
         var denied = new BusinessException(403, "无权调用");

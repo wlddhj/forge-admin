@@ -19,7 +19,7 @@
       </el-form-item>
       <el-form-item label="Supervisor 提示词" prop="supervisorPrompt">
         <el-input v-model="formData.supervisorPrompt" type="textarea" :rows="4"
-          placeholder="主管调度规则：说明团队目标、分派原则（会自动注入成员清单/任务/专家汇报，只需写调度策略）" />
+          placeholder="说明团队目标和分派原则。系统会提供成员清单和用户任务，开启结构化分工后按交付状态调度。" />
       </el-form-item>
       <el-form-item label="模型绑定">
         <el-input v-model="formData.modelBindings" type="textarea" :rows="3"
@@ -86,6 +86,8 @@
         </vxe-column>
       </vxe-table>
       <el-button type="primary" plain size="small" style="margin-top: 8px" @click="addMember">+ 添加成员</el-button>
+      <TeamTaskPlanEditor v-model="taskPlan" :members="formData.members" :agent-options="agentOptions"
+        :max-rounds="formData.maxRounds" />
     </el-form>
     <template #footer>
       <el-button @click="dialogVisible = false">取消</el-button>
@@ -99,11 +101,13 @@ import { ref, reactive } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { agentTeamApi, getTeamTools } from '@/api/ai/agentTeam'
-import type { AgentTeam, TeamMember, TeamToolMode, TeamToolOption } from '@/api/ai/agentTeam'
+import type { AgentTeam, TeamMember, TeamTaskRule, TeamToolMode, TeamToolOption } from '@/api/ai/agentTeam'
+import TeamTaskPlanEditor from './TeamTaskPlanEditor.vue'
+import { checkTaskPlan } from '../teamTaskPlan'
 
 defineOptions({ name: 'TeamForm' })
 
-defineProps<{ agentOptions: { value: number; label: string }[] }>()
+defineProps<{ agentOptions: { value: number; label: string; name?: string }[] }>()
 const emit = defineEmits(['success'])
 
 const dialogVisible = ref(false)
@@ -111,6 +115,8 @@ const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
 const currentId = ref<number>()
 const toolOptions = ref<TeamToolOption[]>([])
+// null 表示关闭，空数组表示已开启但尚未选择成员。
+const taskPlan = ref<TeamTaskRule[] | null>(null)
 
 const emptyForm = () => ({
   teamCode: '',
@@ -154,6 +160,8 @@ const changeToolMode = (member: TeamMember, mode: TeamToolMode) => {
 const open = async (row?: AgentTeam) => {
   toolOptions.value = await getTeamTools()
   Object.assign(formData, emptyForm())
+  taskPlan.value = row?.taskPlan?.length
+    ? row.taskPlan.map(rule => ({ ...rule, inputAgentIds: [...rule.inputAgentIds] })) : null
   if (row) {
     currentId.value = row.id
     Object.assign(formData, {
@@ -203,6 +211,13 @@ const handleSubmit = async () => {
     ElMessage.error('同一 Agent 不允许重复加入团队')
     return
   }
+  if (taskPlan.value) {
+    const { error } = checkTaskPlan(taskPlan.value, formData.maxRounds)
+    if (error) {
+      ElMessage.error(error)
+      return
+    }
+  }
   if (formData.modelBindings.trim()) {
     try {
       JSON.parse(formData.modelBindings)
@@ -213,7 +228,11 @@ const handleSubmit = async () => {
   }
   submitLoading.value = true
   try {
-    const payload = { ...formData, members: formData.members.map((m, i) => ({ ...m, sortOrder: i })) }
+    const payload = {
+      ...formData,
+      members: formData.members.map((m, i) => ({ ...m, sortOrder: i })),
+      taskPlan: (taskPlan.value ?? []).map(rule => ({ ...rule, deliverable: rule.deliverable.trim() }))
+    }
     if (currentId.value) {
       await agentTeamApi.update(currentId.value, payload)
     } else {

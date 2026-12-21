@@ -54,6 +54,24 @@ class AgentChatProgressTest {
     }
 
     @Test
+    void handoffOnlyProjectsEarlierServerCoordinates() {
+        var row = new java.util.HashMap<String, Object>();
+        row.put("round", 1);
+        row.put("assignment", 3);
+        row.put("output", "private");
+        var data = Map.<String, Object>of("round", 2, "assignment", 1, "sources", List.of(row),
+                "output", "private", "deliverable", "private");
+        var event = new AgentEvent(Type.STEP_END, "expert_handoff", "private", data);
+        assertEquals(Map.of("runId", "7", "round", 2, "assignment", 1,
+                "sources", List.of(Map.of("round", 1, "assignment", 3))), AgentChatProgress.live(7, event).payload());
+        row.put("assignment", 9);
+        assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
+        row.put("assignment", 1);
+        row.put("round", 2);
+        assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
+    }
+
+    @Test
     void malformedAndOldRecordsUseOnlyKnownColumns() {
         var step = new AiAgentRunStep();
         step.setRunId(71L);

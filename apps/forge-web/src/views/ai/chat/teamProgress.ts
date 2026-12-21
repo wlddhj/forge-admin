@@ -4,6 +4,9 @@ import type { AgentStep } from './agentProgress'
 export interface TeamAssignment {
   number: number
   name: string
+  deliverable?: string
+  /** 已实际交接的本轮上游名称与位置，缺失成员记录时只显示位置。 */
+  received?: string[]
   steps: AgentStep[]
   tools: number
   reported: boolean
@@ -53,14 +56,24 @@ export function teamProgress(steps: AgentStep[]) {
       assignments.set(key, task)
       round.tasks.push(task)
     }
-    if (step.node === 'supervisor') continue
+    if (step.node === 'supervisor') {
+      task.deliverable = step.deliverable
+      continue
+    }
+    if (step.node === 'expert_handoff' && step.state === 'SUCCEEDED') {
+      task.received = step.sources?.map(source => {
+        const name = assignments.get(source.round + '/' + source.assignment)?.name
+        return '第 ' + source.round + ' 轮 #' + source.assignment + (name ? ' ' + name : '')
+      })
+    }
     task.steps.push(step)
     if (step.tool) task.tools++
     if (step.state === 'FAILED') task.failed = true
     if (step.state === 'SKIPPED') task.skipped = true
     if (step.approval === 'REJECTED') task.rejected = true
     // 被驳回或跳过的专家也会走汇报节点。只统计实际交付的汇报，不以整轮成功替代成员结果。
-    if (step.node === 'expert_report' && step.state === 'SUCCEEDED' && !task.rejected && !task.skipped) task.reported = true
+    if (step.node === 'expert_report' && step.state === 'SUCCEEDED' && step.delivered !== false
+      && !task.rejected && !task.skipped) task.reported = true
   }
   for (const round of rounds.values()) {
     round.tasks.sort((a, b) => a.number - b.number)

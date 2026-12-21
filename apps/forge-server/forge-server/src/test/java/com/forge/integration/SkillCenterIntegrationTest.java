@@ -32,6 +32,7 @@ import com.forge.modules.ai.dto.response.ChatResponse;
 import com.forge.modules.ai.dto.skill.SkillDtos;
 import com.forge.modules.ai.dto.team.TeamMemberItem;
 import com.forge.modules.ai.dto.team.TeamSaveRequest;
+import com.forge.modules.ai.dto.team.TeamTaskRule;
 import com.forge.modules.ai.entity.AiAgentRun;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiModelConfig;
@@ -353,6 +354,34 @@ class SkillCenterIntegrationTest {
         item.setAgentId(id);
         item.setMemberRole("专家" + id);
         return item;
+    }
+
+    /** 结构化计划随成员原子更新，换序不转移授权，旧客户端不能悄悄清空规则。 */
+    @Test
+    void structuredPlanIsBoundToMemberIdsAndRejectsStaleEdits() {
+        tenant(10, 71);
+        db.update("INSERT INTO ai_agent_config(id,agent_code,agent_name,graph_key) VALUES(2,'second','专家二','conversational-assistant')");
+        db.update("INSERT INTO ai_agent_team(id,tenant_id,team_code,team_name,status) VALUES(5,10,'ops','巡检',1)");
+        var request = new TeamSaveRequest();
+        request.setTeamCode("ops");
+        request.setTeamName("巡检");
+        request.setSupervisorPrompt("分配任务");
+        request.setMaxRounds(3);
+        request.setMembers(List.of(member(2), member(1)));
+        var rules = List.of(new TeamTaskRule(1L, "积压统计", List.of()), new TeamTaskRule(2L, "分级建议", List.of(1L)));
+        request.setTaskPlan(rules);
+        teams.update(5L, request);
+        request.setMembers(List.of(member(1), member(2)));
+        teams.update(5L, request);
+        assertEquals(rules, teams.get(5L).getTaskPlan());
+        request.setTaskPlan(null);
+        assertThrows(BusinessException.class, () -> teams.update(5L, request));
+        request.setTaskPlan(List.of(new TeamTaskRule(1L, "积压统计", List.of(2L)), rules.get(1)));
+        assertThrows(BusinessException.class, () -> teams.update(5L, request));
+        assertEquals(rules, teams.get(5L).getTaskPlan());
+        request.setTaskPlan(List.of());
+        teams.update(5L, request);
+        assertTrue(teams.get(5L).getTaskPlan().isEmpty());
     }
 
     @Test
