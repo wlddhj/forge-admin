@@ -10,6 +10,7 @@ import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.TeamTaskPlan;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
+import com.forge.modules.ai.agent.graph.TeamRecovery;
 import com.forge.modules.ai.agent.memory.MemoryRecall;
 import com.forge.modules.ai.agent.skill.AgentSkillCatalog;
 import com.forge.modules.ai.agent.task.TaskRunLink;
@@ -173,7 +174,7 @@ public class AgentGraphRunner {
         Long user = original.getUserId();
         requireConversationOwner(conversation, user);
         if (team != null) {
-            return runTeam(team, conversation, user, "CONVERSATION", input, null, emitter, null, null, original.getId());
+            return runTeam(team, conversation, user, "CONVERSATION", input, null, emitter, null, null, original.getId(), null);
         }
         requireLegacy(config);
         return runSingle(config, conversation, user, "CONVERSATION", input, null, emitter, null, null, null, original.getId());
@@ -185,7 +186,7 @@ public class AgentGraphRunner {
                 || !("SCHEDULED".equals(trigger) || "MANUAL".equals(trigger))) {
             throw new BusinessException("任务执行目标或触发参数无效");
         }
-        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard, null, null);
+        if (team != null) return runTeam(team, null, 0L, trigger, input, null, event -> { }, guard, null, null, null);
         requireLegacy(config);
         return runSingle(config, null, 0L, trigger, input, null, event -> { }, null, guard, null, null);
     }
@@ -268,12 +269,24 @@ public class AgentGraphRunner {
     public AiAgentRun runTeamStream(AiAgentTeam team, Long conversationId, Long userId,
                                     String triggerType, String input, List<String> images,
                                     Consumer<AgentEvents.AgentEvent> sseEmitter, Selection choice) {
-        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null, choice, null);
+        return runTeam(team, conversationId, userId, triggerType, input, images, sseEmitter, null, choice, null, null);
+    }
+
+    /** 仅接受已按本人身份核对的分派。与整轮重试共用原运行唯一键，创建成功前不启动任何成员或模型。 */
+    public AiAgentRun recoverTeam(TeamRecovery.Plan recovery, AiAgentTeam team, Consumer<AgentEvents.AgentEvent> emitter) {
+        var original = recovery.original();
+        if (!Objects.equals(team.getId(), original.getTeamId())
+                || TenantContextHolder.isIgnore() || TenantContextHolder.getTenantId() != null
+                && !Objects.equals(original.getTenantId(), TenantContextHolder.getTenantId())) {
+            throw new BusinessException(404, "原对话运行不存在");
+        }
+        return runTeam(team, original.getConversationId(), original.getUserId(), "CONVERSATION", recovery.question(),
+                null, emitter, null, null, original.getId(), recovery);
     }
 
     private AiAgentRun runTeam(AiAgentTeam team, Long conversationId, Long userId, String triggerType,
                                String input, List<String> images, Consumer<AgentEvents.AgentEvent> sseEmitter,
-                               RunGuard guard, Selection choice, Long retryOf) {
+                               RunGuard guard, Selection choice, Long retryOf, TeamRecovery.Plan recovery) {
         requireConversationOwner(conversationId, userId);
         List<AiAgentTeamMember> members = teamMemberMapper.selectList(
                 new LambdaQueryWrapper<AiAgentTeamMember>()
@@ -285,6 +298,9 @@ public class AgentGraphRunner {
 
         requireLegacyMembers(members);
         var plan = TeamTaskPlan.open(team, members);
+        if (recovery != null && !recovery.version().equals(plan.version(members))) {
+            throw new BusinessException(403, "分工已变更，无法继续恢复");
+        }
         AiAgentRun run = new AiAgentRun();
         run.setTeamId(team.getId());
         run.setConversationId(conversationId);
@@ -294,7 +310,12 @@ public class AgentGraphRunner {
         run.setStatus(AiAgentRun.STATUS_RUNNING);
         run.setInputSummary(input != null && input.length() > 400 ? input.substring(0, 400) : input);
         run.setStartTime(LocalDateTime.now());
-        lifecycle.insertWithSkills(run, () -> skills.snapshotTeam(members, run, objectMapper));
+        lifecycle.insertWithSkills(run, () -> {
+            skills.snapshotTeam(members, run, objectMapper);
+            if (recovery != null && !Objects.equals(run.getExecutionProfile(), recovery.original().getExecutionProfile())) {
+                throw new BusinessException(403, "团队技能已变更，无法继续恢复");
+            }
+        });
         lifecycle.started(run);
         try {
             if (guard != null) guard.started().accept(run.getId());
@@ -302,6 +323,12 @@ public class AgentGraphRunner {
             state.put(AgentGraphState.TEAM_ID, team.getId());
             if (!plan.rules().isEmpty()) {
                 state.put(AgentGraphState.TASK_PLAN_VERSION, plan.version(members));
+                if (recovery != null) {
+                    state.put(TeamRecovery.QUEUES, recovery.queues());
+                } else if (retryOf == null && conversationId != null && "CONVERSATION".equals(triggerType)
+                        && choice == null && (images == null || images.isEmpty())) {
+                    state.put(TeamRecovery.ELIGIBLE, true);
+                }
             }
             state.put(AgentGraphState.AGENT_REPORTS, List.of());
             state.put(AgentGraphState.EXPERT_STEPS, 0);
@@ -309,7 +336,8 @@ public class AgentGraphRunner {
             state.put(AgentGraphState.EXPERT_ROUND, 0);
             // 只为交互运行选择记忆和方法。审批恢复时跳过注册，按原运行坐标复核。
             if ("CONVERSATION".equals(run.getTriggerType())) memories.register(run, choice);
-            String memory = buildConversationMemory(conversationId, userId);
+            // 避免把原轮未完成的回答或后续新增对话当成恢复的依据。
+            String memory = recovery == null ? buildConversationMemory(conversationId, userId) : null;
             if (memory != null) state.put(AgentGraphState.CONVERSATION_MEMORY, memory);
             return execute(run, virtualTeamConfig(team), GraphInput.args(state), sseEmitter, team, members, null, null, guard);
         } catch (Exception e) {
@@ -529,7 +557,8 @@ public class AgentGraphRunner {
         }
         AgentGraphContext ctx = new AgentGraphContext(
                 agentConfig, nodeModels,
-                activeTools, emitter, new AtomicInteger(lease == null ? 0 : lastSequence(run.getId())));
+                activeTools, emitter, new AtomicInteger(lease != null ? lastSequence(run.getId())
+                        : team != null && run.getRetryOfRunId() != null ? lastSequence(run.getRetryOfRunId()) : 0));
         ctx.setDeadlineNanos(deadline);
         if (guard != null) ctx.setBeforeModel(guard.beforeModel());
         // 审批可能跨越改绑或部署。只按原快照还原方法，团队图仍按成员原配置执行。
@@ -579,6 +608,7 @@ public class AgentGraphRunner {
                 ctx.setBeforeModel(() -> {
                     if (original != null) original.run();
                     AgentApprovalQueue.withTenant(ctx.getTenantId(), () -> {
+                        if (run.getRetryOfRunId() != null) toolRegistry.checkRecovery(caller);
                         checkTeamPlan(team.getId(), ctx.getTaskPlanVersion());
                         return null;
                     });
@@ -900,7 +930,9 @@ public class AgentGraphRunner {
                         .map(AiAgentRunStep::getRunId).collect(Collectors.toSet());
                 // 使用过长期记忆或个人方法的回答也可能复述正文。即使退出或删除后也不能通过短期历史重新带入。
                 var referenced = memories.referenced(ids, true);
-                runs = runs.stream().filter(item -> !sensitive.contains(item.getId()) && !referenced.contains(item.getId())).toList();
+                // 恢复运行可能引用原运行的文档步骤，不能因本轮未再次检索就将回答用于后续记忆。
+                runs = runs.stream().filter(item -> !sensitive.contains(item.getId()) && !referenced.contains(item.getId()))
+                        .filter(item -> item.getTeamId() == null || item.getRetryOfRunId() == null).toList();
                 if (runs.isEmpty()) return null;
             }
             int perAnswerBudget = Math.max(200,

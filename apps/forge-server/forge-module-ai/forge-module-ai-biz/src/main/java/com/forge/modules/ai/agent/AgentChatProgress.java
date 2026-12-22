@@ -26,10 +26,12 @@ public final class AgentChatProgress {
     public static void prepareTeamDetail(AiAgentRunStep step) {
         step.setTeamProgress(archived(step));
         String raw = step.getStepOutput();
-        if (!"summary".equals(step.getNodeName()) || raw == null || !raw.contains("\"teamReceipt\"")) return;
+        if (!"summary".equals(step.getNodeName()) || raw == null
+                || !raw.contains("\"teamReceipt\"") && !raw.contains("\"teamRecovery\"")) return;
         try {
             var snapshot = AgentJson.readCommand(raw, Map.class);
             snapshot.remove("teamReceipt");
+            snapshot.remove("teamRecovery");
             step.setStepOutput(AgentJson.write(snapshot));
         } catch (JacksonException invalid) {
             step.setStepOutput(null);
@@ -68,10 +70,13 @@ public final class AgentChatProgress {
             try {
                 Map<?, ?> snapshot = AgentJson.readCommand(raw, Map.class);
                 if (snapshot != null) {
+                    if ("summary".equals(step.getNodeName()) && snapshot.get("teamRecovery") instanceof Map<?, ?>) {
+                        data.put("recoverable", true);
+                    }
                     for (String key : Set.of("status", "durationMs", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
                             "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval",
                             "deliverable", "sources", "delivered", "dependsOn", "parallelism",
-                            "conclusions", "conflicts", "missing", "omitted", "unlinked")) {
+                            "conclusions", "conflicts", "missing", "omitted", "unlinked", "reused")) {
                         data.put(key, snapshot.get(key));
                     }
                 }
@@ -112,6 +117,9 @@ public final class AgentChatProgress {
         boolean team = node != null && TEAM_NODES.contains(node);
         if (team) projectTeam(node, source, safe);
         // 对话和运行快照只投影汇总数量。分派与当前可读工具、文档的关联必须走本人来源接口。
+        if ("summary".equals(node) && (source.containsKey("teamRecovery") || Boolean.TRUE.equals(source.get("recoverable")))) {
+            safe.put("recoverable", true);
+        }
         if ("summary".equals(node) && source.get("conclusions") instanceof Integer) {
             for (String key : List.of("conclusions", "conflicts", "missing", "omitted")) {
                 if (source.get(key) instanceof Integer n && n >= 0 && n <= 240) safe.put(key, n);
@@ -154,6 +162,7 @@ public final class AgentChatProgress {
         if (!(source.get("assignment") instanceof Integer assignment) || assignment <= 0) return;
         safe.put("round", round);
         safe.put("assignment", assignment);
+        if ("expert_report".equals(node) && Boolean.TRUE.equals(source.get("reused"))) safe.put("reused", true);
         if (source.get("agentName") instanceof String name && !name.isBlank() && name.length() <= 100) {
             safe.put("agentName", name);
         }

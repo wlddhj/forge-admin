@@ -74,6 +74,12 @@ final class TeamHandoff {
         return valid;
     }
 
+    /** 仅当指定的前置分派确实没有交付时允许跟随恢复。缺少分派、配置冲突或单独撤权不能据此重启。 */
+    boolean waitingForDelivery() {
+        var inputs = legacyConflict ? null : sources(rule, round, dependencies);
+        return inputs != null && inputs.stream().anyMatch(input -> !Boolean.TRUE.equals(input.get("delivered")));
+    }
+
     /** 仅传入配置指定的上游本次交付。工具参数、工具原文、系统提示和上游分派指令均不拼入请求。 */
     String prompt() {
         var sb = new StringBuilder("本项交付要求：").append(rule.deliverable())

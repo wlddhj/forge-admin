@@ -6,6 +6,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.graph.SupervisorTeamGraph;
+import com.forge.modules.ai.agent.graph.TeamRecovery;
 import com.forge.modules.ai.agent.mcp.McpAgentTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.agent.tools.ToolRegistry;
@@ -76,6 +77,8 @@ public class AgentApprovalPreview {
             var base = registry.legacyRun(caller);
             // 只检查外层本轮分派对应的子图，不能把已完成专家或上轮检查点加入本次审批。
             for (int i = 0; i < queue.size(); i++) {
+                // 恢复时沿用的原报告只有完成标记，没有可恢复的决策或待审批子图。
+                if (state.containsKey(TeamRecovery.QUEUES) && TeamRecovery.retained(queue.get(i))) continue;
                 var sub = latest(run, SupervisorTeamGraph.subThreadId(run.getId(), round, i));
                 if (!SupervisorTeamGraph.NODE_EXPERT_APPROVAL.equals(sub.getNextNodeId())) continue;
                 var inner = MysqlCheckpointSaver.fromJson(sub.getState());

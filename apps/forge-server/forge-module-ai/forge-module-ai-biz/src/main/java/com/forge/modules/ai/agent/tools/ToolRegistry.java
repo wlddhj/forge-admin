@@ -62,6 +62,13 @@ public class ToolRegistry {
         return mcp.current().stream().map(ToolApprovals::candidate).toList();
     }
 
+    /** 用户确认到后台执行或审批续跑期间可能发生撤权。分派恢复每次出站前都要求原发起人仍有查询、执行权限。 */
+    public void checkRecovery(ToolExecutionContext caller) {
+        if (assistantAccess == null || !assistantAccess.asChatReader(caller, () -> AssistantAccess.has("ai:agent:run"))) {
+            throw new BusinessException(403, "已无权恢复团队对话");
+        }
+    }
+
     /** 仅供独立对话入口。恢复发起人的最新角色，之后仍须按 Agent 白名单逐项收窄。 */
     public ToolRegistry interactiveRun(ToolExecutionContext caller, boolean assistant) {
         var base = assistant ? assistantRun(caller) : legacyRun(caller);

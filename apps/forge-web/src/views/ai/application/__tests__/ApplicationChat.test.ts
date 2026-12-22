@@ -220,6 +220,93 @@ describe('应用中心与个人助手进入对话', () => {
     expect(document.body.textContent).not.toContain('可读片段')
   })
 
+  it('团队正常结束也能提示恢复入口，复用的成员在进度里单独标出', async () => {
+    api.sources.mockResolvedValue({ ...sources, recovery: {
+      failed: [{ ref: '1.2', name: '库存助手' }], waiting: [], reused: [{ ref: '1.1', name: '统计助手' }]
+    } })
+    api.stream.mockImplementationOnce(async (_, send) => {
+      send({ event: 'STEP_END', node: 'summary', data: { runId, seq: 8, status: 'SUCCESS',
+        conclusions: 1, conflicts: 0, missing: 1, omitted: 0, recoverable: true } })
+      send({ event: 'FINAL', data: { runId, answer: '缺少库存数据' } })
+    }).mockImplementationOnce(async (_, send) => {
+      const task = { runId: '110', round: 1, assignment: 1, agentName: '统计助手', status: 'SUCCESS' }
+      send({ event: 'STEP_END', node: 'supervisor', data: { ...task, seq: 9, deliverable: '销量' } })
+      send({ event: 'STEP_END', node: 'expert_report', data: { ...task, seq: 10, delivered: true, reused: true } })
+      send({ event: 'FINAL', data: { runId: '110', answer: '补齐后的回答' } })
+    })
+    await enter('team:7')
+    await sendQuestion()
+    expect(api.sources).not.toHaveBeenCalled()
+    await button('核对并恢复').trigger('click')
+    await flushPromises()
+    drawerButton('确认恢复').click()
+    await flushPromises()
+    expect(api.stream.mock.calls[1][0].recoverAssignments).toEqual(['1.2'])
+    await chat.findAll('.process-toggle')[1].trigger('click')
+    expect(chat.text()).toContain('沿用原交付')
+    expect(chat.text()).not.toContain('核对并恢复')
+  })
+
+  it('按原位置选择失败分派，核对账单和原题后只提交所选位置一次', async () => {
+    store.userInfo.permissions.push('ai:cost:query')
+    const recovery = { failed: [{ ref: '1.2', name: '核查员' }, { ref: '2.2', name: '核查员' }],
+      waiting: [{ ref: '2.3', name: '复核' }], reused: [{ ref: '1.1', name: '统计' }] }
+    const bill = { actualCalls: '2', total: '3', inputTokens: '126', outputTokens: '37', spent: 0.006,
+      held: 0.04, pending: '1', unpriced: '0', missing: '0', estimated: '1' }
+    api.sources.mockResolvedValue({ ...sources, recovery, teamBills: [
+      { ...bill, agentId: null, name: null }, { ...bill, agentId: '76', name: '核查员' }
+    ] })
+    api.stream.mockImplementation(async (_, send) => send({ event: 'FINAL', data: { runId: '109', answer: '恢复后的回答' } }))
+    await openHistory()
+    await button('本轮来源').trigger('click')
+    await flushPromises()
+    const drawer = () => document.querySelector('.el-drawer')!
+    expect(drawer().textContent).toContain('可恢复 2 项失败分派')
+    expect(drawer().textContent).toContain('主管与总结等公共调用')
+    expect(drawer().textContent).toContain('待核对 1 笔')
+    expect(drawer().textContent).toContain('¥0.012')
+    expect(drawer().textContent).toContain('预留 ¥0.04')
+    drawerButton('核对并恢复').click()
+    await flushPromises()
+    expect(drawer().querySelector<HTMLTextAreaElement>('#retry-question')!.readOnly).toBe(true)
+    expect(drawer().textContent).toContain('沿用已有交付 · 1 项')
+    expect(drawer().textContent).toContain('等待上游交付 · 1 项')
+    const options = drawer().querySelectorAll<HTMLInputElement>('.recovery input[type=checkbox]')
+    expect(options).toHaveLength(2)
+    options[0].click()
+    await flushPromises()
+    options[1].click()
+    await flushPromises()
+    expect(drawerButton('确认恢复').disabled).toBe(true)
+    options[1].click()
+    await flushPromises()
+    drawerButton('更新账单').click()
+    await flushPromises()
+    expect(drawer().textContent).toContain('已选 1 / 2')
+    expect(api.stream).not.toHaveBeenCalled()
+    const submit = drawerButton('确认恢复')
+    submit.click()
+    submit.click()
+    await flushPromises()
+    expect(api.stream).toHaveBeenCalledTimes(1)
+    expect(api.stream.mock.calls[0][0]).toEqual({ teamCode: 'original', retryOfRunId: runId, confirmed: true,
+      conversationId: 99, content: '历史问题', recoverAssignments: ['2.2'] })
+  })
+
+  it('仅总结失败时可单独恢复，未获费用权限看不到成员账单', async () => {
+    api.sources.mockResolvedValue({ ...sources, recovery: { failed: [], waiting: [], reused: [{ ref: '1.1', name: '统计' }] },
+      teamBills: [{ name: '不可见的用量' }] })
+    api.stream.mockImplementation(async (_, send) => send({ event: 'FINAL', data: { runId: '110', answer: '新总结' } }))
+    await openHistory()
+    await button('核对并重试').trigger('click')
+    await flushPromises()
+    expect(document.body.textContent).toContain('仅重新总结')
+    expect(document.body.textContent).not.toContain('不可见的用量')
+    drawerButton('确认恢复').click()
+    await flushPromises()
+    expect(api.stream.mock.calls[0][0].recoverAssignments).toEqual([])
+  })
+
   it('主动确认使用原目标、新文本与原会话，不带入草稿，双击不重复启动', async () => {
     store.userInfo.permissions.push('ai:mcp:query')
     api.sources.mockResolvedValue(sources)

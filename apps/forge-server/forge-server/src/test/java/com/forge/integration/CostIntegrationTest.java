@@ -84,6 +84,7 @@ class CostIntegrationTest {
     private static final Origin CHAT = new Origin(7L, 9L, "CHAT", null, null, null, null, List.of());
     private static final LocalDate MONTH = LocalDate.now(ZoneId.of("Asia/Shanghai")).withDayOfMonth(1);
     private CostLedger ledger;
+    private AiCostCallMapper calls;
     private CostAdmission admission;
     private CostReports reports;
     private CostMeter meter;
@@ -101,7 +102,7 @@ class CostIntegrationTest {
         transactions = new DataSourceTransactionManager(data);
         var tenants = new TenantProperties();
         tenants.setEnable(true);
-        tenants.setIgnoreTables(Set.of("ai_model_config"));
+        tenants.setIgnoreTables(Set.of("ai_model_config", "ai_agent_config"));
         var plugin = new MybatisPlusInterceptor();
         plugin.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantDatabaseInterceptor(tenants)));
         var factory = new MybatisSqlSessionFactoryBean();
@@ -116,7 +117,7 @@ class CostIntegrationTest {
             session.getConfiguration().addMapper(type);
         }
         var scope = new CostScope(tenants);
-        var calls = session.getMapper(AiCostCallMapper.class);
+        calls = session.getMapper(AiCostCallMapper.class);
         var periods = session.getMapper(AiCostPeriodMapper.class);
         var budgets = session.getMapper(AiCostBudgetMapper.class);
         var models = session.getMapper(AiModelConfigMapper.class);
@@ -223,6 +224,45 @@ class CostIntegrationTest {
         assertThat(reports.board().getFirst().spent()).isEqualByComparingTo("0.08");
         assertThat(reports.board().getFirst().reserved()).isZero();
         assertThat(reports.board().getFirst().pendingCount()).isZero();
+    }
+
+    /** 成员重复决策、失败、预留和重复回调按账单核对，恢复运行不分摊原运行费用。 */
+    @Test
+    void teamBillsMatchPersonalLedgerIncludingPendingAndReleasedCalls() {
+        db.update("INSERT INTO ai_agent_config(id,agent_code,agent_name,graph_key) VALUES(42,'member','核对员','team')");
+        db.update("INSERT INTO ai_agent_run(id,tenant_id,user_id,team_id) VALUES(12,7,9,5),(13,7,9,5)");
+        var supervisor = new Origin(7L, 9L, "AGENT", null, 12L, null, null, List.of());
+        var member = new Origin(7L, 9L, "AGENT", 42L, 12L, null, null, List.of());
+        for (var target : List.of(supervisor, member, member)) {
+            var key = ledger.reserve(7, target, 1, 100);
+            ledger.sent(7, key);
+            ledger.finish(7, key, 100L, 10L, 0, true, 10);
+            ledger.finish(7, key, 100L, 10L, 0, true, 10);
+        }
+        var uncertain = ledger.reserve(7, member, 1, 100);
+        ledger.sent(7, uncertain);
+        ledger.finish(7, uncertain, null, null, 19, false, 100);
+        ledger.finish(7, ledger.reserve(7, member, 1, 100), null, null, 0, false, 0);
+        var mine = reports.mine(filter(null)).summary();
+        var list = calls.teamBills(7, 9, 5, 12);
+        assertThat(list).hasSize(2);
+        var group = list.getFirst();
+        var expert = list.getLast();
+        assertThat(group.agentId()).isNull();
+        assertThat(expert.name()).isEqualTo("核对员");
+        assertThat(expert.total()).isEqualTo(4);
+        assertThat(expert.actualCalls()).isEqualTo(3);
+        assertThat(expert.inputTokens()).isEqualTo(200);
+        assertThat(expert.outputTokens()).isEqualTo(20);
+        assertThat(expert.estimated()).isOne();
+        assertThat(expert.pending()).isOne();
+        assertThat(group.spent().add(expert.spent())).isEqualByComparingTo(mine.spent());
+        assertThat(expert.held()).isEqualByComparingTo(mine.held());
+        assertThat(calls.teamBills(7, 9, 5, 13)).isEmpty();
+        assertThat(calls.teamBills(7, 9, 6, 12)).isEmpty();
+        assertThat(calls.teamBills(7, 10, 5, 12)).isEmpty();
+        login(8, 9);
+        assertThat(calls.teamBills(7, 9, 5, 12)).isEmpty();
     }
 
     @Test

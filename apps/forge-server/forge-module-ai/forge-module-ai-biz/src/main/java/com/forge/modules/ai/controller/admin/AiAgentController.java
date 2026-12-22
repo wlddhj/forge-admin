@@ -28,6 +28,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -261,7 +262,12 @@ public class AiAgentController {
                     .orElseThrow(() -> new BusinessException("Agent 不存在或未启用: " + request.getAgentCode()));
         }
         Long userId = SecurityHelper.getCurrentUserId();
-        var original = retryOf == null ? null : sources.requireRetry(retryOf, request.getConversationId(), config, team);
+        // 分派恢复只接收位置，原任务、工具范围和完成标记均在本人身份仍在请求线程时核对。
+        var selected = request instanceof RetryRequest retry ? retry.getRecoverAssignments() : null;
+        var recovery = selected == null ? null : sources.requireRecovery(retryOf, request.getConversationId(),
+                team, request.getContent(), selected);
+        var original = recovery != null ? recovery.original() : retryOf == null ? null
+                : sources.requireRetry(retryOf, request.getConversationId(), config, team);
         final AiAgentConfig finalConfig = config;
         final com.forge.modules.ai.entity.AiAgentTeam finalTeam = team;
         // agentScheduler 池线程不继承请求线程租户上下文，图内查询依赖它——提交前快照传递
@@ -284,7 +290,9 @@ public class AiAgentController {
             }
             try {
                 AiAgentRun finished;
-                if (original != null) {
+                if (recovery != null) {
+                    finished = graphRunner.recoverTeam(recovery, finalTeam, event -> sink.next(toFrame(event)));
+                } else if (original != null) {
                     finished = graphRunner.retryChat(original, finalConfig, finalTeam, request.getContent(),
                             event -> sink.next(toFrame(event)));
                 } else if (finalTeam != null) {
@@ -370,6 +378,9 @@ public class AiAgentController {
         private Long retryOfRunId;
         @NotNull @AssertTrue
         private Boolean confirmed;
+        /** 用户勾选的失败分派位置。空数组仅恢复总结，缺省为普通整轮重试。 */
+        @Size(max = 240)
+        private List<@NotNull @Size(max = 4) String> recoverAssignments;
     }
 
     /** 交互式运行输入，不接受后台执行身份或工具权限。 */

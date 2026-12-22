@@ -74,6 +74,7 @@ const expanded = (task: TeamAssignment) => !!task.steps.length && (manual[task.n
 
 // 成员可能在工具失败后仍交付汇报，必须同时保留两种结果。断线与终态均不能继续显示执行中。
 function description(task: TeamAssignment) {
+  if (last(task)?.reused) return '沿用原交付'
   if (task.rejected) return '审批驳回'
   if (task.blocked) return '已阻塞'
   if (task.skipped) return '已跳过'
@@ -101,6 +102,8 @@ function activity(task: TeamAssignment, step: AgentStep) {
   if (step.node === 'expert_approval') return '申请工具审批'
   if (step.node === 'expert_resume') return '审批结果'
   if (step.node === 'expert_report') {
+    if (step.reused) return '沿用原运行的交付，本轮未重复执行'
+    if (step.state === 'SKIPPED') return '本次未选择恢复'
     if (step.state === 'FAILED') return '专家执行'
     if (task.rejected) return '已向主管反馈驳回结果'
     if (task.blocked) return '未执行，已向主管反馈'

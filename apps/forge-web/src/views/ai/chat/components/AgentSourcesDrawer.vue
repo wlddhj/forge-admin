@@ -1,5 +1,5 @@
 <template>
-  <el-drawer v-model="visible" :title="(editing ? '核对重试' : '本轮来源') + ' · 运行 #' + runId"
+  <el-drawer v-model="visible" :title="(editing ? recovery ? '核对恢复' : '核对重试' : '本轮来源') + ' · 运行 #' + runId"
     :size="isMobile ? '100%' : '520px'" append-to-body destroy-on-close>
     <div v-loading="loading" class="source-body">
       <div v-if="failed" class="unavailable" role="alert">
@@ -9,15 +9,22 @@
       <template v-if="source">
         <div v-if="editing && target" class="retry-editor">
           <strong>{{ target.team ? '团队' : 'Agent' }} · {{ target.name }}</strong>
-          <p>将按当前配置在原会话中新建运行，重新校验权限和审批。可能再次向外部服务发送查询参数，并产生模型用量。</p>
-          <label for="retry-question">本次问题</label>
-          <el-input id="retry-question" v-model="content" type="textarea" :autosize="{ minRows: 3, maxRows: 9 }"
+          <p v-if="!recovery">将按当前配置在原会话中新建运行，重新校验权限和审批。可能再次向外部服务发送查询参数，并产生模型用量。</p>
+          <label for="retry-question">{{ recovery ? '原问题' : '本次问题' }}</label>
+          <el-input id="retry-question" v-model="content" type="textarea" :autosize="{ minRows: recovery && !incomplete ? 1 : 3, maxRows: 9 }"
+            :resize="recovery && !incomplete ? 'none' : 'vertical'"
+            :readonly="!!recovery && !incomplete"
             placeholder="请重新输入完整问题" />
-          <p v-if="incomplete" class="warning">历史仅保留了问题摘要，请重新输入完整问题。</p>
-          <small>仅提交上面的文字。原图片和单次个人方法不会带入。</small>
+          <p v-if="incomplete" class="warning">历史仅保留了问题摘要，请重新输入完整{{ recovery ? '原问题，内容须完全一致' : '问题' }}。</p>
+          <small v-if="!recovery">仅提交上面的文字。原图片和单次个人方法不会带入。</small>
         </div>
         <div v-else-if="editing" class="unavailable" role="status">
           {{ source.retryRunId ? '本轮已重试，请查看下方关联运行。' : '当前无法重试，请核对原运行状态和权限。' }}
+        </div>
+        <TeamRecoveryPanel v-if="editing && recovery" v-model="selected" :plan="recovery" />
+        <div v-else-if="recovery" class="availability" role="status">
+          {{ recovery.failed.length ? '可恢复 ' + recovery.failed.length + ' 项失败分派' : '成员均已交付，可单独恢复总结' }}
+          <small v-if="recovery.reused.length">沿用 {{ recovery.reused.length }} 项交付</small>
         </div>
         <div v-if="source.retryOfRunId || source.retryRunId" class="links">
           <el-button v-if="source.retryOfRunId" link type="primary" @click="emit('detail', source.retryOfRunId)">
@@ -27,7 +34,9 @@
             重试运行 #{{ source.retryRunId }}
           </el-button>
         </div>
-        <TeamResultPanel v-if="source.teamResult" :result="source.teamResult" :tools="source.tools" @refresh="load" />
+        <TeamResultPanel v-if="!editing && source.teamResult" :result="source.teamResult" :tools="source.tools" @refresh="load" />
+        <TeamUsagePanel v-if="source.teamBills && hasPermission('ai:cost:query')" :bills="source.teamBills"
+          :recovered="!!source.retryOfRunId" @refresh="load" />
         <section v-if="documents.length">
           <h4><el-icon><Document /></el-icon>知识引用</h4>
           <p>点击位置查看片段。每次查看都会重新核对文档权限和原文。</p>
@@ -41,7 +50,7 @@
           </div>
           <div v-for="tool in source.tools" :key="tool.stepId" class="entry">
             <span class="seq">#{{ tool.seq }}</span>
-            <span>{{ tool.title }}</span>
+            <span>{{ tool.title }} <small v-if="tool.sourceRunId && tool.sourceRunId !== source.runId">原运行 #{{ tool.sourceRunId }}</small></span>
             <DictValue :dict-type="DICT_TYPE.AI_TASK_STATE" :value="tool.success ? 'SUCCEEDED' : 'FAILED'" />
           </div>
         </section>
@@ -54,9 +63,9 @@
           </div>
         </section>
         <p v-if="source.restricted && !source.teamResult?.hidden" class="unavailable">部分来源已失效或无权查看。</p>
-        <p v-else-if="!source.teamResult && !source.skills.length && !source.tools.length" class="unavailable">本轮没有可展示的知识、技能或工具记录。</p>
+        <p v-else-if="!source.teamResult && !recovery && !source.skills.length && !source.tools.length" class="unavailable">本轮没有可展示的知识、技能或工具记录。</p>
         <p v-if="source.modelSteps" class="usage">
-          已记录 {{ source.modelSteps }} 个模型步骤 · 输入 {{ source.tokensIn }} / 输出 {{ source.tokensOut }} tokens
+          已记录 {{ source.modelSteps }} 个模型步骤 · 输入 {{ source.tokensIn }} / 输出 {{ source.tokensOut }} tokens{{ source.teamBills ? '，步骤统计仅供参考' : '' }}
         </p>
       </template>
     </div>
@@ -64,10 +73,12 @@
       <div class="footer">
         <el-button link type="primary" @click="emit('detail', runId)">查看运行详情</el-button>
         <el-button @click="visible = false">{{ editing ? '取消' : '关闭' }}</el-button>
-        <el-button v-if="target && !editing" type="primary" plain :disabled="busy" @click="editing = true">核对并重试</el-button>
-        <el-button v-if="editing && target" type="primary" :disabled="!content.trim() || busy"
+        <el-button v-if="target && !editing" type="primary" plain :disabled="busy" @click="edit">
+          {{ recovery ? '核对并恢复' : '核对并重试' }}
+        </el-button>
+        <el-button v-if="editing && target" type="primary" :disabled="!ready"
           :loading="submitted" @click="confirm">
-          确认重试
+          {{ recovery ? '确认恢复' : '确认重试' }}
         </el-button>
       </div>
     </template>
@@ -76,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { Collection, Document, Tools } from '@element-plus/icons-vue'
 import { getAgentChatSources, type AgentChatSources, type ConfirmedRetry } from '@/api/ai/agent'
 import DictValue from '@/components/DictValue.vue'
@@ -85,6 +96,8 @@ import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import AgentCitations from '../../agent/run/components/AgentCitations.vue'
 import TeamResultPanel from './TeamResultPanel.vue'
+import TeamRecoveryPanel from './TeamRecoveryPanel.vue'
+import TeamUsagePanel from './TeamUsagePanel.vue'
 
 const McpHistoryDrawer = defineAsyncComponent(() => import('../../mcp/components/McpHistoryDrawer.vue'))
 const { isMobile } = useResponsive()
@@ -109,10 +122,15 @@ const editing = ref(props.retry)
 const incomplete = computed(() => props.archived && props.question.length >= 400)
 const content = ref(incomplete.value ? '' : props.question)
 const target = computed(() => hasPermission('ai:agent:run') && source.value?.retryTarget || undefined)
+const recovery = computed(() => target.value?.team ? source.value?.recovery : undefined)
+const selected = ref<string[]>([])
+let selectionFor: string | undefined
+const ready = computed(() => !!content.value.trim() && !props.busy && !submitted.value
+  && (!recovery.value?.failed.length || !!selected.value.length))
 const canTrace = computed(() => source.value?.diagnostics && hasPermission('ai:mcp:query'))
 // 已随结论展示的引用不再重复铺开。独立授权的其他文档仍可从知识引用查看。
 const documents = computed(() => {
-  const covered = new Set(source.value?.teamResult?.findings.flatMap(f => f.contributions.flatMap(c => c.toolSeqs)))
+  const covered = new Set(editing.value ? [] : source.value?.teamResult?.findings.flatMap(f => f.contributions.flatMap(c => c.toolSeqs)))
   return source.value?.tools.filter(tool => tool.citations.length && !covered.has(tool.seq)) ?? []
 })
 let version = 0
@@ -127,6 +145,10 @@ async function load() {
     const data = await getAgentChatSources(props.runId)
     if (current !== version || !visible.value) return
     if (data.runId !== String(props.runId)) throw new Error('运行编号不匹配')
+    // 刷新账单可能同时触发重新鉴权。不得重新勾选用户已经排除的分派。
+    const available = data.recovery?.failed.map(item => item.ref) ?? []
+    selected.value = selectionFor === data.runId ? selected.value.filter(key => available.includes(key)) : available
+    selectionFor = data.runId
     source.value = data
   } catch {
     if (current === version) failed.value = true
@@ -139,12 +161,20 @@ watch(() => [props.modelValue, props.runId], () => {
   else version++
 }, { immediate: true })
 
+async function edit() {
+  editing.value = true
+  await nextTick()
+  const body = document.getElementById('retry-question')?.closest('.el-drawer__body')
+  if (body) body.scrollTop = 0
+}
+
 function confirm() {
   const dest = target.value
-  if (!dest || !editing.value || !content.value.trim() || submitted.value || props.busy) return
+  if (!dest || !editing.value || !ready.value) return
   submitted.value = true
   emit('retry', {
     retryOfRunId: String(props.runId), confirmed: true, content: content.value.trim(),
+    ...(recovery.value ? { recoverAssignments: [...selected.value] } : {}),
     ...(dest.team ? { teamCode: dest.code } : { agentCode: dest.code })
   })
   visible.value = false
@@ -177,6 +207,8 @@ h4, .links, .skill, .footer { display: flex; flex-wrap: wrap; align-items: cente
 .seq, code { font-size: 12px; color: var(--el-text-color-secondary); }
 code { margin-left: auto; }
 .unavailable, .retry-editor { padding: 12px 14px; background: var(--el-fill-color-light); border-radius: 8px; }
+.availability { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 8px 12px; border-radius: 8px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .retry-editor label { display: block; margin: 12px 0 4px; font-weight: 600; }
 .footer { justify-content: flex-end; }
 .footer .el-button, .links .el-button { margin-left: 0; }

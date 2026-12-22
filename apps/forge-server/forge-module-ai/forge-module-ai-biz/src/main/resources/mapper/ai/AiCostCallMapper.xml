@@ -44,6 +44,18 @@
     <select id="summary" resultType="com.forge.modules.ai.dto.cost.Cost$Summary">
         SELECT #{tenant} AS tenant_id, <include refid="sums"/> <include refid="scope"/>
     </select>
+    <!-- 与个人账单共用聚合口径。先按当前运行分组再取名称，避免关联多条技能、步骤或团队成员时重复计费。 -->
+    <select id="teamBills" resultType="com.forge.modules.ai.dto.response.AgentChatSources$MemberBill">
+        SELECT b.agent_id, a.agent_name AS name, b.total, b.actual_calls, b.input_tokens, b.output_tokens,
+               b.estimated, b.missing, b.spent, b.held, b.pending, b.unpriced
+        FROM (
+            SELECT agent_id, <include refid="sums"/> FROM ai_cost_call
+            WHERE deleted = 0 AND tenant_id = #{tenant} AND user_id = #{owner}
+              AND team_id = #{team} AND run_id = #{run} AND source = 'AGENT'
+            GROUP BY agent_id
+        ) b LEFT JOIN ai_agent_config a ON a.id = b.agent_id AND a.deleted = 0
+        ORDER BY b.agent_id
+    </select>
     <select id="platform" resultType="com.forge.modules.ai.dto.cost.Cost$Summary">
         SELECT tenant_id, <include refid="sums"/> FROM ai_cost_call
         WHERE deleted = 0 AND month_start = #{month} AND tenant_id &gt; #{after}

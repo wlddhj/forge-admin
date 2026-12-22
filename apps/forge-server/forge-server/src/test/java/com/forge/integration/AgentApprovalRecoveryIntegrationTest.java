@@ -43,6 +43,7 @@ import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.controller.admin.AgentAccessController;
 import com.forge.modules.ai.controller.admin.AgentChatApprovalController;
+import com.forge.modules.ai.cost.CostScope;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.KnowledgeUpdate;
 import com.forge.modules.ai.dto.agent.AgentAccessDtos.ToolUpdate;
 import com.forge.modules.ai.dto.agent.AssistantDtos.Selection;
@@ -83,6 +84,7 @@ import com.forge.modules.ai.mapper.AiAgentRunMapper;
 import com.forge.modules.ai.mapper.AiAgentRunStepMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
+import com.forge.modules.ai.mapper.AiCostCallMapper;
 import com.forge.modules.ai.mapper.AiAgentTodoMapper;
 import com.forge.modules.ai.mapper.AiConversationMapper;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
@@ -167,6 +169,7 @@ class AgentApprovalRecoveryIntegrationTest {
     private final LlmClient llm = mock(LlmClient.class);
     private final AgentTaskActor actor = mock(AgentTaskActor.class);
     private final AtomicInteger toolCalls = new AtomicInteger();
+    private final AtomicBoolean failReadOnce = new AtomicBoolean();
     private final AtomicInteger decisions = new AtomicInteger();
     private final AtomicInteger supervisorCalls = new AtomicInteger();
     private final List<String> prompts = new CopyOnWriteArrayList<>();
@@ -209,7 +212,7 @@ class AgentApprovalRecoveryIntegrationTest {
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         new ResourceDatabasePopulator(new ClassPathResource("agent-approval-h2.sql"),
                 new ClassPathResource("ai-memory-h2.sql"), new ClassPathResource("ai-experience-h2.sql"),
-                new ClassPathResource("ai-assistant-h2.sql")).execute(data);
+                new ClassPathResource("ai-assistant-h2.sql"), new ClassPathResource("ai-cost-h2.sql")).execute(data);
         jdbc = new JdbcTemplate(data);
         var manager = new DataSourceTransactionManager(data);
         transaction = new TransactionTemplate(manager);
@@ -222,6 +225,7 @@ class AgentApprovalRecoveryIntegrationTest {
         factory.setConfiguration(new MybatisConfiguration());
         factory.setPlugins(plugins);
         factory.setMapperLocations(new ClassPathResource("mapper/ai/AiMemoryMapper.xml"),
+                new ClassPathResource("mapper/ai/AiCostCallMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentAccessMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAssistantMapper.xml"),
                 new ClassPathResource("mapper/ai/AiAgentApprovalResumeMapper.xml"),
@@ -332,7 +336,8 @@ class AgentApprovalRecoveryIntegrationTest {
         var skillCatalog = new AgentSkillCatalog(platformVersions, tenantCatalog);
         var teamService = mock(AiAgentTeamService.class);
         when(teamService.loadEnabledMembers(team.getId())).thenAnswer(ignored -> members.selectList(null));
-        sources = new AgentChatSourceService(inbox, runs, steps, configs, teams, teamService, identities, skillCatalog, tools, json);
+        sources = new AgentChatSourceService(inbox, runs, steps, configs, teams, teamService, identities, skillCatalog,
+                tools, json, checkpoints, session.getMapper(AiCostCallMapper.class), new CostScope(tenants));
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 tools, props, null, configs, runs, steps, todos, restartableSaver,
                 models, teams, members, json, conversations, new AiModelResolver(models, module), new AgentRunLifecycle(runs, todos, transaction),
@@ -1261,6 +1266,282 @@ class AgentApprovalRecoveryIntegrationTest {
         assertEquals(4, inbox.getChatProgress(id).stream().filter(f -> "expert_report".equals(f.node())).count());
     }
 
+    /** 同一成员两次分派只有第二项失败。恢复只补第二项和下游，审批后仍不能再派第一项。 */
+    @Test
+    void recoveryResumesOnlyMissingPositionAndApprovesNewWorkOnce() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject");
+        var first = new AtomicInteger();
+        var second = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1 ? response("""
+                    {"action":"dispatch","calls":[{"agent":"upstream","task":"任务甲"},
+                    {"agent":"upstream","task":"任务乙"},{"agent":"approval-test","task":"分级"}]}
+                    """) : response("{\"action\":\"final\",\"answer\":\"请总结\"}");
+            if (text.startsWith("upstream")) {
+                if (text.contains("任务甲")) {
+                    first.incrementAndGet();
+                    return response("{\"action\":\"final\",\"answer\":\"结论甲\"}");
+                }
+                if (second.incrementAndGet() == 1) throw new BusinessException(504, "临时超时");
+                return response("{\"action\":\"final\",\"answer\":\"结论乙\"}");
+            }
+            assertTrue(text.contains("结论甲") && text.contains("结论乙"));
+            return response(decisions.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"已分级\"}");
+        });
+        var original = runner.runTeamStream(team, 170L, USER, "CONVERSATION", "分级", null, event -> {});
+        var id = original.getId();
+        assertEquals("SUCCEEDED", original.getStatus(), original.getErrorMsg());
+        assertEquals(0, decisions.get());
+        var view = sources.read(id);
+        assertNotNull(view.recovery(), view.toString());
+        assertEquals("1.1", view.recovery().reused().getFirst().ref());
+        assertEquals("1.2", view.recovery().failed().getFirst().ref());
+        assertEquals("1.3", view.recovery().waiting().getFirst().ref());
+        assertFalse(AgentJson.write(view).contains("任务乙"));
+        assertFalse(inbox.getChatProgress(id).toString().contains("teamRecovery"));
+        assertTrue(inbox.getSteps(id).stream().noneMatch(s -> s.getStepOutput().contains("teamRecovery")));
+        var selected = List.of("1.2");
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 170L, null, team));
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 170L, team, "改题", selected));
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 171L, team, "分级", selected));
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 170L, team, "分级", List.of("1.1")));
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 170L, team, "分级", List.of()));
+        var accepted = sources.requireRecovery(id, 170L, team, "分级", selected);
+        var duplicate = sources.requireRecovery(id, 170L, team, "分级", selected);
+        var retry = runner.recoverTeam(accepted, team, event -> {});
+        assertEquals("WAITING_APPROVAL", retry.getStatus(), retry.getErrorMsg());
+        assertEquals(0, toolCalls.get());
+        assertThrows(DuplicateKeyException.class, () -> runner.recoverTeam(duplicate, team, event -> {}));
+        assertNull(sources.read(id).recovery());
+        resolveBatch(retry.getId(), true, config.getAgentName());
+        assertEquals("SUCCEEDED", runs.selectById(retry.getId()).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertEquals(1, first.get());
+        assertEquals(2, second.get());
+        assertEquals(2, supervisorCalls.get());
+        assertTrue(inbox.getChatProgress(retry.getId()).stream().anyMatch(f -> Boolean.TRUE.equals(f.data().get("reused"))));
+        var recovered = sources.read(retry.getId());
+        assertTrue(recovered.teamResult().missing().isEmpty(), recovered.toString());
+        assertEquals(1, recovered.tools().size());
+        assertEquals(id.toString(), recovered.retryOfRunId());
+    }
+
+    /** 总结失败、成员决策失败两条路径都不能重新检索。回看沿用原步骤，撤权后不再展示衍生结论。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void recoveryUsesOriginalEvidenceWithoutRepeatingDocumentSearch(boolean summaryFailed) {
+        structuredTeam();
+        seedKnowledge();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:knowledge", "ai:document:query");
+        long upstream = TeamTaskPlan.read(team).rules().getFirst().agentId();
+        access.updateKnowledge(upstream, new KnowledgeUpdate(0, List.of(1L)));
+        var summaries = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1
+                    ? response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"upstream\",\"task\":\"查证\"}]}")
+                    : response("{\"action\":\"final\",\"answer\":\"总结\"}");
+            if (decisions.incrementAndGet() == 1) return response("""
+                    {"action":"tool","calls":[{"tool":"document_search","args":{"keyword":"证据"}}]}
+                    """);
+            if (!summaryFailed && decisions.get() == 2) throw new BusinessException(502, "上游暂不可用");
+            assertTrue(text.contains("仅供核验"));
+            return response("{\"action\":\"final\",\"answer\":\"有依据\"}");
+        });
+        doAnswer(inv -> {
+            if (summaries.incrementAndGet() == 1 && summaryFailed) return Flux.error(new BusinessException(502, "总结失败"));
+            return Flux.just(StreamFrame.content("""
+                    {"conclusions":[{"text":"已核对","sources":["1.1"]}],"conflicts":[]}
+                    """), StreamFrame.done(11L, 7L));
+        }).when(llm).streamFrames(any(), any());
+        var original = runner.runTeamStream(team, 172L, USER, "CONVERSATION", "核对", null, event -> {});
+        assertEquals(summaryFailed ? "FAILED" : "SUCCEEDED", original.getStatus(), original.getErrorMsg());
+        var view = sources.read(original.getId());
+        assertNotNull(view.recovery(), view.toString());
+        assertEquals(summaryFailed, view.recovery().failed().isEmpty());
+        var selected = summaryFailed ? List.<String>of() : List.of("1.1");
+        var accepted = sources.requireRecovery(original.getId(), 172L, team, "核对", selected);
+        var retry = runner.recoverTeam(accepted, team, event -> {});
+        assertEquals("SUCCEEDED", retry.getStatus(), retry.getErrorMsg());
+        assertEquals(2, supervisorCalls.get());
+        assertEquals(summaryFailed ? 2 : 3, decisions.get());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_run_step WHERE run_id=? AND step_type='TOOL'",
+                Integer.class, retry.getId()));
+        var result = sources.read(retry.getId());
+        assertFalse(result.restricted(), result.toString());
+        assertEquals(view.tools().getFirst().stepId(), result.tools().getFirst().stepId());
+        assertEquals(original.getId().toString(), result.tools().getFirst().sourceRunId());
+        assertEquals(List.of(view.tools().getFirst().seq()),
+                result.teamResult().findings().getFirst().contributions().getFirst().toolSeqs());
+        jdbc.update("UPDATE ai_document SET content='已修改' WHERE id=1");
+        assertTrue(sources.read(retry.getId()).teamResult().findings().isEmpty());
+    }
+
+    /** 同一次分派失败后，其他人、旧确认和缺损的检查点都不能成为重新调度或调用的入口。 */
+    @Test
+    void recoveryRechecksOwnershipRoleAndCheckpointIntegrity() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run");
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String prompt = inv.<ChatRequest>getArgument(0).getContent();
+            if (prompt.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1
+                    ? response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"sibling\",\"task\":\"未完成的分派\"}]}")
+                    : response("{\"action\":\"final\",\"answer\":\"请总结\"}");
+            decisions.incrementAndGet();
+            throw new BusinessException(504, "模拟临时失败");
+        });
+        var run = runner.runTeamStream(team, 178L, USER, "CONVERSATION", "汇总", null, event -> {});
+        var id = run.getId();
+        assertNull(sources.read(id).teamBills());
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:cost:query");
+        var preview = sources.read(id);
+        assertTrue(preview.teamBills().isEmpty());
+        assertNotNull(preview.recovery());
+        var selection = List.of("1.1");
+        UserContext.get().setUserId(72L);
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> sources.requireRecovery(id, 178L, team, "汇总", selection)).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(id)).getCode());
+        TenantContextHolder.setTenantId(TENANT);
+        String plan = team.getTaskPlan();
+        team.setTaskPlan(plan.replace("核实口径", "新口径"));
+        assertNull(sources.read(id).recovery());
+        team.setTaskPlan(plan);
+        var queued = sources.requireRecovery(id, 178L, team, "汇总", selection);
+        jdbc.update("UPDATE ai_agent_checkpoint SET state=REPLACE(state,'未完成的分派','其他任务') WHERE run_id=?", id);
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> sources.requireRecovery(id, 178L, team, "汇总", selection)).getCode());
+        jdbc.update("DELETE FROM ai_agent_checkpoint WHERE run_id=?", id);
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 178L, team, "汇总", selection));
+        sourceIdentity("ai:agent:query");
+        var denied = runner.recoverTeam(queued, team, event -> {});
+        assertEquals("FAILED", denied.getStatus(), denied.getErrorMsg());
+        assertEquals("ACCESS_DENIED", denied.getFailureCode());
+        assertEquals(1, decisions.get());
+        assertEquals(2, supervisorCalls.get());
+    }
+
+    /** 工具已经完成但后续决策失败，不能从头再触发该工具。无法按坐标复核的历史拒绝整组重做。 */
+    @Test
+    void recoveryNeverRestartsAnAlreadyApprovedRead() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject");
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String prompt = inv.<ChatRequest>getArgument(0).getContent();
+            if (prompt.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1
+                    ? response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"sibling\",\"task\":\"核对\"}]}")
+                    : response("{\"action\":\"final\",\"answer\":\"请总结\"}");
+            if (decisions.incrementAndGet() == 1) return response("""
+                    {"action":"tool","calls":[{"tool":"approval_read","args":{}}]}
+                    """);
+            throw new BusinessException(504, "模拟临时失败");
+        });
+        var id = runner.runTeamStream(team, 179L, USER, "CONVERSATION", "汇总", null, event -> {}).getId();
+        resolveBatch(id, true, "sibling");
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus());
+        assertEquals(1, toolCalls.get());
+        assertNull(sources.read(id).recovery());
+        assertThrows(BusinessException.class, () -> sources.requireRecovery(id, 179L, team, "汇总", List.of("1.1")));
+        assertThrows(BusinessException.class, () -> sources.requireRetry(id, 179L, null, team));
+    }
+
+    /** 未选中的失败项保持缺失。另一项补齐后原第二轮接收方可以继续，主管不重新分派。 */
+    @Test
+    void recoveryPreservesLaterRoundAndLeavesUnselectedFailureAlone() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run");
+        var skipped = new AtomicInteger();
+        var repaired = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return response(switch (supervisorCalls.incrementAndGet()) {
+                case 1 -> """
+                        {"action":"dispatch","calls":[{"agent":"sibling","task":"不补"},
+                        {"agent":"upstream","task":"补齐"}]}
+                        """;
+                case 2 -> """
+                        {"action":"dispatch","calls":[{"agent":"approval-test","task":"接收"}]}
+                        """;
+                default -> "{\"action\":\"final\",\"answer\":\"请总结\"}";
+            });
+            if (text.startsWith("sibling")) {
+                skipped.incrementAndGet();
+                throw new BusinessException(504, "独立项超时");
+            }
+            if (text.startsWith("upstream")) {
+                if (repaired.incrementAndGet() == 1) throw new BusinessException(504, "前置项超时");
+                return response("{\"action\":\"final\",\"answer\":\"已补齐前置\"}");
+            }
+            assertTrue(text.contains("已补齐前置"));
+            decisions.incrementAndGet();
+            return response("{\"action\":\"final\",\"answer\":\"综合完成\"}");
+        });
+        var parent = runner.runTeamStream(team, 181L, USER, "CONVERSATION", "分析", null, event -> {});
+        var view = sources.read(parent.getId());
+        assertEquals(2, view.recovery().failed().size());
+        assertEquals("2.1", view.recovery().waiting().getFirst().ref());
+        var plan = sources.requireRecovery(parent.getId(), 181L, team, "分析", List.of("1.2"));
+        var retry = runner.recoverTeam(plan, team, event -> {});
+        assertEquals("SUCCEEDED", retry.getStatus(), retry.getErrorMsg());
+        assertEquals(3, supervisorCalls.get());
+        assertEquals(1, skipped.get());
+        assertEquals(2, repaired.get());
+        assertEquals(1, decisions.get());
+        assertEquals(List.of("1.1"), sources.read(retry.getId()).teamResult().missing());
+    }
+
+    /** 失败的只读工具在新运行重新决策和提审，先前审批只覆盖原参数和原检查点。 */
+    @Test
+    void recoveryRequiresAFreshApprovalAfterConfirmedReadFailure() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject");
+        failReadOnce.set(true);
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1
+                    ? response("{\"action\":\"dispatch\",\"calls\":[{\"agent\":\"sibling\",\"task\":\"核对\"}]}")
+                    : response("{\"action\":\"final\",\"answer\":\"请总结\"}");
+            return response(decisions.incrementAndGet() % 2 == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"核对完成\"}");
+        });
+        var parent = runner.runTeamStream(team, 182L, USER, "CONVERSATION", "核对", null, event -> {}).getId();
+        var firstTodo = pending(parent).getId();
+        resolveBatch(parent, true, "sibling");
+        assertEquals(1, toolCalls.get());
+        var view = sources.read(parent);
+        assertNotNull(view.recovery(), view.toString());
+        var plan = sources.requireRecovery(parent, 182L, team, "核对", List.of("1.1"));
+        var retry = runner.recoverTeam(plan, team, event -> {});
+        assertEquals("WAITING_APPROVAL", retry.getStatus(), retry.getErrorMsg());
+        assertFalse(firstTodo.equals(pending(retry.getId()).getId()));
+        assertEquals(1, toolCalls.get());
+        resolveBatch(retry.getId(), true, "sibling");
+        assertEquals(2, toolCalls.get());
+        assertEquals(2, supervisorCalls.get());
+        assertTrue(sources.read(retry.getId()).teamResult().missing().isEmpty());
+    }
+
+    /** 首次主管请求失败时没有可恢复的分派，仍可按原有文本确认流程重试。 */
+    @Test
+    void recoveryKeepsNormalRetryWhenFirstSupervisorCallFailed() {
+        structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run");
+        when(llm.chatForDecision(any(), any(), any(), any())).thenThrow(new BusinessException(504, "调度超时"));
+        var original = runner.runTeamStream(team, 183L, USER, "CONVERSATION", "核验", null, event -> {});
+        assertEquals("FAILED", original.getStatus());
+        var view = sources.read(original.getId());
+        assertNull(view.recovery());
+        assertNotNull(view.retryTarget(), view.toString());
+        assertEquals(original.getId(), sources.requireRetry(original.getId(), 183L, null, team).getId());
+    }
+
     private void resolveBatch(Long runId, boolean approved, String expectedExpert) {
         var card = chatApprovals.review(runId);
         assertTrue(card.canApprove(), card.toString());
@@ -2065,7 +2346,9 @@ class AgentApprovalRecoveryIntegrationTest {
         @Override
         public Object execute(Map<String, Object> args) {
             assertEquals(TENANT, TenantContextHolder.getTenantId());
-            return "已核验结果 " + toolCalls.incrementAndGet();
+            int attempt = toolCalls.incrementAndGet();
+            if (failReadOnce.compareAndSet(true, false)) throw new BusinessException(504, "模拟只读查询超时");
+            return "已核验结果 " + attempt;
         }
     }
 }

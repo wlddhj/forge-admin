@@ -1,7 +1,9 @@
 <template>
-  <div v-if="issue" class="issue" role="status">
-    <span>{{ hints[issue] }}</span>
-    <el-button v-if="canRetry" link type="primary" size="small" :disabled="busy" @click="open(true)">核对并重试</el-button>
+  <div v-if="issue || recovery" class="issue" role="status">
+    <span>{{ issue ? hints[issue] : '部分成员未能交付，可核对失败分派。' }}</span>
+    <el-button v-if="canRetry" link type="primary" size="small" :disabled="busy" @click="open(true)">
+      {{ recovery ? '核对并恢复' : '核对并重试' }}
+    </el-button>
   </div>
   <div class="turn-actions">
     <template v-if="canRead">
@@ -71,8 +73,13 @@ const issue = computed<ChatIssue | undefined>(() => {
   if (failures.length) return 'TOOL_FAILED'
   return props.item.status === 'FAILED' ? 'RUN_FAILED' : undefined
 })
+// 团队可以在有缺口时正常结束，恢复资格由服务端的总结标记提示，打开抽屉还要重查权限。
+const retryable = computed(() => !!issue.value && ['TIMEOUT', 'TOOL_FAILED', 'MODEL_ERROR', 'RUN_FAILED'].includes(issue.value))
+const recovery = computed(() => ended.value && !props.item.retryRunId && !props.item.retryOfRunId
+  && (!issue.value || retryable.value)
+  && props.item.steps.some(step => step.recoverable))
 const canRetry = computed(() => canRead.value && hasPermission('ai:agent:run') && !props.item.retryRunId
-  && !!issue.value && ['TIMEOUT', 'TOOL_FAILED', 'MODEL_ERROR', 'RUN_FAILED'].includes(issue.value))
+  && (recovery.value || retryable.value))
 function open(edit: boolean) {
   if (!canRead.value || (edit && !canRetry.value)) return
   retry.value = edit

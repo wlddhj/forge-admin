@@ -21,6 +21,9 @@ export interface AgentStep {
   deliverable?: string
   sources?: { round: number; assignment: number }[]
   delivered?: boolean
+  /** 这项交付来自原运行。总结节点只提示有恢复入口，提交前另行鉴权。 */
+  reused?: boolean
+  recoverable?: boolean
   /** 总结节点的归档统计。这里不保存结论和工具的关联，查看来源时按当前身份请求。 */
   synthesis?: { text: string; attention: boolean }
   /** 仅在该分派的检查点已收到审批结论时存在。 */
@@ -131,6 +134,8 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     deliverable: node === 'supervisor' && assignment ? label(data.deliverable) : undefined,
     sources: node === 'expert_handoff' && round && assignment ? sourcePositions(data.sources, round, dependencies) : undefined,
     delivered: node === 'expert_report' && typeof data.delivered === 'boolean' ? data.delivered : undefined,
+    reused: node === 'expert_report' && data.reused === true,
+    recoverable: node === 'summary' && data.recoverable === true,
     synthesis: node === 'summary' && state === 'SUCCEEDED' ? synthesis(data) : undefined,
     approval: node === 'expert_resume' && (data.approval === 'APPROVED' || data.approval === 'REJECTED')
       ? data.approval : undefined,

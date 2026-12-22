@@ -15,6 +15,7 @@ import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.kernel.MysqlCheckpointSaver;
 import com.forge.modules.ai.agent.kernel.RunScopedCache;
 import com.forge.modules.ai.agent.tools.AgentTool;
+import com.forge.modules.ai.agent.tools.DocumentSearchTool;
 import com.forge.modules.ai.agent.tools.TeamToolPolicy;
 import com.forge.modules.ai.client.LlmClient;
 import com.forge.modules.ai.client.NativeToolCalling;
@@ -197,6 +198,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     private AsyncNodeAction<AgentGraphState> supervisorNode(AgentGraphContext ctx) {
         return AsyncNodeAction.node_async(state -> {
             checkPlan(ctx, state);
+            if (state.value(TeamRecovery.QUEUES).isPresent()) return TeamRecovery.dispatch(ctx, state);
             AiModelConfig model = ctx.getNodeModels().get(KEY_SUPERVISOR);
             if (model == null) {
                 throw new BusinessException("Supervisor 节点未绑定模型（团队 model_bindings.supervisor）");
@@ -514,6 +516,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     private AsyncNodeAction<AgentGraphState> expertPoolNode(AgentGraphContext ctx) {
         return AsyncNodeAction.node_async(state -> {
             checkPlan(ctx, state);
+            TeamRecovery.authorize(ctx, state);
             var queue = state.<List<Map<String, Object>>>value(AgentGraphState.DISPATCH_QUEUE).orElse(List.of());
             if (queue.isEmpty()) {
                 return Map.of();
@@ -598,6 +601,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             log.error("专家子图执行失败 threadKey={}", threadKey, e);
             var report = degradedReport(dispatch, ctx.structuredTeam()
                     ? "成员执行失败，未取得交付" : "专家执行异常: " + e.getMessage());
+            if (state.<Boolean>value(TeamRecovery.ELIGIBLE).orElse(false)) {
+                TeamRecovery.failedDecision(report, dispatch, e);
+            }
             if (ctx.structuredTeam()) ctx.subSaver(threadKey).markDone(threadKey, report);
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "专家执行失败", task.stamp(Map.of(
                     "seq", ctx.nextSeq(), "status", "FAILED")));
@@ -658,6 +664,18 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             return new TeamBatch.Result(done.get(), null);
         }
 
+        // 跨运行只接受服务端核对过的终态报告。新运行自己的完成标记继续用于审批续跑，不能继承原审批。
+        if (dispatch.get(TeamRecovery.ORIGINAL) instanceof Map<?, ?> original) {
+            var report = new LinkedHashMap<String, Object>();
+            original.forEach((key, value) -> report.put(key.toString(), value));
+            boolean delivered = Boolean.TRUE.equals(report.get("delivered"));
+            ctx.subSaver(threadKey).markDone(threadKey, report);
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, delivered ? "沿用原交付" : "未选中恢复",
+                    task.stamp(Map.of("seq", ctx.nextSeq(), "status", delivered ? "SUCCESS" : "SKIPPED",
+                            "delivered", delivered, "reused", delivered)));
+            return new TeamBatch.Result(report, null);
+        }
+
         // 构建子图
         var handoff = ctx.structuredTeam() ? new TeamHandoff(ctx, outerState, asLong(dispatch.get("agentId")),
                 task.round(), dispatch, completed) : null;
@@ -702,7 +720,12 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     reachedEnd = true;
                     finalAnswer = out.state().value(SUB_REPORT).map(String::valueOf).orElse(null);
                     KnowledgeHistory.attach(report, out.state(), asLong(dispatch.get("agentId")));
-                    if (handoff != null) TeamHandoff.finish(report, out.state(), finalAnswer);
+                    if (handoff != null) {
+                        TeamHandoff.finish(report, out.state(), finalAnswer);
+                        if (outerState.<Boolean>value(TeamRecovery.ELIGIBLE).orElse(false)) {
+                            TeamRecovery.incomplete(report, dispatch, out.state());
+                        }
+                    }
                 }
             }
         } catch (RuntimeException e) {
@@ -788,7 +811,13 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             state.put(AgentGraphState.CONVERSATION_MEMORY, outerState.value(AgentGraphState.CONVERSATION_MEMORY)
                     .map(String::valueOf).orElse(""));
         }
-        state.put(AgentGraphState.TOOL_HISTORY, new ArrayList<>());
+        var history = new ArrayList<Map<String, Object>>();
+        if (dispatch.get(TeamRecovery.DOCUMENTS) instanceof List<?> documents) {
+            for (var result : documents) {
+                history.add(Map.of("tool", DocumentSearchTool.CODE, "result", result, "status", "SUCCESS"));
+            }
+        }
+        state.put(AgentGraphState.TOOL_HISTORY, history);
         state.put(AgentGraphState.EXPERT_STEPS, 0);
         state.put(AgentGraphState.EXPERT_APPROVAL, "");
         return state;
@@ -813,6 +842,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (degraded == null && handoff != null && !handoff.receive(task, expertSteps == 0)) {
                 // 仍走子图正常终点，产生可恢复的完成标记。其他成员提审时不会重新分派本项。
                 return Map.of(AgentGraphState.DECISION, finalDecision("前置交付缺失或接收权限已变更，本项未执行"),
+                        TeamRecovery.BLOCKED, expertSteps == 0 && handoff.waitingForDelivery(),
                         AgentGraphState.EXPERT_STEPS, expertSteps + 1);
             }
             if (degraded != null) {
@@ -824,7 +854,17 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         AgentGraphState.EXPERT_STEPS, expertSteps + 1);
             }
 
-            Map<String, Object> decision = decideExpert(ctx, state, agent, dispatch, allowedTools, expertSteps, task, handoff);
+            boolean finishing = dispatch.containsKey(TeamRecovery.DOCUMENTS);
+            Map<String, Object> decision;
+            try {
+                decision = decideExpert(ctx, state, agent, dispatch, finishing ? List.of() : allowedTools, expertSteps, task, handoff);
+            } catch (RuntimeException failure) {
+                if (handoff == null) throw failure;
+                throw new TeamRecovery.DecisionFailure(state, failure);
+            }
+            if (finishing && !"final".equals(decision.get("action"))) {
+                throw new BusinessException(403, "仅可根据原检索结果完成交付");
+            }
             if (handoff != null && "final".equals(decision.get("action"))) decision.put(SUB_DELIVERED, true);
             ChatResponse last = (ChatResponse) decision.remove("__response");
             String raw = String.valueOf(decision.remove("__raw"));
@@ -1016,6 +1056,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
     private void appendSharedContext(AgentGraphContext ctx, AgentGraphState state, StringBuilder sb, long agentId,
                                      TeamHandoff handoff) {
         if (handoff != null) {
+            var dispatch = state.<Map<?, ?>>value(SUB_DISPATCH).orElseThrow();
+            if (dispatch.containsKey(TeamRecovery.DOCUMENTS)) {
+                AgentApprovalQueue.withTenant(ctx.getTenantId(), () -> {
+                    TeamRecovery.verifyDocuments(ctx, dispatch);
+                    return null;
+                });
+                sb.append("检索已完成，根据已有证据直接回答，禁止再次请求工具。\n");
+            }
             ctx.getTeamMembers().stream().filter(member -> member.getAgentId() == agentId).findFirst()
                     .ifPresent(member -> sb.append("本成员职责：").append(member.getMemberRole()).append('\n'));
             sb.append(handoff.prompt());
@@ -1165,6 +1213,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 payload.put("status", "SUCCESS");
                 payload.put("output", decisionJsonParser.truncate(result.answer()));
                 result.attach(payload);
+                TeamRecovery.attach(payload, ctx, state, false);
                 ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", result.answer()));
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", payload);
                 return Map.of(AgentGraphState.FINAL_ANSWER, result.answer());
@@ -1204,11 +1253,24 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     throw new BusinessException(403, "交付来源已变更，请重新发起运行");
                 }
             };
-            var summary = GraphSupport.summarize(ctx, llmClient, model, sb.toString(), summaryTimeoutMs(), delta -> {
-                if (synthesis == null && !knowledge.searched()) {
-                    ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+            GraphSupport.Summary summary;
+            try {
+                summary = GraphSupport.summarize(ctx, llmClient, model, sb.toString(), summaryTimeoutMs(), delta -> {
+                    if (synthesis == null && !knowledge.searched()) {
+                        ctx.emit(AgentEvents.Type.CONTENT, NODE_SUMMARY, "总结回答", Map.of("delta", delta));
+                    }
+                }, recheck);
+            } catch (RuntimeException failure) {
+                if (synthesis != null) {
+                    // 总结模型失败时，保留可再次核验的分派清单，不把异常正文或未完成的回答写入索引。
+                    var interrupted = new LinkedHashMap<String, Object>();
+                    interrupted.put("seq", seq);
+                    interrupted.put("status", "FAILED");
+                    TeamRecovery.attach(interrupted, ctx, state, true);
+                    ctx.emit(AgentEvents.Type.STEP_END, NODE_SUMMARY, "总结回答", interrupted);
                 }
-            }, recheck);
+                throw failure;
+            }
             String answer = summary.answer();
             var payload = new LinkedHashMap<String, Object>();
             payload.putAll(Map.of("seq", seq, "durationMs", System.currentTimeMillis() - start,
@@ -1226,6 +1288,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 var result = synthesis.finish(answer);
                 answer = result.answer();
                 result.attach(payload);
+                TeamRecovery.attach(payload, ctx, state, false);
             } else if (knowledge.searched()) {
                 answer = KnowledgeHistory.reports(state, ctx).answer(answer);
             }

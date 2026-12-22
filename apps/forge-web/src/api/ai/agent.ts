@@ -1,6 +1,7 @@
 import request, { request as apiRequest } from '@/utils/request'
 import type { MethodSelection } from './assistant'
 import type { KnowledgeCitation } from './agentAccess'
+import type { CostSummary } from './cost'
 import type { ExecutionSummary, ScheduleId } from './schedule'
 
 /**
@@ -97,6 +98,8 @@ export type ChatIssue = 'ACCESS_DENIED' | 'REJECTED' | 'TIMEOUT' | 'TOOL_FAILED'
 /** 本次实际调用的本地标题和可核实的引用。仅点击某个位置后再校验并加载片段。 */
 export interface ChatToolSource {
   stepId: string
+  /** 恢复时的原交付保留实际工具步骤所属运行，避免误计为本轮调用。 */
+  sourceRunId?: string
   seq: number
   agentId: string
   title: string
@@ -105,7 +108,7 @@ export interface ChatToolSource {
   citations: (KnowledgeCitation & { index: number })[]
 }
 
-/** 本人本次可查的团队结论。ref 为轮次.分派序号，工具序号仅在当前运行有效。 */
+/** 团队结论及其证据。ref 为轮次.分派序号，工具序号仅用于本次核验返回的列表。 */
 export interface AgentTeamResult {
   findings: {
     text: string
@@ -120,6 +123,25 @@ export interface AgentTeamResult {
   hidden: number
 }
 
+/** 仅展示分派坐标和成员名。相同成员多次参与须按 ref 区分。 */
+export interface RecoveryAssignment {
+  ref: string
+  name: string
+}
+
+/** 可选失败项、上游补齐后才启动的项和已交付项。没有失败项时仅重新总结。 */
+export interface TeamRecovery {
+  failed: RecoveryAssignment[]
+  waiting: RecoveryAssignment[]
+  reused: RecoveryAssignment[]
+}
+
+/** 个人账单按运行和成员分组，空编号表示主管、总结等公共调用。 */
+export interface MemberBill extends Omit<CostSummary, 'tenantId'> {
+  agentId: string | null
+  name: string | null
+}
+
 /** 本人运行的授权来源。retryTarget 缺失时不能重试，modelSteps 仅统计有模型编号的归档步骤。 */
 export interface AgentChatSources {
   runId: string
@@ -130,6 +152,9 @@ export interface AgentChatSources {
   skills: { roleId?: string | null; ref: string; name: string }[]
   tools: ChatToolSource[]
   teamResult?: AgentTeamResult | null
+  recovery?: TeamRecovery | null
+  /** 未授权时缺省。空数组表示尚无账单。 */
+  teamBills?: MemberBill[] | null
   restricted: boolean
   diagnostics: boolean
   modelSteps: number
@@ -140,6 +165,8 @@ export interface AgentChatSources {
 /** 用户核对目标、文本和影响后产生的请求。禁止携带旧图片、个人方法和调用参数。 */
 export interface ConfirmedRetry {
   retryOfRunId: string
+  /** 仅恢复选中位置，空数组仅重新总结，缺省为普通重试。 */
+  recoverAssignments?: string[]
   confirmed: true
   agentCode?: string
   teamCode?: string
