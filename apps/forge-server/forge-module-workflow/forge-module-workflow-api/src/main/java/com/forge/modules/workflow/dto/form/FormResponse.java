@@ -20,7 +20,7 @@ public class FormResponse {
     private String name;
 
     /**
-     * 状态(0:禁用 1:启用)
+     * 状态（0 正常，1 停用）
      */
     private Integer status;
 
@@ -48,4 +48,7 @@ public class FormResponse {
      * 更新时间
      */
     private LocalDateTime updateTime;
+
+    /** 详情中的表单版本，关联配置或字段变更后失效。 */
+    private String formVersion;
 }

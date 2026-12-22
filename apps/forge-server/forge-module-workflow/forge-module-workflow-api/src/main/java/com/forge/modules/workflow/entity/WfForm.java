@@ -24,7 +24,7 @@ public class WfForm implements TransPojo {
     private String name;
 
     /**
-     * 状态(0:禁用 1:启用)
+     * 状态（0 正常，1 停用）
      */
     private Integer status;
 

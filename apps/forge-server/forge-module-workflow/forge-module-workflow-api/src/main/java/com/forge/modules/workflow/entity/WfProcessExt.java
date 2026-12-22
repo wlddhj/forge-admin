@@ -90,7 +90,7 @@ public class WfProcessExt {
     /**
      * 元信息 JSON（存储表单配置等扩展信息）
      */
-    @TableField("meta_info")
+    @TableField(value = "meta_info", updateStrategy = FieldStrategy.NOT_NULL)
     private String metaInfo;
 
     /**

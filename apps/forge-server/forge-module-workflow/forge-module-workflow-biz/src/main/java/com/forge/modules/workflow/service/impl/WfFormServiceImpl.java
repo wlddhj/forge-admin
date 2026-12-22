@@ -12,6 +12,7 @@ import com.forge.modules.workflow.dto.form.FormRequest;
 import com.forge.modules.workflow.dto.form.FormResponse;
 import com.forge.modules.workflow.dto.form.FormSimpleResponse;
 import com.forge.modules.workflow.entity.WfForm;
+import com.forge.modules.workflow.framework.ai.form.WorkflowFormFields;
 import com.forge.modules.workflow.mapper.WfFormMapper;
 import com.forge.modules.workflow.service.WfFormService;
 import lombok.RequiredArgsConstructor;
@@ -76,7 +77,9 @@ public class WfFormServiceImpl extends ServiceImpl<WfFormMapper, WfForm> impleme
         if (form == null) {
             throw new BusinessException(ResultCode.DATA_NOT_FOUND);
         }
-        return convertToResponse(form);
+        var detail = convertToResponse(form);
+        detail.setFormVersion(WorkflowFormFields.version(form));
+        return detail;
     }
 
     @Override

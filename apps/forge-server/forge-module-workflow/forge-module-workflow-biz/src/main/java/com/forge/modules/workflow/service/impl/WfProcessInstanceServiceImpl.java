@@ -329,28 +329,8 @@ public class WfProcessInstanceServiceImpl implements WfProcessInstanceService {
      * 发起范围校验（0 全员 / 1 指定人员 / 2 均不可发起；工作流管理员豁免）
      */
     void checkStartScope(FlwProcess process, Long processId, Long currentUserId) {
-        if (process.getUseScope() == null || process.getUseScope() <= 0 || hasWorkflowAdminRole()) {
-            return;
-        }
-        if (process.getUseScope() == 2) {
-            throw new BusinessException(403, "该流程已设置为不可发起，请联系管理员");
-        }
-        WfProcessExt processExt = getProcessExtByProcessId(processId);
-        boolean allowed = false;
-        if (processExt != null && StrUtil.isNotBlank(processExt.getUseScopeUsers())) {
-            try {
-                // TypeReference 统一反序列化为 Long——裸 List.class 会得到 Integer，
-                // 与 currentUserId(Long) 的 contains 比较恒为 false 导致名单内用户也被拒
-                List<Long> scopeUsers = objectMapper.readValue(processExt.getUseScopeUsers(),
-                        new tools.jackson.core.type.TypeReference<List<Long>>() {});
-                allowed = scopeUsers != null && scopeUsers.contains(currentUserId);
-            } catch (Exception e) {
-                log.warn("解析发起范围名单失败，按无权限处理: processId={}", processId, e);
-            }
-        }
-        if (!allowed) {
-            throw new BusinessException(403, "您没有该流程的发起权限");
-        }
+        WorkflowPermissionSupport.requireStartScope(process, currentUserId,
+                () -> getProcessExtByProcessId(processId), objectMapper);
     }
 
     @Override

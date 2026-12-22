@@ -239,6 +239,22 @@ CREATE TABLE IF NOT EXISTS wf_ai_route_record (
     create_time TIMESTAMP
 );
 
+-- 与 init-workflow.sql 的流程表单一致，仅供本地 H2 隔离测试验证字段授权与表单版本。
+CREATE TABLE IF NOT EXISTS wf_form (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    tenant_id BIGINT NOT NULL DEFAULT 1,
+    name VARCHAR(64) NOT NULL,
+    status TINYINT DEFAULT 0,
+    conf CLOB,
+    fields CLOB,
+    remark VARCHAR(255),
+    create_by BIGINT,
+    create_time TIMESTAMP,
+    update_by BIGINT,
+    update_time TIMESTAMP,
+    deleted TINYINT DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS wf_process_ext (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     tenant_id BIGINT DEFAULT 1,

@@ -30,6 +30,8 @@ export interface CategoryRequest {
 
 // 流程定义
 export interface ProcessDefinition {
+  /** 被允许辅助填写的表单版本，缺失时仅供手填。 */
+  assistFormVersion?: string
   id: string
   key: string
   name: string

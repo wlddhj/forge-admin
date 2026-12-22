@@ -126,7 +126,7 @@
         <vxe-column title="状态" width="80" align="center">
           <template #default="{ row }">
             <el-tag :type="row.processState === 1 ? 'success' : 'warning'">
-              {{ row.processState === 1 ? '激活' : row.processState === 1 ? '挂起': '历史' }}
+              {{ row.processState === 1 ? '激活' : row.processState === 0 ? '挂起': '历史' }}
             </el-tag>
           </template>
         </vxe-column>
@@ -140,7 +140,7 @@
         </vxe-column>
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" width="200" fixed="right">
+        <vxe-column v-if="!isMobile" title="操作" width="234" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.processState === 1"
@@ -148,31 +148,38 @@
               type="success" link size="small"
               @click.stop="handleStartProcess(row)"
             >
-发起
-</el-button>
+              发起
+            </el-button>
+            <el-button
+              v-if="canConfigure(row)"
+              type="primary" link size="small"
+              @click.stop="configure(row)"
+            >
+              AI 填表
+            </el-button>
             <el-button
               v-if="row.processState === 1"
               v-permission="'workflow:process:edit'"
               type="warning" link size="small"
               @click.stop="handleSuspend(row)"
             >
-挂起
-</el-button>
+              挂起
+            </el-button>
             <el-button
               v-if="row.processState === 0"
               v-permission="'workflow:process:edit'"
               type="success" link size="small"
               @click.stop="handleActivate(row)"
             >
-激活
-</el-button>
+              激活
+            </el-button>
             <el-button
               v-permission="'workflow:process:delete'"
               type="danger" link size="small"
               @click.stop="handleDelete(row)"
             >
-删除
-</el-button>
+              删除
+            </el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -197,125 +204,63 @@
     >
       <template #actions="{ item }">
         <el-button
-          v-if="item.suspensionState === 1"
+          v-if="item.processState === 1"
           v-permission="'workflow:instance:start'"
           size="small" type="success"
           @click.stop="handleStartProcess(item)"
         >
-发起
-</el-button>
+          发起
+        </el-button>
         <el-button
-          v-if="item.suspensionState === 1"
+          v-if="canConfigure(item)"
+          type="primary" link size="small"
+          @click.stop="configure(item)"
+        >
+          AI 填表
+        </el-button>
+        <el-button
+          v-if="item.processState === 1"
           v-permission="'workflow:process:edit'"
           size="small" type="warning"
           @click.stop="handleSuspend(item)"
         >
-挂起
-</el-button>
+          挂起
+        </el-button>
         <el-button
-          v-if="item.suspensionState === 2"
+          v-if="item.processState === 0"
           v-permission="'workflow:process:edit'"
           size="small" type="success"
           @click.stop="handleActivate(item)"
         >
-激活
-</el-button>
+          激活
+        </el-button>
         <el-button
           v-permission="'workflow:process:delete'"
           size="small" type="danger"
           @click.stop="handleDelete(item)"
         >
-删除
-</el-button>
+          删除
+        </el-button>
       </template>
     </MobileBottomActions>
 
-    <!-- 发起流程对话框 -->
-    <el-dialog v-model="startDialogVisible" title="发起流程" width="600px" @close="handleStartDialogClose">
-      <el-form label-width="100px">
-        <el-form-item label="流程名称">
-          <el-input :model-value="startForm.processName" disabled />
-        </el-form-item>
-        <el-form-item v-if="startForm.titleRule" label="流程标题">
-          <div class="title-preview">
-            {{ titlePreview || '（填写表单后生成）' }}
-          </div>
-        </el-form-item>
-        <el-form-item label="业务标识">
-          <el-input v-model="startForm.businessKey" placeholder="请输入业务标识（可选）" />
-        </el-form-item>
-        <el-form-item label="紧急程度">
-          <el-radio-group v-model="startForm.urgent">
-            <el-radio-button :value="0">常规</el-radio-button>
-            <el-radio-button :value="1">重要不紧急</el-radio-button>
-            <el-radio-button :value="2">紧急不重要</el-radio-button>
-            <el-radio-button :value="3">紧急且重要</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="startForm.comment" type="textarea" :rows="2" placeholder="请输入备注（可选）" />
-        </el-form-item>
-        <template v-if="startForm.formRule.length > 0">
-          <el-divider content-position="left">流程表单</el-divider>
-          <form-create
-            ref="formCreateRef"
-            v-model="startFormData"
-            :rule="startForm.formRule"
-            :option="startForm.formOption"
-          />
-        </template>
-        <template v-if="startForm.startSelectTasks.length > 0">
-          <el-divider content-position="left">审批人选择</el-divider>
-          <el-form-item
-            v-for="task in startForm.startSelectTasks"
-            :key="task.taskDefKey"
-            :label="task.taskName"
-            :required="true"
-          >
-            <el-select
-              v-model="startForm.selectedUsers[task.taskDefKey]"
-              multiple
-              filterable
-              remote
-              reserve-keyword
-              placeholder="请输入用户名搜索"
-              :remote-method="searchUsers"
-              :loading="userSearchLoading"
-              style="width: 100%"
-            >
-              <el-option
-                v-for="user in userOptions"
-                :key="user.id"
-                :label="`${user.nickname}（${user.username}）`"
-                :value="user.id"
-              />
-            </el-select>
-          </el-form-item>
-        </template>
-      </el-form>
-      <template #footer>
-        <el-button @click="startDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="startLoading" @click="handleConfirmStart">确定发起</el-button>
-      </template>
-    </el-dialog>
+    <ProcessStartDialog v-if="startVisible && target" :key="target.id" v-model="startVisible" :row="target" @success="getList" />
+    <FormAssistSettingsDialog v-if="settingsVisible && target" :key="target.id" v-model="settingsVisible" :row="target" @success="getList" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, computed, nextTick, onMounted } from 'vue'
+import { reactive, ref, computed, nextTick, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { processDefinitionApi } from '@/api/workflow/process-definition'
-import { processInstanceApi } from '@/api/workflow/process-instance'
+import { hasPermission } from '@/directives/permission'
+import ProcessStartDialog from './components/ProcessStartDialog.vue'
+import FormAssistSettingsDialog from './components/FormAssistSettingsDialog.vue'
 import { categoryApi } from '@/api/workflow/category'
-import { formApi } from '@/api/workflow/form'
-import type { ProcessDefinition, UserTaskNode, WfCategory } from '@/types/workflow'
+import type { ProcessDefinition, WfCategory } from '@/types/workflow'
 import { formatDateTime } from '@/utils/dateFormat'
-import { decodeFields } from '@/utils/formCreate'
-import { getUserList } from '@/api/system'
 import { useUserStore } from '@/stores/user'
-import { renderTitle } from '@/utils/titleRule'
-import type { User } from '@/types/system'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -479,135 +424,32 @@ const handleDelete = async (row: ProcessDefinition) => {
   }
 }
 
-// 发起流程
-const startDialogVisible = ref(false)
-const startLoading = ref(false)
-const formCreateRef = ref<any>(null)
-const startFormData = ref<Record<string, any>>({})
-
-// 流程标题实时预览（与后端 InstanceTitleRenderer 同构渲染）
-const userStore = useUserStore()
-const titlePreview = computed(() => renderTitle(startForm.titleRule, {
-  processName: startForm.processName,
-  initiatorName: userStore.userInfo?.nickname || userStore.userInfo?.username,
-  businessKey: startForm.businessKey || undefined,
-  variables: startFormData.value || {}
-}))
-const startForm = reactive({
-  processDefinitionId: '',
-  processName: '',
-  businessKey: '',
-  titleRule: '',
-  comment: '',
-  urgent: 0,
-  formRule: [] as any[],
-  formOption: { submitBtn: false, resetBtn: false } as Record<string, unknown>,
-  startSelectTasks: [] as UserTaskNode[], // 发起人自选节点
-  approveSelectTasks: [] as UserTaskNode[], // 审批人自选节点
-  selectedUsers: {} as Record<string, number[]>, // { taskDefKey: [userId1, userId2] }
+// 切换账号或操作租户时直接卸载弹窗，避免将旧预览应用在其他身份下。
+const user = useUserStore()
+const target = ref<ProcessDefinition>()
+const startVisible = ref(false)
+const settingsVisible = ref(false)
+watch([() => user.tenantId, () => user.userInfo?.userId], () => {
+  startVisible.value = settingsVisible.value = false
+  target.value = undefined
 })
 
-// 用户搜索
-const userSearchLoading = ref(false)
-const userOptions = ref<User[]>([])
-const searchUsers = async (query: string) => {
-  if (!query) return
-  userSearchLoading.value = true
-  try {
-    const res = await getUserList({ pageNum: 1, pageSize: 20, username: query })
-    userOptions.value = res.list
-  } finally {
-    userSearchLoading.value = false
-  }
+function handleStartProcess(row: ProcessDefinition) {
+  closeMobileActions()
+  target.value = row
+  startVisible.value = true
 }
 
-const handleStartProcess = async (row: ProcessDefinition) => {
-  startForm.processDefinitionId = row.id
-  startForm.processName = row.name
-  startForm.businessKey = ''
-  startForm.comment = ''
-  startForm.formRule = []
-  startForm.startSelectTasks = []
-  startForm.approveSelectTasks = []
-  startForm.selectedUsers = {}
-  startFormData.value = {}
-  startForm.titleRule = ''
-
-  // 加载流程定义详情获取关联表单
-  try {
-    const detail = await processDefinitionApi.getById(row.id)
-    startForm.titleRule = detail.titleRule || ''
-    if (detail.formId) {
-      const formData = await formApi.getById(detail.formId)
-      if (formData.conf && formData.fields) {
-        startForm.formRule = decodeFields(formData.fields)
-        try {
-          startForm.formOption = JSON.parse(formData.conf)
-        } catch { /* ignore */ }
-        startForm.formOption.submitBtn = false
-        startForm.formOption.resetBtn = false
-      }
-    }
-  } catch { /* ignore */ }
-
-  // 加载需要自选审批人的任务节点
-  try {
-    const nodes = await processDefinitionApi.getUserTaskNodes(row.id)
-    startForm.startSelectTasks = (nodes || []).filter(n => n.candidateStrategy === 35)
-    startForm.approveSelectTasks = (nodes || []).filter(n => n.candidateStrategy === 34)
-  } catch { /* ignore */ }
-
-  startDialogVisible.value = true
+// 数组形式的 v-permission 是任一匹配，此处必须同时拥有配置和读取权限。
+function canConfigure(row: ProcessDefinition) {
+  return row.processState === 1 && row.formType === 10 && !!row.formId &&
+    ['workflow:process:edit', 'workflow:process:query', 'workflow:form:query'].every(code => hasPermission(code))
 }
 
-const handleConfirmStart = async () => {
-  // 校验发起人自选节点
-  for (const task of startForm.startSelectTasks) {
-    const users = startForm.selectedUsers[task.taskDefKey]
-    if (!users || users.length === 0) {
-      ElMessage.warning(`请为"${task.taskName}"选择审批人`)
-      return
-    }
-  }
-
-  startLoading.value = true
-  try {
-    // 使用 form-create v-model 绑定的表单数据
-    let variables: Record<string, any> = {}
-    if (startFormData.value && Object.keys(startFormData.value).length > 0) {
-      Object.assign(variables, startFormData.value)
-    }
-
-    // 构建发起人自选审批人数据
-    const startUserSelectActors: Record<string, string[]> = {}
-    for (const task of startForm.startSelectTasks) {
-      const users = startForm.selectedUsers[task.taskDefKey] || []
-      if (users.length > 0) {
-        startUserSelectActors[task.taskDefKey] = users.map(String)
-      }
-    }
-
-    await processInstanceApi.start({
-      processDefinitionId: startForm.processDefinitionId,
-      businessKey: startForm.businessKey || undefined,
-      variables: Object.keys(variables).length > 0 ? variables : undefined,
-      comment: startForm.comment || undefined,
-      urgent: startForm.urgent || 0,
-      startUserSelectActors: Object.keys(startUserSelectActors).length > 0 ? startUserSelectActors : undefined,
-    })
-    ElMessage.success('流程发起成功')
-    startDialogVisible.value = false
-  } catch (e){
-    console.error( e)
-    ElMessage.error('流程发起失败')
-  } finally {
-    startLoading.value = false
-  }
-}
-
-const handleStartDialogClose = () => {
-  startForm.formRule = []
-  startFormData.value = {}
+function configure(row: ProcessDefinition) {
+  closeMobileActions()
+  target.value = row
+  settingsVisible.value = true
 }
 
 onMounted(() => {
@@ -636,14 +478,4 @@ onMounted(() => {
   }
 }
 
-.title-preview {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--el-color-primary);
-  line-height: 1.5;
-  padding: 4px 8px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  word-break: break-all;
-}
 </style>

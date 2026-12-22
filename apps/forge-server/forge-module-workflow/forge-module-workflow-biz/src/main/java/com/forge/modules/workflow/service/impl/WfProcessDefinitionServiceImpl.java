@@ -26,6 +26,7 @@ import com.forge.modules.workflow.dto.definition.UserTaskNodeResponse;
 import com.forge.modules.workflow.entity.WfCategory;
 import com.forge.modules.workflow.entity.WfProcessExt;
 import com.forge.modules.workflow.framework.FlowCreatorFactory;
+import com.forge.modules.workflow.framework.ai.form.WorkflowFormGrant;
 import com.forge.modules.workflow.framework.candidate.CandidateStrategyEnum;
 import com.forge.modules.workflow.framework.diagram.FlowLongDiagramGenerator;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
@@ -536,6 +537,7 @@ public class WfProcessDefinitionServiceImpl implements WfProcessDefinitionServic
             response.setModelJson(ext.getModelJson());
             response.setFormType(ext.getFormType());
             response.setFormId(ext.getFormId());
+            response.setAssistFormVersion(WorkflowFormGrant.enabledVersion(ext));
             response.setAutoCopyStrategy(ext.getAutoCopyStrategy());
             response.setAutoCopyParam(ext.getAutoCopyParam());
             response.setTitleRule(ext.getTitleRule());

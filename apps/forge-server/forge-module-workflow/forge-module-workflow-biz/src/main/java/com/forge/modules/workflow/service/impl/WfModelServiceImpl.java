@@ -232,6 +232,8 @@ public class WfModelServiceImpl implements WfModelService {
             ext.setUseScopeUsers(request.getUseScopeUsers());
             ext.setTitleRule(normalizeTitleRule(request.getTitleRule()));
             ext.setUpdateTime(LocalDateTime.now());
+            // 已部署流程的 meta_info 由字段授权单独维护，模型编辑不得把并发撤销的授权写回。
+            ext.setMetaInfo(null);
             processExtMapper.updateById(ext);
             log.info("更新已部署模型扩展信息：id={}, name={}, formId={}", ext.getId(), ext.getProcessName(), ext.getFormId());
             return;
@@ -321,6 +323,8 @@ public class WfModelServiceImpl implements WfModelService {
         }
 
         // 更新扩展表，关联最新的流程定义ID
+        // 新部署不继承旧部署的填表权限，跳过未修改的元数据列。
+        ext.setMetaInfo(null);
         ext.setProcessId(processId);
         ext.setUpdateTime(LocalDateTime.now());
         processExtMapper.updateById(ext);

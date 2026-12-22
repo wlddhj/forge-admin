@@ -1,7 +1,16 @@
 package com.forge.modules.workflow.framework;
 
+import com.aizuda.bpm.engine.entity.FlwProcess;
+import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.security.utils.SecurityHelper;
+import com.forge.modules.workflow.entity.WfProcessExt;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * 工作流权限支撑（上帝类拆分第四批抽取）：
@@ -9,6 +18,7 @@ import com.forge.framework.security.utils.SecurityHelper;
  *
  * @author forge-admin
  */
+@Slf4j
 public final class WorkflowPermissionSupport {
 
     private WorkflowPermissionSupport() {
@@ -19,6 +29,27 @@ public final class WorkflowPermissionSupport {
         var authentication = SecurityHelper.getAuthentication();
         return SecurityHelper.isAuthenticated()
                 && authentication.getAuthorities().stream().anyMatch(authority -> code.equals(authority.getAuthority()));
+    }
+
+    /** 正式发起与辅助填表共用发起范围。仅指定人员模式需要读取名单，格式异常时拒绝。 */
+    public static void requireStartScope(FlwProcess process, Long userId, Supplier<WfProcessExt> extension,
+                                         ObjectMapper mapper) {
+        if (userId == null) throw new BusinessException(401, "未获取到当前用户信息");
+        if (process.getUseScope() == null || process.getUseScope() <= 0 || hasWorkflowAdminRole()) return;
+        if (process.getUseScope() == 2) {
+            throw new BusinessException(403, "该流程已设置为不可发起，请联系管理员");
+        }
+        WfProcessExt ext = extension.get();
+        if (process.getUseScope() == 1 && ext != null && ext.getUseScopeUsers() != null) {
+            try {
+                // 小整数也须解析成 Long 才能与登录用户编号准确比较。
+                List<Long> users = mapper.readValue(ext.getUseScopeUsers(), new TypeReference<List<Long>>() {});
+                if (users != null && users.contains(userId)) return;
+            } catch (RuntimeException invalid) {
+                log.warn("流程发起范围格式无效，拒绝访问 processId={}", process.getId());
+            }
+        }
+        throw new BusinessException(403, "您没有该流程的发起权限");
     }
 
     /** 只读排查和进度摘要允许两类管理员。入口仍需校验对应权限码及操作租户。 */

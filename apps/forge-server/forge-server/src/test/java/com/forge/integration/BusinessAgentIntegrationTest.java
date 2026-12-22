@@ -107,6 +107,8 @@ import com.forge.modules.workflow.entity.WfCallbackRecord;
 import com.forge.modules.workflow.framework.ai.WorkflowBatchDiagnosisTask;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
 import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
+import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent;
+import com.forge.modules.workflow.framework.ai.form.WorkflowFormFields;
 import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -198,6 +200,7 @@ public class BusinessAgentIntegrationTest {
     private CtContractMapper contracts;
     private ContractTitleAgent agent;
     private WorkflowDiagnosisAgentAdapter diagnosis;
+    private final WorkflowFormAgent formAgent = new WorkflowFormAgent();
     private AgentCatalog catalog;
     private final SkillCreatorAgent creator = new SkillCreatorAgent();
     private AgentRuntime runtime;
@@ -283,7 +286,7 @@ public class BusinessAgentIntegrationTest {
         var templateDraft = new ContractTemplateDraftAgent();
         var reviewAgent = new ContractReviewAgent(json);
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
-        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, reviewAgent, creator), configs, json);
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, formAgent, reviewAgent, creator), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json, List.of()));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
@@ -1195,6 +1198,31 @@ public class BusinessAgentIntegrationTest {
             assertEquals(reason, invalid.failureCode().name());
             assertNull(invalid.value());
         }
+    }
+
+    /** 走正式目录、决策图和严格结果解码。业务文本和提取值不能进入运行、步骤或待办。 */
+    @Test
+    void formExtractionIsReadOnlyAndStoresNoApplicationText() {
+        login(REQUESTER, TENANT, "workflow:instance:start", "workflow:form:query", "workflow:process:query");
+        var field = new WorkflowFormFields.Field("equipment", "用品", "text", true, List.of(), 50, null, null, 0);
+        var facts = new WorkflowFormAgent.Facts("培训申领金属白板笔", List.of(field));
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(
+                response(Map.of("picks", List.of(Map.of("slot", 1, "quote", "金属白板笔")))),
+                response(Map.of("picks", List.of(Map.of("slot", 1, "quote", "签字笔")))));
+        var outcome = runtime.runOn(formAgent, "8611", () -> facts);
+        assertEquals("SUCCEEDED", outcome.status().name());
+        assertEquals("金属白板笔", outcome.value().picks().getFirst().quote());
+        var run = runs.selectById(outcome.runId());
+        assertEquals("流程智能填表", run.getInputSummary());
+        assertFalse(run.getExecutionProfile().contains("金属白板笔"));
+        assertNull(run.getFinalAnswer());
+        var steps = jdbc.queryForList("SELECT step_input,step_output FROM ai_agent_run_step WHERE run_id=?", outcome.runId());
+        assertFalse(steps.isEmpty());
+        assertFalse(steps.toString().contains("金属白板笔"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_todo WHERE run_id=?", Integer.class, outcome.runId()));
+        var rejected = runtime.runOn(formAgent, "8611", () -> facts);
+        assertEquals("INVALID_OUTPUT", rejected.status().name());
+        assertNull(rejected.value());
     }
 
     @Test

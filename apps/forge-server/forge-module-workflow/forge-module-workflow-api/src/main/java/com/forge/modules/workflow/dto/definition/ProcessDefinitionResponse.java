@@ -122,4 +122,7 @@ public class ProcessDefinitionResponse implements TransPojo {
      * FlowLong 流程模型 JSON 内容
      */
     private String modelJson;
+
+    /** 允许 AI 填表的表单版本。未授权或流程重新部署后为空。 */
+    private String assistFormVersion;
 }

@@ -2,6 +2,8 @@ import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 
 export interface WfForm {
+  /** 详情中的表单版本，用于核对流程填表授权。 */
+  formVersion?: string
   id: number
   name: string
   status: number
