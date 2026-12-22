@@ -190,22 +190,27 @@ export function exportRoles(params: RoleQuery) {
 
 // ==================== 菜单管理 ====================
 
+/** 按名称和状态查询平铺菜单，包含列表和编辑表单所需的打开方式。 */
 export function getMenuList(params?: { menuName?: string; status?: number }) {
   return request.get<Menu[]>('/system/menu/list', { params }).then(res => res.data)
 }
 
+/** 获取可选的上级菜单和授权节点。 */
 export function getMenuTree() {
   return request.get<MenuTree[]>('/system/menu/tree').then(res => res.data)
 }
 
+/** 查询指定菜单的完整配置。 */
 export function getMenu(id: number) {
   return request.get<Menu>(`/system/menu/${id}`).then(res => res.data)
 }
 
+/** 新增菜单，未指定打开方式的站内菜单在当前窗口打开。 */
 export function addMenu(data: MenuRequest) {
   return request.post('/system/menu', data)
 }
 
+/** 编辑已有菜单，data.id 为菜单 ID，显式传 isNewWindow 为 0 可关闭新窗口。 */
 export function updateMenu(data: MenuRequest) {
   return request.put('/system/menu', data)
 }

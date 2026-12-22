@@ -77,6 +77,9 @@ public class SysMenu {
      */
     private Integer isExternal;
 
+    /** 站内菜单的打开方式，0 为当前窗口，1 为新窗口。HTTP(S) 外链始终新开。 */
+    private Integer isNewWindow;
+
     /**
      * 是否缓存
      */

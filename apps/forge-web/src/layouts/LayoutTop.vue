@@ -14,14 +14,13 @@
           background-color="transparent"
           text-color="var(--el-text-color-primary)"
           active-text-color="var(--app-color-primary)"
-          @select="handleMenuSelect"
         >
-          <el-menu-item index="/dashboard">
+          <el-menu-item index="/dashboard" @click="navigate({ fullPath: '/dashboard' })">
             <el-icon><HomeFilled /></el-icon>
             <span>首页</span>
           </el-menu-item>
           <template v-for="menu in topMenuList" :key="menu.id || menu.path">
-            <SidebarMenuItem :menu="menu" />
+            <SidebarMenuItem :menu="menu" @navigate="navigate" />
           </template>
         </el-menu>
       </div>
@@ -44,8 +43,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, nextTick, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { useMenuNavigation } from '@/composables/useMenuNavigation'
 import { useUserStore } from '@/stores/user'
 import { usePermissionStore } from '@/stores/permission'
 import { useTabsStore } from '@/stores/tabs'
@@ -59,7 +59,7 @@ import SidebarMenuItem from '@/components/SidebarMenuItem.vue'
 import AppHeaderRight from '@/themes/layouts/shared/AppHeaderRight.vue'
 
 const route = useRoute()
-const router = useRouter()
+const { menuRef, navigate } = useMenuNavigation()
 const userStore = useUserStore()
 const permissionStore = usePermissionStore()
 const tabsStore = useTabsStore()
@@ -70,21 +70,10 @@ const brandStore = useBrandStore()
 
 const activeMenu = computed(() => route.path)
 
-// 外链菜单在新窗口打开，普通菜单站内跳转
-const handleMenuSelect = (index: string) => {
-  if (/^https?:\/\//.test(index)) {
-    window.open(index, '_blank', 'noopener')
-    return
-  }
-  if (index !== route.path) router.push(index)
-}
-
 const shouldShowTabs = computed(() => {
   if (isMobile.value && pageConfigStore.config.autoHideTabsOnMobile) return false
   return pageConfigStore.config.showTabs
 })
-
-const menuRef = ref<{ handleResize?: () => void }>()
 
 // 顶栏布局：菜单递归渲染（SidebarMenuItem 支持任意层级，按钮/隐藏项在组件内过滤）
 const topMenuList = computed(() => {

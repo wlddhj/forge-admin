@@ -1,8 +1,10 @@
 package com.forge.modules.system.dto.menu;
 
 import lombok.Data;
+
 import java.time.LocalDateTime;
 
+/** 菜单管理列表和编辑详情使用的菜单配置。 */
 @Data
 public class MenuResponse {
     private Long id;
@@ -18,6 +20,8 @@ public class MenuResponse {
     private Integer status;
     private Integer visible;
     private Integer isExternal;
+    /** 站内菜单在当前窗口（0）或新窗口（1）打开。HTTP(S) 外链始终新开。 */
+    private Integer isNewWindow;
     private Integer isCached;
     private LocalDateTime createTime;
 

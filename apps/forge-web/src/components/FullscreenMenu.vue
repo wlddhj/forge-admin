@@ -32,12 +32,11 @@
 
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useMenuNavigation, type MenuTarget } from '@/composables/useMenuNavigation'
 import { Search, Close } from '@element-plus/icons-vue'
 import FullscreenMenuRail from '@/components/FullscreenMenuRail.vue'
 import FullscreenMenuContent from '@/components/FullscreenMenuContent.vue'
 import { useFullscreenMenuData } from '@/composables/useFullscreenMenuData'
-import type { FullscreenMenuItem } from '@/composables/useFullscreenMenuData'
 
 const props = defineProps<{
   modelValue: boolean
@@ -47,7 +46,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
 }>()
 
-const router = useRouter()
+const { navigate: navigateMenu } = useMenuNavigation()
 const { keyword, categories, filteredCategories } = useFullscreenMenuData()
 
 const FSM_CATEGORY_KEY = 'forge-admin-fsm-category'
@@ -80,18 +79,14 @@ const persistCategory = (id: string | number) => {
 
 const close = () => emit('update:modelValue', false)
 
-const navigate = (item: FullscreenMenuItem) => {
+const navigate = (item: MenuTarget) => {
   close()
-  if (item.isExternal) {
-    window.open(item.fullPath, '_blank', 'noopener')
-  } else {
-    router.push(item.fullPath)
-  }
+  navigateMenu(item)
 }
 
 const handleSelect = (id: 'all' | 'home' | number) => {
   if (id === 'home') {
-    navigate({ id: 0, title: '首页', icon: '', fullPath: '/dashboard', isExternal: false })
+    navigate({ fullPath: '/dashboard' })
     return
   }
   activeCategory.value = id

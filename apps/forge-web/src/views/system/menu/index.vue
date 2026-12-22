@@ -34,7 +34,7 @@
         <span class="title">菜单列表</span>
         <div class="actions">
           <MobileSearchButton :badge-count="activeConditionsCount" @click="searchDrawerVisible = true" />
-          <el-button type="primary" @click="handleAdd">
+          <el-button v-permission="'system:menu:add'" type="primary" @click="handleAdd">
             <el-icon><Plus /></el-icon>
           </el-button>
         </div>
@@ -42,7 +42,7 @@
     </el-card>
 
     <!-- 移动端搜索抽屉 -->
-    <MobileSearchDrawer v-model="searchDrawerVisible" :form-data="queryParams" @search="handleSearchFromDrawer" @reset="handleResetFromDrawer">
+    <MobileSearchDrawer v-model="searchDrawerVisible" :form-data="queryParams" @search="handleQuery" @reset="handleReset">
       <template #form-items>
         <el-form-item label="菜单名称">
           <el-input v-model="queryParams.menuName" placeholder="请输入菜单名称" clearable />
@@ -65,7 +65,7 @@
       <!-- vxe-toolbar 工具栏（桌面端） -->
       <vxe-toolbar v-if="!isMobile" ref="toolbarRef" custom>
         <template #buttons>
-          <el-button type="primary" @click="handleAdd">
+          <el-button v-permission="'system:menu:add'" type="primary" @click="handleAdd">
             <el-icon><Plus /></el-icon>
             新增菜单
           </el-button>
@@ -125,6 +125,18 @@
         <!-- 路由路径（桌面端） -->
         <vxe-column v-if="!isMobile" field="routePath" title="路由路径" min-width="180" />
 
+        <!-- 展示实际打开方式，目录和权限按钮无独立页面。 -->
+        <vxe-column v-if="!isMobile" field="isNewWindow" title="新窗口打开" width="110" align="center">
+          <template #default="{ row }">
+            <dict-value
+              v-if="row.menuType === 1 || (row.menuType === 0 && isExternalPath(row.routePath))"
+              :dict-type="DICT_TYPE.SYS_YES_NO"
+              :value="isExternalPath(row.routePath) ? 1 : row.isNewWindow ?? 0"
+            />
+            <span v-else>-</span>
+          </template>
+        </vxe-column>
+
         <!-- 组件路径（桌面端） -->
         <vxe-column v-if="!isMobile" field="componentPath" title="组件路径" min-width="180" />
 
@@ -159,9 +171,9 @@
         <!-- 桌面端操作列 -->
         <vxe-column v-if="!isMobile" title="操作" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
-            <el-button type="primary" link size="small" @click.stop="handleAddChild(row)">新增</el-button>
-            <el-button type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
+            <el-button v-permission="'system:menu:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'system:menu:add'" type="primary" link size="small" @click.stop="handleAddChild(row)">新增</el-button>
+            <el-button v-permission="'system:menu:delete'" type="danger" link size="small" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -176,134 +188,25 @@
       @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
-        <el-button size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
-        <el-button size="small" @click.stop="handleAddChild(item)">新增子菜单</el-button>
-        <el-button size="small" type="danger" @click.stop="handleDelete(item)">删除</el-button>
+        <el-button v-permission="'system:menu:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
+        <el-button v-permission="'system:menu:add'" size="small" @click.stop="handleAddChild(item)">新增子菜单</el-button>
+        <el-button v-permission="'system:menu:delete'" size="small" type="danger" @click.stop="handleDelete(item)">删除</el-button>
       </template>
     </MobileBottomActions>
 
-    <!-- 新增/编辑对话框 -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="600px" class="dialog-form-responsive" @close="handleDialogClose">
-      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">
-        <el-form-item label="上级菜单">
-          <el-tree-select
-            v-model="formData.parentId"
-            :data="menuTreeOptions"
-            :props="({ label: 'menuName', value: 'id' } as any)"
-            placeholder="请选择上级菜单（不选则为顶级菜单）"
-            clearable
-            check-strictly
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="菜单类型" prop="menuType">
-          <el-radio-group v-model="formData.menuType">
-            <el-radio :value="0">目录</el-radio>
-            <el-radio :value="1">菜单</el-radio>
-            <el-radio :value="2">按钮</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="菜单名称" prop="menuName">
-          <el-input v-model="formData.menuName" placeholder="请输入菜单名称" />
-        </el-form-item>
-        <el-form-item v-if="formData.menuType !== 2" prop="routePath">
-          <template #label>
-            <span>路由路径</span>
-            <el-tooltip
-              content="访问的路由地址，如：user；如需外网地址时，则以 http(s):// 开头，外链将在新的浏览器窗口打开"
-              placement="top"
-            >
-              <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-            </el-tooltip>
-          </template>
-          <el-input v-model="formData.routePath" placeholder="访问的路由地址，如：user；外网地址以 http(s):// 开头" />
-        </el-form-item>
-        <el-form-item v-if="formData.menuType === 1" label="组件路径" prop="componentPath">
-          <el-input v-model="formData.componentPath" placeholder="请输入组件路径，如：/views/system/user/index" />
-        </el-form-item>
-        <el-form-item v-if="formData.menuType === 2" label="权限标识">
-          <el-input v-model="formData.permission" placeholder="请输入权限标识，如：system:user:list" />
-        </el-form-item>
-        <!-- 图标/权限标识 + 排序 -->
-        <el-row>
-          <el-col v-if="formData.menuType !== 2" :span="12">
-            <el-form-item label="图标">
-              <IconPicker v-model="formData.icon" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="排序" prop="sortOrder">
-              <el-input-number v-model="formData.sortOrder" :min="0" controls-position="right" style="width: 100%" />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label="状态" prop="status">
-              <el-radio-group v-model="formData.status">
-                <el-radio
-                  v-for="item in statusOptions"
-                  :key="item.dictValue"
-                  :value="Number(item.dictValue)"
-                >
-                  {{ item.dictLabel }}
-                </el-radio>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-          <el-col v-if="formData.menuType !== 2" :span="12">
-            <el-form-item label="显示状态">
-              <el-radio-group v-model="formData.visible">
-                <el-radio :value="1">显示</el-radio>
-                <el-radio :value="0">隐藏</el-radio>
-              </el-radio-group>
-            </el-form-item>
-          </el-col>
-          <!-- 插件归属（存量菜单手工补标记用；插件自身菜单由注册同步自动维护） -->
-          <el-col :span="12">
-            <el-form-item>
-              <template #label>
-                <span>归属插件</span>
-                <el-tooltip
-                  content="标记后该菜单受插件启停过滤；键须与插件描述符声明一致，否则下次启动会被插件菜单同步当作孤儿清理。留空=底座菜单"
-                  placement="top"
-                >
-                  <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                </el-tooltip>
-              </template>
-              <el-input v-model="formData.pluginCode" placeholder="如 demo，留空为底座菜单" clearable />
-            </el-form-item>
-          </el-col>
-          <el-col :span="12">
-            <el-form-item label-width="100px">
-              <template #label>
-                <span>插件菜单键</span>
-                <el-tooltip
-                  content="同一插件内唯一，是插件菜单增量同步的幂等键（如 demo-project）"
-                  placement="top"
-                >
-                  <el-icon class="label-tip-icon"><QuestionFilled /></el-icon>
-                </el-tooltip>
-              </template>
-              <el-input v-model="formData.pluginMenuKey" placeholder="如 demo-project" clearable />
-            </el-form-item>
-          </el-col>
-        </el-row>
-      </el-form>
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitLoading" @click="handleSubmit">确定</el-button>
-      </template>
-    </el-dialog>
+    <MenuFormDialog v-model="dialogVisible" :row="formRow" :parent-id="formParentId" @success="refreshMenus" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { reactive, ref, computed, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { getMenuList, getMenuTree, addMenu, updateMenu, deleteMenu, refreshMenuCache } from '@/api/system'
-import { Refresh, QuestionFilled } from '@element-plus/icons-vue'
-import type { MenuTree, MenuRequest } from '@/types/system'
+import { getMenuList, deleteMenu, refreshMenuCache } from '@/api/system'
+import { Refresh } from '@element-plus/icons-vue'
+import type { MenuTree } from '@/types/system'
+import { useUserStore } from '@/stores/user'
+import { isExternalPath } from '@/utils/navigationMenu'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -313,9 +216,10 @@ import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import DictValue from '@/components/DictValue.vue'
-import IconPicker from '@/components/IconPicker.vue'
+import MenuFormDialog from './components/MenuFormDialog.vue'
 import IconPreview from '@/components/IconPreview.vue'
 
+const userStore = useUserStore()
 const { isMobile } = useResponsive()
 const { dictData: statusOptions } = useDict(DICT_TYPE.SYS_NORMAL_DISABLE)
 
@@ -349,53 +253,8 @@ const activeConditionsCount = computed(() => {
 })
 
 const dialogVisible = ref(false)
-const dialogTitle = ref('')
-const isEdit = ref(false)
-const submitLoading = ref(false)
-
-const formRef = ref<FormInstance>()
-const formData = reactive<MenuRequest>({
-  id: undefined,
-  parentId: undefined,
-  menuType: 1,
-  menuName: '',
-  routePath: '',
-  componentPath: '',
-  icon: '',
-  permission: '',
-  sortOrder: 0,
-  status: 1,
-  visible: 1,
-  isExternal: 0,
-  pluginCode: null,
-  pluginMenuKey: null
-})
-
-const isExternalPath = (path?: string) => !!path && /^https?:\/\//.test(path)
-
-const formRules: FormRules = {
-  menuType: [{ required: true, message: '请选择菜单类型', trigger: 'change' }],
-  menuName: [{ required: true, message: '请输入菜单名称', trigger: 'blur' }],
-  routePath: [
-    {
-      validator: (_rule, value: string, callback) => {
-        if (formData.menuType === 2) return callback()
-        if (!value || !value.trim()) return callback(new Error('请输入路由路径'))
-        const path = value.trim()
-        if (isExternalPath(path)) {
-          return /^https?:\/\/\S+$/.test(path)
-            ? callback()
-            : callback(new Error('外链地址以 http(s):// 开头且不能包含空白字符'))
-        }
-        if (/^\/?[\w/-]+$/.test(path)) return callback()
-        callback(new Error('格式：访问的路由地址（如 user）或以 http(s):// 开头的外链地址'))
-      },
-      trigger: 'blur'
-    }
-  ]
-}
-
-const menuTreeOptions = ref<MenuTree[]>([])
+const formRow = ref<MenuTree | null>(null)
+const formParentId = ref<number>()
 
 // 关联工具栏与表格
 onMounted(() => {
@@ -409,57 +268,28 @@ const getList = async () => {
   loading.value = true
   try {
     const res = await getMenuList(queryParams)
-    tableData.value = res//buildMenuTree(res)
-    // 默认展开目录和菜单，折叠按钮
-    nextTick(() => {
-      if (tableRef.value) {
-        // 找到所有包含按钮子节点的父节点
-        const parentIdsWithButtons = new Set<number>()
-        tableData.value.forEach(item => {
-          if (item.menuType === 2 && item.parentId) {
-            parentIdsWithButtons.add(item.parentId)
-          }
-        })
-        // 展开非按钮父节点的节点，不展开包含按钮的父节点
-        tableData.value.forEach(item => {
-          if (item.menuType !== 2 && !parentIdsWithButtons.has(item.id!)) {
-            tableRef.value!.setTreeExpand(item, true)
-          }
-        })
+    tableData.value = res
+    await nextTick()
+    // 默认只展开目录，含权限按钮的行保持折叠。
+    for (const item of tableData.value) {
+      if (item.menuType !== 2 && !buttonParentIds.value.has(item.id)) {
+        tableRef.value?.setTreeExpand(item, true)
       }
-    })
+    }
   } finally {
     loading.value = false
   }
 }
 
-// 折叠按钮节点
-const collapseButtons = () => {
-  if (!tableRef.value) return
-  // 找到所有包含按钮子节点的父节点
-  const parentIdsWithButtons = new Set<number>()
-  tableData.value.forEach(item => {
-    if (item.menuType === 2 && item.parentId) {
-      parentIdsWithButtons.add(item.parentId)
-    }
-  })
-  // 折叠这些父节点
-  tableData.value.forEach(item => {
-    if (parentIdsWithButtons.has(item.id!)) {
-      tableRef.value!.setTreeExpand(item, false)
-    }
-  })
-}
+const buttonParentIds = computed(() => new Set(
+  tableData.value.filter(item => item.menuType === 2).map(item => item.parentId)
+))
 
-const getMenuTreeData = async () => {
-  try {
-    const res = await getMenuTree()
-    menuTreeOptions.value = [{ id: 0, menuName: '顶级菜单', children: res } as any]
-  } catch (error) {
-    console.error('获取菜单树失败:', error)
-  }
+// 保存后重新拉取经过角色、套餐和插件过滤的用户菜单，使当前会话立即使用新的打开方式。
+const refreshMenus = () => {
+  getList()
+  userStore.getMenusAction().catch(error => console.error('刷新用户菜单失败', error))
 }
-
 
 const handleToggleExpand = () => {
   allExpanded.value = !allExpanded.value
@@ -478,23 +308,10 @@ const handleToggleButtons = () => {
   buttonsExpanded.value = !buttonsExpanded.value
   if (!tableRef.value) return
 
-  // 找到所有包含按钮子节点的父节点
-  const parentIdsWithButtons = new Set<number>()
-  tableData.value.forEach(item => {
-    if (item.menuType === 2 && item.parentId) {
-      parentIdsWithButtons.add(item.parentId)
+  for (const item of tableData.value) {
+    if (buttonParentIds.value.has(item.id)) {
+      tableRef.value.setTreeExpand(item, buttonsExpanded.value)
     }
-  })
-
-  if (buttonsExpanded.value) {
-    // 展开包含按钮的父节点
-    tableData.value.forEach(item => {
-      if (parentIdsWithButtons.has(item.id!)) {
-        tableRef.value!.setTreeExpand(item, true)
-      }
-    })
-  } else {
-    collapseButtons()
   }
 }
 
@@ -505,75 +322,25 @@ const handleReset = () => {
   getList()
 }
 
-// 移动端抽屉搜索
-const handleSearchFromDrawer = () => {
-  getList()
-}
-
-// 移动端抽屉重置
-const handleResetFromDrawer = () => {
-  handleReset()
-}
-
 const handleAdd = () => {
-  isEdit.value = false
-  dialogTitle.value = '新增菜单'
-  Object.assign(formData, {
-    id: undefined, parentId: undefined, menuType: 1, menuName: '',
-    routePath: '', componentPath: '', icon: '', permission: '', sortOrder: 0, status: 1, visible: 1, isExternal: 0,
-    pluginCode: null, pluginMenuKey: null
-  })
+  formRow.value = null
+  formParentId.value = undefined
   dialogVisible.value = true
 }
 
 const handleAddChild = (row: MenuTree) => {
   closeMobileActions()
-  isEdit.value = false
-  dialogTitle.value = '新增子菜单'
-  Object.assign(formData, {
-    id: undefined, parentId: row.id, menuType: 1, menuName: '',
-    routePath: '', componentPath: '', icon: '', permission: '', sortOrder: 0, status: 1, visible: 1, isExternal: 0,
-    pluginCode: null, pluginMenuKey: null
-  })
+  formRow.value = null
+  formParentId.value = row.id
   dialogVisible.value = true
 }
 
 const handleEdit = (row: MenuTree) => {
   closeMobileActions()
-  isEdit.value = true
-  dialogTitle.value = '编辑菜单'
-  Object.assign(formData, {
-    id: row.id, parentId: row.parentId, menuType: row.menuType, menuName: row.menuName,
-    routePath: row.routePath, componentPath: row.componentPath,
-    icon: row.icon, permission: row.permission, sortOrder: row.sortOrder, status: row.status, visible: row.visible,
-    isExternal: row.isExternal ?? 0,
-    pluginCode: row.pluginCode ?? null, pluginMenuKey: row.pluginMenuKey ?? null
-  })
+  formRow.value = row
+  formParentId.value = undefined
   dialogVisible.value = true
 }
-
-const handleSubmit = async () => {
-  if (!formRef.value) return
-  await formRef.value.validate()
-  formData.isExternal = formData.menuType !== 2 && isExternalPath(formData.routePath?.trim()) ? 1 : 0
-  submitLoading.value = true
-  try {
-    if (isEdit.value) {
-      await updateMenu(formData)
-      ElMessage.success('更新成功')
-    } else {
-      await addMenu(formData)
-      ElMessage.success('新增成功')
-    }
-    dialogVisible.value = false
-    getList()
-    getMenuTreeData()
-  } finally {
-    submitLoading.value = false
-  }
-}
-
-const handleDialogClose = () => formRef.value?.resetFields()
 
 const handleRefreshCache = async () => {
   try {
@@ -594,8 +361,7 @@ const handleDelete = async (row: MenuTree) => {
     await ElMessageBox.confirm(`确定要删除菜单 "${row.menuName}" 吗？`, '警告', { type: 'warning' })
     await deleteMenu(row.id!)
     ElMessage.success('删除成功')
-    getList()
-    getMenuTreeData()
+    refreshMenus()
   } catch (error) {
     if (error !== 'cancel') ElMessage.error('删除失败')
   }
@@ -611,16 +377,5 @@ const getMenuTypeText = (type: number) => {
   return map[type] || '未知'
 }
 
-onMounted(() => {
-  getList()
-  getMenuTreeData()
-})
+onMounted(getList)
 </script>
-
-<style scoped lang="scss">
-.label-tip-icon {
-  margin-left: 2px;
-  color: var(--el-text-color-secondary);
-  cursor: help;
-}
-</style>

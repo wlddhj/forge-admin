@@ -286,6 +286,7 @@ CREATE TABLE `sys_menu` (
   `status` tinyint DEFAULT '1' COMMENT '状态(0:禁用 1:启用)',
   `visible` tinyint DEFAULT '1' COMMENT '是否可见(0:否 1:是)',
   `is_external` tinyint DEFAULT '0' COMMENT '是否外链',
+  `is_new_window` tinyint NOT NULL DEFAULT '0' COMMENT '站内菜单是否新窗口打开(0:否 1:是)',
   `is_cached` tinyint DEFAULT '0' COMMENT '是否缓存',
   ...
 );
@@ -298,6 +299,8 @@ CREATE TABLE `sys_menu` (
 | 0 | 目录（Layout，含子菜单） |
 | 1 | 菜单（具体页面） |
 | 2 | 按钮（操作权限） |
+
+仅站内菜单（`menu_type = 1`）使用 `is_new_window`。默认值 `0` 表示当前窗口，设为 `1` 后点击菜单会在新窗口打开，页面仍参与站内路由注册。HTTP(S) 外链始终新开，无需设置该字段。
 
 ### 10.3 菜单插入格式
 

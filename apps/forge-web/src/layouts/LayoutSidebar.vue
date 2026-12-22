@@ -8,19 +8,19 @@
       </div>
       <el-scrollbar>
         <el-menu
+          ref="menuRef"
           :default-active="activeMenu"
           :collapse="isCollapse"
           :unique-opened="true"
-          @select="handleMenuSelect"
         >
           <!-- 首页菜单 -->
-          <el-menu-item index="/dashboard">
+          <el-menu-item index="/dashboard" @click="navigate({ fullPath: '/dashboard' })">
             <el-icon><HomeFilled /></el-icon>
             <span>首页</span>
           </el-menu-item>
 
           <template v-for="menu in menuList" :key="menu.id || menu.path">
-            <SidebarMenuItem :menu="menu" />
+            <SidebarMenuItem :menu="menu" @navigate="navigate" />
           </template>
         </el-menu>
       </el-scrollbar>
@@ -72,7 +72,8 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
+import { useMenuNavigation } from '@/composables/useMenuNavigation'
 import { useUserStore } from '@/stores/user'
 import { usePermissionStore } from '@/stores/permission'
 import { useTabsStore } from '@/stores/tabs'
@@ -87,7 +88,7 @@ import SidebarMenuItem from '@/components/SidebarMenuItem.vue'
 import AppHeaderRight from '@/themes/layouts/shared/AppHeaderRight.vue'
 
 const route = useRoute()
-const router = useRouter()
+const { menuRef, navigate } = useMenuNavigation()
 const userStore = useUserStore()
 const permissionStore = usePermissionStore()
 const tabsStore = useTabsStore()
@@ -101,15 +102,6 @@ const mobileMenuVisible = ref(false)
 
 // 当前激活菜单
 const activeMenu = computed(() => route.path)
-
-// 外链菜单在新窗口打开，普通菜单站内跳转
-const handleMenuSelect = (index: string) => {
-  if (/^https?:\/\//.test(index)) {
-    window.open(index, '_blank', 'noopener')
-    return
-  }
-  if (index !== route.path) router.push(index)
-}
 
 // 面包屑
 const breadcrumbs = computed(() => {

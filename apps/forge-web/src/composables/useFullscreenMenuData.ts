@@ -3,14 +3,14 @@ import type { RouteRecordRaw } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { usePermissionStore } from '@/stores/permission'
 import type { MenuTree } from '@/types/system'
-import { isNavNode } from '@/utils/navigationMenu'
+import { isNavNode, joinPath } from '@/utils/navigationMenu'
+import type { MenuTarget } from './useMenuNavigation'
 
-export interface FullscreenMenuItem {
+/** 全屏菜单的可点击条目，搜索结果也保留原菜单的打开方式。 */
+export interface FullscreenMenuItem extends MenuTarget {
   id: number
   title: string
   icon: string
-  fullPath: string
-  isExternal: boolean
 }
 
 export interface FullscreenMenuGroup {
@@ -28,19 +28,12 @@ export interface FullscreenMenuCategory {
   groups: FullscreenMenuGroup[]
 }
 
-/** 路径拼接：外链/绝对路径短路，相对路径逐级累计（与 SidebarMenuItem 一致） */
-export function joinPath(parent: string, p: string): string {
-  if (!p) return parent
-  if (/^(https?:)?\/\//i.test(p) || p.startsWith('/')) return p
-  return parent ? `${parent}/${p}` : p
-}
-
 const toItem = (menu: MenuTree, fullPath: string): FullscreenMenuItem => ({
   id: menu.id,
   title: menu.menuName,
   icon: menu.icon || '',
   fullPath,
-  isExternal: menu.isExternal === 1
+  isNewWindow: menu.isNewWindow
 })
 
 /**
@@ -97,7 +90,7 @@ function buildFromRoutes(children: RouteRecordRaw[]): FullscreenMenuCategory[] {
       title: (r.meta?.title as string) || r.path,
       icon: (r.meta?.icon as string) || '',
       fullPath: r.path,
-      isExternal: false
+      isNewWindow: r.meta?.isNewWindow as number | undefined
     }))
   if (!items.length) return []
   return [{

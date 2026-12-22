@@ -3,12 +3,13 @@ import { ref } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 import type { MenuTree } from '@/types/system'
 import { loadComponent, LAYOUT_COMPONENT } from '@/router/constants'
+import { isExternalPath, joinPath } from '@/utils/navigationMenu'
 
 export const usePermissionStore = defineStore('permission', () => {
   const routes = ref<RouteRecordRaw[]>([])
   const isRoutesLoaded = ref(false)
 
-  // 设置路由
+  /** 注册有权限的站内页面。新窗口重新加载应用时也必须能匹配同一条路由。 */
   const setRoutes = (menus: MenuTree[]) => {
     const childrenRoutes: RouteRecordRaw[] = []
 
@@ -38,15 +39,15 @@ export const usePermissionStore = defineStore('permission', () => {
     } as RouteRecordRaw)
 
     // 4. 递归提取所有有组件路径的菜单，生成平级路由
-    const extractRoutes = (menus: MenuTree[]) => {
+    const extractRoutes = (menus: MenuTree[], parentPath = '') => {
       for (const menu of menus) {
-        if (menu.menuType === 2) continue // 跳过按钮
-        if (menu.routePath && /^https?:\/\//.test(menu.routePath)) continue // 外链菜单不注册内部路由，由侧边栏新窗口打开
+        if (menu.menuType === 2 || isExternalPath(menu.routePath)) continue
+        const fullPath = joinPath(parentPath, menu.routePath)
 
         // 只处理有组件路径的菜单（排除 Layout 类型）
         if (menu.componentPath && menu.componentPath !== 'Layout' && menu.componentPath !== 'Layouts') {
           const route: RouteRecordRaw = {
-            path: menu.routePath || '',
+            path: fullPath,
             name: `menu_${menu.id}`,
             meta: {
               title: menu.menuName,
@@ -54,13 +55,14 @@ export const usePermissionStore = defineStore('permission', () => {
               hidden: menu.visible !== 1,
               menuId: menu.id,
               menuType: menu.menuType,
+              isNewWindow: menu.isNewWindow,
               keepAlive: menu.isCached === 1
             },
             component: loadComponent(menu.componentPath, `menu_${menu.id}`)
           }
 
           if (import.meta.env.DEV) {
-            console.log(`[路由] 添加路由: ${menu.menuName} -> ${menu.routePath}`)
+            console.log(`[路由] 添加路由: ${menu.menuName} -> ${fullPath}`)
           }
 
           // 检查路由是否已存在，避免重复
@@ -72,7 +74,7 @@ export const usePermissionStore = defineStore('permission', () => {
 
         // 递归处理子菜单
         if (menu.children?.length) {
-          extractRoutes(menu.children)
+          extractRoutes(menu.children, fullPath)
         }
       }
     }

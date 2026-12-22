@@ -236,6 +236,7 @@ CREATE TABLE `sys_menu` (
   `status` tinyint DEFAULT '1' COMMENT '状态(0:禁用 1:启用)',
   `visible` tinyint DEFAULT '1' COMMENT '是否可见(0:否 1:是)',
   `is_external` tinyint DEFAULT '0' COMMENT '是否外链',
+  `is_new_window` tinyint NOT NULL DEFAULT '0' COMMENT '站内菜单是否新窗口打开(0:否 1:是)',
   `is_cached` tinyint DEFAULT '0' COMMENT '是否缓存',
   `plugin_code` varchar(64) DEFAULT NULL COMMENT '归属插件编码(null=底座菜单)',
   `plugin_menu_key` varchar(100) DEFAULT NULL COMMENT '插件菜单节点键(同步幂等键)',

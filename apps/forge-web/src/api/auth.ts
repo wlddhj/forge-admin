@@ -34,7 +34,7 @@ export function getUserInfo() {
   return request.get<UserInfo>('/auth/userinfo').then(res => res.data)
 }
 
-// 获取用户菜单
+/** 获取当前用户有权访问的导航树，包含各菜单的打开方式。 */
 export function getUserMenus() {
   return request.get<MenuTree[]>('/auth/menus').then(res => res.data)
 }

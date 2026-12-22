@@ -86,7 +86,7 @@
               class="favorite-item"
               :class="{ dragging: dragItemId === (typeof item.id === 'string' ? parseInt(item.id, 10) : item.id) }"
               draggable="true"
-              @click="$router.push(item.path)"
+              @click="navigate(item)"
               @dragstart="handleDragStart(typeof item.id === 'string' ? parseInt(item.id, 10) : item.id)"
               @dragover="handleDragOver($event, typeof item.id === 'string' ? parseInt(item.id, 10) : item.id)"
               @dragend="() => { dragItemId = null }"
@@ -302,21 +302,30 @@ import { ref, computed, onMounted } from 'vue'
 import { useUserStore } from '@/stores/user'
 import { getDashboardStats, getLatestNotices, type DashboardStats, type Notice } from '@/api/system'
 import type { MenuTree } from '@/types/system'
-import { isNavNode } from '@/utils/navigationMenu'
+import { isNavNode, joinPath } from '@/utils/navigationMenu'
+import { useMenuNavigation, type MenuTarget } from '@/composables/useMenuNavigation'
 import { ElMessage } from 'element-plus'
 import TodoTaskCard from './components/TodoTaskCard.vue'
 
 const userStore = useUserStore()
+const { navigate } = useMenuNavigation()
 
 // 颜色循环列表
 const iconColors = ['#e8f4ff', '#f0f9eb', '#fdf6ec', '#f4f4f5', '#fef0f0', '#fdf6ec', '#e8f4ff', '#f4f4f5', '#fef0f0', '#f0f9eb']
 
-// 从菜单树中提取菜单项（menuType=1 的叶子菜单）
-const extractMenuItems = (menus: MenuTree[]): { id: number; label: string; icon: string; path: string }[] => {
-  const items: { id: number; label: string; icon: string; path: string }[] = []
-  const traverse = (list: MenuTree[]) => {
+interface FavoriteMenu extends MenuTarget {
+  id: number
+  label: string
+  icon: string
+}
+
+// 收藏只存菜单 ID，地址和打开方式始终取自当前用户的菜单树。
+const extractMenuItems = (menus: MenuTree[], parentPath = ''): FavoriteMenu[] => {
+  const items: FavoriteMenu[] = []
+  const traverse = (list: MenuTree[], parent: string) => {
     for (const menu of list) {
       if (!isNavNode(menu)) continue
+      const fullPath = joinPath(parent, menu.routePath)
       if (menu.menuType === 1 && menu.routePath) {
         // 确保 ID 是数字类型
         const id = typeof menu.id === 'string' ? parseInt(menu.id, 10) : menu.id
@@ -324,25 +333,26 @@ const extractMenuItems = (menus: MenuTree[]): { id: number; label: string; icon:
           id,
           label: menu.menuName,
           icon: menu.icon || 'Menu',
-          path: menu.routePath
+          fullPath,
+          isNewWindow: menu.isNewWindow
         })
       }
       if (menu.children?.length) {
-        traverse(menu.children)
+        traverse(menu.children, fullPath)
       }
     }
   }
-  traverse(menus)
+  traverse(menus, parentPath)
   return items
 }
 
 // 按目录分组的功能（用于编辑弹窗）
 const groupedFunctions = computed(() => {
-  const groups: { groupName: string; groupId: number; icon: string; items: { id: number; label: string; icon: string; path: string }[] }[] = []
+  const groups: { groupName: string; groupId: number; icon: string; items: FavoriteMenu[] }[] = []
   for (const menu of userStore.menus) {
     if (menu.menuType === 0 && menu.children?.length && isNavNode(menu)) {
       // 收藏编辑器按一级目录归类，递归收集分组内的页面，沿用原菜单 ID。
-      const children = extractMenuItems(menu.children)
+      const children = extractMenuItems(menu.children, menu.routePath)
       if (children.length > 0) {
         groups.push({
           groupId: typeof menu.id === 'string' ? parseInt(menu.id, 10) : menu.id,

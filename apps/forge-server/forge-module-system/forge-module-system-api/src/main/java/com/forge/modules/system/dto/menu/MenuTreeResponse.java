@@ -1,8 +1,10 @@
 package com.forge.modules.system.dto.menu;
 
 import lombok.Data;
+
 import java.util.List;
 
+/** 菜单选择树和用户导航树的节点。 */
 @Data
 public class MenuTreeResponse {
     private Long id;
@@ -18,6 +20,8 @@ public class MenuTreeResponse {
     private Integer status;
     private Integer visible;
     private Integer isExternal;
+    /** 站内菜单在当前窗口（0）或新窗口（1）打开。HTTP(S) 外链始终新开。 */
+    private Integer isNewWindow;
     private Integer isCached;
     private List<MenuTreeResponse> children;
 

@@ -111,7 +111,7 @@ export const DataScopeOptions = [
   { label: '仅本人数据权限', value: DataScope.SELF }
 ]
 
-// 菜单
+/** 菜单管理列表和详情，旧缓存缺少新窗口开关时按当前窗口处理。 */
 export interface Menu {
   id: number
   menuName: string
@@ -126,6 +126,8 @@ export interface Menu {
   status: number
   visible: number
   isExternal: number
+  /** 站内菜单 1 为新窗口，0 为当前窗口。HTTP(S) 外链始终新开。 */
+  isNewWindow?: number
   isCached: number
   /** 归属插件编码（空=底座菜单） */
   pluginCode?: string | null
@@ -134,12 +136,12 @@ export interface Menu {
   createTime: string
 }
 
-// 菜单树
+/** 用户导航和菜单选择器使用的树节点。 */
 export interface MenuTree extends Menu {
   children?: MenuTree[]
 }
 
-// 菜单请求
+/** 新增或更新菜单，编辑时需携带原菜单 ID。 */
 export interface MenuRequest {
   id?: number
   menuName: string
@@ -154,6 +156,8 @@ export interface MenuRequest {
   status?: number
   visible?: number
   isExternal?: number
+  /** 仅站内菜单生效，1 为新窗口，0 为当前窗口。省略时新增默认 0，编辑保留原值。 */
+  isNewWindow?: number
   isCached?: number
   pluginCode?: string | null
   pluginMenuKey?: string | null

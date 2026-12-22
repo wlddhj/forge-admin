@@ -1,6 +1,7 @@
 package com.forge.modules.system.service.impl;
 
 import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -23,6 +24,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -40,6 +43,9 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> implements SysMenuService {
+
+    /** 站内路径可相对父目录填写，禁止把双斜杠开头的跨站地址当作站内路径。 */
+    private static final Pattern INTERNAL_MENU_PATH = Pattern.compile("(?!//)[\\w/-]+");
 
     private final SysMenuMapper sysMenuMapper;
     private final CacheManager cacheManager;
@@ -158,23 +164,23 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
 
     @Override
     @CacheEvict(value = "menu", allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
     public void addMenu(MenuRequest request) {
         SysMenu menu = new SysMenu();
-        BeanUtil.copyProperties(request, menu);
-        resolveExternalFlag(menu);
+        applyMenuRequest(request, menu);
         save(menu);
         userAuthCacheService.evictAll();
     }
 
     @Override
     @CacheEvict(value = "menu", allEntries = true)
+    @Transactional(rollbackFor = Exception.class)
     public void updateMenu(MenuRequest request) {
         SysMenu menu = getById(request.getId());
         if (menu == null) {
             throw new BusinessException("菜单不存在");
         }
-        BeanUtil.copyProperties(request, menu);
-        resolveExternalFlag(menu);
+        applyMenuRequest(request, menu);
         updateById(menu);
         // 插件归属两列允许清空（改为底座菜单）：copy 与 updateById 均忽略 null，须显式 set
         update(Wrappers.<SysMenu>lambdaUpdate()
@@ -184,14 +190,20 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         userAuthCacheService.evictAll();
     }
 
-    /**
-     * isExternal 以 routePath 前缀为准重算，不信任入参，保证与路由地址规则一致
-     */
-    private void resolveExternalFlag(SysMenu menu) {
-        String routePath = menu.getRoutePath();
-        boolean external = routePath != null
-                && (routePath.startsWith("http://") || routePath.startsWith("https://"));
+    /** 兼容未传开关的旧客户端。外链标识始终按地址重算，只有站内页面保留新窗口配置。 */
+    private void applyMenuRequest(MenuRequest request, SysMenu menu) {
+        BeanUtil.copyProperties(request, menu, CopyOptions.create().setIgnoreNullValue(true));
+        String routePath = StrUtil.trim(menu.getRoutePath());
+        menu.setRoutePath(routePath);
+        boolean external = !Integer.valueOf(2).equals(menu.getMenuType())
+                && (StrUtil.startWithIgnoreCase(routePath, "http://") || StrUtil.startWithIgnoreCase(routePath, "https://"));
         menu.setIsExternal(external ? 1 : 0);
+        boolean newWindow = !external && Integer.valueOf(1).equals(menu.getMenuType())
+                && Integer.valueOf(1).equals(menu.getIsNewWindow());
+        if (newWindow && (routePath == null || !INTERNAL_MENU_PATH.matcher(routePath).matches())) {
+            throw new BusinessException("新窗口打开需要有效的站内路由路径");
+        }
+        menu.setIsNewWindow(newWindow ? 1 : 0);
     }
 
     @Override
