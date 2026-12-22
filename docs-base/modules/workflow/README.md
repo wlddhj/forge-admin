@@ -17,6 +17,7 @@
 | [06.business-integration-guide.md](06.business-integration-guide.md) | 业务模块接入对接步骤 | 业务后端开发 | 两种接入形态选型、businessKey 与业务表设计、发起对接(Java/HTTP)、Spring 事件/Webhook/触发器三种联动方式选型、状态回写幂等、安全租户注意、测试清单 |
 | [07.im-notify-guide.md](07.im-notify-guide.md) | 审批消息 IM 推送 | 流程管理员 / 运维 / 后端开发 | 企微/钉钉工作通知：三类事件、渠道按租户配置、账号绑定、失败重试语义、FAQ |
 | [08.form-assist-pilot.md](08.form-assist-pilot.md) | 流程智能填表试点 | 业务负责人 / 试点组织者 | 提取结果、用量、配对计时和 20 条预标注样本 |
+| [09.process-finder-pilot.md](09.process-finder-pilot.md) | 自然语言找流程试点 | 业务负责人 / 试点组织者 | 首选与重选正确率、查找耗时、模型费用及关键词回退 |
 
 ## 推荐阅读路径
 
