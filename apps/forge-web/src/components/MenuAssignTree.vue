@@ -49,7 +49,7 @@ import type { MenuTree } from '@/types/system'
 
 const props = withDefaults(
   defineProps<{
-    /** 选中集合：全选节点（含全选父目录）+ 勾选按钮 ID */
+    /** 角色和租户套餐共用。回显按叶子和按钮推导父级勾选状态。 */
     modelValue: number[]
     /** 可选注入全量菜单树（含按钮节点），缺省组件内加载 */
     data?: MenuTree[]
@@ -64,11 +64,13 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  /** 用户操作后仅回传全选节点和勾选按钮，半选目录由调用方在保存时按需读取。 */
   'update:modelValue': [ids: number[]]
 }>()
 
 defineOptions({ name: 'MenuAssignTree' })
 
+const MENU_TYPE_DIRECTORY = 0
 const MENU_TYPE_BUTTON = 2
 
 const loading = ref(false)
@@ -146,6 +148,16 @@ const emitValue = () => {
   emit('update:modelValue', ids)
   syncCheckAll()
 }
+
+/** 回显完成后读取当前半选的纯目录，排除带权限标识的节点，避免补齐层级时额外授权。 */
+const getHalfCheckedDirectoryIds = (): number[] => {
+  const halfChecked: MenuTree[] = treeRef.value?.getHalfCheckedNodes() ?? []
+  return halfChecked
+    .filter((node) => node.menuType === MENU_TYPE_DIRECTORY && !node.permission)
+    .map((node) => node.id)
+}
+
+defineExpose({ getHalfCheckedDirectoryIds })
 
 // 勾选目录会影响后代菜单的勾选态，须对 data 及其后代中「有按钮的菜单」联动按钮勾选
 const handleTreeCheck = (data: MenuTree, { checkedKeys }: { checkedKeys: (string | number)[] }) => {

@@ -161,10 +161,12 @@ export function updateRoleStatus(id: number, status: number) {
   return request.put(`/system/role/${id}/status`, null, { params: { status } })
 }
 
+/** 获取角色已分配的菜单和按钮 ID，旧数据可能缺少半选目录。 */
 export function getRoleMenus(id: number) {
   return request.get<number[]>(`/system/role/${id}/menus`).then(res => res.data)
 }
 
+/** 全量替换角色的菜单授权，调用方需合并半选的纯目录 ID。 */
 export function assignRoleMenus(id: number, menuIds: number[]) {
   return request.put(`/system/role/${id}/menus`, menuIds)
 }

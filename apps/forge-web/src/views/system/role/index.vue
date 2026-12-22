@@ -230,23 +230,15 @@
       </template>
     </el-dialog>
 
-    <!-- 分配菜单抽屉 -->
-    <el-drawer v-model="menuDialogVisible" title="分配菜单" :size="isMobile ? '85%' : '700px'">
-      <el-alert
-        title="请勾选该角色可以访问的菜单"
-        type="info"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 12px"
-      />
-      <MenuAssignTree v-model="assignedMenuIds" max-height="max(320px, calc(100vh - 210px))" />
-      <template #footer>
-        <div style="display: flex; gap: 12px">
-          <el-button @click="menuDialogVisible = false">取消</el-button>
-          <el-button type="primary" :loading="assignLoading" @click="handleConfirmAssignMenus">确定</el-button>
-        </div>
-      </template>
-    </el-drawer>
+    <!-- 关闭后卸载，避免不同角色复用上次的勾选状态。 -->
+    <RoleAssignMenuDrawer
+      v-if="menuTargetRole"
+      :key="menuTargetRole.id"
+      v-model="menuDialogVisible"
+      :role="menuTargetRole"
+      @success="getList"
+      @closed="menuTargetRole = null"
+    />
 
     <!-- 分配用户抽屉（v-if 挂载使表格高度自适应生效，@closed 动画结束后卸载） -->
     <RoleAssignUserDrawer
@@ -266,7 +258,7 @@ import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import {
   getRoleList, addRole, updateRole, deleteRole,
-  assignRoleMenus, getRoleMenus, getDeptTree, exportRoles
+  getDeptTree, exportRoles
 } from '@/api/system'
 import type { Role, RoleRequest, DeptTree } from '@/types/system'
 import { DICT_TYPE } from '@/constants/dict'
@@ -282,7 +274,7 @@ import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 import DictValue from '@/components/DictValue.vue'
-import MenuAssignTree from '@/components/MenuAssignTree.vue'
+import RoleAssignMenuDrawer from './components/RoleAssignMenuDrawer.vue'
 import RoleAssignUserDrawer from './components/RoleAssignUserDrawer.vue'
 
 const userStore = useUserStore()
@@ -350,9 +342,7 @@ const formRules: FormRules = {
 }
 
 const menuDialogVisible = ref(false)
-const assignLoading = ref(false)
-const currentRoleId = ref(0)
-const assignedMenuIds = ref<number[]>([])
+const menuTargetRole = ref<Role | null>(null)
 
 // 分配用户抽屉
 const assignUsersDrawerAlive = ref(false)
@@ -489,15 +479,10 @@ const handleDialogClose = () => {
   formRef.value?.resetFields()
 }
 
-const handleAssignMenus = async (row: Role) => {
+const handleAssignMenus = (row: Role) => {
   closeMobileActions()
-  currentRoleId.value = row.id
+  menuTargetRole.value = row
   menuDialogVisible.value = true
-  try {
-    assignedMenuIds.value = (await getRoleMenus(row.id)) || []
-  } catch (error) {
-    console.error('获取角色菜单失败:', error)
-  }
 }
 
 const handleAssignUsers = (row: Role) => {
@@ -505,17 +490,6 @@ const handleAssignUsers = (row: Role) => {
   assignTargetRole.value = row
   assignUsersDrawerAlive.value = true
   assignUsersDrawerVisible.value = true
-}
-
-const handleConfirmAssignMenus = async () => {
-  assignLoading.value = true
-  try {
-    await assignRoleMenus(currentRoleId.value, assignedMenuIds.value)
-    ElMessage.success('分配成功')
-    menuDialogVisible.value = false
-  } finally {
-    assignLoading.value = false
-  }
 }
 
 const handleDelete = async (row: Role) => {

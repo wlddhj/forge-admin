@@ -69,6 +69,9 @@ describe('MenuAssignTree', () => {
     expect(emitted[emitted.length - 1]).toContain(23)
     expect(emitted[emitted.length - 1]).toContain(21)
     expect(emitted[emitted.length - 1]).toContain(22)
+    // 租户套餐等调用方仍只接收全选节点和按钮，半选目录不计入勾选数。
+    expect(emitted[emitted.length - 1]).not.toContain(1)
+    expect(wrapper.get('.menu-assign-count').text()).toContain('菜单 1/3')
   })
 
   it('取消单个按钮不影响同级按钮勾选', async () => {
