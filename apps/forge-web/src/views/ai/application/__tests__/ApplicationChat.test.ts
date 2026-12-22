@@ -503,6 +503,93 @@ describe('应用中心与个人助手进入对话', () => {
     expect(chat.find('.spinning').exists()).toBe(false)
   })
 
+  it('同批等待依赖不计为审批，来源完成后更新等待列表，只按实际接收记录标明交接', async () => {
+    const id = '501'
+    const frame = (seq: number, node: string, assignment?: number, data = {}) => ({
+      event: 'STEP_END', node, data: { runId: id, seq, round: 1, assignment, agentName: '成员' + assignment,
+        status: 'SUCCESS', output: '秘密正文', ...data }
+    })
+    const dispatch = frame(1, 'supervisor', 1, { dependsOn: [2, 3], deliverable: '合并统计' })
+    const receipt = frame(9, 'expert_handoff', 1, { dependsOn: [2, 3],
+      sources: [{ round: 1, assignment: 2, summary: '秘密' }, { round: 1, assignment: 3 }] })
+    api.stream.mockImplementation(async (_, send) => {
+      send(dispatch)
+      send(frame(2, 'supervisor', 2))
+      send(frame(3, 'supervisor', 3))
+      send(frame(4, 'expert_pool', undefined, { parallelism: 2, status: 'INTERRUPTED' }))
+      send(frame(6, 'expert_approval', 3, { status: 'INTERRUPTED' }))
+      send(frame(5, 'expert_report', 2, { delivered: true }))
+      send({ event: 'APPROVAL_REQUIRED', data: { runId: id } })
+    })
+    await enter('team:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    expect(chat.get('.process-toggle').text()).toContain('1 项分派等待审批 · 1 项等待依赖')
+    expect(chat.get('.limit').text()).toContain('并行上限 2')
+    expect(chat.get('.dependency').text()).toBe('等待交付 #3')
+    expect(chat.findAll('.outcome').map(el => el.text())).toEqual(['等待依赖', '已汇报', '等待审批'])
+    const notify = (event: object) => api.listen.mock.calls[0][0]({
+      type: 'AGENT_RUN_EVENT', relatedId: id, content: JSON.stringify(event)
+    })
+    await notify(frame(7, 'expert_resume', 3, { approval: 'APPROVED' }))
+    await notify(frame(8, 'expert_report', 3, { delivered: true }))
+    expect(chat.find('.received').exists()).toBe(false)
+    await notify(receipt)
+    await notify(receipt)
+    await notify(frame(10, 'expert_report', 1, { delivered: true }))
+    expect(chat.get('.received').text()).toBe('接收自 第 1 轮 #2 成员2、第 1 轮 #3 成员3')
+    expect(chat.text()).not.toMatch(/等待依赖|秘密/)
+    expect(chat.findAll('.received')).toHaveLength(1)
+  })
+
+  it('一位必需来源失败、另一位等待审批时，反序分派的后续成员均标明阻塞', async () => {
+    const id = '511'
+    api.stream.mockImplementation(async (_, send) => {
+      const frame = (seq: number, node: string, assignment: number, data = {}) =>
+        send({ event: 'STEP_END', node, data: { runId: id, seq, round: 1, assignment, status: 'SUCCESS', ...data } })
+      frame(1, 'supervisor', 1, { dependsOn: [2] })
+      frame(2, 'supervisor', 2, { dependsOn: [3, 4] })
+      frame(3, 'supervisor', 3)
+      frame(4, 'supervisor', 4)
+      frame(5, 'expert_approval', 3, { status: 'INTERRUPTED' })
+      frame(6, 'expert_report', 4, { delivered: false })
+      send({ event: 'APPROVAL_REQUIRED', data: { runId: id } })
+    })
+    await enter('team:7')
+    vi.useFakeTimers()
+    await sendQuestion()
+    expect(chat.get('.process-toggle').text()).toContain('1 项分派等待审批 · 2 项阻塞')
+    expect(chat.findAll('.outcome').map(el => el.text())).toEqual(['已阻塞', '已阻塞', '等待审批', '未形成交付'])
+    expect(chat.text()).not.toMatch(/等待交付|等待依赖/)
+  })
+
+  it('同轮失败阻塞下游，回看不接受未声明的同轮交接位置', async () => {
+    api.runs.mockResolvedValue({ records: [{ id: runId, teamId: '7', status: 'SUCCEEDED', finalAnswer: '汇总' }] })
+    const step = (seq: number, node: string, assignment: number, data = {}) => ({
+      event: 'STEP_END', node, data: { runId, seq, round: 1, assignment, status: 'SUCCESS', ...data }
+    })
+    api.steps.mockResolvedValue([
+      step(1, 'supervisor', 1, { dependsOn: [2] }), step(2, 'supervisor', 2),
+      step(3, 'expert_report', 2, { delivered: false }),
+      step(4, 'expert_handoff', 1, { status: 'SKIPPED', dependsOn: [2] }),
+      step(5, 'expert_report', 1, { delivered: false }),
+      step(6, 'supervisor', 3, { dependsOn: [3, 8] }),
+      step(7, 'expert_handoff', 3, { dependsOn: [2], sources: [{ round: 1, assignment: 1 }] }),
+      step(8, 'expert_handoff', 4, { dependsOn: [1, 3], sources: [{ round: 1, assignment: 1 }] }),
+      step(9, 'expert_handoff', 5, { dependsOn: [3],
+        sources: [{ round: 1, assignment: 3 }, { round: 1, assignment: 3 }] })
+    ])
+    await enter('team:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    await chat.get('.process-toggle').trigger('click')
+    await flushPromises()
+    expect(chat.get('.process-toggle').text()).toContain('1 项阻塞')
+    expect(chat.get('.outcome').text()).toBe('已阻塞')
+    expect(chat.get('.dependency').text()).toBe('依赖 #2')
+    expect(chat.text()).not.toMatch(/接收自|等待交付|#8/)
+  })
+
   it('团队回看关联指定上游坐标，只展示交付要求，不把未交付和未接收误标为成功', async () => {
     api.runs.mockResolvedValue({ records: [{ id: runId, teamId: '7', status: 'SUCCEEDED', finalAnswer: '完成' }] })
     const step = (seq: number, node: string, round: number, assignment: number, agentName: string, data = {}) => ({

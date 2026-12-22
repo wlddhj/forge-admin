@@ -60,6 +60,51 @@ class TeamHandoffTest {
     }
 
     @Test
+    void sameBatchAndEarlierInputsCanBeCombinedWithoutFallingBackToReplacedWork() {
+        ctx.setTaskPlan(new TeamTaskPlan(List.of(new TeamTaskRule(1L, "销售", List.of()),
+                new TeamTaskRule(2L, "库存", List.of()), new TeamTaskRule(3L, "分析", List.of(1L, 2L)))));
+        var saved = report(1, 1);
+        var old = report(2, 1);
+        old.put("assignment", 2);
+        old.put("output", "失效库存");
+        var fresh = report(2, 2);
+        fresh.put("assignment", 2);
+        var state = history(List.of(saved, old));
+        var dispatch = Map.of("dependsOn", List.of(2));
+        var handoff = new TeamHandoff(ctx, state, 3, 2, dispatch, List.of(fresh));
+        String prompt = handoff.prompt();
+        assertTrue(prompt.contains("第1轮结论"));
+        assertTrue(prompt.contains("第2轮结论"));
+        assertFalse(prompt.contains("失效库存"));
+        assertThrows(BusinessException.class, () -> new TeamHandoff(ctx, state, 3, 2, dispatch, List.of()).prompt());
+        fresh.put("delivered", false);
+        assertThrows(BusinessException.class, handoff::prompt);
+    }
+
+    @Test
+    void sameBatchChainOnlyExposesDirectResultsAndChecksTransitiveAccessAgain() {
+        var old = report(1, 1);
+        var a2 = report(1, 2, "workflow_backlog");
+        a2.put("assignment", 3);
+        var b2 = report(2, 2);
+        b2.put("assignment", 2);
+        b2.put("dependsOn", List.of(3));
+        b2.put("output", "中间结论");
+        var c2 = report(3, 2);
+        c2.put("dependsOn", List.of(2));
+        var handoff = new TeamHandoff(ctx, history(List.of(old)), 3, 2, c2, List.of(a2, b2));
+        assertTrue(handoff.prompt().contains("中间结论"));
+        assertFalse(handoff.prompt().contains("轮结论"));
+        var all = history(List.of(old, c2, b2, a2));
+        assertTrue(TeamHandoff.validForSummary(ctx, all, c2));
+        when(c.isAllowed("workflow_backlog", null)).thenReturn(false);
+        assertFalse(TeamHandoff.validForSummary(ctx, all, c2));
+        assertThrows(BusinessException.class, handoff::prompt);
+        assertThrows(BusinessException.class, () ->
+                new TeamHandoff(ctx, history(List.of(old)), 2, 2, b2, List.of()).prompt());
+    }
+
+    @Test
     void intermediaryLosingAccessBlocksDerivedConclusionsIncludingInFinalSummary() {
         var upstream = report(1L, 1, "workflow_backlog");
         var middle = report(2L, 2);

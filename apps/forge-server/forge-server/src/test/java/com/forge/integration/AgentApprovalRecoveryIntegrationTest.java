@@ -1096,6 +1096,132 @@ class AgentApprovalRecoveryIntegrationTest {
         });
     }
 
+    /** 同批反向分派。第一项等待第三、四项，第二项的审批不应拖住这条独立分支。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void batchReleasesReadyBranchAndDoesNotRepeatItsSuccessOrFailure(boolean succeed) {
+        structuredTeam();
+        var sources = new AtomicInteger();
+        var sibling = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) {
+                return supervisorCalls.incrementAndGet() == 1 ? response("""
+                        {"action":"dispatch","calls":[{"agent":"approval-test","task":"最终分析"},
+                        {"agent":"sibling","task":"独立核准"},{"agent":"upstream","task":"内部任务甲"},
+                        {"agent":"upstream","task":"内部任务乙"}]}
+                        """) : response("""
+                        {"action":"final","answer":"总结"}
+                        """);
+            }
+            if (text.startsWith("sibling")) return response(sibling.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"独立反馈\"}");
+            if (text.startsWith("upstream")) {
+                sources.incrementAndGet();
+                if (!succeed && text.contains("任务乙")) throw new BusinessException("上游模拟失败");
+                return response(text.contains("任务甲")
+                        ? "{\"action\":\"final\",\"answer\":\"交付甲\"}" : "{\"action\":\"final\",\"answer\":\"交付乙\"}");
+            }
+            decisions.incrementAndGet();
+            prompts.add(text);
+            return response("{\"action\":\"final\",\"answer\":\"分析完毕\"}");
+        });
+        var run = start(true);
+        var id = run.getId();
+        assertEquals("WAITING_APPROVAL", run.getStatus(), run.getErrorMsg());
+        assertEquals(2, sources.get());
+        assertEquals(succeed ? 1 : 0, decisions.get());
+        var frames = inbox.getChatProgress(id);
+        var dependencies = List.of(3, 4);
+        assertTrue(frames.stream().anyMatch(f -> "supervisor".equals(f.node())
+                && dependencies.equals(f.data().get("dependsOn")) && Integer.valueOf(1).equals(f.data().get("assignment"))));
+        var receipt = frames.stream().filter(f -> "expert_handoff".equals(f.node())).findFirst().orElseThrow();
+        assertEquals(succeed ? "SUCCESS" : "SKIPPED", receipt.data().get("status"));
+        assertEquals(List.of(Map.of("round", 1, "assignment", 3), Map.of("round", 1, "assignment", 4)),
+                receipt.data().get("sources"));
+        if (succeed) {
+            assertTrue(prompts.getFirst().contains("交付甲") && prompts.getFirst().contains("交付乙"));
+            assertFalse(prompts.getFirst().contains("内部任务") || prompts.getFirst().contains("独立核准"));
+        }
+        assertFalse(frames.toString().contains("内部任务") || frames.toString().contains("交付甲"));
+        resolveBatch(id, true, "sibling");
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus(), runs.selectById(id).getErrorMsg());
+        assertEquals(1, toolCalls.get());
+        assertEquals(2, sources.get());
+        assertEquals(succeed ? 1 : 0, decisions.get());
+        assertEquals(4, inbox.getChatProgress(id).stream().filter(f -> "expert_report".equals(f.node())).count());
+    }
+
+    private void resolveBatch(Long runId, boolean approved, String expectedExpert) {
+        var card = chatApprovals.review(runId);
+        assertTrue(card.canApprove(), card.toString());
+        assertEquals(1, card.calls().size());
+        assertEquals(expectedExpert, card.calls().getFirst().expert());
+        var decision = new Decision(pending(runId).getId(), card.version(), approved, approved ? null : "不通过");
+        transaction.executeWithoutResult(ignored -> chatApprovals.decide(runId, decision));
+        worker().recover();
+    }
+
+    /** 首次审批只批准上游检索。接收方只能在实际交付后启动，自己的工具必须独立提审。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void batchApprovesOnlyTheCurrentFrontier(boolean approve) {
+        structuredTeam();
+        seedKnowledge();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:knowledge", "ai:document:query",
+                "ai:agent:approve", "ai:agent:reject");
+        long source = TeamTaskPlan.read(team).rules().getFirst().agentId();
+        access.updateKnowledge(source, new KnowledgeUpdate(0, List.of(1L)));
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        access.updateTools(source, new ToolUpdate(0, List.of("document_search"), Map.of("document_search", "ALWAYS")));
+        var sourceCalls = new AtomicInteger();
+        var independent = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1 ? response("""
+                    {"action":"dispatch","calls":[{"agent":"approval-test","task":"独立评估"},
+                    {"agent":"upstream","task":"检索"},{"agent":"sibling","task":"并行执行"}]}
+                    """) : response("{\"action\":\"final\",\"answer\":\"总结\"}");
+            if (text.startsWith("sibling")) {
+                independent.incrementAndGet();
+                return response("{\"action\":\"final\",\"answer\":\"同轮无关结论\"}");
+            }
+            if (text.startsWith("upstream")) return response(sourceCalls.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"document_search\",\"args\":{\"keyword\":\"证据\"}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"检索结论\"}");
+            prompts.add(text);
+            return response(decisions.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"评估完成\"}");
+        });
+        var run = start(true);
+        var id = run.getId();
+        assertEquals("WAITING_APPROVAL", run.getStatus(), run.getErrorMsg());
+        assertEquals(1, independent.get());
+        assertEquals(0, decisions.get());
+        var first = pending(id).getId();
+        resolveBatch(id, approve, "upstream");
+        assertEquals(0, toolCalls.get());
+        if (approve) {
+            var second = runs.selectById(id);
+            assertEquals("WAITING_APPROVAL", second.getStatus(), second.getErrorMsg());
+            assertNotEquals(first, pending(id).getId());
+            assertEquals(1, decisions.get());
+            assertTrue(prompts.getFirst().contains("检索结论"));
+            assertFalse(prompts.getFirst().contains("同轮无关结论") || prompts.getFirst().contains("仅供核验"));
+            resolveBatch(id, true, config.getAgentName());
+        }
+        assertEquals("SUCCEEDED", runs.selectById(id).getStatus(), runs.selectById(id).getErrorMsg());
+        assertEquals(approve ? 1 : 0, toolCalls.get());
+        assertEquals(approve ? 2 : 0, decisions.get());
+        assertEquals(1, independent.get());
+        assertEquals(approve ? 2 : 1, sourceCalls.get());
+        var handoffs = inbox.getChatProgress(id).stream().filter(f -> "expert_handoff".equals(f.node())).toList();
+        assertEquals(1, handoffs.size());
+        assertEquals(approve ? "SUCCESS" : "SKIPPED", handoffs.getFirst().data().get("status"));
+    }
+
     private AiAgentRun startHandoff() {
         structuredTeam();
         when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {

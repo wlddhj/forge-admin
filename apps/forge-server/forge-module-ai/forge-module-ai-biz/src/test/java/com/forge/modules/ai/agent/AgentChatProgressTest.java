@@ -54,7 +54,7 @@ class AgentChatProgressTest {
     }
 
     @Test
-    void handoffOnlyProjectsEarlierServerCoordinates() {
+    void legacyHandoffOnlyProjectsEarlierServerCoordinates() {
         var row = new java.util.HashMap<String, Object>();
         row.put("round", 1);
         row.put("assignment", 3);
@@ -68,6 +68,32 @@ class AgentChatProgressTest {
         assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
         row.put("assignment", 1);
         row.put("round", 2);
+        assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
+    }
+
+    @Test
+    void sameBatchReceiptRequiresAllDeclaredSlotsAndNeverLeaksTheirPayload() {
+        var current = Map.of("round", 2, "assignment", 3, "output", "private");
+        var earlier = Map.of("round", 1, "assignment", 3);
+        var data = new java.util.HashMap<String, Object>(Map.of("seq", 7, "round", 2, "assignment", 1,
+                "dependsOn", List.of(3), "sources", List.of(current, earlier), "status", "SUCCESS"));
+        var expected = Map.of("runId", "7", "seq", 7, "round", 2, "assignment", 1, "status", "SUCCESS",
+                "dependsOn", List.of(3), "sources", List.of(Map.of("round", 2, "assignment", 3), earlier));
+        var event = new AgentEvent(Type.STEP_END, "expert_handoff", "private", data);
+        assertEquals(expected, AgentChatProgress.live(7, event).payload());
+        var step = new AiAgentRunStep();
+        step.setRunId(7L);
+        step.setSeq(7);
+        step.setNodeName("expert_handoff");
+        step.setStatus("SUCCESS");
+        step.setStepOutput(AgentJson.write(data));
+        assertEquals(expected, AgentChatProgress.archived(step).data());
+        for (var slots : List.of(List.of(3, 3), List.of(2), List.of(3, 4), List.of(3, 1), List.of(3, 9))) {
+            data.put("dependsOn", slots);
+            assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
+        }
+        data.put("dependsOn", List.of(3));
+        data.put("sources", List.of(current, current));
         assertNull(AgentChatProgress.live(7, event).payload().get("sources"));
     }
 

@@ -13,7 +13,11 @@ export interface AgentStep {
   /** 团队主管轮次及该轮的分派位置，均从 1 起。成员名称仅用于展示。 */
   round?: number
   assignment?: number
-  /** 仅接收配置中的公开交付要求、此前的分派坐标和交付结果，绝不保留交接正文。 */
+  /** 专家池本次执行的并行上限。旧记录没有该字段。 */
+  parallelism?: number
+  /** 同一轮的依赖分派序号。收到接收成功记录前不能据此宣称已交接。 */
+  dependsOn?: number[]
+  /** 仅接收公开交付要求、分派坐标和交付结果，绝不保留交接正文。 */
   deliverable?: string
   sources?: { round: number; assignment: number }[]
   delivered?: boolean
@@ -52,17 +56,31 @@ const integer = (value: unknown) => {
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined
 }
 
-/** 交接只能引用当前运行的先前轮次。所有坐标均有效时才展示，不能从正文或额外字段推断。 */
-function sourcePositions(value: unknown, round: number) {
+/** 依赖来自原始分派序号，同一来源可有多项任务。无效引用整组舍弃。 */
+function dependencySlots(value: unknown, self: number) {
+  if (!Array.isArray(value) || !value.length || value.length > 7) return
+  const slots = new Set<number>()
+  for (const item of value) {
+    const slot = integer(item)
+    if (!slot || slot > 8 || slot === self || slots.has(slot)) return
+    slots.add(slot)
+  }
+  return [...slots]
+}
+
+/** 同轮交接必须带有服务端冻结的依赖编号。旧记录仍只能引用此前轮次。 */
+function sourcePositions(value: unknown, round: number, dependencies?: number[]) {
   if (!Array.isArray(value) || value.length > 8) return
-  const refs = []
+  const remaining = new Set(dependencies)
+  const refs: { round: number; assignment: number }[] = []
   for (const item of value) {
     const position = integer(item?.round)
     const slot = integer(item?.assignment)
-    if (!position || !slot || slot > 8 || position >= round) return
+    if (!position || !slot || slot > 8 || position > round || (position === round && !remaining.delete(slot))) return
+    if (refs.some(ref => ref.round === position && ref.assignment === slot)) return
     refs.push({ round: position, assignment: slot })
   }
-  return refs
+  return remaining.size ? undefined : refs
 }
 
 /** 序号由运行分配。重复开始、乱序到达和跨节点补录都不能把结束卡片改回执行中。 */
@@ -82,6 +100,7 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     : data.status === 'FAILED' || data.status === 'SKIPPED' || data.status === 'INTERRUPTED' ? data.status : 'UNKNOWN'
   const round = integer(data.round) || previous?.round
   const assignment = round ? integer(data.assignment) || previous?.assignment : undefined
+  const dependencies = assignment ? dependencySlots(data.dependsOn, assignment) : undefined
   const title = tool
     ? label(data.toolTitle) || previous?.title || (Object.prototype.hasOwnProperty.call(builtins, name) ? builtins[name] : '工具调用')
     : (!round && label(name)) || previous?.title || (Object.prototype.hasOwnProperty.call(nodes, node) ? nodes[node] : '执行步骤')
@@ -90,8 +109,10 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     service: label(data.serviceCode) || previous?.service,
     expert: label(data.agentName) || previous?.expert,
     round, assignment,
+    parallelism: node === 'expert_pool' && round ? integer(data.parallelism) || previous?.parallelism : undefined,
+    dependsOn: node === 'supervisor' ? dependencies : undefined,
     deliverable: node === 'supervisor' && assignment ? label(data.deliverable) : undefined,
-    sources: node === 'expert_handoff' && round && assignment ? sourcePositions(data.sources, round) : undefined,
+    sources: node === 'expert_handoff' && round && assignment ? sourcePositions(data.sources, round, dependencies) : undefined,
     delivered: node === 'expert_report' && typeof data.delivered === 'boolean' ? data.delivered : undefined,
     approval: node === 'expert_resume' && (data.approval === 'APPROVED' || data.approval === 'REJECTED')
       ? data.approval : undefined,

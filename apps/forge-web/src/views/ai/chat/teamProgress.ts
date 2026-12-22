@@ -5,6 +5,10 @@ export interface TeamAssignment {
   number: number
   name: string
   deliverable?: string
+  /** 同批的必需分派与尚未形成交付的位置。上游失败或接收被拒时停止等待。 */
+  dependsOn?: number[]
+  waitingFor?: number[]
+  blocked?: boolean
   /** 已实际交接的本轮上游名称与位置，缺失成员记录时只显示位置。 */
   received?: string[]
   steps: AgentStep[]
@@ -58,8 +62,10 @@ export function teamProgress(steps: AgentStep[]) {
     }
     if (step.node === 'supervisor') {
       task.deliverable = step.deliverable
+      task.dependsOn = step.dependsOn
       continue
     }
+    if (step.node === 'expert_handoff' && step.state === 'SKIPPED') task.blocked = true
     if (step.node === 'expert_handoff' && step.state === 'SUCCEEDED') {
       task.received = step.sources?.map(source => {
         const name = assignments.get(source.round + '/' + source.assignment)?.name
@@ -77,6 +83,26 @@ export function teamProgress(steps: AgentStep[]) {
   }
   for (const round of rounds.values()) {
     round.tasks.sort((a, b) => a.number - b.number)
+    // 必须在整轮分组后再判断依赖，支持接收方排在来源之前、并行事件乱序以及审批后的历史补录。
+    const source = (slot: number) => assignments.get(round.round + '/' + slot)
+    for (const task of round.tasks) {
+      if (!task.dependsOn?.length || task.steps.length) continue
+      task.waitingFor = task.dependsOn.filter(slot => !source(slot)?.reported)
+      task.blocked = task.waitingFor.some(slot => {
+        const upstream = source(slot)
+        return upstream?.steps.some(step => step.node === 'expert_report') || upstream?.rejected
+      })
+    }
+    // 多个必需来源中一个失败、另一个待批时，沿依赖标明后续阻塞，避免用户误以为审批能解锁整条链。
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const task of round.tasks) {
+        if (task.blocked || !task.waitingFor?.some(slot => source(slot)?.blocked)) continue
+        task.blocked = true
+        changed = true
+      }
+    }
     // 主管达到轮次上限时可能已生成分派队列，但专家池不会启动。
     if (round.supervisor?.state === 'SKIPPED' && !round.pool) {
       for (const task of round.tasks) if (!task.steps.length) task.skipped = true
@@ -84,5 +110,7 @@ export function teamProgress(steps: AgentStep[]) {
   }
   const tasks = [...assignments.values()]
   return { items, team: rounds.size > 0, total: tasks.length, reported: tasks.filter(t => t.reported).length,
+    blocked: tasks.filter(t => t.blocked).length,
+    dependent: tasks.filter(t => !t.blocked && !t.skipped && t.waitingFor?.length).length,
     waiting: tasks.filter(t => t.steps[t.steps.length - 1]?.node === 'expert_approval').length }
 }

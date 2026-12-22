@@ -8,13 +8,17 @@ import com.forge.modules.ai.entity.AiAgentTeamMember;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /** 主管只决定本轮分派，成员之间可交接的方向和交付要求由团队配置决定。空计划兼容原团队。 */
 public record TeamTaskPlan(List<TeamTaskRule> rules) {
     public static final TeamTaskPlan OFF = new TeamTaskPlan(List.of());
+    /** 主管一次分派的上限。分派之间可以有依赖，不会同时占用执行线程。 */
+    public static final int BATCH_LIMIT = 8;
 
     /** 在保存、开始运行和审批恢复时统一检查。最后一次主管调度只能收束，需为其保留一轮。 */
     public static TeamTaskPlan validate(List<TeamTaskRule> requested, List<Long> members, Integer maxRounds) {
@@ -43,16 +47,22 @@ public record TeamTaskPlan(List<TeamTaskRule> rules) {
             }
             normalized.add(new TeamTaskRule(rule.agentId(), rule.deliverable().strip(), List.copyOf(inputs)));
         }
-        // 分层消去前置条件。整层结束才释放依赖，同批并行成员不能消费彼此尚未形成的汇报。
-        var ready = new HashSet<Long>();
-        int depth = 0;
-        while (ready.size() < normalized.size()) {
-            var next = normalized.stream().filter(rule -> ready.containsAll(rule.inputAgentIds()))
-                    .map(TeamTaskRule::agentId).toList();
-            if (!ready.addAll(next)) throw new BusinessException("成员交接存在循环依赖，请调整接收来源");
-            depth++;
+        // 每个成员连同其全部必需来源至少要分派一次。多条分支共享的来源只算一次，未使用的独立成员不占轮次。
+        var required = new HashMap<Long, Set<Long>>();
+        int minimum = 2;
+        while (required.size() < normalized.size()) {
+            int before = required.size();
+            for (var rule : normalized) {
+                if (required.containsKey(rule.agentId()) || !required.keySet().containsAll(rule.inputAgentIds())) continue;
+                var membersNeeded = new HashSet<Long>();
+                membersNeeded.add(rule.agentId());
+                for (var source : rule.inputAgentIds()) membersNeeded.addAll(required.get(source));
+                required.put(rule.agentId(), membersNeeded);
+                minimum = Math.max(minimum, Math.ceilDiv(membersNeeded.size(), BATCH_LIMIT) + 1);
+            }
+            if (required.size() == before) throw new BusinessException("成员交接存在循环依赖，请调整接收来源");
         }
-        if (depth >= maxRounds) throw new BusinessException("当前分工至少需要 " + (depth + 1) + " 轮调度，含最终总结");
+        if (minimum > maxRounds) throw new BusinessException("当前分工至少需要 " + minimum + " 轮调度，含最终总结");
         return new TeamTaskPlan(List.copyOf(normalized));
     }
 

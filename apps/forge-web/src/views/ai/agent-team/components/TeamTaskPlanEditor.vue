@@ -6,9 +6,9 @@
         aria-label="结构化分工" @change="toggle" />
       <span v-if="validation.minimum" class="rounds">至少 {{ validation.minimum }} 轮，含最终总结</span>
     </header>
-    <p v-if="!plan">为成员设置交付要求，指定谁可以接收此前轮次的结论。关闭时沿用原有调度方式。</p>
+    <p v-if="!plan">为成员指定交付要求和接收来源，按依赖自动安排同批任务。关闭时沿用原有调度方式。</p>
     <template v-else>
-      <p>来源留空时独立执行。选中多位时，须全部完成交付且当前成员有权读取。交付要求会显示在协作记录里。</p>
+      <p>每批最多 8 项。无依赖的任务可并行执行，接收方在所有来源交付且有权读取后自动启动。交付要求会显示在协作记录里。</p>
       <div v-if="plan.length" class="rules">
         <div class="rule headings" aria-hidden="true">
           <span>成员及职责</span><span>交付要求</span><span>接收来自（最多 4 位）</span>

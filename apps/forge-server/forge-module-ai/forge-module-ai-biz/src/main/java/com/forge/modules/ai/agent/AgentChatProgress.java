@@ -56,7 +56,7 @@ public final class AgentChatProgress {
                 if (snapshot != null) {
                     for (String key : Set.of("status", "durationMs", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
                             "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval",
-                            "deliverable", "sources", "delivered")) {
+                            "deliverable", "sources", "delivered", "dependsOn", "parallelism")) {
                         data.put(key, snapshot.get(key));
                     }
                 }
@@ -124,6 +124,9 @@ public final class AgentChatProgress {
         if (!(source.get("round") instanceof Integer round) || round <= 0) return;
         if ("expert_pool".equals(node) || ("supervisor".equals(node) && source.get("assignment") == null)) {
             safe.put("round", round);
+            if ("expert_pool".equals(node) && source.get("parallelism") instanceof Integer limit && limit > 0) {
+                safe.put("parallelism", limit);
+            }
             return;
         }
         if (!(source.get("assignment") instanceof Integer assignment) || assignment <= 0) return;
@@ -137,16 +140,29 @@ public final class AgentChatProgress {
         if ("expert_report".equals(node) && source.get("delivered") instanceof Boolean delivered) {
             safe.put("delivered", delivered);
         }
-        // 仅复制先前轮次的分派坐标，不能原样透传包含结论、参数或其他标识的对象。
+        // 只接受当前批的正整数位置。旧记录没有依赖约定，不能推断同批来源。
+        var dependencies = new ArrayList<Integer>();
+        if (("supervisor".equals(node) || "expert_handoff".equals(node))
+                && source.get("dependsOn") instanceof List<?> slots && slots.size() <= TeamTaskPlan.BATCH_LIMIT) {
+            for (var item : slots) {
+                if (!(item instanceof Integer slot) || slot < 1 || slot > TeamTaskPlan.BATCH_LIMIT || slot.equals(assignment)
+                        || dependencies.contains(slot)) return;
+                dependencies.add(slot);
+            }
+            if (!dependencies.isEmpty()) safe.put("dependsOn", List.copyOf(dependencies));
+        }
+        // 同批交付与冻结的依赖须一一对应。只重建坐标，不能透传包含结论、参数或其他标识的对象。
         if ("expert_handoff".equals(node) && source.get("sources") instanceof List<?> refs && refs.size() <= 8) {
             var positions = new ArrayList<Map<String, Integer>>();
             for (var ref : refs) {
                 if (!(ref instanceof Map<?, ?> row) || !(row.get("round") instanceof Integer prior)
-                        || prior <= 0 || prior >= round || !(row.get("assignment") instanceof Integer slot)
-                        || slot <= 0 || slot > 8) return;
-                positions.add(Map.of("round", prior, "assignment", slot));
+                        || prior <= 0 || prior > round || !(row.get("assignment") instanceof Integer slot)
+                        || slot <= 0 || slot > TeamTaskPlan.BATCH_LIMIT || prior.equals(round) && !dependencies.remove(slot)) return;
+                var position = Map.of("round", prior, "assignment", slot);
+                if (positions.contains(position)) return;
+                positions.add(position);
             }
-            safe.put("sources", List.copyOf(positions));
+            if (dependencies.isEmpty()) safe.put("sources", List.copyOf(positions));
         }
         if ("expert_resume".equals(node) && source.get("approval") instanceof String decision
                 && ("APPROVED".equals(decision) || "REJECTED".equals(decision))) {

@@ -4,6 +4,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentEvents.TeamTask;
+import com.forge.modules.ai.agent.TeamTaskPlan;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.agent.kernel.AgentApprovalResumer;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
@@ -37,17 +38,14 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.time.Duration;
-import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 
 /**
@@ -56,7 +54,7 @@ import java.util.function.Consumer;
  * 并发度 forge.ai.agent.expert-parallelism）→ supervisor 循环 → summary（流式总结）。
  * 专家为运行时构建的子图（decide→approval→tools 循环→report），独立 checkpoint 线程
  * （run-{runId}-exp-{round}-{i}）：中断恢复时已完成专家凭 EXPERT_DONE 标记跳过重跑，
- * 被中断专家从子图检查点续跑——审批通过/驳回作用于该 run 全部待确认专家。
+ * 结构化分工按同批依赖逐项放行。审批只作用于本次冻结的中断位置，新解锁的成员单独提审。
  */
 @Slf4j
 @Component
@@ -270,6 +268,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     var rule = ctx.getTaskPlan().rule(asLong(dispatch.get("agentId")));
                     dispatch.put("round", task.round());
                     dispatch.put("assignment", task.assignment());
+                    var dependencies = TeamBatch.dependencies(ctx.getTaskPlan(), queue, i);
+                    dispatch.put(TeamBatch.DEPENDENCIES, dependencies);
+                    if (!dependencies.isEmpty()) payload.put(TeamBatch.DEPENDENCIES, dependencies);
                     dispatch.put("deliverable", rule.deliverable());
                     payload.put("deliverable", rule.deliverable());
                 }
@@ -411,9 +412,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                     .append("，最后一轮只做总结。已分派记录：").append(TeamHandoff.routingSummary(reports))
                     .append("""
 
-                    只输出一个 JSON 对象。先分派需要的前置成员。只有所有前置成员在更早轮次都已交付，才能分派接收方。
+                    只输出一个 JSON 对象。把相关的前置成员和接收方一起放入 calls，系统会自动并行执行独立任务，依次交接。
                     {"action":"dispatch","calls":[{"agent":"成员code","task":"具体任务"}]}
-                    每批最多八项互不依赖的任务，接收范围由系统决定，不要附加输入、工具参数或其他字段。
+                    每批最多八项。前置成员须在本批分派或已在此前轮次交付。不要重复分派已完成的工作，不要附加来源、工具参数或其他字段。
                     工作结束时输出 {"action":"final","answer":"请汇总已交付的结果"}，总结节点会读取可用汇报。
                     尚未分派过且可直接回答时，answer 必须给出最终答复。
                     """);
@@ -454,7 +455,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 boolean batch = node.path("calls").isArray() && node.path("calls").size() > 0;
                 if (structured) {
                     // 分派顺序决定检查点位置，禁止跳过非法行后悄悄改变编号，或接收模型伪造的输入来源。
-                    if (node.has("calls") && (!batch || node.path("calls").size() > TeamHandoff.MAX_INPUTS
+                    if (node.has("calls") && (!batch || node.path("calls").size() > TeamTaskPlan.BATCH_LIMIT
                             || node.propertyNames().stream().anyMatch(key -> !"action".equals(key) && !"calls".equals(key)))) {
                         return null;
                     }
@@ -509,18 +510,10 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
 
     // ========== 专家池节点（并行执行专家子图 + 中断聚合 + 恢复分类） ==========
 
-    /** 单个专家子图的执行结果 */
-    private record SubResult(Map<String, Object> report, String interruptDetail) {
-        boolean interrupted() {
-            return interruptDetail != null;
-        }
-    }
-
     private AsyncNodeAction<AgentGraphState> expertPoolNode(AgentGraphContext ctx) {
         return AsyncNodeAction.node_async(state -> {
             checkPlan(ctx, state);
-            List<?> queue = state.value(AgentGraphState.DISPATCH_QUEUE)
-                    .map(v -> (List<?>) v).orElse(List.of());
+            var queue = state.<List<Map<String, Object>>>value(AgentGraphState.DISPATCH_QUEUE).orElse(List.of());
             if (queue.isEmpty()) {
                 return Map.of();
             }
@@ -530,73 +523,29 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             long start = System.currentTimeMillis();
             // 专家并行执行期间会分配更多序号，收尾仍须关闭原来的专家池步骤。
             int poolSeq = ctx.nextSeq();
+            int parallelism = Math.max(1, agentProperties.getExpertParallelism());
             ctx.emit(AgentEvents.Type.STEP_START, NODE_EXPERT_POOL, "专家池", Map.of(
                     "seq", poolSeq, "experts", queue.size(), "round", round,
-                    "parallelism", Math.max(1, agentProperties.getExpertParallelism())));
+                    "parallelism", parallelism));
 
-            int parallelism = Math.max(1, agentProperties.getExpertParallelism());
-            Semaphore permits = new Semaphore(parallelism);
-            List<CompletableFuture<SubResult>> futures = new ArrayList<>();
-            // 子线程不继承 ThreadLocal 租户上下文，专家子图内查询依赖它——提交前快照传递
-            Long tenantSnapshot = ctx.getTenantId() == null ? TenantContextHolder.getTenantId() : ctx.getTenantId();
-            for (int i = 0; i < queue.size(); i++) {
-                Map<?, ?> dispatch = (Map<?, ?>) queue.get(i);
-                String threadKey = subThreadId(ctx.getRunId(), round, i);
-                // 恢复时由同一队列位置重建，兼容未写入展示字段的旧检查点。专家线程之间没有共享的当前任务。
-                var task = new TeamTask(round, i + 1, str(dispatch, "agentName"));
-                futures.add(CompletableFuture.supplyAsync(() -> {
-                    if (tenantSnapshot != null) {
-                        TenantContextHolder.setTenantId(tenantSnapshot);
-                    }
-                    try {
-                        long wait = ctx.limitWait(Duration.ofMinutes(EXPERT_SUBGRAPH_WAIT_MINUTES)).toNanos();
-                        if (!permits.tryAcquire(wait, TimeUnit.NANOSECONDS)) {
-                            throw new BusinessException(504, "Agent 专家等待超时");
-                        }
-                        try {
-                            ctx.remainingBudget();
-                            return runExpertSubgraph(ctx, dispatch, threadKey, approval, state, task);
-                        } finally {
-                            permits.release();
-                        }
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return null;
-                    } catch (Exception e) {
-                        // 恢复凭据或检查点异常不能降格成专家普通失败，否则会掩盖队列接手或工具状态不明。
-                        if (ctx.getApprovalToolJournal() != null && (AgentApprovalResumer.findCause(e, ApprovalToolJournal.UncertainResult.class)
-                                || AgentApprovalResumer.findCause(e, AgentApprovalQueue.LeaseLost.class)
-                                || AgentApprovalResumer.findCause(e, DataAccessException.class))) {
-                            throw new CompletionException(e);
-                        }
-                        log.error("专家子图执行失败 threadKey={}: {}", threadKey, e.getMessage(), e);
-                        // 主管仍可依据其他专家作答。单独标出该任务失败，异常正文不进入进度事件。
-                        ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "专家执行失败", task.stamp(Map.of(
-                                "seq", ctx.nextSeq(), "status", "FAILED")));
-                        return new SubResult(degradedReport(dispatch, ctx.structuredTeam()
-                                ? "成员执行失败，未取得交付" : "专家执行异常: " + e.getMessage()), null);
-                    } finally {
-                        if (tenantSnapshot != null) {
-                            TenantContextHolder.clear();
-                        }
-                    }
-                }, agentExecutor));
-            }
-            // 专家子图和排队时间共用父运行预算，旧子图不能开启新的完整限时。
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                    .orTimeout(ctx.limitWait(Duration.ofMinutes(EXPERT_SUBGRAPH_WAIT_MINUTES)).toNanos(), TimeUnit.NANOSECONDS).join();
-            // 已完成成员在审批恢复时通过完成标记合并，不能先行修改父图的历史列表。
+            Long tenant = ctx.getTenantId() == null ? TenantContextHolder.getTenantId() : ctx.getTenantId();
+            var edges = TeamBatch.verify(ctx.getTaskPlan(), queue);
+            var results = TeamBatch.run(edges, parallelism, agentExecutor,
+                    ctx.limitWait(Duration.ofMinutes(EXPERT_SUBGRAPH_WAIT_MINUTES)),
+                    (index, completed) -> AgentApprovalQueue.withTenant(tenant, () -> runAssignment(
+                            ctx, state, queue.get(index), round, index, approval, completed)));
+
+            // 原队列下标决定子图键、展示编号和汇报顺序，不能采用完成顺序。审批前不改变父图快照。
             var reports = new ArrayList<>(state.<List<Map<String, Object>>>value(AgentGraphState.AGENT_REPORTS)
                     .orElse(List.of()));
             List<String> interruptDetails = new ArrayList<>();
-            for (CompletableFuture<SubResult> future : futures) {
-                SubResult result = future.join();
+            for (int index = 0; index < results.size(); index++) {
+                var result = results.get(index);
                 if (result == null) {
-                    continue;
-                }
-                if (result.interrupted()) {
+                    saveWaiting(ctx, state, queue.get(index), subThreadId(ctx.getRunId(), round, index));
+                } else if (result.interrupted()) {
                     interruptDetails.add(result.interruptDetail());
-                } else if (result.report() != null) {
+                } else {
                     reports.add(result.report());
                 }
             }
@@ -604,20 +553,55 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (!interruptDetails.isEmpty()) {
                 String detail = String.join("\n\n", interruptDetails);
                 ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                        "seq", poolSeq, "status", "INTERRUPTED", "round", round,
+                        "seq", poolSeq, "status", "INTERRUPTED", "round", round, "parallelism", parallelism,
                         "output", "工具调用等待人工确认：" + detail));
                 throw new org.bsc.langgraph4j.GraphInterruptException(
                         RunnableConfig.builder().threadId("run-" + ctx.getRunId()).build(),
-                        "专家工具调用需要人工确认（通过/驳回作用于本轮全部待确认专家）：\n" + detail);
+                        "专家工具调用需要人工确认（本次决定仅适用于以下待确认专家）：\n" + detail);
             }
             ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_POOL, "专家池", Map.of(
-                    "seq", poolSeq, "status", "SUCCESS", "round", round,
+                    "seq", poolSeq, "status", "SUCCESS", "round", round, "parallelism", parallelism,
                     "calls", reports.size(), "durationMs", System.currentTimeMillis() - start));
             return Map.of(
                     AgentGraphState.AGENT_REPORTS, reports,
                     AgentGraphState.DISPATCH_QUEUE, new ArrayList<>(),
                     AgentGraphState.EXPERT_APPROVAL, "");
         });
+    }
+
+    /** 等待上游审批的分派仅保存未开始的子图入口。预览能逐项核实队列，但不会把它纳入本次审批。 */
+    private void saveWaiting(AgentGraphContext ctx, AgentGraphState state, Map<?, ?> dispatch, String thread) throws Exception {
+        var saver = ctx.subSaver(thread);
+        var config = RunnableConfig.builder().threadId(thread).build();
+        if (saver.get(config).isEmpty()) {
+            saver.put(config, Checkpoint.builder().nodeId(StateGraph.START).nextNodeId(NODE_EXPERT_DECIDE)
+                    .state(subInitialState(state, dispatch)).build());
+        }
+    }
+
+    /** 租约丢失或执行结果不明不能降格为普通失败。结构化分派的普通失败会保留，审批恢复时不重试。 */
+    private TeamBatch.Result runAssignment(AgentGraphContext ctx, AgentGraphState state, Map<?, ?> dispatch,
+                                           int round, int index, String approval, List<Map<String, Object>> completed) {
+        String threadKey = subThreadId(ctx.getRunId(), round, index);
+        var task = new TeamTask(round, index + 1, str(dispatch, "agentName"));
+        ctx.remainingBudget();
+        try {
+            return runExpertSubgraph(ctx, dispatch, threadKey, approval, state, task, completed);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            if (e instanceof InterruptedException || AgentApprovalResumer.findCause(e, ApprovalToolJournal.UncertainResult.class)
+                    || AgentApprovalResumer.findCause(e, AgentApprovalQueue.LeaseLost.class)
+                    || AgentApprovalResumer.findCause(e, DataAccessException.class)) {
+                throw new CompletionException(e);
+            }
+            log.error("专家子图执行失败 threadKey={}", threadKey, e);
+            var report = degradedReport(dispatch, ctx.structuredTeam()
+                    ? "成员执行失败，未取得交付" : "专家执行异常: " + e.getMessage());
+            if (ctx.structuredTeam()) ctx.subSaver(threadKey).markDone(threadKey, report);
+            ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "专家执行失败", task.stamp(Map.of(
+                    "seq", ctx.nextSeq(), "status", "FAILED")));
+            return new TeamBatch.Result(report, null);
+        }
     }
 
     /** 由外层检查点定位本轮子图，审批预览与执行恢复必须使用同一线程编号。 */
@@ -663,17 +647,19 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
      * 已有 EXPERT_DONE 标记 → 直接复用汇报；有检查点无标记 → 中断续跑（注入审批结论）；
      * 无检查点 → 全新执行。子图 END 后写 EXPERT_DONE 标记（含汇报，恢复依据）。
      */
-    private SubResult runExpertSubgraph(AgentGraphContext ctx, Map<?, ?> dispatch,
-                                        String threadKey, String approval, AgentGraphState outerState, TeamTask task) throws Exception {
+    private TeamBatch.Result runExpertSubgraph(AgentGraphContext ctx, Map<?, ?> dispatch,
+                                        String threadKey, String approval, AgentGraphState outerState, TeamTask task,
+                                        List<Map<String, Object>> completed) throws Exception {
         // 恢复分类
         var done = loadDoneReport(ctx, threadKey);
         if (done.isPresent()) {
             log.info("专家已完成（标记复用）threadKey={}", threadKey);
-            return new SubResult(done.get(), null);
+            return new TeamBatch.Result(done.get(), null);
         }
 
         // 构建子图
-        var handoff = ctx.structuredTeam() ? new TeamHandoff(ctx, outerState, asLong(dispatch.get("agentId")), task.round()) : null;
+        var handoff = ctx.structuredTeam() ? new TeamHandoff(ctx, outerState, asLong(dispatch.get("agentId")),
+                task.round(), dispatch, completed) : null;
         StateGraph<AgentGraphState> subGraph = buildExpertSubgraph(ctx, threadKey, task, handoff);
         MysqlCheckpointSaver saver = ctx.subSaver(threadKey);
         int maxSteps = asInt(dispatch.get("maxSteps"), 8);
@@ -693,11 +679,14 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             if (checkpoint.isEmpty()) {
                 input = GraphInput.args(subInitialState(outerState, dispatch));
             } else if (ctx.getApprovalToolJournal() == null) {
-                input = GraphInput.resume(("APPROVED".equals(approval) || "REJECTED".equals(approval))
+                // 刚解除依赖的成员只有入口检查点，不能继承上游的通过或驳回。
+                input = GraphInput.resume(NODE_EXPERT_APPROVAL.equals(checkpoint.get().getNextNodeId())
+                        && ("APPROVED".equals(approval) || "REJECTED".equals(approval))
                         ? Map.of(AgentGraphState.EXPERT_APPROVAL, approval) : Map.of());
             } else {
                 var targets = outerState.<Map<?, ?>>value(AgentGraphState.APPROVED_EXPERT_CHECKPOINTS).orElse(Map.of());
-                if (checkpoint.get().getId().equals(targets.get(threadKey))
+                if (NODE_EXPERT_APPROVAL.equals(checkpoint.get().getNextNodeId())
+                        && checkpoint.get().getId().equals(targets.get(threadKey))
                         && ("APPROVED".equals(approval) || "REJECTED".equals(approval))) {
                     app.updateState(config, Map.of(AgentGraphState.EXPERT_APPROVAL, approval));
                 }
@@ -719,7 +708,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             org.bsc.langgraph4j.GraphInterruptException interrupt = findInterrupt(e);
             if (interrupt != null) {
                 // 中断：已完成的其他子运行照常落标记，本专家恢复时从此处续跑
-                return new SubResult(null, "[" + report.get("agent") + "] " + interrupt.getMessage());
+                return new TeamBatch.Result(null, "[" + report.get("agent") + "] " + interrupt.getMessage());
             }
             throw e;
         }
@@ -728,7 +717,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
             // 框架吞掉中断异常正常收流（动态中断）：本专家待审批，不写完成标记
             String reason = saver.lastInterruptReason(config)
                     .orElseGet(() -> "工具调用需要人工确认（明细见决策步骤）");
-            return new SubResult(null, "[" + report.get("agent") + "] " + reason);
+            return new TeamBatch.Result(null, "[" + report.get("agent") + "] " + reason);
         }
         if (finalAnswer == null) {
             finalAnswer = "（专家未产出结论）";
@@ -741,7 +730,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                 "agentCode", report.get("agentCode")));
         if (handoff != null) payload.put("delivered", report.get("delivered"));
         ctx.emit(AgentEvents.Type.STEP_END, NODE_EXPERT_REPORT, "[" + report.get("agent") + "] 汇报", payload);
-        return new SubResult(report, null);
+        return new TeamBatch.Result(report, null);
     }
 
     /** 单专家子图：decide →（approval→）tools 循环 → report */
@@ -1243,6 +1232,9 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         Map<String, Object> report = new LinkedHashMap<>();
         if (dispatch.containsKey("deliverable")) {
             for (var key : List.of("agentId", "round", "assignment", "deliverable")) report.put(key, dispatch.get(key));
+            if (dispatch.containsKey(TeamBatch.DEPENDENCIES)) {
+                report.put(TeamBatch.DEPENDENCIES, dispatch.get(TeamBatch.DEPENDENCIES));
+            }
             report.put("delivered", false);
         }
         report.put("agent", str(dispatch, "agentName", str(dispatch, "agentCode")));
@@ -1266,7 +1258,7 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
                         return report instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
                     });
         } catch (RuntimeException e) {
-            if (ctx.getApprovalToolJournal() != null) throw e;
+            if (ctx.structuredTeam() || ctx.getApprovalToolJournal() != null) throw e;
             return java.util.Optional.empty();
         }
     }

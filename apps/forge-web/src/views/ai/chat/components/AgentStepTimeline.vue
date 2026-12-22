@@ -5,7 +5,7 @@
         <component :is="tracking ? Loading : Operation" />
       </el-icon>
       <span class="heading">{{ isTeam ? '团队协作' : '执行过程' }}</span>
-      <span class="summary" :class="{ waiting: state === 'WAITING', warn: state === 'FAILED' || (state === 'DONE' && failed) }"
+      <span class="summary" :class="{ waiting: state === 'WAITING', warn: state === 'FAILED' || (state === 'DONE' && hasIssues) }"
         aria-live="polite">{{ summary }}</span>
       <el-icon class="chevron" :class="{ open }" aria-hidden="true"><ArrowRight /></el-icon>
     </button>
@@ -71,14 +71,18 @@ const isTeam = computed(() => props.team || process.value.team)
 const manual = ref<boolean>()
 const tracking = computed(() => props.state === 'RUNNING' && !props.syncing && !props.snapshot)
 const failed = computed(() => props.steps.filter(step => step.state === 'FAILED').length)
+const hasIssues = computed(() => failed.value > 0 || process.value.blocked > 0)
 const visible = computed(() => props.steps.length || props.history || props.state !== 'DONE')
 const open = computed(() => manual.value ?? (props.snapshot || (props.history !== 'idle'
-  && (props.state !== 'DONE' || failed.value > 0 || props.history === 'error'))))
+  && (props.state !== 'DONE' || hasIssues.value || props.history === 'error'))))
 const active = (step: AgentStep) => tracking.value && step.state === 'RUNNING'
 const summary = computed(() => {
-  const { total, reported, waiting } = process.value
+  const { total, reported, waiting, dependent, blocked } = process.value
+  const blockedText = blocked ? ' · ' + blocked + ' 项阻塞' : ''
   if (props.syncing) return '正在同步执行记录'
-  if (props.state === 'WAITING' && waiting) return waiting + ' 项分派等待审批'
+  if (props.state === 'WAITING' && waiting) {
+    return waiting + ' 项分派等待审批' + (dependent ? ' · ' + dependent + ' 项等待依赖' : '') + blockedText
+  }
   if (props.state === 'WAITING') return '等待人工确认'
   if (props.snapshot && props.state === 'RUNNING') return '运行中 · 仅显示已归档步骤'
   if (tracking.value) {
@@ -89,13 +93,14 @@ const summary = computed(() => {
     const last = running[running.length - 1]
     return running.length > 1 ? running.length + ' 个步骤进行中' : last?.phase || last?.title || '正在处理'
   }
-  if (failed.value) return failed.value + ' 个步骤失败'
+  if (failed.value) return failed.value + ' 个步骤失败' + blockedText
   if (props.state === 'FAILED') return '本轮未能完成'
   if (props.history === 'error') return '步骤读取失败'
   if (props.steps.some(step => step.state === 'RUNNING' || step.state === 'UNKNOWN')) return '部分步骤缺少结果'
   if (!props.steps.length) return ''
   const tools = props.steps.filter(step => step.tool).length
-  if (total) return '已汇报 ' + reported + ' / ' + total + (tools ? ' · ' + tools + ' 次工具调用' : '')
+  if (total) return '已汇报 ' + reported + ' / ' + total + blockedText
+    + (tools ? ' · ' + tools + ' 次工具调用' : '')
   return props.steps.length + ' 步' + (tools ? ' · ' + tools + ' 次工具调用' : '')
 })
 function toggle() {

@@ -22,7 +22,7 @@ import static com.forge.modules.ai.agent.graph.SupervisorTeamGraph.asInt;
 import static com.forge.modules.ai.agent.graph.SupervisorTeamGraph.asLong;
 
 /**
- * 单次分派的只读交接。历史仅来自父图当前运行的检查点，不接受模型指定的运行、成员、坐标或正文。
+ * 单次分派的只读交接。历史来自本次运行的父图检查点和已完成子图，不接受模型指定的运行、成员、坐标或正文。
  * 子图和工具记录不复制上游结果。每次构造模型请求及审批恢复时按原坐标重查可读性。
  */
 final class TeamHandoff {
@@ -33,28 +33,43 @@ final class TeamHandoff {
     private final TeamTaskRule rule;
     private final List<Map<String, Object>> history;
     private final int round;
-    private final boolean concurrentSource;
+    private final List<?> dependencies;
+    private final boolean legacyConflict;
 
     TeamHandoff(AgentGraphContext ctx, AgentGraphState outer, long agentId, int round) {
+        this(ctx, outer, agentId, round, Map.of(), List.of());
+    }
+
+    /** 按分派冻结的编号选择本批输入。旧版在途队列没有编号，仍禁止同轮读取。 */
+    TeamHandoff(AgentGraphContext ctx, AgentGraphState outer, long agentId, int round,
+                Map<?, ?> dispatch, List<Map<String, Object>> completed) {
         this.ctx = ctx;
         this.rule = ctx.getTaskPlan().rule(agentId);
-        this.history = outer.<List<Map<String, Object>>>value(AgentGraphState.AGENT_REPORTS).orElse(List.of());
+        var records = new ArrayList<>(outer.<List<Map<String, Object>>>value(AgentGraphState.AGENT_REPORTS).orElse(List.of()));
+        records.addAll(completed);
+        this.history = List.copyOf(records);
         this.round = round;
-        // 上游在同一批次重新执行时，其旧结论已过期。不能因线程完成的先后顺序改变输入。
-        this.concurrentSource = outer.<List<Map<String, Object>>>value(AgentGraphState.DISPATCH_QUEUE)
+        this.dependencies = slots(dispatch);
+        this.legacyConflict = !dispatch.containsKey(TeamBatch.DEPENDENCIES)
+                && outer.<List<Map<String, Object>>>value(AgentGraphState.DISPATCH_QUEUE)
                 .orElse(List.of()).stream().anyMatch(item -> rule.inputAgentIds().contains(asLong(item.get("agentId"))));
+    }
+
+    private static List<?> slots(Map<?, ?> record) {
+        return record.get(TeamBatch.DEPENDENCIES) instanceof List<?> value ? value : List.of();
     }
 
     /** 只在初次领取或输入失效时生成交接步骤。回放使用位置，不记录交接内容。 */
     boolean receive(TeamTask task, boolean first) {
         if (rule.inputAgentIds().isEmpty()) return true;
-        var sources = concurrentSource ? null : sources(rule, round);
+        var sources = legacyConflict ? null : sources(rule, round, dependencies);
         boolean valid = sources != null && readable(sources);
         if (first || !valid) {
             var refs = sources == null ? List.of() : sources.stream().map(report -> Map.of(
                     "round", report.get("round"), "assignment", report.get("assignment"))).toList();
             ctx.emit(AgentEvents.Type.STEP_END, NODE, "接收前置交付", task.stamp(Map.of(
-                    "seq", ctx.nextSeq(), "status", valid ? "SUCCESS" : "SKIPPED", "sources", refs)));
+                    "seq", ctx.nextSeq(), "status", valid ? "SUCCESS" : "SKIPPED", "sources", refs,
+                    TeamBatch.DEPENDENCIES, dependencies)));
         }
         return valid;
     }
@@ -76,21 +91,23 @@ final class TeamHandoff {
 
     /** 同一分派可能连续提审；调用工具前同样不能使用已经撤销的输入。 */
     List<Map<String, Object>> requireReadable() {
-        var sources = concurrentSource ? null : sources(rule, round);
+        var sources = legacyConflict ? null : sources(rule, round, dependencies);
         if (sources == null || !readable(sources)) throw new BusinessException(403, "前置交付缺失或接收权限已变更");
         return sources;
     }
 
-    /** 每个来源取严格早于本项的最近一轮，保留同一成员的全部并行分派。任何一项缺失均不能回退旧结果。 */
-    private List<Map<String, Object>> sources(TeamTaskRule target, int before) {
+    /** 本批已分派的来源必须全部到齐，禁止回退旧轮次。未重派的来源仍取此前最近一轮的全部交付。 */
+    private List<Map<String, Object>> sources(TeamTaskRule target, int before, List<?> required) {
         var selected = new ArrayList<Map<String, Object>>();
+        var remaining = new HashSet<>(required);
         for (long source : target.inputAgentIds()) {
             int latest = 0;
             var matches = new ArrayList<Map<String, Object>>();
             for (var report : history) {
                 if (!Long.valueOf(source).equals(asLong(report.get("agentId")))) continue;
                 int position = asInt(report.get("round"), 0);
-                if (position <= 0 || position >= before || position < latest) continue;
+                if (position <= 0 || position > before || position < latest) continue;
+                if (position == before && !remaining.remove(report.get("assignment"))) continue;
                 if (position > latest) matches.clear();
                 latest = position;
                 matches.add(report);
@@ -98,7 +115,7 @@ final class TeamHandoff {
             if (matches.isEmpty() || selected.size() + matches.size() > MAX_INPUTS) return null;
             selected.addAll(matches);
         }
-        return selected;
+        return remaining.isEmpty() ? selected : null;
     }
 
     /** 沿依赖逐层检查真实来源。多级交接不能借中间成员绕过工具白名单、审批或个人文档绑定。 */
@@ -138,7 +155,7 @@ final class TeamHandoff {
             registry.checkReplay(name, ctx.toolContext());
             if (DocumentSearchTool.CODE.equals(name) && !hasEvidence(registry, report)) return false;
         }
-        var parents = sources(ctx.getTaskPlan().rule(agentId), position);
+        var parents = sources(ctx.getTaskPlan().rule(agentId), position, slots(report));
         if (parents == null) return false;
         for (var parent : parents) if (!readable(parent, reader, checked)) return false;
         return true;

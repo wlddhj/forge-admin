@@ -27,13 +27,24 @@ describe('团队分工与交接', () => {
     expect(checkTaskPlan(after, 5).error).toContain('离队')
   })
 
-  it('计算最长依赖链加总结轮，拒绝循环、自引用和重复来源', () => {
-    expect(checkTaskPlan(rules, 4)).toEqual({ minimum: 4 })
-    expect(checkTaskPlan(rules, 3).error).toContain('4 轮')
+  it('同批多级依赖只占一次分派，长链预留总结轮，拒绝循环、自引用和重复来源', () => {
+    expect(checkTaskPlan(rules, 2)).toEqual({ minimum: 2 })
+    const chain = Array.from({ length: 9 }, (_, i) => ({
+      agentId: i + 1, inputAgentIds: i ? [i] : [], deliverable: '统计'
+    }))
+    expect(checkTaskPlan(chain, 2).error).toContain('3 轮')
     expect(checkTaskPlan([{ ...rules[0], inputAgentIds: [3] }, ...rules.slice(1)], 5).error).toContain('循环')
     for (const inputs of [[1], [2, 2]]) {
       expect(checkTaskPlan([{ ...rules[0], inputAgentIds: inputs }, ...rules.slice(1)], 5).error).toContain('其他成员')
     }
+  })
+
+  it('分支汇合按实际必需的成员数估算轮次，共享来源只计一次', () => {
+    const inputs = [[], [], [], [], [], [], [1, 2, 3], [4, 5, 6], [7, 8]]
+    const plan = inputs.map((inputAgentIds, i) => ({ agentId: i + 1, deliverable: '统计', inputAgentIds }))
+    expect(checkTaskPlan(plan, 2).error).toContain('3 轮')
+    plan[7].inputAgentIds = [3, 4, 5]
+    expect(checkTaskPlan(plan.reverse(), 2)).toEqual({ minimum: 2 })
   })
 
   it('编辑分工独立于列表快照，保存使用 Agent 编号，关闭后显式清空配置', async () => {
@@ -47,11 +58,11 @@ describe('团队分工与交接', () => {
     await wrapper.vm.open(team)
     await flushPromises()
     const editor = wrapper.get('.plan-editor')
-    expect(editor.get('.rounds').text()).toContain('4 轮')
+    expect(editor.get('.rounds').text()).toContain('2 轮')
     await editor.findAll('input.el-input__inner')[1].setValue('复核分布')
     editor.findAllComponents(ElSelect)[2].vm.$emit('update:modelValue', [1])
     await flushPromises()
-    expect(editor.get('.rounds').text()).toContain('3 轮')
+    expect(editor.get('.rounds').text()).toContain('2 轮')
     const save = wrapper.get('button.el-button--primary:not(.is-plain)')
     await save.trigger('click')
     await flushPromises()

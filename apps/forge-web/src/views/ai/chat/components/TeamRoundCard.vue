@@ -3,6 +3,9 @@
     <header>
       <strong>{{ round.tasks.length ? '第 ' + round.round + ' 轮 · 主管分派' : '主管调度' }}</strong>
       <span v-if="round.supervisor?.state === 'SKIPPED'" class="warn">已提前收束</span>
+      <span v-if="round.tasks.length > 1 && round.pool?.parallelism" class="limit">
+        并行上限 {{ round.pool.parallelism }}
+      </span>
       <span v-if="round.tasks.length" class="count">
         已汇报 {{ reported }} / {{ round.tasks.length }}
       </span>
@@ -18,6 +21,7 @@
             <strong>{{ task.name }}</strong>
             <span v-if="task.deliverable" class="deliverable">{{ task.deliverable }}</span>
             <span v-if="task.received?.length" class="received">接收自 {{ task.received.join('、') }}</span>
+            <span v-else-if="task.dependsOn?.length" class="dependency">{{ dependencyText(task) }}</span>
           </span>
           <span v-if="task.tools" class="tool-count">{{ task.tools }} 次工具调用</span>
           <span class="outcome" :class="tone(task)">{{ description(task) }}</span>
@@ -60,26 +64,33 @@ const ended = (task: TeamAssignment) => last(task)?.node === 'expert_report'
 const active = (task: TeamAssignment, step: AgentStep) => props.tracking && !ended(task) && step.state === 'RUNNING'
 const elapsed = (step: AgentStep) => Math.max(0, Math.floor((props.now - step.since) / 1000))
 const pending = (task: TeamAssignment) => last(task)?.node === 'expert_approval'
+const dependencyText = (task: TeamAssignment) => {
+  const waiting = task.waitingFor?.length && !task.blocked && !task.skipped && (props.tracking || props.waiting)
+  const slots = waiting ? task.waitingFor : task.dependsOn
+  return (waiting ? '等待交付 ' : '依赖 ') + slots?.map(slot => '#' + slot).join('、')
+}
 const expanded = (task: TeamAssignment) => !!task.steps.length && (manual[task.number]
   ?? (task.failed || task.rejected || last(task)?.delivered === false || pending(task) || (props.tracking && !ended(task))))
 
 // 成员可能在工具失败后仍交付汇报，必须同时保留两种结果。断线与终态均不能继续显示执行中。
 function description(task: TeamAssignment) {
   if (task.rejected) return '审批驳回'
+  if (task.blocked) return '已阻塞'
   if (task.skipped) return '已跳过'
   if (last(task)?.delivered === false) return '未形成交付'
   if (task.reported) return task.failed ? '已汇报 · 工具失败' : '已汇报'
   if (ended(task)) return '执行失败'
   if (pending(task)) return props.waiting || props.tracking ? '等待审批' : '已申请审批'
+  if (task.waitingFor?.length && (props.tracking || props.waiting)) return '等待依赖'
   if (!props.tracking) return '暂无汇报记录'
-  if (!task.steps.length) return '已分派'
+  if (!task.steps.length) return props.round.pool?.parallelism ? '排队中' : '已分派'
   if (task.steps.some(step => step.tool && active(task, step))) return '调用工具中'
   if (last(task)?.approval === 'APPROVED') return '审批通过，继续执行'
   return '分析中'
 }
 function tone(task: TeamAssignment) {
   if (task.failed) return 'failed'
-  if (task.rejected || last(task)?.delivered === false || pending(task)) return 'warn'
+  if (task.rejected || task.blocked || last(task)?.delivered === false || pending(task)) return 'warn'
   if (task.reported) return 'ok'
   return props.tracking && !task.skipped ? 'running' : ''
 }
@@ -92,6 +103,7 @@ function activity(task: TeamAssignment, step: AgentStep) {
   if (step.node === 'expert_report') {
     if (step.state === 'FAILED') return '专家执行'
     if (task.rejected) return '已向主管反馈驳回结果'
+    if (task.blocked) return '未执行，已向主管反馈'
     if (task.skipped) return '已向主管反馈跳过原因'
     if (step.delivered === false) return '结论缺失、超长或工具未成功，无法交接'
     return '汇报给主管'
@@ -105,7 +117,7 @@ function activity(task: TeamAssignment, step: AgentStep) {
 header, .task-head, .event { display: flex; align-items: center; gap: 4px 10px; }
 header { min-height: 20px; flex-wrap: wrap; }
 strong { font-weight: 550; color: var(--el-text-color-primary); }
-.count, small, .tool-count, .ordinal { font-size: 12px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
+.count, small, .tool-count, .ordinal, .limit { font-size: 12px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; }
 .count, small { margin-left: auto; }
 .assignments {
   margin: 8px 0 2px;
@@ -130,7 +142,8 @@ strong { font-weight: 550; color: var(--el-text-color-primary); }
 }
 .ordinal { color: var(--el-text-color-regular); }
 .member { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.deliverable, .received { display: block; font-size: 12px; line-height: 1.55; margin-top: 2px; }
+.deliverable, .received, .dependency { display: block; font-size: 12px; line-height: 1.55; margin-top: 2px; }
+.dependency { color: var(--el-text-color-secondary); }
 .deliverable { color: var(--el-text-color-regular); }
 .received { color: var(--el-color-primary-dark-2); }
 .outcome { font-size: 12px; }
