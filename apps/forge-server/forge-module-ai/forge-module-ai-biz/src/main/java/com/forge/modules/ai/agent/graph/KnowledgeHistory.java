@@ -17,6 +17,14 @@ import java.util.regex.Pattern;
 record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence, List<String> labels) {
     private static final Pattern LABEL = Pattern.compile("\\[D\\d+:[a-zA-Z]+:\\d+-\\d+]");
 
+    /** 团队以分派编号传递结论。文档定位符由服务端单独核验和附加，不让下游或总结模型猜测行号。 */
+    static String deliveryText(String text) {
+        if (!text.contains("[D")) return text;
+        String body = LABEL.matcher(text).replaceAll("").strip();
+        String suffix = "\n\n检索来源";
+        return body.endsWith(suffix) ? body.substring(0, body.length() - suffix.length()).strip() : body;
+    }
+
     /** 外部工具调用无论成功或失败都结束本轮工具规划，防止外部文本驱动新的调用。 */
     static boolean hasExternal(AgentGraphState state) {
         List<?> history = state.value(AgentGraphState.TOOL_HISTORY).map(v -> (List<?>) v).orElse(List.of());

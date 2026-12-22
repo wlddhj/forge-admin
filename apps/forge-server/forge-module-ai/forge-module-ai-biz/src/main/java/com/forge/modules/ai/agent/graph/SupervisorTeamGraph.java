@@ -616,6 +616,18 @@ public class SupervisorTeamGraph implements AgentGraphDefinition {
         return "run-" + runId + "-exp-" + round + "-" + index;
     }
 
+    /** 展示或确认团队工具前按执行时的规则核对分工、沿用证据及同批和跨轮上游，不产生步骤或模型调用。 */
+    public static void verifyApprovalInputs(AgentGraphContext ctx, AgentGraphState outer,
+                                            List<Map<String, Object>> completed, Map<?, ?> dispatch) {
+        checkPlan(ctx, outer);
+        if (!ctx.structuredTeam()) return;
+        TeamRecovery.authorize(ctx, outer);
+        var queue = outer.<List<Map<String, Object>>>value(AgentGraphState.DISPATCH_QUEUE).orElseThrow();
+        TeamBatch.verify(ctx.getTaskPlan(), queue);
+        int round = outer.<Integer>value(AgentGraphState.EXPERT_ROUND).orElseThrow();
+        new TeamHandoff(ctx, outer, asLong(dispatch.get("agentId")), round, dispatch, completed).requireReadable();
+    }
+
     /** 冻结外层审批所覆盖的专家检查点，使中途再次中断的专家必须等待新的审批。 */
     public static Map<String, String> approvalTargets(AgentGraphContext ctx, AgentGraphState outer) {
         var targets = new LinkedHashMap<String, String>();

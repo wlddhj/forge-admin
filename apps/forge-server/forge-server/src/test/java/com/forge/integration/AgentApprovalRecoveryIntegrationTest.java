@@ -11,6 +11,7 @@ import com.forge.framework.localcache.LocalCaches;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.framework.tenant.core.db.TenantDatabaseInterceptor;
+import com.forge.framework.web.config.JacksonConfig;
 import com.forge.framework.web.websocket.NotificationService;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentJson;
@@ -165,7 +166,7 @@ import static org.mockito.Mockito.when;
 class AgentApprovalRecoveryIntegrationTest {
     private static final long TENANT = 7L;
     private static final long USER = 71L;
-    private final JsonMapper json = JsonMapper.builder().build();
+    private final JsonMapper json = applicationMapper();
     private final LlmClient llm = mock(LlmClient.class);
     private final AgentTaskActor actor = mock(AgentTaskActor.class);
     private final AtomicInteger toolCalls = new AtomicInteger();
@@ -198,6 +199,13 @@ class AgentApprovalRecoveryIntegrationTest {
     private AiAgentTeamMemberMapper roles;
     private String failingNode;
     private final AtomicBoolean failCheckpointOnce = new AtomicBoolean();
+
+    /** 与正式服务使用相同的步骤归档格式，尤其是文档编号等 Long 字段会被写成字符串。 */
+    private static JsonMapper applicationMapper() {
+        var builder = JsonMapper.builder();
+        new JacksonConfig().forgeJacksonCustomizer().customize(builder);
+        return builder.build();
+    }
 
     @BeforeEach
     void setup() throws Exception {
@@ -324,7 +332,7 @@ class AgentApprovalRecoveryIntegrationTest {
         var policy = new AgentAccessPolicy(bindings, documents, roles, tenants, identities);
         tools = new ToolRegistry(List.of(new TestTool(), new DocumentSearchTool(documents)), null, identities, policy);
         chatApprovals = new AgentChatApprovalService(inbox, todos,
-                new AgentApprovalPreview(checkpoints, configs, teams, tools), identities);
+                new AgentApprovalPreview(checkpoints, configs, teams, members, tools), identities);
         var catalog = new AgentToolCatalogService(tools, new AgentCatalog(List.of(), configs, json),
                 mock(AiAgentConfigService.class), json);
         access = new AgentAccessService(tenants, bindings, configs, documents, policy, catalog);
@@ -1144,6 +1152,8 @@ class AgentApprovalRecoveryIntegrationTest {
         assertFalse(events.toString().contains("原始检索结论") || events.toString().contains("teamReceipt"));
         assertTrue(prompts.getLast().contains("接收方已分析") && prompts.getLast().contains("1.2"));
         assertFalse(prompts.getLast().contains("内部任务") || prompts.getLast().contains("仅供核验"));
+        assertFalse(prompts.getLast().contains("[D1:"));
+        assertTrue(run.getFinalAnswer().contains("[D1:"));
         var frames = inbox.getChatProgress(run.getId());
         var summary = frames.stream().filter(frame -> "summary".equals(frame.node())).findFirst().orElseThrow();
         assertEquals(2, summary.data().get("conclusions"));
@@ -1192,6 +1202,25 @@ class AgentApprovalRecoveryIntegrationTest {
         UserContext.get().setUserId(USER);
         TenantContextHolder.setTenantId(TENANT + 1);
         assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(run.getId())).getCode());
+    }
+
+    /** 兼容数字编号的旧步骤。编号格式错误时只隐藏关联判断，不能借宽松类型转换恢复证据。 */
+    @Test
+    void teamSourcesAcceptArchivedNumericIdsButRejectMalformedText() {
+        var run = runSynthesis(new CopyOnWriteArrayList<>(), false);
+        String read = "SELECT step_output FROM ai_agent_run_step WHERE run_id=? AND tool_name='document_search'";
+        String update = "UPDATE ai_agent_run_step SET step_output=? WHERE run_id=? AND tool_name='document_search'";
+        String raw = jdbc.queryForObject(read, String.class, run.getId());
+        String id = "\"documentId\":\"1\"";
+        assertTrue(raw.contains(id));
+        assertFalse(sources.read(run.getId()).restricted());
+        jdbc.update(update, raw.replace(id, "\"documentId\":1"), run.getId());
+        assertFalse(sources.read(run.getId()).restricted());
+        jdbc.update(update, raw.replace(id, "\"documentId\":\"01\""), run.getId());
+        var view = sources.read(run.getId());
+        assertTrue(view.restricted());
+        assertEquals(2, view.teamResult().hidden());
+        assertEquals("独立建议", view.teamResult().findings().getFirst().text());
     }
 
     @Test
@@ -1328,6 +1357,58 @@ class AgentApprovalRecoveryIntegrationTest {
         assertTrue(recovered.teamResult().missing().isEmpty(), recovered.toString());
         assertEquals(1, recovered.tools().size());
         assertEquals(id.toString(), recovered.retryOfRunId());
+    }
+
+    /** 恢复跨轮交接后，即使待审批的工具仍获授权，也要在展示及提交时重新核对原运行的文档来源。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void recoveryReviewRejectsRevokedEvidenceBeforeApproval(boolean revokeOwner) {
+        structuredTeam();
+        seedKnowledge();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:approve", "ai:agent:reject",
+                "ai:agent:knowledge", "ai:document:query");
+        long upstream = TeamTaskPlan.read(team).rules().getFirst().agentId();
+        access.updateKnowledge(upstream, new KnowledgeUpdate(0, List.of(1L)));
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        var searches = new AtomicInteger();
+        var retries = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String prompt = inv.<ChatRequest>getArgument(0).getContent();
+            if (prompt.contains("团队专家清单")) return response(switch (supervisorCalls.incrementAndGet()) {
+                case 1 -> """
+                        {"action":"dispatch","calls":[{"agent":"upstream","task":"查证"},
+                        {"agent":"upstream","task":"补充口径"}]}
+                        """;
+                case 2 -> """
+                        {"action":"dispatch","agent":"approval-test","task":"复核"}
+                        """;
+                default -> "{\"action\":\"final\",\"answer\":\"汇总\"}";
+            });
+            if (prompt.startsWith("upstream") && prompt.contains("补充口径")) {
+                if (retries.incrementAndGet() == 1) throw new BusinessException(504, "超时");
+                return response("{\"action\":\"final\",\"answer\":\"补充说明\"}");
+            }
+            if (prompt.startsWith("upstream")) return response(searches.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"document_search\",\"args\":{\"keyword\":\"证据\"}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"原交付\"}");
+            return response("{\"action\":\"tool\",\"calls\":[{\"tool\":\"approval_read\",\"args\":{}}]}");
+        });
+        var original = runner.runTeamStream(team, 176L, USER, "CONVERSATION", "核对", null, event -> {});
+        var plan = sources.requireRecovery(original.getId(), 176L, team, "核对", List.of("1.2"));
+        var id = runner.recoverTeam(plan, team, event -> {}).getId();
+        var before = chatApprovals.review(id);
+        assertTrue(before.canApprove(), before.toString());
+        var stale = new Decision(pending(id).getId(), before.version(), true, null);
+        access.updateKnowledge(revokeOwner ? upstream : config.getId(), new KnowledgeUpdate(1, List.of()));
+        var after = chatApprovals.review(id);
+        assertTrue(after.unavailable() && after.calls().isEmpty() && !after.canApprove() && after.canReject());
+        assertEquals(409, assertThrows(BusinessException.class, () ->
+                transaction.executeWithoutResult(tx -> chatApprovals.decide(id, stale))).getCode());
+        assertEquals(stale.todoId(), pending(id).getId());
+        assertNull(resumeRows.selectById(stale.todoId()));
+        assertEquals(0, toolCalls.get());
+        assertEquals(2, searches.get());
+        assertEquals(2, retries.get());
     }
 
     /** 总结失败、成员决策失败两条路径都不能重新检索。回看沿用原步骤，撤权后不再展示衍生结论。 */

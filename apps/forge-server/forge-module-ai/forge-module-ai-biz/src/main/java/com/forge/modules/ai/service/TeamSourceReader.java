@@ -20,6 +20,7 @@ import com.forge.modules.ai.entity.AiAgentTeam;
 import com.forge.modules.ai.entity.AiAgentTeamMember;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -51,11 +52,21 @@ final class TeamSourceReader {
         var docs = new ArrayList<DocumentSearchTool.Citation>();
         if (DocumentSearchTool.CODE.equals(name)) {
             for (var item : data.path("citations")) {
-                docs.add(AgentJson.readResult(item.toString(), DocumentSearchTool.Citation.class));
+                docs.add(archivedCitation(item));
             }
             require(docs.size() == tool.citations().size());
         }
         calls.computeIfAbsent(ref, ignored -> new ArrayList<>()).add(new Call(tool, name, docs));
+    }
+
+    /** 应用的 Long 序列化器把文档编号存为十进制字符串。仅兼容该字段，坐标和指纹仍按原协议严格解析。 */
+    private static DocumentSearchTool.Citation archivedCitation(JsonNode item) {
+        if (item instanceof ObjectNode fields && fields.path("documentId").isString()) {
+            String id = fields.path("documentId").stringValue();
+            require(id.matches("[1-9][0-9]{0,18}"));
+            item = fields.deepCopy().put("documentId", Long.parseLong(id));
+        }
+        return AgentJson.readResult(item.toString(), DocumentSearchTool.Citation.class);
     }
 
     /** 旧步骤没有索引时保留旧来源。存在索引时必须匹配唯一总结、成员版本和确切的最终回答。 */

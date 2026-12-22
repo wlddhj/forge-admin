@@ -57,6 +57,23 @@ class TeamSummaryTest {
     }
 
     @Test
+    void excludesInlineCoordinatesWithoutLosingIndependentFindingsOrServerVerifiedConflicts() {
+        var input = summary("北辰仓库存：120件。\n\n检索来源 [D7:content:1-3]", "北辰仓库存：100件。", "复盘建议");
+        assertFalse(input.prompt().contains("检索来源") || input.prompt().contains("D7:content"));
+        var result = input.finish("""
+                {"conclusions":[{"text":"伪造依据 [D7:content:1-3]","sources":["1.1"]},
+                  {"text":"应安排复盘","sources":["1.3"]}],
+                 "conflicts":[{"text":"伪造位置 D7:content:1-3","sources":["1.1","1.2"]},
+                  {"text":"伪造分派 ref 1.2","sources":["1.1","1.2"]}]}
+                """);
+        assertFalse(result.answer().contains("伪造") || result.receipt().unlinked());
+        assertTrue(result.answer().contains("应安排复盘") && result.answer().contains("120件 和 100件"));
+        assertEquals(2, result.receipt().findings().size());
+        assertEquals(List.of("1.3"), result.receipt().findings().getFirst().sources());
+        assertEquals(List.of("1.1", "1.2"), result.receipt().findings().getLast().sources());
+    }
+
+    @Test
     void rejectsInventedDuplicateMissingOrUntrustedCoordinatesWithoutRenderingModelJson() {
         var input = summary("有效", "", "另一路");
         for (String candidate : List.of(

@@ -14,6 +14,7 @@ import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.entity.AiModelConfig;
 import lombok.Data;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +89,19 @@ public class AgentGraphContext {
     /** 仅显式启用结构化分工的团队需要校验跨轮交接。 */
     public boolean structuredTeam() {
         return !taskPlan.rules().isEmpty();
+    }
+
+    /** 运行、审批预览和换节点恢复共用同一套分工与成员授权。每次新建上下文，禁止沿用上次核验的工具范围。 */
+    void bindTeam(AiAgentTeam current, List<AiAgentTeamMember> members, ToolExecutionContext caller) {
+        team = current;
+        teamMembers = members;
+        taskPlan = TeamTaskPlan.open(current, members);
+        taskPlanVersion = taskPlan.version(members);
+        var scopes = new HashMap<Long, ToolRegistry>();
+        for (var member : members) {
+            scopes.put(member.getAgentId(), toolRegistry.forAgent(member.getAgentId(), current.getId(), caller));
+        }
+        teamTools = Map.copyOf(scopes);
     }
 
     /** run 级配置缓存（Agent/模型配置整 run 复用，消灭循环内查库） */

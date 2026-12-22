@@ -13,9 +13,11 @@ import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.dto.agent.ChatApprovalDtos.Call;
 import com.forge.modules.ai.entity.AiAgentCheckpoint;
 import com.forge.modules.ai.entity.AiAgentRun;
+import com.forge.modules.ai.entity.AiAgentTeamMember;
 import com.forge.modules.ai.mapper.AiAgentCheckpointMapper;
 import com.forge.modules.ai.mapper.AiAgentConfigMapper;
 import com.forge.modules.ai.mapper.AiAgentTeamMapper;
+import com.forge.modules.ai.mapper.AiAgentTeamMemberMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -24,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 /** 只读还原即将恢复的调用。禁止从待办自由文本、模型原文或历史步骤猜测审批范围。 */
@@ -39,6 +42,7 @@ public class AgentApprovalPreview {
     private final AiAgentCheckpointMapper checkpoints;
     private final AiAgentConfigMapper configs;
     private final AiAgentTeamMapper teams;
+    private final AiAgentTeamMemberMapper members;
     private final ToolRegistry registry;
 
     /** stamps 只参与版本计算，不对外返回。空 calls 表示无法完整核实，不能只批准一部分。 */
@@ -75,6 +79,15 @@ public class AgentApprovalPreview {
             int round = ((Number) state.getOrDefault(AgentGraphState.EXPERT_ROUND, 0)).intValue();
             var queue = (List<?>) state.get(AgentGraphState.DISPATCH_QUEUE);
             var base = registry.legacyRun(caller);
+            var outer = new AgentGraphState(state);
+            var ctx = new AgentGraphContext(AgentGraphRunner.virtualTeamConfig(team), Map.of(), base,
+                    event -> { throw new IllegalStateException("审批核验不能执行任务"); }, new AtomicInteger());
+            ctx.setTenantId(caller.tenantId());
+            ctx.setInvocationScope(caller);
+            ctx.bindTeam(team, members.selectList(new LambdaQueryWrapper<AiAgentTeamMember>()
+                    .eq(AiAgentTeamMember::getTeamId, team.getId())
+                    .eq(run.getTenantId() != null, AiAgentTeamMember::getTenantId, run.getTenantId())), caller);
+            var completed = ctx.structuredTeam() ? completed(run, round, queue) : List.<Map<String, Object>>of();
             // 只检查外层本轮分派对应的子图，不能把已完成专家或上轮检查点加入本次审批。
             for (int i = 0; i < queue.size(); i++) {
                 // 恢复时沿用的原报告只有完成标记，没有可恢复的决策或待审批子图。
@@ -85,15 +98,39 @@ public class AgentApprovalPreview {
                 var dispatch = (Map<?, ?>) inner.get(SupervisorTeamGraph.SUB_DISPATCH);
                 long agentId = ((Number) dispatch.get("agentId")).longValue();
                 var agent = configs.selectById(agentId);
-                require(agent != null && Integer.valueOf(1).equals(agent.getStatus())
+                require(ctx.getTeamTools().containsKey(agentId) && agent != null && Integer.valueOf(1).equals(agent.getStatus())
                         && agent.getAgentCode().equals(dispatch.get("agentCode"))
                         && dispatch.equals(queue.get(i)));
                 batch.stamps().add(sub.getCheckpointId());
-                append(batch, inner, base.forAgent(agentId, run.getTeamId(), caller), dispatch, null);
+                SupervisorTeamGraph.verifyApprovalInputs(ctx, outer, completed, dispatch);
+                append(batch, inner, ctx.toolsFor(agentId), dispatch, null);
             }
         }
         require(!batch.calls().isEmpty());
         return batch;
+    }
+
+    /** 暂停时父图只收录此前轮次。同批已交付的来源只认本轮分派对应的完成标记，不能拿其他分支补位。 */
+    private List<Map<String, Object>> completed(AiAgentRun run, int round, List<?> queue) {
+        require(round > 0 && !queue.isEmpty());
+        var threads = new ArrayList<String>();
+        for (int i = 0; i < queue.size(); i++) threads.add(SupervisorTeamGraph.subThreadId(run.getId(), round, i));
+        var markers = checkpoints.selectList(new LambdaQueryWrapper<AiAgentCheckpoint>()
+                .select(AiAgentCheckpoint::getThreadId, AiAgentCheckpoint::getState)
+                .eq(AiAgentCheckpoint::getRunId, run.getId())
+                .eq(run.getTenantId() != null, AiAgentCheckpoint::getTenantId, run.getTenantId())
+                .eq(AiAgentCheckpoint::getCheckpointId, MysqlCheckpointSaver.DONE_MARKER_ID)
+                .in(AiAgentCheckpoint::getThreadId, threads));
+        var reports = new ArrayList<Map<String, Object>>();
+        for (var marker : markers) {
+            int slot = threads.indexOf(marker.getThreadId());
+            var report = MysqlCheckpointSaver.fromJson(marker.getState());
+            require(slot >= 0 && Integer.valueOf(round).equals(report.get("round"))
+                    && Integer.valueOf(slot + 1).equals(report.get("assignment"))
+                    && ((Map<?, ?>) queue.get(slot)).get("agentId").equals(report.get("agentId")));
+            reports.add(report);
+        }
+        return reports;
     }
 
     /** 与恢复图一致，按主键降序取最新检查点，排除仅标记已完成的行。 */

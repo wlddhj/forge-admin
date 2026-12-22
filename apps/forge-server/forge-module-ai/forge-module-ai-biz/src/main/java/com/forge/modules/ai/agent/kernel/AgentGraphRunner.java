@@ -352,7 +352,7 @@ public class AgentGraphRunner {
     /**
      * 团队配置映射为虚拟 Agent 配置（复用单 Agent 执行链：graphKey/模型绑定/轮次上限）
      */
-    private AiAgentConfig virtualTeamConfig(AiAgentTeam team) {
+    static AiAgentConfig virtualTeamConfig(AiAgentTeam team) {
         AiAgentConfig config = new AiAgentConfig();
         config.setAgentCode(team.getTeamCode());
         config.setAgentName(team.getTeamName());
@@ -566,11 +566,7 @@ public class AgentGraphRunner {
             ctx.setSkillPrompt(skills.prompt(run.getExecutionProfile(), objectMapper));
         } else {
             ctx.setTeamSkillPrompts(skills.teamPrompts(run, teamMembers, objectMapper));
-            var memberTools = new HashMap<Long, ToolRegistry>();
-            for (var member : teamMembers) {
-                memberTools.put(member.getAgentId(), candidates.forAgent(member.getAgentId(), team.getId(), caller));
-            }
-            ctx.setTeamTools(Map.copyOf(memberTools));
+            ctx.bindTeam(team, teamMembers, caller);
         }
         if (business == null && "CONVERSATION".equals(run.getTriggerType())) {
             ctx.setLongTermReferences(memories.agent(run));
@@ -596,24 +592,17 @@ public class AgentGraphRunner {
         if (lease != null) ctx.setApprovalToolJournal(new ApprovalToolJournal(lease, checkpointMapper, objectMapper));
         ctx.setSubSaverFactory(threadKey -> AgentApprovalQueue.withTenant(ctx.getTenantId(),
                 () -> new MysqlCheckpointSaver(checkpointMapper, run.getId(), 1, true, lease)));
-        if (team != null) {
-            ctx.setTeam(team);
-            ctx.setTeamMembers(teamMembers);
-            var plan = TeamTaskPlan.open(team, teamMembers);
-            if (!plan.rules().isEmpty()) {
-                ctx.setTaskPlan(plan);
-                ctx.setTaskPlanVersion(plan.version(teamMembers));
-                var original = ctx.getBeforeModel();
-                // 保留任务入口的授权及取消检查，框架线程不继承请求的租户上下文。
-                ctx.setBeforeModel(() -> {
-                    if (original != null) original.run();
-                    AgentApprovalQueue.withTenant(ctx.getTenantId(), () -> {
-                        if (run.getRetryOfRunId() != null) toolRegistry.checkRecovery(caller);
-                        checkTeamPlan(team.getId(), ctx.getTaskPlanVersion());
-                        return null;
-                    });
+        if (ctx.structuredTeam()) {
+            var original = ctx.getBeforeModel();
+            // 保留任务入口的授权及取消检查，框架线程不继承请求的租户上下文。
+            ctx.setBeforeModel(() -> {
+                if (original != null) original.run();
+                AgentApprovalQueue.withTenant(ctx.getTenantId(), () -> {
+                    if (run.getRetryOfRunId() != null) toolRegistry.checkRecovery(caller);
+                    checkTeamPlan(team.getId(), ctx.getTaskPlanVersion());
+                    return null;
                 });
-            }
+            });
         }
 
         AgentGraphDefinition definition = registry.get(agentConfig.getGraphKey());
