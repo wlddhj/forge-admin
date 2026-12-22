@@ -34,6 +34,7 @@ export interface TenantPackageRequest {
   code: string
   status?: number
   remark?: string
+  /** 保存时合并半选的纯目录、全选节点及勾选按钮，空数组表示不关联菜单。 */
   menuIds?: number[]
 }
 
@@ -51,10 +52,10 @@ export const tenantPackageApi = {
   enabled: () =>
     request.get<TenantPackageEntity[]>('/system/tenant-package/enabled').then(res => res.data),
 
-  // 新增套餐
+  /** 新增套餐并保存关联菜单。 */
   add: (data: TenantPackageRequest) => request.post('/system/tenant-package', data),
 
-  // 更新套餐
+  /** 更新套餐并全量替换关联菜单。 */
   update: (data: TenantPackageRequest) => request.put('/system/tenant-package', data),
 
   // 删除套餐（支持批量）
@@ -67,8 +68,10 @@ export const getTenantPackageList = (params: TenantPackageQuery) =>
 export const getTenantPackageDetail = (id: number) =>
   tenantPackageApi.get(id).then(res => res.data)
 export const getEnabledTenantPackages = () => tenantPackageApi.enabled()
+/** 新增套餐，菜单集合应已包含半选的纯目录。 */
 export const addTenantPackage = (data: TenantPackageRequest) =>
   tenantPackageApi.add(data)
+/** 保存套餐及其完整的菜单集合。 */
 export const updateTenantPackage = (data: TenantPackageRequest) =>
   tenantPackageApi.update(data)
 export const deleteTenantPackage = (ids: number[]) => tenantPackageApi.delete(ids)

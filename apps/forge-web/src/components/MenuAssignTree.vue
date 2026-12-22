@@ -15,6 +15,7 @@
       <el-tree
         ref="treeRef"
         :data="skeletonTree"
+        :empty-text="loadFailed ? '菜单加载失败，请重新打开' : undefined"
         :props="{ label: 'menuName', children: 'children' }"
         node-key="id"
         show-checkbox
@@ -74,6 +75,7 @@ const MENU_TYPE_DIRECTORY = 0
 const MENU_TYPE_BUTTON = 2
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const treeRef = ref<any>(null)
 const skeletonTree = ref<MenuTree[]>([])
 const buttonsMap = ref(new Map<number, MenuTree[]>())
@@ -157,7 +159,9 @@ const getHalfCheckedDirectoryIds = (): number[] => {
     .map((node) => node.id)
 }
 
-defineExpose({ getHalfCheckedDirectoryIds })
+/** 自行加载菜单时，调用方需等菜单加载成功且回显完成后再读取半选目录。空树也可正常保存。 */
+const ready = computed(() => !!treeRef.value && !loading.value && !loadFailed.value)
+defineExpose({ getHalfCheckedDirectoryIds, ready })
 
 // 勾选目录会影响后代菜单的勾选态，须对 data 及其后代中「有按钮的菜单」联动按钮勾选
 const handleTreeCheck = (data: MenuTree, { checkedKeys }: { checkedKeys: (string | number)[] }) => {
@@ -273,6 +277,7 @@ onMounted(async () => {
     try {
       transform(await getMenuTree())
     } catch {
+      loadFailed.value = true
       transform([])
     }
     // el-tree 在 data 变更后异步重建内部 node store，须待渲染完成再回显勾选

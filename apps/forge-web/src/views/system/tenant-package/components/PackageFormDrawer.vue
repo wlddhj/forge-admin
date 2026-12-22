@@ -56,16 +56,16 @@
         </el-form-item>
           </el-col>
           <el-col :span="24">
-        <el-form-item label="关联菜单">
-          <MenuAssignTree v-model="formData.menuIds" max-height="max(320px, calc(100vh - 350px))" />
-        </el-form-item>
+            <el-form-item label="关联菜单">
+              <MenuAssignTree ref="menuTreeRef" v-model="formData.menuIds" max-height="max(320px, calc(100vh - 350px))" />
+            </el-form-item>
           </el-col>
         </el-row>
       </el-form>
     </div>
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="submitLoading" @click="handleSubmit">确定</el-button>
+      <el-button type="primary" :loading="submitLoading" :disabled="!menuTreeRef?.ready" @click="handleSubmit">确定</el-button>
     </template>
   </el-drawer>
 </template>
@@ -104,6 +104,7 @@ const initializing = ref(false)
 const initialized = ref(false)
 const submitLoading = ref(false)
 const formRef = ref<FormInstance>()
+const menuTreeRef = ref<InstanceType<typeof MenuAssignTree>>()
 
 const formData = reactive<TenantPackageRequest>({
   id: undefined,
@@ -155,14 +156,21 @@ onMounted(async () => {
 })
 
 const handleSubmit = async () => {
-  await formRef.value?.validate()
+  if (!formRef.value || !menuTreeRef.value?.ready || submitLoading.value) return
+  await formRef.value.validate()
   submitLoading.value = true
   try {
+    // 只合并到请求副本，旧套餐直接保存也能补齐目录，表单仍按叶子和按钮回显。
+    const directories = menuTreeRef.value.getHalfCheckedDirectoryIds()
+    const payload = {
+      ...formData,
+      menuIds: [...new Set([...(formData.menuIds ?? []), ...directories])]
+    }
     if (formData.id) {
-      await updateTenantPackage(formData)
+      await updateTenantPackage(payload)
       ElMessage.success('更新成功')
     } else {
-      await addTenantPackage(formData)
+      await addTenantPackage(payload)
       ElMessage.success('新增成功')
     }
     emit('update:modelValue', false)
