@@ -35,21 +35,32 @@ public final class WorkflowPermissionSupport {
     public static void requireStartScope(FlwProcess process, Long userId, Supplier<WfProcessExt> extension,
                                          ObjectMapper mapper) {
         if (userId == null) throw new BusinessException(401, "未获取到当前用户信息");
-        if (process.getUseScope() == null || process.getUseScope() <= 0 || hasWorkflowAdminRole()) return;
-        if (process.getUseScope() == 2) {
+        if (allowsStart(process.getId(), process.getUseScope(), userId, () -> {
+            WfProcessExt ext = extension.get();
+            return ext == null ? null : ext.getUseScopeUsers();
+        }, mapper)) return;
+        if (Integer.valueOf(2).equals(process.getUseScope())) {
             throw new BusinessException(403, "该流程已设置为不可发起，请联系管理员");
         }
-        WfProcessExt ext = extension.get();
-        if (process.getUseScope() == 1 && ext != null && ext.getUseScopeUsers() != null) {
-            try {
-                // 小整数也须解析成 Long 才能与登录用户编号准确比较。
-                List<Long> users = mapper.readValue(ext.getUseScopeUsers(), new TypeReference<List<Long>>() {});
-                if (users != null && users.contains(userId)) return;
-            } catch (RuntimeException invalid) {
-                log.warn("流程发起范围格式无效，拒绝访问 processId={}", process.getId());
-            }
-        }
         throw new BusinessException(403, "您没有该流程的发起权限");
+    }
+
+    /** 按已部署的范围判断本人能否发起，批量查找时可复用预取的人员名单，无需逐个查库或抛异常。 */
+    public static boolean allowsStart(Long processId, Integer scope, Long userId, Supplier<String> members,
+                                      ObjectMapper mapper) {
+        if (userId == null) return false;
+        if (scope == null || scope <= 0 || hasWorkflowAdminRole()) return true;
+        if (scope != 1) return false;
+        String json = members.get();
+        if (json == null) return false;
+        try {
+            // 小整数也须解析成 Long 才能与登录用户编号准确比较。
+            List<Long> users = mapper.readValue(json, new TypeReference<List<Long>>() {});
+            return users != null && users.contains(userId);
+        } catch (RuntimeException invalid) {
+            log.warn("流程发起范围格式无效，拒绝访问 processId={}", processId);
+            return false;
+        }
     }
 
     /** 只读排查和进度摘要允许两类管理员。入口仍需校验对应权限码及操作租户。 */

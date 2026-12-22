@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.forge.modules.workflow.mapper.WfProcessExtMapper">
+
+    <!-- 以当前部署为准。业务表单和未绑定表单的流程无需加载 wf_form，其余流程要求表单有效且可读。 -->
+    <select id="selectForFinder" resultType="com.forge.modules.workflow.framework.WorkflowProcessFinderRow">
+        SELECT p.id, p.process_name AS name, p.process_key, p.process_version AS version,
+               SUBSTRING(e.description, 1, 240) AS description, p.use_scope, e.use_scope_users
+          FROM flw_process p
+          JOIN wf_process_ext e ON e.process_id = p.id AND e.tenant_id = #{tenant}
+          LEFT JOIN wf_form f ON f.id = e.form_id AND f.tenant_id = #{tenant} AND f.deleted = 0 AND f.status = 0
+         WHERE e.deleted = 0 AND p.tenant_id = #{engineTenant} AND p.process_state = #{active}
+           AND (e.form_type = 20 OR e.form_id IS NULL OR (#{readForm} = TRUE AND f.id IS NOT NULL))
+        <if test="ids != null">
+           AND p.id IN
+           <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </if>
+         ORDER BY p.process_name, p.process_key, p.process_version DESC, p.id
+    </select>
+</mapper>

@@ -43,6 +43,7 @@
       <div v-else class="mobile-search-actions">
         <span class="title">流程定义</span>
         <div class="actions">
+          <el-button v-if="canFind" type="primary" plain :icon="MagicStick" @click="openFinder">AI 找流程</el-button>
           <MobileSearchButton :badge-count="activeConditionsCount" @click="searchDrawerVisible = true" />
         </div>
       </div>
@@ -85,7 +86,7 @@
       <!-- vxe-toolbar 工具栏（桌面端） -->
       <vxe-toolbar v-if="!isMobile" ref="toolbarRef" custom>
         <template #buttons>
-          <!-- 新增流程请前往模型管理 -->
+          <el-button v-if="canFind" type="primary" plain :icon="MagicStick" @click="openFinder">AI 找流程</el-button>
         </template>
         <template #tools>
           <vxe-button circle icon="vxe-icon-repeat" style="margin-right: 10px" @click="handleReset"></vxe-button>
@@ -244,6 +245,7 @@
       </template>
     </MobileBottomActions>
 
+    <ProcessFinderDialog v-if="finderVisible && canFind" v-model="finderVisible" @success="getList" />
     <ProcessStartDialog v-if="startVisible && target" :key="target.id" v-model="startVisible" :row="target" @success="getList" />
     <FormAssistSettingsDialog v-if="settingsVisible && target" :key="target.id" v-model="settingsVisible" :row="target" @success="getList" />
   </div>
@@ -252,9 +254,11 @@
 <script setup lang="ts">
 import { reactive, ref, computed, nextTick, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { MagicStick } from '@element-plus/icons-vue'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { processDefinitionApi } from '@/api/workflow/process-definition'
-import { hasPermission } from '@/directives/permission'
+import { hasAllPermissions } from '@/directives/permission'
+import ProcessFinderDialog from './components/ProcessFinderDialog.vue'
 import ProcessStartDialog from './components/ProcessStartDialog.vue'
 import FormAssistSettingsDialog from './components/FormAssistSettingsDialog.vue'
 import { categoryApi } from '@/api/workflow/category'
@@ -429,10 +433,17 @@ const user = useUserStore()
 const target = ref<ProcessDefinition>()
 const startVisible = ref(false)
 const settingsVisible = ref(false)
+const finderVisible = ref(false)
+const canFind = computed(() => hasAllPermissions(['workflow:process:list', 'workflow:process:query', 'workflow:instance:start']))
 watch([() => user.tenantId, () => user.userInfo?.userId], () => {
-  startVisible.value = settingsVisible.value = false
+  finderVisible.value = startVisible.value = settingsVisible.value = false
   target.value = undefined
 })
+
+function openFinder() {
+  closeMobileActions()
+  finderVisible.value = true
+}
 
 function handleStartProcess(row: ProcessDefinition) {
   closeMobileActions()
@@ -443,7 +454,7 @@ function handleStartProcess(row: ProcessDefinition) {
 // 数组形式的 v-permission 是任一匹配，此处必须同时拥有配置和读取权限。
 function canConfigure(row: ProcessDefinition) {
   return row.processState === 1 && row.formType === 10 && !!row.formId &&
-    ['workflow:process:edit', 'workflow:process:query', 'workflow:form:query'].every(code => hasPermission(code))
+    hasAllPermissions(['workflow:process:edit', 'workflow:process:query', 'workflow:form:query'])
 }
 
 function configure(row: ProcessDefinition) {

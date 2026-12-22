@@ -104,8 +104,10 @@ import com.forge.modules.workflow.dto.instance.ApprovalDetailResponse;
 import com.forge.modules.workflow.dto.instance.InstanceDiagnosisResponse;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.entity.WfCallbackRecord;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.framework.ai.WorkflowBatchDiagnosisTask;
 import com.forge.modules.workflow.framework.ai.WorkflowDiagnosisAgentAdapter;
+import com.forge.modules.workflow.framework.ai.WorkflowProcessFinderAgent;
 import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormFields;
@@ -201,6 +203,7 @@ public class BusinessAgentIntegrationTest {
     private ContractTitleAgent agent;
     private WorkflowDiagnosisAgentAdapter diagnosis;
     private final WorkflowFormAgent formAgent = new WorkflowFormAgent();
+    private final WorkflowProcessFinderAgent finderAgent = new WorkflowProcessFinderAgent();
     private AgentCatalog catalog;
     private final SkillCreatorAgent creator = new SkillCreatorAgent();
     private AgentRuntime runtime;
@@ -286,7 +289,8 @@ public class BusinessAgentIntegrationTest {
         var templateDraft = new ContractTemplateDraftAgent();
         var reviewAgent = new ContractReviewAgent(json);
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
-        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, formAgent, reviewAgent, creator), configs, json);
+        catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, formAgent, finderAgent,
+                reviewAgent, creator), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json, List.of()));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
@@ -1198,6 +1202,36 @@ public class BusinessAgentIntegrationTest {
             assertEquals(reason, invalid.failureCode().name());
             assertNull(invalid.value());
         }
+    }
+
+    /** 通过正式图检查模型调用线程仍能复核本人权限，拒绝模型伪造的编号，历史不留业务输入。 */
+    @Test
+    void processFinderValidatesSlotsWithoutSavingQueriesOrCreatingTodos() {
+        login(REQUESTER, TENANT, "workflow:instance:start", "workflow:process:query", "workflow:process:list", "workflow:form:query");
+        var checks = new AtomicInteger();
+        var facts = new WorkflowProcessFinderAgent.Facts("培训缺白板笔", List.of("办公用品领用", "差旅报销"), () -> {
+            assertEquals(REQUESTER, UserContext.getCurrentUserId());
+            assertEquals(TENANT, TenantContextHolder.getTenantId());
+            assertTrue(WorkflowPermissionSupport.hasAuthority("workflow:form:query"));
+            checks.incrementAndGet();
+        });
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(
+                response(Map.of("slots", List.of(1))), response(Map.of("slots", List.of(8801))));
+        var outcome = runtime.runOn(finderAgent, String.valueOf(REQUESTER), () -> facts);
+        assertEquals("SUCCEEDED", outcome.status().name());
+        assertEquals(List.of(1), outcome.value().slots());
+        var run = runs.selectById(outcome.runId());
+        assertEquals("自然语言找流程", run.getInputSummary());
+        assertNull(run.getFinalAnswer());
+        var steps = jdbc.queryForList("SELECT step_input,step_output FROM ai_agent_run_step WHERE run_id=?", outcome.runId());
+        assertFalse(steps.isEmpty());
+        var history = run.getExecutionProfile() + steps;
+        assertFalse(history.contains("白板笔") || history.contains("办公用品领用"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_todo WHERE run_id=?", Integer.class, outcome.runId()));
+        var rejected = runtime.runOn(finderAgent, String.valueOf(REQUESTER), () -> facts);
+        assertEquals("INVALID_OUTPUT", rejected.status().name());
+        assertNull(rejected.value());
+        assertEquals(2, checks.get());
     }
 
     /** 走正式目录、决策图和严格结果解码。业务文本和提取值不能进入运行、步骤或待办。 */

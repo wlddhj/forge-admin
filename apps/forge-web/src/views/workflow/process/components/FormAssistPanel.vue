@@ -68,12 +68,14 @@ import { formAssistApi, type AssistField, type AssistPreview, type AssistSuggest
 const props = defineProps<{
   processId: string
   formVersion: string
+  /** 来自查找流程的说明只用于预填输入框，仍须本人点击提取。 */
+  initialText?: string
   values: Record<string, unknown>
   fill: (values: Record<string, string | number>) => boolean
 }>()
 const emit = defineEmits<{ checking: [value: boolean]; pending: [count: number] }>()
-const expanded = ref(false)
-const text = ref('')
+const expanded = ref(!!props.initialText)
+const text = ref(props.initialText ?? '')
 const loading = ref(false)
 const checking = ref(false)
 const busy = computed(() => loading.value || checking.value)
