@@ -331,7 +331,7 @@ class AgentApprovalRecoveryIntegrationTest {
         when(conversations.selectById(any())).thenReturn(owned);
         var skillCatalog = new AgentSkillCatalog(platformVersions, tenantCatalog);
         var teamService = mock(AiAgentTeamService.class);
-        when(teamService.loadEnabledMembers(team.getId())).thenReturn(List.of(member));
+        when(teamService.loadEnabledMembers(team.getId())).thenAnswer(ignored -> members.selectList(null));
         sources = new AgentChatSourceService(inbox, runs, steps, configs, teams, teamService, identities, skillCatalog, tools, json);
         runner = new AgentGraphRunner(new AgentGraphRegistry(List.of(conversation, teamGraph)),
                 tools, props, null, configs, runs, steps, todos, restartableSaver,
@@ -1096,6 +1096,114 @@ class AgentApprovalRecoveryIntegrationTest {
         });
     }
 
+    /** 真实团队图和文档授权。#1 依赖 #2 的检索，#3 独立。模拟总结分两帧返回，第一帧不能直接透传。 */
+    private AiAgentRun runSynthesis(List<AgentEvents.AgentEvent> events, boolean changeDuringSummary) {
+        structuredTeam();
+        seedKnowledge();
+        sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:knowledge", "ai:document:query");
+        long upstream = TeamTaskPlan.read(team).rules().getFirst().agentId();
+        access.updateKnowledge(upstream, new KnowledgeUpdate(0, List.of(1L)));
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(0, List.of(1L)));
+        var searches = new AtomicInteger();
+        when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
+            String text = inv.<ChatRequest>getArgument(0).getContent();
+            if (text.contains("团队专家清单")) return supervisorCalls.incrementAndGet() == 1 ? response("""
+                    {"action":"dispatch","calls":[{"agent":"approval-test","task":"分析"},
+                    {"agent":"upstream","task":"内部任务"},{"agent":"sibling","task":"对照"}]}
+                    """) : response("{\"action\":\"final\",\"answer\":\"请总结\"}");
+            if (text.startsWith("upstream")) return response(searches.incrementAndGet() == 1
+                    ? "{\"action\":\"tool\",\"calls\":[{\"tool\":\"document_search\",\"args\":{\"keyword\":\"证据\"}}]}"
+                    : "{\"action\":\"final\",\"answer\":\"原始检索结论\"}");
+            if (text.startsWith("sibling")) return response("{\"action\":\"final\",\"answer\":\"独立口径\"}");
+            return response("{\"action\":\"final\",\"answer\":\"接收方已分析\"}");
+        });
+        doAnswer(inv -> {
+            prompts.add(inv.<ChatRequest>getArgument(0).getContent());
+            if (changeDuringSummary) jdbc.update("UPDATE ai_document SET content='已修改' WHERE id=1");
+            return Flux.just(StreamFrame.content("{\"conclusions\":["), StreamFrame.content("""
+                    {"text":"需优先处理","sources":["1.1"]},{"text":"独立建议","sources":["1.3"]}],
+                    "conflicts":[{"text":"统计口径不同","sources":["1.2","1.3"]}]}
+                    """), StreamFrame.done(66L, 20L));
+        }).when(llm).streamFrames(any(), any());
+        return runner.runTeamStream(team, null, USER, "CONVERSATION", "检查记录", null, events::add, null);
+    }
+
+    @Test
+    void synthesisLinksRealDeliveriesAndRechecksEachReaderOnReopen() {
+        var events = new CopyOnWriteArrayList<AgentEvents.AgentEvent>();
+        var run = runSynthesis(events, false);
+        assertEquals("SUCCEEDED", run.getStatus(), run.getErrorMsg());
+        assertTrue(run.getFinalAnswer().contains("需优先处理 〔第 1 轮 #1〕"), run.getFinalAnswer());
+        assertTrue(run.getFinalAnswer().contains("待核实的分歧"));
+        assertEquals(1, events.stream().filter(event -> event.type() == AgentEvents.Type.CONTENT).count());
+        assertFalse(events.toString().contains("原始检索结论") || events.toString().contains("teamReceipt"));
+        assertTrue(prompts.getLast().contains("接收方已分析") && prompts.getLast().contains("1.2"));
+        assertFalse(prompts.getLast().contains("内部任务") || prompts.getLast().contains("仅供核验"));
+        var frames = inbox.getChatProgress(run.getId());
+        var summary = frames.stream().filter(frame -> "summary".equals(frame.node())).findFirst().orElseThrow();
+        assertEquals(2, summary.data().get("conclusions"));
+        assertEquals(1, summary.data().get("conflicts"));
+        assertFalse(frames.toString().contains("teamReceipt") || frames.toString().contains("需优先处理"));
+        assertTrue(inbox.getSteps(run.getId()).stream().noneMatch(step -> step.getStepOutput() != null
+                && step.getStepOutput().contains("teamReceipt")));
+        var view = sources.read(run.getId());
+        assertFalse(view.restricted(), view.toString());
+        var result = view.teamResult();
+        assertNotNull(result);
+        assertEquals(3, result.findings().size());
+        assertTrue(result.findings().getLast().conflict());
+        var finding = result.findings().getFirst();
+        assertEquals("需优先处理", finding.text());
+        assertEquals("1.1", finding.contributions().getFirst().ref());
+        var source = finding.contributions().getLast();
+        assertTrue(source.upstream());
+        assertEquals("1.2", source.ref());
+        assertEquals(List.of(view.tools().getFirst().seq()), source.toolSeqs());
+        assertEquals(1, view.tools().getFirst().citations().size());
+        assertFalse(view.toString().contains("仅供核验") || view.toString().contains("原始检索结论"));
+
+        // 归档回答被截断后，不允许把原本的区间贴到另一段文本。
+        jdbc.update("UPDATE ai_agent_run SET final_answer='截断' WHERE id=?", run.getId());
+        assertNull(sources.read(run.getId()).teamResult());
+        jdbc.update("UPDATE ai_agent_run SET final_answer=? WHERE id=?", run.getFinalAnswer(), run.getId());
+
+        // 仅撤掉接收方的绑定。原检索人仍有权查看，不能借此展示接收方的衍生判断。
+        access.updateKnowledge(config.getId(), new KnowledgeUpdate(1, List.of()));
+        var revoked = sources.read(run.getId());
+        assertTrue(revoked.restricted());
+        assertEquals(1, revoked.teamResult().hidden());
+        assertEquals(2, revoked.teamResult().findings().size());
+        assertFalse(revoked.toString().contains("需优先处理"));
+        jdbc.update("UPDATE ai_document SET content='已修改' WHERE id=1");
+        var changed = sources.read(run.getId());
+        assertTrue(changed.tools().isEmpty());
+        assertEquals(2, changed.teamResult().hidden());
+        assertEquals("独立建议", changed.teamResult().findings().getFirst().text());
+        team.setTaskPlan(null);
+        assertNull(sources.read(run.getId()).teamResult());
+        verify(llm, times(1)).streamFrames(any(), any());
+        UserContext.get().setUserId(USER + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(run.getId())).getCode());
+        UserContext.get().setUserId(USER);
+        TenantContextHolder.setTenantId(TENANT + 1);
+        assertEquals(404, assertThrows(BusinessException.class, () -> sources.read(run.getId())).getCode());
+    }
+
+    @Test
+    void synthesisDoesNotStreamUnverifiedTextWhenDocumentChangesDuringSummary() {
+        var events = new CopyOnWriteArrayList<AgentEvents.AgentEvent>();
+        var run = runSynthesis(events, true);
+        assertEquals("FAILED", run.getStatus());
+        assertTrue(events.stream().noneMatch(event -> event.type() == AgentEvents.Type.CONTENT));
+        assertFalse(events.toString().contains("需优先处理"));
+        assertNull(sources.read(run.getId()).teamResult());
+        var failed = inbox.getSteps(run.getId()).stream().filter(s -> "summary".equals(s.getNodeName())).findFirst().orElseThrow();
+        assertEquals("FAILED", failed.getStatus());
+        assertEquals(66, failed.getTokensIn());
+        assertEquals(20, failed.getTokensOut());
+        assertFalse(failed.getStepOutput().contains("需优先处理"));
+    }
+
     /** 同批反向分派。第一项等待第三、四项，第二项的审批不应拖住这条独立分支。 */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -1168,6 +1276,9 @@ class AgentApprovalRecoveryIntegrationTest {
     @ValueSource(booleans = {true, false})
     void batchApprovesOnlyTheCurrentFrontier(boolean approve) {
         structuredTeam();
+        doAnswer(inv -> Flux.just(StreamFrame.content("""
+                {"conclusions":[{"text":"复核建议","sources":["1.1"]}],"conflicts":[]}
+                """), StreamFrame.done(32L, 8L))).when(llm).streamFrames(any(), any());
         seedKnowledge();
         sourceIdentity("ai:agent:query", "ai:agent:run", "ai:agent:knowledge", "ai:document:query",
                 "ai:agent:approve", "ai:agent:reject");
@@ -1220,6 +1331,19 @@ class AgentApprovalRecoveryIntegrationTest {
         var handoffs = inbox.getChatProgress(id).stream().filter(f -> "expert_handoff".equals(f.node())).toList();
         assertEquals(1, handoffs.size());
         assertEquals(approve ? "SUCCESS" : "SKIPPED", handoffs.getFirst().data().get("status"));
+        var result = sources.read(id).teamResult();
+        assertNotNull(result);
+        if (approve) {
+            var evidence = result.findings().getFirst().contributions();
+            assertEquals(2, evidence.size());
+            assertEquals(1, evidence.getFirst().toolSeqs().size());
+            assertEquals(1, evidence.getLast().toolSeqs().size());
+            assertNotEquals(evidence.getFirst().toolSeqs(), evidence.getLast().toolSeqs());
+        } else {
+            assertTrue(result.findings().isEmpty());
+            assertTrue(result.unlinked());
+            assertEquals(List.of("1.1", "1.2"), result.missing());
+        }
     }
 
     private AiAgentRun startHandoff() {
@@ -1301,6 +1425,7 @@ class AgentApprovalRecoveryIntegrationTest {
     @Test
     void handoffSkipsPrematureDispatchWithoutStartingTheRecipient() {
         structuredTeam();
+        sourceIdentity("ai:agent:query", "ai:agent:run");
         when(llm.chatForDecision(any(), any(), any(), any())).thenAnswer(inv -> {
             String text = inv.<ChatRequest>getArgument(0).getContent();
             if (!text.contains("团队专家清单")) decisions.incrementAndGet();
@@ -1315,6 +1440,8 @@ class AgentApprovalRecoveryIntegrationTest {
         var frames = inbox.getChatProgress(run.getId());
         assertTrue(frames.stream().anyMatch(f -> "expert_handoff".equals(f.node()) && "SKIPPED".equals(f.data().get("status"))));
         assertTrue(frames.stream().anyMatch(f -> "expert_report".equals(f.node()) && Boolean.FALSE.equals(f.data().get("delivered"))));
+        assertEquals(List.of("1.1"), sources.read(run.getId()).teamResult().missing());
+        verify(llm, times(0)).streamFrames(any(), any());
     }
 
     @Test

@@ -104,7 +104,7 @@ record KnowledgeHistory(List<?> records, boolean searched, boolean otherEvidence
                     continue;
                 }
                 var summary = new LinkedHashMap<Object, Object>(report);
-                for (var key : List.of("task", "agentId", "agentCode", "usedTools", "delivered", TeamBatch.DEPENDENCIES)) {
+                for (var key : List.of("task", "agentId", "agentCode", "usedTools", "toolCount", "delivered", TeamBatch.DEPENDENCIES)) {
                     summary.remove(key);
                 }
                 item = summary;

@@ -6,7 +6,7 @@ import type { ExecutionSummary, ScheduleId } from './schedule'
 /**
  * SSE、审批恢复和回看共用的事件。seq 在运行内唯一。团队 round 为调度轮次，assignment 为轮内分派序号，均从 1 开始。
  * 结构化分工的 dependsOn 是同轮依赖序号，sources 为交接坐标，deliverable 为交付要求，delivered 标识能否交付。
- * 专家池的 parallelism 是当前运行的并行上限。
+ * 专家池的 parallelism 是当前运行的并行上限。总结仅携带数量，逐条证据需打开本轮来源重新鉴权。
  */
 export interface AgentEventFrame {
   event: 'STEP_START' | 'STEP_END' | 'THOUGHT' | 'REASONING' | 'TOOL_CALL' | 'TOOL_PROGRESS' | 'TOOL_RESULT' | 'APPROVAL_REQUIRED' | 'CONTENT' | 'FINAL' | 'ERROR'
@@ -105,6 +105,21 @@ export interface ChatToolSource {
   citations: (KnowledgeCitation & { index: number })[]
 }
 
+/** 本人本次可查的团队结论。ref 为轮次.分派序号，工具序号仅在当前运行有效。 */
+export interface AgentTeamResult {
+  findings: {
+    text: string
+    conflict: boolean
+    contributions: { ref: string; name: string; upstream: boolean; toolSeqs: number[] }[]
+  }[]
+  /** 缺少有效交付及因输入预算省略的分派位置，均由后端判定。 */
+  missing: string[]
+  omitted: string[]
+  /** unlinked 表示模型没有给出可核验的逐条关联。hidden 仅统计当前已无权查看的判断。 */
+  unlinked: boolean
+  hidden: number
+}
+
 /** 本人运行的授权来源。retryTarget 缺失时不能重试，modelSteps 仅统计有模型编号的归档步骤。 */
 export interface AgentChatSources {
   runId: string
@@ -114,6 +129,7 @@ export interface AgentChatSources {
   retryRunId?: string | null
   skills: { roleId?: string | null; ref: string; name: string }[]
   tools: ChatToolSource[]
+  teamResult?: AgentTeamResult | null
   restricted: boolean
   diagnostics: boolean
   modelSteps: number

@@ -110,7 +110,8 @@ const teamSteps = computed(() => {
     const frame = row.teamProgress
     if (frame && String(frame.data.runId) === String(run.value.id)) recordAgentStep(result, frame)
   }
-  return result.some(step => step.round) ? result : []
+  // 若分派步骤未能归档，仍优先展示已核验的总结统计，不能因此默认展开原始审计内容。
+  return result.some(step => step.round || step.synthesis) ? result : []
 })
 const teamState = computed<ReplyState>(() => {
   const status = run.value?.status

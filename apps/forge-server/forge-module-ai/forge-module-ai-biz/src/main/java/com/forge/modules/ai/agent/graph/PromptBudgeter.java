@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,19 @@ public class PromptBudgeter {
             sb.append("- ").append(line).append('\n');
         }
         return sb.toString();
+    }
+
+    /** 结构化总结只接受完整行，优先保留近期交付。调用方用返回的键限定模型能引用的分派。 */
+    Map<String, String> selectDeliveries(Map<String, String> rows) {
+        var selected = new LinkedHashMap<String, String>();
+        int remaining = properties.getPrompt().getReportsBudget();
+        for (var key : new ArrayList<>(rows.keySet()).reversed()) {
+            var row = rows.get(key);
+            if (row.length() > properties.getPrompt().getReportsPerLimit() || row.length() + 1 > remaining) continue;
+            selected.putFirst(key, row);
+            remaining -= row.length() + 1;
+        }
+        return selected;
     }
 
     /** 渲染专家汇报：单条截断 + 总预算（超限时最旧的先压到 200 字符） */

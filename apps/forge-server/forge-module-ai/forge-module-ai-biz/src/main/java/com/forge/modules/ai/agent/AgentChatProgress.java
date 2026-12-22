@@ -22,6 +22,20 @@ public final class AgentChatProgress {
 
     private AgentChatProgress() {}
 
+    /** 运行明细可按审计权限查看原有输出，但本人的结论索引只供来源接口核验，不随明细返回。 */
+    public static void prepareTeamDetail(AiAgentRunStep step) {
+        step.setTeamProgress(archived(step));
+        String raw = step.getStepOutput();
+        if (!"summary".equals(step.getNodeName()) || raw == null || !raw.contains("\"teamReceipt\"")) return;
+        try {
+            var snapshot = AgentJson.readCommand(raw, Map.class);
+            snapshot.remove("teamReceipt");
+            step.setStepOutput(AgentJson.write(snapshot));
+        } catch (JacksonException invalid) {
+            step.setStepOutput(null);
+        }
+    }
+
     /** 第一条步骤就携带原运行编号供断线补读。模型决策增量可能包含完整调用参数，不向对话推送。 */
     public static AgentEvent live(long runId, AgentEvent event) {
         return switch (event.type()) {
@@ -50,13 +64,14 @@ public final class AgentChatProgress {
         boolean tool = "TOOL".equals(step.getStepType());
         var data = new LinkedHashMap<String, Object>();
         var raw = step.getStepOutput();
-        if (raw != null && raw.length() <= 65_536) {
+        if (raw != null && raw.length() <= ("summary".equals(step.getNodeName()) ? 262_144 : 65_536)) {
             try {
                 Map<?, ?> snapshot = AgentJson.readCommand(raw, Map.class);
                 if (snapshot != null) {
                     for (String key : Set.of("status", "durationMs", "firstDeltaMs", "cacheHit", "agentName", "toolTitle",
                             "serviceCode", "matchCount", "phase", "rowCount", "textLength", "round", "assignment", "approval",
-                            "deliverable", "sources", "delivered", "dependsOn", "parallelism")) {
+                            "deliverable", "sources", "delivered", "dependsOn", "parallelism",
+                            "conclusions", "conflicts", "missing", "omitted", "unlinked")) {
                         data.put(key, snapshot.get(key));
                     }
                 }
@@ -96,6 +111,13 @@ public final class AgentChatProgress {
         if (Boolean.TRUE.equals(source.get("cacheHit"))) safe.put("cacheHit", true);
         boolean team = node != null && TEAM_NODES.contains(node);
         if (team) projectTeam(node, source, safe);
+        // 对话和运行快照只投影汇总数量。分派与当前可读工具、文档的关联必须走本人来源接口。
+        if ("summary".equals(node) && source.get("conclusions") instanceof Integer) {
+            for (String key : List.of("conclusions", "conflicts", "missing", "omitted")) {
+                if (source.get(key) instanceof Integer n && n >= 0 && n <= 240) safe.put(key, n);
+            }
+            if (Boolean.TRUE.equals(source.get("unlinked"))) safe.put("unlinked", true);
+        }
         if (type == Type.TOOL_CALL || type == Type.TOOL_PROGRESS || type == Type.TOOL_RESULT) {
             for (String key : new String[]{"toolTitle", "agentName"}) {
                 if (source.get(key) instanceof String text && !text.isBlank() && text.length() <= 100) safe.put(key, text);

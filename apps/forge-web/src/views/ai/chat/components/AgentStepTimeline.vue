@@ -24,6 +24,9 @@
             <AgentToolCard v-if="step.tool" :step="step" :active="active(step)" :seconds="elapsed(step)" />
             <div v-else class="node">
               <span class="step-title">{{ step.title }}</span>
+              <span v-if="step.synthesis" class="detail" :class="{ warn: step.synthesis.attention }">
+                {{ step.synthesis.text }}
+              </span>
               <span v-if="step.cacheHit" class="detail">缓存命中</span>
               <span v-if="step.state === 'INTERRUPTED'" class="detail">已提交</span>
               <span v-else-if="(step.state === 'RUNNING' && !tracking) || step.state === 'UNKNOWN'" class="detail">未收到结束记录</span>
@@ -71,7 +74,8 @@ const isTeam = computed(() => props.team || process.value.team)
 const manual = ref<boolean>()
 const tracking = computed(() => props.state === 'RUNNING' && !props.syncing && !props.snapshot)
 const failed = computed(() => props.steps.filter(step => step.state === 'FAILED').length)
-const hasIssues = computed(() => failed.value > 0 || process.value.blocked > 0)
+const synthesis = computed(() => props.steps.find(step => step.synthesis)?.synthesis)
+const hasIssues = computed(() => failed.value > 0 || process.value.blocked > 0 || synthesis.value?.attention)
 const visible = computed(() => props.steps.length || props.history || props.state !== 'DONE')
 const open = computed(() => manual.value ?? (props.snapshot || (props.history !== 'idle'
   && (props.state !== 'DONE' || hasIssues.value || props.history === 'error'))))
@@ -93,6 +97,8 @@ const summary = computed(() => {
     const last = running[running.length - 1]
     return running.length > 1 ? running.length + ' 个步骤进行中' : last?.phase || last?.title || '正在处理'
   }
+  if (props.state === 'DONE' && synthesis.value) return synthesis.value.text
+    + (failed.value ? ' · ' + failed.value + ' 个步骤失败' : '') + blockedText
   if (failed.value) return failed.value + ' 个步骤失败' + blockedText
   if (props.state === 'FAILED') return '本轮未能完成'
   if (props.history === 'error') return '步骤读取失败'

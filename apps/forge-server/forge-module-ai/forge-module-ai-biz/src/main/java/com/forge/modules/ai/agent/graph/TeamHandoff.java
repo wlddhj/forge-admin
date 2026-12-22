@@ -4,11 +4,11 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.AgentEvents;
 import com.forge.modules.ai.agent.AgentEvents.TeamTask;
 import com.forge.modules.ai.agent.AgentJson;
+import com.forge.modules.ai.agent.TeamEvidence;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
 import com.forge.modules.ai.agent.kernel.AgentGraphContext;
 import com.forge.modules.ai.agent.kernel.AgentGraphState;
 import com.forge.modules.ai.agent.tools.DocumentSearchTool;
-import com.forge.modules.ai.agent.tools.ToolRegistry;
 import com.forge.modules.ai.dto.team.TeamTaskRule;
 
 import java.util.ArrayList;
@@ -150,26 +150,13 @@ final class TeamHandoff {
         if (!own && !readable(report, agentId, checked)) return false;
         var registry = ctx.toolsFor(reader);
         for (var item : tools) {
-            if (!(item instanceof String name) || !registry.isAllowed(name, null)
-                    || !own && (external(name) || registry.requiresApproval(List.of(name)))) return false;
-            registry.checkReplay(name, ctx.toolContext());
-            if (DocumentSearchTool.CODE.equals(name) && !hasEvidence(registry, report)) return false;
+            if (!(item instanceof String name) || !TeamEvidence.readable(registry, ctx.toolContext(), own,
+                    name, report.get("knowledgeRefs"))) return false;
         }
         var parents = sources(ctx.getTaskPlan().rule(agentId), position, slots(report));
         if (parents == null) return false;
         for (var parent : parents) if (!readable(parent, reader, checked)) return false;
         return true;
-    }
-
-    /** 外部查询既不能提供交接输入，也不能在拿到内部结论后用来发送参数。 */
-    static boolean external(String name) {
-        return name.startsWith("mcp_") || "http_fetch".equals(name);
-    }
-
-    private boolean hasEvidence(ToolRegistry registry, Map<?, ?> report) {
-        if (!(report.get("knowledgeRefs") instanceof String refs)) return false;
-        int count = AgentJson.readCommand(refs, DocumentSearchTool.SearchResult.class).citations().size();
-        return count > 0 && registry.evidence(refs).size() == count;
     }
 
     /** 仅明确完成且所有实际工具调用成功的简短结论可以交接。驳回、降级、异常与缺少证据均不可交付。 */
@@ -178,7 +165,9 @@ final class TeamHandoff {
         boolean delivered = state.<Boolean>value(SupervisorTeamGraph.SUB_DELIVERED).orElse(false)
                 && answer != null && !answer.isBlank() && answer.length() <= MAX_ANSWER
                 && !DocumentSearchTool.MISSING.equals(answer);
-        for (var item : state.<List<?>>value(AgentGraphState.TOOL_HISTORY).orElse(List.of())) {
+        var history = state.<List<?>>value(AgentGraphState.TOOL_HISTORY).orElse(List.of());
+        report.put("toolCount", history.size());
+        for (var item : history) {
             if (item instanceof Map<?, ?> call && call.get("tool") instanceof String name
                     && "SUCCESS".equals(call.get("status"))) tools.add(name);
             else delivered = false;
@@ -206,5 +195,11 @@ final class TeamHandoff {
         if (agentId == null || !Boolean.TRUE.equals(report.get("delivered"))) return false;
         var handoff = new TeamHandoff(ctx, state, agentId, asInt(report.get("round"), 0));
         return handoff.readable(List.of(report));
+    }
+
+    /** 只为校验过的交付还原直接来源，与模型调用共用同批优先和跨轮选择规则。 */
+    static List<Map<String, Object>> inputsOf(AgentGraphContext ctx, AgentGraphState state, Map<?, ?> report) {
+        var handoff = new TeamHandoff(ctx, state, asLong(report.get("agentId")), asInt(report.get("round"), 0));
+        return handoff.sources(handoff.rule, handoff.round, slots(report));
     }
 }

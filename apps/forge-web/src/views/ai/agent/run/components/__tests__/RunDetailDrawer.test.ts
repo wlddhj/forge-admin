@@ -6,6 +6,25 @@ import RunDetailDrawer from '../RunDetailDrawer.vue'
 
 vi.mock('@/api/ai/agent', () => ({ getAgentSteps: vi.fn().mockResolvedValue([]) }))
 
+it('已完成的团队运行只回看总结统计，不使用审计字段或替代本人读取来源', async () => {
+  const wrapper = mount(RunDetailDrawer, { global: {
+    plugins: [ElementPlus],
+    stubs: { ElDrawer: { template: '<section><slot /></section>' }, DictValue: true, ElEmpty: true }
+  } })
+  vi.mocked(getAgentSteps).mockResolvedValueOnce([{
+    id: 21, runId: 28, seq: 36, nodeName: 'summary', status: 'SUCCESS', stepType: 'LLM',
+    stepOutput: '{"output":"内部汇报","conflicts":88}', stepInput: null, modelId: 2, toolName: null,
+    durationMs: 1000, createTime: '2026-12-22 09:00:00', errorMsg: null, tokensIn: 91, tokensOut: 35,
+    teamProgress: { event: 'STEP_END', node: 'summary', name: '', data: {
+      runId: '28', seq: 36, status: 'SUCCESS', conclusions: 1, conflicts: 2, omitted: 1, missing: 0
+    } }
+  }])
+  await wrapper.vm.open({ id: 28, teamId: 7, status: 'SUCCEEDED', triggerType: 'SCHEDULED' } as AgentRun)
+  expect(wrapper.get('.process-toggle').text()).toContain('1 条结论 · 2 处分歧待核实 · 1 项超出预算')
+  expect(wrapper.text()).not.toMatch(/内部汇报|88 处|重新核验/)
+  wrapper.unmount()
+})
+
 it('团队调度复用已授权步骤，默认只显示协作摘要，切换运行时收起审计正文', async () => {
   const wrapper = mount(RunDetailDrawer, { global: {
     plugins: [ElementPlus],

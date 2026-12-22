@@ -132,6 +132,67 @@ describe('应用中心与个人助手进入对话', () => {
     await flushPromises()
   }
 
+  it('实时总结保留未关联提示，普通回答不自行推断成员来源', async () => {
+    api.stream.mockImplementation(async (_, send) => {
+      send({ event: 'STEP_START', node: 'summary', data: { runId, seq: 16 } })
+      send({ event: 'STEP_END', node: 'summary', data: { runId, seq: 16, status: 'SUCCESS',
+        conclusions: 0, conflicts: 0, missing: 0, omitted: 0, unlinked: true, teamReceipt: '秘密' } })
+      send({ event: 'FINAL', data: { runId, answer: '历史格式的总结' } })
+    })
+    await enter('team:7')
+    await sendQuestion()
+    expect(chat.get('.process-toggle').text()).toContain('未逐条关联来源')
+    expect(chat.text()).toContain('历史格式的总结')
+    expect(chat.text()).not.toMatch(/秘密|第 1 轮/)
+    expect(api.sources).not.toHaveBeenCalled()
+  })
+
+  it('协作总结按结论定位上游文档，重新核验丢弃本地片段及已撤权结论', async () => {
+    store.userInfo.permissions.push('ai:agent:knowledge', 'ai:document:query')
+    const teamResult = {
+      findings: [{ text: '重新核对口径', conflict: true, contributions: [
+        { ref: '2.1', name: '综合分析', upstream: false, toolSeqs: [] },
+        { ref: '1.1', name: '核查员', upstream: false, toolSeqs: [] },
+        { ref: '1.2', name: '核查员', upstream: true, toolSeqs: [2] }
+      ] }],
+      missing: ['1.3'], omitted: ['1.4'], unlinked: false, hidden: 0
+    }
+    api.sources.mockResolvedValueOnce({ ...sources, teamResult }).mockResolvedValueOnce({
+      ...sources, tools: [], restricted: true, teamResult: { ...teamResult, findings: [], hidden: 1 }
+    })
+    api.citation.mockResolvedValue({ fileName: '准则.md', snippet: '核验用片段' })
+    api.runs.mockResolvedValue({ records: [{ id: runId, teamId: '7', status: 'SUCCEEDED', finalAnswer: '已总结' }] })
+    api.steps.mockResolvedValue([{ event: 'STEP_END', node: 'summary', data: { runId, seq: 19, status: 'SUCCESS',
+      conclusions: 2, conflicts: 1, missing: 1, omitted: 1, teamReceipt: '绝不透传' } }])
+    await enter('team:7')
+    await chat.get('.history-stub').trigger('click')
+    await flushPromises()
+    await chat.get('.process-toggle').trigger('click')
+    await flushPromises()
+    expect(chat.get('.process-toggle').text()).toContain('2 条结论 · 1 处分歧待核实 · 1 项缺失 · 1 项超出预算')
+    expect(chat.text()).not.toContain('绝不透传')
+    expect(api.sources).not.toHaveBeenCalled()
+    await button('本轮来源').trigger('click')
+    await flushPromises()
+    const panel = () => document.querySelector('.team-result')!
+    expect(panel().querySelector('details[open] strong')?.textContent).toBe('重新核对口径')
+    expect(panel().textContent).toContain('上游交付')
+    expect(panel().textContent).toContain('第 1 轮 #2')
+    expect(panel().textContent).toContain('缺少有效交付 · 第 1 轮 #3')
+    expect(panel().textContent).toContain('超出总结输入预算 · 第 1 轮 #4')
+    expect(document.querySelectorAll('.citations')).toHaveLength(1)
+    panel().querySelector<HTMLButtonElement>('.citations button')!.click()
+    await flushPromises()
+    expect(api.citation.mock.calls).toEqual([['52', '9007199254740998', 3]])
+    expect(panel().textContent).toContain('核验用片段')
+    drawerButton('重新核验').click()
+    await flushPromises()
+    expect(api.sources.mock.calls).toEqual([[runId], [runId]])
+    expect(panel().textContent).toContain('有 1 条结论或分歧因来源失效或权限变化已隐藏')
+    expect(document.body.textContent).not.toMatch(/重新核对口径|核验用片段/)
+    expect(api.stream).not.toHaveBeenCalled()
+  })
+
   it('按需展开本轮来源，保留过滤前的引用序号，诊断单独鉴权，运行只传原编号', async () => {
     store.userInfo.permissions.push('ai:agent:knowledge', 'ai:document:query')
     api.sources.mockResolvedValue(sources)

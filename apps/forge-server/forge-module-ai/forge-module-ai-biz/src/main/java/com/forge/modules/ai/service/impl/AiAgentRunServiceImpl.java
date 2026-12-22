@@ -139,7 +139,7 @@ public class AiAgentRunServiceImpl implements AiAgentRunService {
                 .orderByAsc(AiAgentRunStep::getId));
         // 任务中心也可按运行权限回看团队调度。复用已授权步骤，不用定时任务权限访问个人对话接口。
         if (run.getTeamId() != null) {
-            steps.forEach(step -> step.setTeamProgress(AgentChatProgress.archived(step)));
+            steps.forEach(AgentChatProgress::prepareTeamDetail);
         }
         return steps;
     }

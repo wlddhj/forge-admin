@@ -27,6 +27,7 @@
             重试运行 #{{ source.retryRunId }}
           </el-button>
         </div>
+        <TeamResultPanel v-if="source.teamResult" :result="source.teamResult" :tools="source.tools" @refresh="load" />
         <section v-if="documents.length">
           <h4><el-icon><Document /></el-icon>知识引用</h4>
           <p>点击位置查看片段。每次查看都会重新核对文档权限和原文。</p>
@@ -52,8 +53,8 @@
             <code>{{ skill.ref }}</code>
           </div>
         </section>
-        <p v-if="source.restricted" class="unavailable">部分来源已失效或无权查看。</p>
-        <p v-else-if="!source.skills.length && !source.tools.length" class="unavailable">本轮没有可展示的知识、技能或工具记录。</p>
+        <p v-if="source.restricted && !source.teamResult?.hidden" class="unavailable">部分来源已失效或无权查看。</p>
+        <p v-else-if="!source.teamResult && !source.skills.length && !source.tools.length" class="unavailable">本轮没有可展示的知识、技能或工具记录。</p>
         <p v-if="source.modelSteps" class="usage">
           已记录 {{ source.modelSteps }} 个模型步骤 · 输入 {{ source.tokensIn }} / 输出 {{ source.tokensOut }} tokens
         </p>
@@ -83,6 +84,7 @@ import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
 import AgentCitations from '../../agent/run/components/AgentCitations.vue'
+import TeamResultPanel from './TeamResultPanel.vue'
 
 const McpHistoryDrawer = defineAsyncComponent(() => import('../../mcp/components/McpHistoryDrawer.vue'))
 const { isMobile } = useResponsive()
@@ -108,7 +110,11 @@ const incomplete = computed(() => props.archived && props.question.length >= 400
 const content = ref(incomplete.value ? '' : props.question)
 const target = computed(() => hasPermission('ai:agent:run') && source.value?.retryTarget || undefined)
 const canTrace = computed(() => source.value?.diagnostics && hasPermission('ai:mcp:query'))
-const documents = computed(() => source.value?.tools.filter(tool => tool.citations.length) ?? [])
+// 已随结论展示的引用不再重复铺开。独立授权的其他文档仍可从知识引用查看。
+const documents = computed(() => {
+  const covered = new Set(source.value?.teamResult?.findings.flatMap(f => f.contributions.flatMap(c => c.toolSeqs)))
+  return source.value?.tools.filter(tool => tool.citations.length && !covered.has(tool.seq)) ?? []
+})
 let version = 0
 
 // 片段和授权结果只在当前抽屉有效。切换身份、权限或会话后，旧请求不得覆盖正在查看的运行。

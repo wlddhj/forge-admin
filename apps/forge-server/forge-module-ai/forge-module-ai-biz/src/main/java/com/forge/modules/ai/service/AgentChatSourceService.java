@@ -17,6 +17,7 @@ import com.forge.modules.ai.dto.response.AgentChatSources;
 import com.forge.modules.ai.dto.response.AgentChatSources.Citation;
 import com.forge.modules.ai.dto.response.AgentChatSources.Skill;
 import com.forge.modules.ai.dto.response.AgentChatSources.Target;
+import com.forge.modules.ai.dto.response.AgentChatSources.TeamResult;
 import com.forge.modules.ai.dto.response.AgentChatSources.Tool;
 import com.forge.modules.ai.entity.AiAgentConfig;
 import com.forge.modules.ai.entity.AiAgentRun;
@@ -89,19 +90,19 @@ public class AgentChatSourceService {
     }
 
     /** 后端确认的当前执行对象，团队只允许查询仍在团队中的成员。 */
-    private record Subject(Target target, AiAgentConfig agent, List<AiAgentTeamMember> roles) {}
+    private record Subject(Target target, AiAgentConfig agent, AiAgentTeam team, List<AiAgentTeamMember> roles) {}
 
     private Subject subject(AiAgentRun run) {
         if (run.getTeamId() == null && run.getAgentId() != null) {
             var agent = agents.selectById(run.getAgentId());
             if (agent != null && Integer.valueOf(1).equals(agent.getStatus())
                     && AiAgentConfig.MODE_LEGACY.equals(agent.getExecutionMode())) {
-                return new Subject(new Target(false, agent.getAgentCode(), agent.getAgentName()), agent, List.of());
+                return new Subject(new Target(false, agent.getAgentCode(), agent.getAgentName()), agent, null, List.of());
             }
         } else if (run.getTeamId() != null && run.getAgentId() == null) {
             var team = teams.selectById(run.getTeamId());
             if (team != null && Integer.valueOf(1).equals(team.getStatus())) {
-                return new Subject(new Target(true, team.getTeamCode(), team.getTeamName()), null,
+                return new Subject(new Target(true, team.getTeamCode(), team.getTeamName()), null, team,
                         members.loadEnabledMembers(team.getId()));
             }
         }
@@ -119,9 +120,10 @@ public class AgentChatSourceService {
         var rows = steps.selectList(new LambdaQueryWrapper<AiAgentRunStep>()
                 .select(AiAgentRunStep::getId, AiAgentRunStep::getSeq, AiAgentRunStep::getStepType,
                         AiAgentRunStep::getModelId, AiAgentRunStep::getTokensIn, AiAgentRunStep::getTokensOut,
-                        AiAgentRunStep::getToolName, AiAgentRunStep::getStepOutput, AiAgentRunStep::getStatus,
+                        AiAgentRunStep::getToolName, AiAgentRunStep::getNodeName, AiAgentRunStep::getStepOutput, AiAgentRunStep::getStatus,
                         AiAgentRunStep::getErrorMsg)
-                .and(q -> q.eq(AiAgentRunStep::getStepType, "TOOL").or().isNotNull(AiAgentRunStep::getModelId))
+                .and(q -> q.eq(AiAgentRunStep::getStepType, "TOOL").or().isNotNull(AiAgentRunStep::getModelId)
+                        .or(run.getTeamId() != null).eq(run.getTeamId() != null, AiAgentRunStep::getNodeName, "summary"))
                 .eq(AiAgentRunStep::getRunId, run.getId())
                 .eq(run.getTenantId() != null, AiAgentRunStep::getTenantId, run.getTenantId())
                 .orderByAsc(AiAgentRunStep::getSeq, AiAgentRunStep::getId));
@@ -138,25 +140,37 @@ public class AgentChatSourceService {
         boolean trace = access.trace() && run.getTeamId() == null && calls.stream()
                 .anyMatch(row -> row.getToolName() != null && row.getToolName().startsWith("mcp_"));
         Target target = null;
+        TeamResult teamResult = null;
         if (access.run()) {
             try {
                 var subject = subject(run);
                 target = subject.target();
                 var allowed = subject.roles().stream().map(AiAgentTeamMember::getAgentId).toList();
                 var scopes = new HashMap<Long, ToolRegistry>();
+                var reader = new TeamSourceReader();
                 for (var row : calls) {
                     try {
                         var data = snapshot(row);
                         long id = run.getTeamId() == null ? run.getAgentId() : data.path("agentId").asLong(0);
                         if (run.getTeamId() != null && !allowed.contains(id)) throw unavailable();
                         var scope = scopes.computeIfAbsent(id, key -> scope(subject, run, caller, key));
-                        tools.add(source(row, data, scope, caller, id, access));
+                        var verified = source(row, data, scope, caller, id, access);
+                        tools.add(verified);
+                        // 保留工具原本可独立查看的引用。逐条结论要求支持它的所有证据都可核验。
+                        if (subject.team() != null && subject.team().getTaskPlan() != null) {
+                            reader.record(verified, row.getToolName(), data);
+                        }
                     } catch (BusinessException | JacksonException | IllegalArgumentException invalid) {
                         // 单项失效时保留其他可读来源，重试不能绕过这次失权改用同名工具。
                         restricted = true;
                     }
                 }
                 skills = catalog.sources(run, subject.roles(), json, access.platform(), access.tenant());
+                if (subject.team() != null && AiAgentRun.STATUS_SUCCEEDED.equals(run.getStatus())) {
+                    teamResult = reader.read(rows, run.getFinalAnswer(), subject.team(), subject.roles(),
+                            id -> scopes.computeIfAbsent(id, key -> scope(subject, run, caller, key)), caller);
+                    if (teamResult != null && teamResult.hidden() > 0) restricted = true;
+                }
             } catch (BusinessException | JacksonException | IllegalArgumentException invalid) {
                 restricted = true;
             }
@@ -168,7 +182,7 @@ public class AgentChatSourceService {
                 next == null ? null : next.getId().toString(), skills, tools, restricted,
                 trace, models.size(),
                 models.stream().mapToLong(row -> count(row.getTokensIn())).sum(),
-                models.stream().mapToLong(row -> count(row.getTokensOut())).sum());
+                models.stream().mapToLong(row -> count(row.getTokensOut())).sum(), teamResult);
     }
 
     private ToolRegistry scope(Subject subject, AiAgentRun run, ToolExecutionContext caller, long id) {

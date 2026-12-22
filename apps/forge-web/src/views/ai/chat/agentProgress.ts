@@ -21,6 +21,8 @@ export interface AgentStep {
   deliverable?: string
   sources?: { round: number; assignment: number }[]
   delivered?: boolean
+  /** 总结节点的归档统计。这里不保存结论和工具的关联，查看来源时按当前身份请求。 */
+  synthesis?: { text: string; attention: boolean }
   /** 仅在该分派的检查点已收到审批结论时存在。 */
   approval?: 'APPROVED' | 'REJECTED'
   service?: string
@@ -83,6 +85,21 @@ function sourcePositions(value: unknown, round: number, dependencies?: number[])
   return remaining.size ? undefined : refs
 }
 
+/** 只取服务端给出的汇总计数。旧记录和不完整的快照不能根据回答正文推断证据。 */
+function synthesis(data: AgentEventFrame['data']) {
+  const counts = [data.conclusions, data.conflicts, data.missing, data.omitted]
+  if (!counts.every(n => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 240)) return
+  const [conclusions, conflicts, missing, omitted] = counts as number[]
+  const parts = []
+  if (conclusions) parts.push(conclusions + ' 条结论')
+  if (conflicts) parts.push(conflicts + ' 处分歧待核实')
+  if (missing) parts.push(missing + ' 项缺失')
+  if (omitted) parts.push(omitted + ' 项超出预算')
+  if (data.unlinked === true) parts.push('未逐条关联来源')
+  if (!parts.length) return
+  return { text: parts.join(' · '), attention: !!(conflicts || missing || omitted || data.unlinked === true) }
+}
+
 /** 序号由运行分配。重复开始、乱序到达和跨节点补录都不能把结束卡片改回执行中。 */
 export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
   const { event, name, data } = frame
@@ -114,6 +131,7 @@ export function recordAgentStep(steps: AgentStep[], frame: AgentEventFrame) {
     deliverable: node === 'supervisor' && assignment ? label(data.deliverable) : undefined,
     sources: node === 'expert_handoff' && round && assignment ? sourcePositions(data.sources, round, dependencies) : undefined,
     delivered: node === 'expert_report' && typeof data.delivered === 'boolean' ? data.delivered : undefined,
+    synthesis: node === 'summary' && state === 'SUCCEEDED' ? synthesis(data) : undefined,
     approval: node === 'expert_resume' && (data.approval === 'APPROVED' || data.approval === 'REJECTED')
       ? data.approval : undefined,
     phase: event === 'TOOL_CALL' ? previous?.phase : label(data.phase) || previous?.phase,
