@@ -211,7 +211,7 @@ forge:
     login:
       max-fail-count: 5
       lock-minutes: 15
-      single-session: true
+      single-session: false
       max-concurrent-sessions: 3
     upload:
       max-size: 10485760
