@@ -18,6 +18,7 @@
 | [07.im-notify-guide.md](07.im-notify-guide.md) | 审批消息 IM 推送 | 流程管理员 / 运维 / 后端开发 | 企微/钉钉工作通知：三类事件、渠道按租户配置、账号绑定、失败重试语义、FAQ |
 | [08.form-assist-pilot.md](08.form-assist-pilot.md) | 流程智能填表试点 | 业务负责人 / 试点组织者 | 提取结果、用量、配对计时和 20 条预标注样本 |
 | [09.process-finder-pilot.md](09.process-finder-pilot.md) | 自然语言找流程试点 | 业务负责人 / 试点组织者 | 首选与重选正确率、查找耗时、模型费用及关键词回退 |
+| [10.form-review-pilot.md](10.form-review-pilot.md) | 表单智能审核试点 | 审批人 / 试点组织者 | 本地规则与模型各自发现的问题、误报与漏报、依据完整性、费用及真人计时方法 |
 
 ## 推荐阅读路径
 
