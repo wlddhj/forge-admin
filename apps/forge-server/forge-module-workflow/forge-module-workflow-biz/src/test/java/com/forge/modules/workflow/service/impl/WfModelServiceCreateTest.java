@@ -3,6 +3,7 @@ package com.forge.modules.workflow.service.impl;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.modules.workflow.dto.model.ModelRequest;
 import com.forge.modules.workflow.entity.WfProcessExt;
+import com.forge.modules.workflow.framework.ai.WorkflowAiSettings;
 import com.forge.modules.workflow.mapper.WfProcessExtMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,7 +34,8 @@ class WfModelServiceCreateTest {
                 processExtMapper,
                 mock(com.forge.modules.workflow.mapper.WfCategoryMapper.class),
                 mock(com.forge.modules.workflow.identity.FlowLongIdentityService.class),
-                new tools.jackson.databind.ObjectMapper());
+                new tools.jackson.databind.ObjectMapper(),
+                mock(WorkflowAiSettings.class));
         securityHelper = mockStatic(SecurityHelper.class);
         securityHelper.when(SecurityHelper::getCurrentUserId).thenReturn(1L);
     }

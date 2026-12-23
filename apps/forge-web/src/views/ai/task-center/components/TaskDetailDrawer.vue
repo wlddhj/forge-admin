@@ -39,15 +39,17 @@
     <el-skeleton v-else-if="loading" :rows="6" animated />
     <el-empty v-else :image-size="72" :description="connection === 'unavailable'
       ? '无法查看任务，请检查任务状态和访问权限' : '暂时无法获取任务进度，请刷新重试'" />
-    <template v-if="detail && (detail.actions.retry || detail.actions.cancel)" #footer>
+    <template v-if="detail && (canRetry || detail.actions.cancel)" #footer>
       <el-button v-if="detail.actions.cancel" type="danger" plain :loading="busy" @click="submit('cancel')">取消任务</el-button>
-      <el-button v-if="detail.actions.retry" type="primary" :loading="busy" @click="submit('retry')">重试</el-button>
+      <el-button v-if="canRetry" type="primary" :loading="busy" @click="submit('retry')">重试</el-button>
     </template>
   </el-drawer>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
+import { isBusinessTask } from '@/composables/useTaskResult'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { agentJobApi } from '@/api/ai/agent'
 import { agentTaskApi } from '@/api/ai/agentTask'
@@ -63,6 +65,7 @@ import TaskActions from './TaskActions.vue'
 import TaskStage from './TaskStage.vue'
 import TaskTimeline from './TaskTimeline.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'TaskDetailDrawer' })
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ row: TaskRow }>()
@@ -73,6 +76,13 @@ const current = ref<TaskKey>()
 const busy = ref(false)
 const now = ref(Date.now())
 const { detail, connection, loading, active, refresh } = useTaskDetail(current, () => emit('change'), () => emit('revoked'))
+
+// 已打开的终态详情可能不再接收推送，关闭时立即隐藏重试，重新启用后复核服务端动作。
+const businessTask = computed(() => detail.value?.row.source === 'TASK' && isBusinessTask(detail.value.row.taskType))
+const canRetry = computed(() => detail.value?.actions.retry && (!businessTask.value || businessAi.enabled))
+watch(() => businessAi.enabled, enabled => {
+  if (enabled && visible.value && businessTask.value) refresh()
+})
 
 watch(() => visible.value && props.row, (row, _, cleanup) => {
   if (!row) return
@@ -130,7 +140,7 @@ async function submit(action: 'retry' | 'cancel') {
     await ElMessageBox.confirm(message, cancel ? '取消任务' : '重试任务', {
       confirmButtonText: cancel ? '确认取消' : '确认重试', cancelButtonText: '返回', type: 'warning'
     })
-    if (target !== current.value || !detail.value?.actions[action]) return
+    if (target !== current.value || !detail.value?.actions[action] || (!cancel && !canRetry.value)) return
     let next: ScheduleId | undefined
     try {
       next = await execute(action, snapshot)

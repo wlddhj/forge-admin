@@ -4,7 +4,7 @@
     @reselect="reselect" @success="emit('success')"
   />
   <el-dialog
-    v-else v-model="visible" title="AI 找流程" width="600px" class="dialog-form-responsive"
+    v-else-if="businessAi.enabled" v-model="visible" title="AI 找流程" width="600px" class="dialog-form-responsive"
     :close-on-click-modal="false"
   >
     <div class="finder">
@@ -56,10 +56,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { Search } from '@element-plus/icons-vue'
 import { processFinderApi, type ProcessCandidate, type ProcessMatches } from '@/api/workflow/process-finder'
 import ProcessStartDialog from './ProcessStartDialog.vue'
 
+const businessAi = useBusinessAiStore()
 // 查找和发起共用一次弹窗会话。查找、选中只切换视图，正式发起成功才通知原列表。
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; success: [] }>()
@@ -80,6 +82,13 @@ const hasNamesakes = computed(() => {
 
 // 每次打开由父页新建。关闭、切换租户或账号后，迟到的响应不能再次打开旧表单。
 onBeforeUnmount(() => controller.abort())
+// 已选流程切换为手工填写，保留整张表单。尚在查找时关闭会话并中止请求。
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled && !selected.value) {
+    controller.abort()
+    visible.value = false
+  }
+}, { flush: 'sync' })
 watch(text, clearResult, { flush: 'sync' })
 
 function clearResult() {
@@ -114,7 +123,7 @@ async function choose(item: ProcessCandidate) {
 }
 
 async function reselect() {
-  if (!result.value || busy.value) return
+  if (!businessAi.enabled || !result.value || busy.value) return
   const previous = result.value.candidates
   selected.value = undefined
   result.value.candidates = []

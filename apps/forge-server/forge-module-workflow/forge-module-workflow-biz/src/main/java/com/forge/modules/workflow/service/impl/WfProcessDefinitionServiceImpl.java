@@ -26,6 +26,7 @@ import com.forge.modules.workflow.dto.definition.UserTaskNodeResponse;
 import com.forge.modules.workflow.entity.WfCategory;
 import com.forge.modules.workflow.entity.WfProcessExt;
 import com.forge.modules.workflow.framework.FlowCreatorFactory;
+import com.forge.modules.workflow.framework.ai.WorkflowAiSettings;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormGrant;
 import com.forge.modules.workflow.framework.candidate.CandidateStrategyEnum;
 import com.forge.modules.workflow.framework.diagram.FlowLongDiagramGenerator;
@@ -65,6 +66,7 @@ public class WfProcessDefinitionServiceImpl implements WfProcessDefinitionServic
     private final FlowLongIdentityService identityService;
     private final FlowLongEngine flowLongEngine;
     private final ObjectMapper objectMapper;
+    private final WorkflowAiSettings aiSettings;
 
     @Override
     public Page<ProcessDefinitionResponse> pageDefinition(ProcessDefinitionQueryRequest request) {
@@ -185,6 +187,8 @@ public class WfProcessDefinitionServiceImpl implements WfProcessDefinitionServic
         String userName = identityService.getUserName(currentUserId);
         FlowCreator flowCreator = createFlowCreator(currentUserId);
 
+        // 直接上传 JSON 等同新建，不得经部署接口绕过设计器的限制。
+        aiSettings.check(null, request.getModelJson());
         // 部署流程（直接使用 FlowLong JSON 格式）
         // repeat=true：每次部署都会创建新版本（版本号自动递增）
         InputStream inputStream = new ByteArrayInputStream(request.getModelJson().getBytes(StandardCharsets.UTF_8));

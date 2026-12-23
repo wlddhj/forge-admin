@@ -3,6 +3,7 @@ package com.forge.modules.workflow.controller.admin;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RateLimiter;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.workflow.service.WfFormAssistService;
 import com.forge.modules.workflow.service.WfFormAssistService.Preview;
 import com.forge.modules.workflow.service.WfFormAssistService.Request;
@@ -34,12 +35,14 @@ public class WfFormAssistController {
     private static final String EDIT = READ + " and hasAuthority('workflow:process:edit')";
     private static final String START = READ + " and hasAuthority('workflow:instance:start')";
     private final WfFormAssistService service;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 返回可开放的字段及当前版本，读取不调用模型。 */
     @GetMapping
     @Operation(summary = "查看流程填表范围")
     @PreAuthorize(EDIT)
     public Result<Settings> settings(@PathVariable long id) {
+        businessAi.requireEnabled();
         return Result.success(service.settings(id));
     }
 
@@ -49,6 +52,7 @@ public class WfFormAssistController {
     @PreAuthorize(EDIT)
     @OperationLog(title = "流程智能填表", businessType = OperationLog.BusinessType.GRANT, isSaveRequestData = false)
     public Result<Void> configure(@PathVariable long id, @Valid @RequestBody Update update) {
+        businessAi.requireEnabled();
         service.configure(id, update);
         return Result.success();
     }
@@ -59,6 +63,7 @@ public class WfFormAssistController {
     @PreAuthorize(START)
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:form-assist:suggest", count = 6)
     public Result<Preview> suggest(@PathVariable long id, @Valid @RequestBody Request request) {
+        businessAi.requireEnabled();
         return Result.success(service.suggest(id, request));
     }
 
@@ -70,6 +75,7 @@ public class WfFormAssistController {
     @Operation(summary = "核验选中的填表建议")
     @PreAuthorize(START)
     public Result<Checked> check(@PathVariable long id, @Valid @RequestBody Selection selection) {
+        businessAi.requireEnabled();
         return Result.success(new Checked(service.check(id, selection)));
     }
 }

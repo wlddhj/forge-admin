@@ -11,6 +11,7 @@
         <div class="branch-box-actions">
           <el-button class="add-branch" type="success" plain round @click="addTerm">添加分支</el-button>
           <el-button
+            v-if="businessAi.enabled"
             class="add-branch"
             :type="nodeConfig.aiRouting ? 'warning' : 'info'"
             plain
@@ -135,17 +136,19 @@
         </el-footer>
       </el-container>
     </el-drawer>
-    <ai-routing-dialog v-model="aiDialogVisible" :node="nodeConfig" @save="applyAiRouting" />
+    <ai-routing-dialog v-if="businessAi.enabled" v-model="aiDialogVisible" :node="nodeConfig" @save="applyAiRouting" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ArrowLeft, ArrowRight, Close, Edit, Delete } from '@element-plus/icons-vue'
 import addNode from './addNode.vue'
 import aiRoutingDialog from './aiRoutingDialog.vue'
 import type { FlowlongNodeModel, FlowlongConditionNode, FlowlongCondition, FlowlongAiRoutingConfig } from '@/composables/useFlowLongDataTransform'
 
+const businessAi = useBusinessAiStore()
 const props = defineProps<{
   modelValue: FlowlongNodeModel
 }>()
@@ -157,8 +160,12 @@ const emit = defineEmits<{
 const nodeConfig = ref<FlowlongNodeModel>({} as FlowlongNodeModel)
 const drawer = ref(false)
 const aiDialogVisible = ref(false)
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) aiDialogVisible.value = false
+})
 
 const applyAiRouting = (payload: { enabled: boolean; config?: FlowlongAiRoutingConfig }) => {
+  if (!businessAi.enabled) return
   nodeConfig.value.aiRouting = payload.enabled
   nodeConfig.value.aiRoutingConfig = payload.config
 }

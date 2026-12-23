@@ -104,3 +104,23 @@ describe('useFlowLongDataTransform AI 智能路由', () => {
     expect(designer.aiRouting).toBeUndefined()
   })
 })
+
+it('停用后按节点恢复原始 AI 扩展，保留普通编辑且不补充网关默认值', () => {
+  const { restoreAiSettings, transformBackendToDesigner, transformDesignerToBackend } = useFlowLongDataTransform()
+  const saved: FlowlongNodeModel = {
+    nodeName: '网关', nodeKey: 'g', type: 4, callAi: '1', extendConfig: { aiRouting: { prompt: '旧规则' } },
+    childNode: { nodeName: '审核', nodeKey: 'a', type: 1, extendConfig: { aiApproval: { enabled: true, legacy: 1 } } }
+  }
+  const draft = transformBackendToDesigner(JSON.parse(JSON.stringify(saved)))
+  draft.nodeConfig.aiRouting = false
+  draft.nodeConfig.childNode!.nodeName = '已手工改名'
+  draft.nodeConfig.childNode!.aiApproval = false
+  restoreAiSettings(draft.nodeConfig, transformBackendToDesigner(saved).nodeConfig, false)
+  expect(draft.nodeConfig.aiRouting).toBe(true)
+  const out = transformDesignerToBackend(draft)
+  restoreAiSettings(out, saved, true)
+  expect(out.extendConfig?.aiRouting).toEqual({ prompt: '旧规则' })
+  expect(out.callAi).toBe('1')
+  expect(out.childNode?.extendConfig?.aiApproval).toEqual({ enabled: true, legacy: 1 })
+  expect(out.childNode?.nodeName).toBe('已手工改名')
+})

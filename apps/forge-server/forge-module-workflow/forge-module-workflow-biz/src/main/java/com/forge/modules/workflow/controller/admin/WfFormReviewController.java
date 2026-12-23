@@ -2,6 +2,7 @@ package com.forge.modules.workflow.controller.admin;
 
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.RateLimiter;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.workflow.service.WfFormReviewService;
 import com.forge.modules.workflow.service.WfFormReviewService.Check;
 import com.forge.modules.workflow.service.WfFormReviewService.Review;
@@ -27,12 +28,14 @@ public class WfFormReviewController {
     private static final String REVIEW = "hasAuthority('workflow:task:query') and "
             + "hasAuthority('workflow:instance:query') and hasAuthority('workflow:task:complete')";
     private final WfFormReviewService service;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 读取可核对的字段和本地检查结果，不产生模型调用。 */
     @GetMapping
     @Operation(summary = "检查本人待办申请材料")
     @PreAuthorize(REVIEW)
     public Result<Review> inspect(@PathVariable long taskId) {
+        businessAi.requireEnabled();
         return Result.success(service.inspect(taskId));
     }
 
@@ -42,6 +45,7 @@ public class WfFormReviewController {
     @PreAuthorize(REVIEW)
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:form-review:analyze", count = 6)
     public Result<Review> analyze(@PathVariable long taskId, @Valid @RequestBody Selection request) {
+        businessAi.requireEnabled();
         return Result.success(service.analyze(taskId, request));
     }
 
@@ -50,6 +54,7 @@ public class WfFormReviewController {
     @Operation(summary = "复核审核材料与本人待办归属")
     @PreAuthorize(REVIEW)
     public Result<Boolean> check(@PathVariable long taskId, @Valid @RequestBody Check request) {
+        businessAi.requireEnabled();
         service.check(taskId, request.version());
         return Result.success(true);
     }

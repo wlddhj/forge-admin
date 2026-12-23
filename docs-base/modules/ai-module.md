@@ -119,6 +119,24 @@ Controller → AiModelResolver.resolve(request)   # 解析出 AiModelConfig
 
 调用方准备已授权发送的数据，提供场景编码、模型、总时限及可选 JSON 对象约束。业务文本接口按明确指定的备用模型顺序尝试，返回实际模型、用量和终态。服务端以请求 ID、租户、来源和模型记录尝试日志，工作流继续校验输出字段并执行自身降级。
 
+#### 平台业务 AI 入口
+
+在「AI 管理 → 平台设置 → 模型配置」操作「业务 AI 入口」。开关保存管理员意愿，旁边显示当前生效情况。设置影响全部租户。读取设置需要 `ai:model:query`，保存还需要 `ai:model:config`，多租户部署只有平台管理员可写。
+
+同时满足以下条件，业务用户才能看到其原本有权使用的 AI 功能。
+
+1. 部署配置 `AI_ENABLED` 允许模型调用。
+2. 内置系统参数 `ai.business.entry.enabled` 为 `true`。只能在模型配置页修改，系统参数页不提供值与编辑权限。
+3. 至少有一个未删除、已启用的 `text` 模型，编码非空、HTTP(S) 端点含主机名且保存了凭据。新装库仅有预置模型时，先在模型配置页补齐凭据。只有图像、多模态或向量模型时不展示文本业务功能。
+
+此检查不联网，不会解密凭据、探测模型或产生模型用量。实际调用仍取决于默认模型、Agent 绑定、凭据有效性、权限及预算。修改模型或开关后本页和同源标签页会重读状态。其他前台页面每 60 秒复核，后台页面回到前台时复核过期状态。读取失败时只隐藏业务入口。
+
+关闭后，AI 找流程、填表与审核、诊断、合同标题建议、评审及模板起草等新操作停止受理，对应应用、收藏快捷入口及业务任务重试隐藏。AI 管理、任务中心的历史结果和取消操作、本人已分配待办继续按原权限办理。没有人工待办菜单的用户，可展开顶部通知查看本人指派任务。关闭不会取消在途任务，也不会停用既有流程自动执行、BOT 或定时任务。
+
+**安装与发布。** 新装按原顺序导入 `sql/init.sql` 和 `sql/init-ai.sql`。存量库先执行 [业务 AI 入口升级脚本](../../sql/upgrade-20261223-ai-business-entry.sql)，再发布所有后端节点，最后发布前端。脚本只补缺失的参数，预置 `true`，重复执行保留已关闭的值。若返回异常记录，请检查参数是否为内置、启用、未删除，键名及小写布尔值是否规范。参数缺失或异常时默认关闭。回退到旧版程序前要评估旧节点忽略该参数的影响。
+
+**开发约定。** 登录用户通过 `GET /admin-api/ai/business-entry/status` 只读取 `businessAiEnabled`。设置页通过同组 `GET /setting` 获取条件，`PUT /setting` 提交 `expectedEnabled` 和 `manualEnabled`，旧值冲突返回业务码 409。新业务入口需同时使用 `useBusinessAiStore().enabled` 和原有权限，后端在业务副作用前执行 `BusinessAiEntryPolicy.requireEnabled()`，关闭时返回业务码 503。后台任务定义覆盖 `businessEntry()`，新任务同步补齐管理端 `isBusinessTask` 的重试判断。查询历史、办理存量待办、执行已入队任务不使用此检查。
+
 ### 2.4 模型实例缓存与重建（OpenAiChatModelFactory）
 
 - 实例缓存在 `ConcurrentHashMap<modelConfigId, CachedModel>`，以**配置指纹**（endpoint/apiKey/modelCode/温度/maxTokens 等）标识

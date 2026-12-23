@@ -339,6 +339,11 @@ export const agentApi = {
   getRun: (id: number | string, silent = false) =>
     apiRequest.get<AgentRun>(`/ai/agent/run/${id}`, { silent }),
 
+  /** 仅在通知面板展开且本人没有待办菜单时查询，无全局轮询。 */
+  assignedPending: (signal: AbortSignal) =>
+    apiRequest.get<boolean>('/ai/agent/todo/assigned-pending', { signal, silent: true, timeout: 4000 })
+      .then(res => res.data === true),
+
   /** 可按待办编号定位，原候选人和通用审批权限仍由服务端检查。 */
   pageTodos: (params: { status?: string; pageNum: number; pageSize: number; assignedOnly?: boolean; todoId?: string }) =>
     request.get<{ records: AgentTodo[]; total: number }>('/ai/agent/todo/list', { params }),

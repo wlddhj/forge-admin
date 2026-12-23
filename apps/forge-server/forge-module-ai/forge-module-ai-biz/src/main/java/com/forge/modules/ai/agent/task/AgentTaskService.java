@@ -7,6 +7,7 @@ import com.forge.common.utils.UserContext;
 import com.forge.framework.tenant.config.TenantProperties;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.kernel.AgentApprovalQueue;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.task.AgentTaskDefinition;
 import com.forge.modules.ai.api.agent.task.AgentTaskFailure;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
@@ -61,10 +62,12 @@ public class AgentTaskService implements AgentTaskRuntime {
     private final Executor executor;
     private final CostAdmission admission;
     private final ConcurrentMap<String, ActiveTask> active = new ConcurrentHashMap<>();
+    private final BusinessAiEntryPolicy businessAi;
 
     public AgentTaskService(AiAgentTaskMapper tasks, List<AgentTaskDefinition<?, ?, ?>> definitions, AgentTaskActor actor,
                             TenantProperties tenants, ObjectMapper json, @Qualifier("agentTaskExecutor") Executor executor,
-                            CostAdmission admission) {
+                            CostAdmission admission, BusinessAiEntryPolicy businessAi) {
+        this.businessAi = businessAi;
         this.admission = admission;
         this.tasks = tasks;
         this.definitions = definitions.stream().collect(Collectors.toUnmodifiableMap(
@@ -81,6 +84,7 @@ public class AgentTaskService implements AgentTaskRuntime {
         if (definition(definition.code()) != definition) throw new BusinessException("后台任务类型未注册");
         var owner = owner();
         requireAccess(definition, request.scope());
+        if (definition.businessEntry()) businessAi.requireEnabled();
         if (request.total() < 1 || request.input() == null || request.title() == null
                 || request.title().isBlank() || request.title().length() > 100) {
             throw new BusinessException("后台任务参数无效");
@@ -157,6 +161,7 @@ public class AgentTaskService implements AgentTaskRuntime {
         var task = requireOwnedTask(id, expectedType, expectedScope, true);
         var definition = definition(task.getTaskType());
         requireAccess(definition, task.getScopeKey());
+        if (definition.businessEntry()) businessAi.requireEnabled();
         if (QUEUED.equals(task.getStatus()) || RUNNING.equals(task.getStatus())) return view(task);
         if (!FAILED.equals(task.getStatus())) throw new BusinessException(409, "只有失败的任务可以重试");
 

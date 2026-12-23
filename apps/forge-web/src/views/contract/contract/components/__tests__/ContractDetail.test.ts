@@ -1,8 +1,15 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
-import { expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import ContractDetail from '../ContractDetail.vue'
 import ContractPdfPreviewDrawer from '../ContractPdfPreviewDrawer.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const { detail } = vi.hoisted(() => ({ detail: vi.fn() }))
 vi.mock('@/api/contract/contract', () => ({ contractApi: { detail } }))

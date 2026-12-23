@@ -1,3 +1,5 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { computed, defineComponent, nextTick, reactive, ref } from 'vue'
@@ -7,6 +9,11 @@ import type { ApplicationDirectory } from '@/api/ai/application'
 import { applicationPath, useApplicationEntry } from '@/composables/useApplicationEntry'
 import AgentCreationEntry from '../../agent/config/components/AgentCreationEntry.vue'
 import ApplicationCenter from '../index.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const api = vi.hoisted(() => ({ list: vi.fn(), visit: vi.fn(), favorite: vi.fn() }))
 const store = reactive({ tenantId: 7, userInfo: { userId: 71, accountType: 0, permissions: ['ai:application:query'] } })
@@ -183,6 +190,25 @@ describe('目标页导航', () => {
     await flushPromises()
     return router
   }
+
+  it('入口关闭时旧业务地址不加载目录或登记访问，保留历史参数并正常加载列表', async () => {
+    const router = routerForTest()
+    router.addRoute({ path: '/contract/template', component: page })
+    const fallback = vi.fn()
+    const open = vi.fn()
+    useBusinessAiStore().enabled = false
+    await router.push('/contract/template?aiApp=business:contract-template-draft&aiTask=19')
+    wrapper = mount(defineComponent({
+      setup() { useApplicationEntry('/contract/template', open, undefined, fallback) },
+      template: '<div />'
+    }), { global: { plugins: [router] } })
+    await flushPromises()
+    expect(api.list).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+    expect(api.visit).not.toHaveBeenCalled()
+    expect(fallback).toHaveBeenCalledOnce()
+    expect(router.currentRoute.value.query).toEqual({ aiTask: '19' })
+  })
 
   it('只在页面确认目标后登记，消费导航参数且不删除其他查询参数', async () => {
     let complete!: (ok: boolean) => void

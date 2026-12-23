@@ -61,17 +61,11 @@ const formRef = ref<FormInstance>()
 
 const isEdit = computed(() => !!route.query.id)
 
-// FcDesigner 配置，包含 AI 智能助理
-// API-KEY 建议从环境变量或后端配置获取
+// 此版本自带的助理直接从浏览器向供应商发送令牌，未接入受控的业务服务。
+// 固定隐藏且不向浏览器注入密钥；入口变化无需重建设计器，保留未保存的布局。
 const designerConfig = {
-  showAi: true,  // 显示 AI 模块
-  ai: {
-    // AI 接口地址（可使用 OpenAI 或其他兼容接口）
-    api: import.meta.env.VITE_AI_API_URL || '',
-    // AI Token / API-KEY
-    token: import.meta.env.VITE_AI_API_KEY || ''
-  },
-  fieldReadonly: false,
+  showAi: false,
+  fieldReadonly: false
 }
 
 const saveForm = reactive({

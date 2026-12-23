@@ -1,5 +1,6 @@
 package com.forge.modules.workflow.test;
 
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.model.AiTextRuntime;
 import com.forge.framework.web.websocket.NotificationService;
 import org.mybatis.spring.annotation.MapperScan;
@@ -32,6 +33,12 @@ public class WorkflowTestApplication {
         @Bean
         public NotificationService notificationService() {
             return org.mockito.Mockito.mock(NotificationService.class);
+        }
+
+        /** 独立引擎用例不加载 AI 业务实现，默认模拟平台已配置模型。 */
+        @Bean
+        public BusinessAiEntryPolicy businessAiEntryPolicy() {
+            return () -> true;
         }
 
         @Bean

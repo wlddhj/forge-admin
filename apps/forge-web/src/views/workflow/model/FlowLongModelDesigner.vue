@@ -54,7 +54,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { watch, ref, computed, onMounted } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Close, ZoomOut, ZoomIn, Check, Upload, View, Loading } from '@element-plus/icons-vue'
@@ -63,6 +64,7 @@ import { modelApi } from '@/api/workflow/model'
 import { useFlowLongDataTransform } from '@/composables/useFlowLongDataTransform'
 import type { FlowlongProcessModel } from '@/composables/useFlowLongDataTransform'
 
+const businessAi = useBusinessAiStore()
 const props = defineProps<{
   /** 模型ID：抽屉等嵌入场景注入；不传则取路由 query.id（页面模式） */
   modelId?: string
@@ -83,13 +85,27 @@ const workflowRef = ref<InstanceType<typeof ScWorkflow> | null>(null)
 const currentModelId = computed(() => props.modelId || (route.query.id as string) || '')
 
 // 数据转换 Hook
-const { createInitialModel, transformDesignerToBackend, transformBackendToDesigner } = useFlowLongDataTransform()
+const { createInitialModel, restoreAiSettings, transformDesignerToBackend, transformBackendToDesigner } = useFlowLongDataTransform()
 
 // 流程模型数据（flowlong-designer 格式）
 const processModel = ref<FlowlongProcessModel | null>(null)
 
 // 模型数据缓存（用于保存其他字段）
 const modelData = ref<any>(null)
+
+// 用最近一次成功加载或保存的原始 JSON 做基准，未保存的 AI 改动不能在重新启用时复活。
+function savedRoot() {
+  const raw = modelData.value?.modelJson
+  if (!raw) return undefined
+  const saved = JSON.parse(raw)
+  return saved.nodeConfig || saved
+}
+
+watch(() => businessAi.enabled, enabled => {
+  if (enabled || !processModel.value) return
+  const saved = savedRoot()
+  restoreAiSettings(processModel.value.nodeConfig, saved && transformBackendToDesigner(saved).nodeConfig, false)
+}, { flush: 'sync' })
 
 // 缩放
 const scale = ref(1)
@@ -254,6 +270,8 @@ const handleSave = async () => {
       nodeConfig: processModel.value.nodeConfig
     })
 
+    if (!businessAi.enabled) restoreAiSettings(transformedNodeConfig, savedRoot(), true)
+
     // FlowLong 期望的格式: { name, key, nodeConfig: {...} }
     const processModelJson = {
       name: modelData.value?.name || processModel.value.name,
@@ -274,6 +292,7 @@ const handleSave = async () => {
       metaInfo: modelData.value?.metaInfo,
       modelJson: JSON.stringify(processModelJson)
     })
+    if (modelData.value) modelData.value.modelJson = JSON.stringify(processModelJson)
     ElMessage.success('保存成功')
     emit('saved')
   } catch (e) {

@@ -262,8 +262,8 @@
       :instance-id="instanceId"
     />
 
-    <InstanceDiagnosisDialog v-model="diagnosisDialogVisible" :instance-id="instanceId" />
-    <InstanceProgressSummaryDialog v-model="progressDialogVisible" :instance-id="instanceId" />
+    <InstanceDiagnosisDialog v-if="canDiagnose" v-model="diagnosisDialogVisible" :instance-id="instanceId" />
+    <InstanceProgressSummaryDialog v-if="canSummarizeProgress" v-model="progressDialogVisible" :instance-id="instanceId" />
 
     <!-- 打印区域（屏幕隐藏，打印时挂到 body 顶层输出：实例信息/申请表单/审批记录） -->
     <div ref="printAreaRef" class="flow-print-area">
@@ -430,6 +430,10 @@ const diagnosisDialogVisible = ref(false)
 const canDiagnose = useInstanceDiagnosisAccess()
 const progressDialogVisible = ref(false)
 const canSummarizeProgress = useInstanceProgressAccess()
+watch([canDiagnose, canSummarizeProgress], ([diagnose, summarize]) => {
+  if (!diagnose) diagnosisDialogVisible.value = false
+  if (!summarize) progressDialogVisible.value = false
+})
 // 审批进度默认收起
 const timelineExpanded = ref(false)
 

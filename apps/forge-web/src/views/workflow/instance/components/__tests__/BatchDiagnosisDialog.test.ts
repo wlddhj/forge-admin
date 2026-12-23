@@ -1,7 +1,14 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTask } from '@/api/ai/agentTask'
 import BatchDiagnosisDialog from '../BatchDiagnosisDialog.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const { list, retry, result, submitBatchDiagnosis } = vi.hoisted(() => ({
   list: vi.fn(), retry: vi.fn(), result: vi.fn(), submitBatchDiagnosis: vi.fn()

@@ -197,11 +197,11 @@
                 </el-select>
               </el-form-item>
             </template>
-            <el-divider></el-divider>
-            <el-form-item label="">
+            <el-divider v-if="businessAi.enabled" />
+            <el-form-item v-if="businessAi.enabled" label="">
               <el-checkbox v-model="form.aiApproval" label="启用 AI 智能审批"></el-checkbox>
             </el-form-item>
-            <template v-if="form.aiApproval">
+            <template v-if="businessAi.enabled && form.aiApproval">
               <el-form-item label="AI 模型提供商">
                 <el-select v-model="form.aiApprovalConfig!.provider" placeholder="选择 AI 提供商">
                   <el-option value="deepseek" label="DeepSeek"></el-option>
@@ -271,12 +271,14 @@
 
 <script setup lang="ts">
 import { ref, watch, nextTick, inject, computed, type Ref } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ElMessage } from 'element-plus'
 import { UserFilled, Close, Edit } from '@element-plus/icons-vue'
 import addNode from './addNode.vue'
 import { useNodeKeyOptions } from '@/composables/useNodeKeyOptions'
 import type { FlowlongNodeModel, FlowlongNodeAssignee, FlowlongAiApprovalConfig } from '@/composables/useFlowLongDataTransform'
 
+const businessAi = useBusinessAiStore()
 const props = defineProps<{
   modelValue: FlowlongNodeModel
 }>()
@@ -296,6 +298,13 @@ const drawer = ref(false)
 const isEditTitle = ref(false)
 const nodeTitleRef = ref<HTMLInputElement | null>(null)
 const form = ref<FlowlongNodeModel>({} as FlowlongNodeModel)
+// 保留抽屉未保存的普通编辑，撤销本次未提交的 AI 参数。
+watch(() => businessAi.enabled, enabled => {
+  if (enabled || !drawer.value) return
+  form.value.aiApproval = nodeConfig.value.aiApproval
+  form.value.aiApprovalConfig = nodeConfig.value.aiApprovalConfig
+    ? { ...nodeConfig.value.aiApprovalConfig } : undefined
+})
 
 // 驳回策略编辑值：0=未配置（默认终止），1/2/3 对应引擎策略
 const rejectStrategyValue = ref(0)

@@ -1,8 +1,15 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TaskDetailDrawer from '../TaskDetailDrawer.vue'
 import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const task = vi.hoisted(() => ({ getById: vi.fn(), approve: vi.fn() }))
 const instance = vi.hoisted(() => ({
@@ -65,6 +72,24 @@ describe('从审批编号进入任务抽屉', () => {
     const wrapper = mount(TaskDetailDrawer, { props: { initialTaskId: '19' }, global: globalOptions })
     await flushPromises()
     expect(wrapper.find('.review-heading').exists()).toBe(visible)
+    expect(review.inspect).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('关闭时保留手工审批意见，重新开启不自动检查材料', async () => {
+    permissions.mockReturnValue(true)
+    instance.getById.mockResolvedValue({ ...currentInstance, formType: 20 })
+    instance.getBizView.mockResolvedValue({ available: true })
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('textarea').setValue('请补充附件')
+    useBusinessAiStore().enabled = false
+    await flushPromises()
+    expect(wrapper.find('.review-heading').exists()).toBe(false)
+    expect(wrapper.get('textarea').element.value).toBe('请补充附件')
+    useBusinessAiStore().enabled = true
+    await flushPromises()
+    expect(wrapper.find('.review-heading').exists()).toBe(true)
     expect(review.inspect).not.toHaveBeenCalled()
     wrapper.unmount()
   })

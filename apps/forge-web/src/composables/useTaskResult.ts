@@ -13,6 +13,12 @@ const pages = {
 }
 type ResultType = keyof typeof pages
 
+/** 只约束业务任务的重试，已完成任务仍可按原路由打开。 */
+export function isBusinessTask(type?: string | null) {
+  return type === 'contract-review' || type === 'contract-template-long-draft' || type === 'workflow-batch-diagnosis'
+}
+
+/** 返回已登记任务的结果页，未知类型不导航。 */
 export function taskResultPath(type?: string | null): string | undefined {
   return type && Object.prototype.hasOwnProperty.call(pages, type) ? pages[type as ResultType] : undefined
 }

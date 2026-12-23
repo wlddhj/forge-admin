@@ -47,6 +47,11 @@ public class TaskCenterService {
                 .map(this::present).toList(), counts, total);
     }
 
+    /** 只按服务端已注册的定义识别业务任务，不根据前端路由推断。 */
+    boolean isBusinessTask(String type) {
+        return definitions.stream().anyMatch(definition -> definition.code().equals(type) && definition.businessEntry());
+    }
+
     /** 只访问已经注册的静态能力，不逐行读取业务数据或恢复负责人。 */
     Row present(Row row) {
         return "BOT".equals(row.source()) ? row.withCapabilities(bots.capabilities(row.taskType())) : row;

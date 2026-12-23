@@ -1,7 +1,14 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTask } from '@/api/ai/agentTask'
 import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const { generateDraft, generateEditorDraft, submitLongDraftTask, listLongDraftTasks, retryLongDraftTask, getLongDraftPreview, treeAll } = vi.hoisted(() => ({
   generateDraft: vi.fn(), generateEditorDraft: vi.fn(), submitLongDraftTask: vi.fn(),

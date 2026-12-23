@@ -80,6 +80,7 @@ class ApplicationCenterIntegrationTest {
     private static final String[] CHAT = {ACCESS, "ai:chat:list", "ai:chat:query", "ai:chat:create",
             "ai:agent:run", "ai:agent:query", "ai:team:query"};
     private final WfInstanceQueryMapper instances = mock(WfInstanceQueryMapper.class);
+    private boolean businessEnabled = true;
     private JdbcTemplate db;
     private AiApplicationController api;
     private AiAssistantController assistant;
@@ -119,7 +120,7 @@ class ApplicationCenterIntegrationTest {
         var policy = new AgentAccessPolicy(session.getMapper(AiAgentAccessMapper.class), null, members, tenants, null);
         var bots = new BotAccess(tenants, null, null, configs, new BotTemplateRegistry(agents, policy, null), null);
         var catalog = new ApplicationCatalog(tenants, configs, session.getMapper(AiAgentTeamMapper.class), members,
-                agents, bots);
+                agents, bots, () -> businessEnabled);
         var service = new ProxyFactory(new ApplicationService(catalog, session.getMapper(AiApplicationPreferenceMapper.class)));
         var tx = new TransactionInterceptor();
         tx.setTransactionManager(new DataSourceTransactionManager(source));
@@ -261,6 +262,11 @@ class ApplicationCenterIntegrationTest {
         assertEquals(List.of("business:contract-template-draft", "business:contract-review"), keys());
         UserContext.get().setAccountType(1);
         assertTrue(keys().contains("business:workflow-callback-diagnosis"));
+        businessEnabled = false;
+        assertTrue(keys().isEmpty());
+        assertThrows(BusinessException.class, () -> api.visit(new Visit("business:contract-review")));
+        businessEnabled = true;
+        assertTrue(keys().contains("business:contract-review"));
         db.update("UPDATE ai_agent_config SET status=0 WHERE id=7");
         assertFalse(keys().contains("business:workflow-callback-diagnosis"));
         assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM ai_agent_run", Integer.class));

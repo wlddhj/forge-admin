@@ -95,6 +95,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ChatDotRound, Collection, Notebook, Refresh, Star } from '@element-plus/icons-vue'
@@ -113,6 +114,7 @@ import PersonalMethodDrawer from '../chat/components/PersonalMethodDrawer.vue'
 import AssistantTasks from './components/AssistantTasks.vue'
 import { prepareStart } from './start'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'AiAssistant' })
 const user = useUserStore()
 const router = useRouter()
@@ -175,6 +177,34 @@ function clear() {
   saving.value = loading.value = memoryOpen.value = methodsOpen.value = false
 }
 
+// 仅刷新应用区，不重置用户正在编辑的个人设置或偏好。
+let appVersion = 0
+async function loadApps(token: number) {
+  const request = ++appVersion
+  apps.value = []
+  failed.value.apps = false
+  try {
+    const data = await applicationApi.list()
+    if (token !== version || request !== appVersion) return
+    const routes = new Set(router.getRoutes().map(r => r.path))
+    const byKey = new Map(data.entries.map(e => [e.key, e]))
+    for (const key of new Set([...data.favorites, ...data.recent])) {
+      if (!businessAi.enabled && key.startsWith('business:')) continue
+      const entry = byKey.get(key)
+      if (entry && routes.has(applicationPath(key) || '')) {
+        apps.value.push({ ...entry, favorite: data.favorites.includes(key) })
+      }
+      if (apps.value.length >= 6) break
+    }
+  } catch {
+    if (token === version && request === appVersion) failed.value.apps = true
+  }
+}
+
+watch(() => businessAi.enabled, () => {
+  if (ready.value && active.value && !needsTenant.value && access.value && canApps.value) void loadApps(version)
+}, { flush: 'sync' })
+
 // 每个来源独立鉴权和处理失败。未返回的旧账号数据不能覆盖当前账号。
 async function reload() {
   clear()
@@ -197,17 +227,7 @@ async function reload() {
     }),
     canMemory.value && read('memory', memoryApi.list('PERSONAL', 1, 3), data => { preferences.value = data.list }),
     canMethods.value && read('methods', methodApi.page(1, 3), data => { methods.value = data.list }),
-    canApps.value && read('apps', applicationApi.list(), data => {
-      const routes = new Set(router.getRoutes().map(r => r.path))
-      const byKey = new Map(data.entries.map(e => [e.key, e]))
-      for (const key of new Set([...data.favorites, ...data.recent])) {
-        const entry = byKey.get(key)
-        if (entry && routes.has(applicationPath(key) || '')) {
-          apps.value.push({ ...entry, favorite: data.favorites.includes(key) })
-        }
-        if (apps.value.length >= 6) break
-      }
-    })
+    canApps.value && loadApps(token)
   ])
   if (token === version) loading.value = false
 }

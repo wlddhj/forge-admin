@@ -26,6 +26,7 @@ public class ContractDraftTaskDefinition implements AgentTaskDefinition<Input, C
     /** 持久化起草需求和当时的模板上下文。字段同时由旧任务迁移脚本生成。 */
     public record Input(Long categoryId, String categoryName, String requirements, String templateName, int chapterCount) {}
 
+    @Override public boolean businessEntry() { return true; }
     @Override public String code() { return CODE; }
     @Override public Class<Input> inputType() { return Input.class; }
     @Override public Class<Checkpoint> checkpointType() { return Checkpoint.class; }

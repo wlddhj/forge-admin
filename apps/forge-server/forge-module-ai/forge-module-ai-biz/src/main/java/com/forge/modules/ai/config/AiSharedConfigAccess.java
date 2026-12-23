@@ -13,10 +13,15 @@ public class AiSharedConfigAccess {
 
     private final TenantProperties tenantProperties;
 
+    /** 设置页只读提示与实际写入共用平台身份判断，功能权限另行校验。 */
+    public boolean canWritePlatform() {
+        UserContext user = UserContext.get();
+        return !Boolean.TRUE.equals(tenantProperties.getEnable()) || (user != null && user.isPlatformAdmin());
+    }
+
     /** 多租户部署仅允许平台管理员写入全局配置。 */
     public void requirePlatformWriter() {
-        UserContext user = UserContext.get();
-        if (Boolean.TRUE.equals(tenantProperties.getEnable()) && (user == null || !user.isPlatformAdmin())) {
+        if (!canWritePlatform()) {
             throw new BusinessException(403, "仅平台管理员可修改共享 AI 配置");
         }
     }

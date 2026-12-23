@@ -183,6 +183,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** 合同入口、真实编排、租户 SQL、待办事务及重启恢复串测。用确定性模型响应验证业务写入边界。 */
 public class BusinessAgentIntegrationTest {
+    private boolean businessEnabled = true;
     private static final long OWNER = 9007199254740993L;
     private static final long REQUESTER = 71;
     private static final long TENANT = 7;
@@ -300,7 +301,7 @@ public class BusinessAgentIntegrationTest {
         var runner = graph(configs, steps);
         runtime = new AgentRuntimeImpl(configs, runner, tenants, json, catalog, commands, overlay);
         beans.addBean("runtime", runtime);
-        controller = new ContractContractController(null, agent, runtime);
+        controller = new ContractContractController(null, agent, runtime, () -> businessEnabled);
         clauseSearch = new ContractReferenceClauses(session.getMapper(CtTemplateMapper.class),
                 session.getMapper(CtTemplateVersionMapper.class), tenants);
         var longDraft = new ContractLongDraftService(runtime, templateDraft, clauseSearch,
@@ -310,18 +311,18 @@ public class BusinessAgentIntegrationTest {
         var workflowDiagnosis = new WfProcessDiagnosisServiceImpl(workflowInstances, callbackRecords,
                 mock(WfBusinessCallbackMapper.class), tenants, beans.getBeanProvider(InstanceDiagnosisAgent.class));
         workflowController = new WfProcessInstanceController(workflowInstances, null, null, null, workflowDiagnosis,
-                progressAgent, beans.getBeanProvider(AgentRuntime.class));
+                progressAgent, beans.getBeanProvider(AgentRuntime.class), () -> businessEnabled);
         var workflowTask = new WorkflowBatchDiagnosisTask(workflowInstances, workflowDiagnosis, tenants);
         var reviewSource = new ContractReviewSource(contracts, session.getMapper(CtTemplateMapper.class), templateService,
                 session.getMapper(CtCategoryMapper.class), tenants);
         var reviewTask = new ContractReviewTaskDefinition(reviewSource, reviewAgent, runtime);
         tasks = transactional(new AgentTaskService(session.getMapper(AiAgentTaskMapper.class), List.of(contractTask, workflowTask, reviewTask),
-                new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add, mock(CostAdmission.class)));
-        reviewController = new ContractReviewController(reviewTask, tasks, new ContractReviewReportPdf(new OpenHtmlToPdfClient()));
+                new AgentTaskActor(users, workerAuth, tenants), tenants, json, pendingDraftWork::add, mock(CostAdmission.class), () -> businessEnabled));
+        reviewController = new ContractReviewController(reviewTask, tasks, new ContractReviewReportPdf(new OpenHtmlToPdfClient()), () -> businessEnabled);
         sharedTasks = new AiAgentTaskController(tasks);
-        workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks);
+        workflowBatches = new WfBatchDiagnosisController(workflowTask, tasks, () -> businessEnabled);
         var draftTasks = new ContractDraftTaskService(tasks, contractTask);
-        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks, clauseSearch);
+        templates = new ContractTemplateController(templateService, templateDraft, runtime, longDraft, draftTasks, clauseSearch, () -> businessEnabled);
         when(workerAuth.loadFresh(requester)).thenReturn(CachedUserAuth.builder().userId(REQUESTER).tenantId(TENANT)
                 .username("测试用户").accountType(1).permissionCodes(List.of("contract:template:create", "contract:template:version",
                         "workflow:instance:query", "workflow:callback:query", "contract:contract:list", "contract:contract:review")).build());
@@ -531,8 +532,12 @@ public class BusinessAgentIntegrationTest {
             assertFalse(prompt.contains("付款触发条件"));
             return response(Map.of("findings", List.of()));
         });
+        // 在途任务按原授权完成，关停期间可以读历史报告，但不能再次发起评审。
+        businessEnabled = false;
         runNextReviewWork();
+        assertEquals(503, assertThrows(BusinessException.class, () -> reviewController.submit(contractId)).getCode());
         assertEquals("保密", reviewController.report(contractId, submitted.id()).getBody().getData().report().reviewProfile());
+        businessEnabled = true;
 
         jdbc.update("UPDATE ct_category SET category_code = 'PARTNER', category_name = '合作协议' WHERE id = ?", CATEGORY);
         assertTrue(reviewController.report(contractId, submitted.id()).getBody().getData().stale());
@@ -1371,6 +1376,14 @@ public class BusinessAgentIntegrationTest {
             assertNotNull(failed.runId());
             assertEquals(4, calls.get());
 
+            businessEnabled = false;
+            assertEquals(503, assertThrows(BusinessException.class, () -> sharedTasks.retry(submitted.id())).getCode());
+            assertEquals(503, assertThrows(BusinessException.class, () -> templates.retryEditorLongDraftTask(templateId, submitted.id())).getCode());
+            assertEquals(503, assertThrows(BusinessException.class, () -> templates.submitEditorLongDraft(templateId, request)).getCode());
+            assertEquals(503, assertThrows(BusinessException.class, () -> templates.editorLongDraftPreview(templateId, request)).getCode());
+            assertEquals("FAILED", templates.listEditorLongDraftTasks(templateId).getData().getFirst().status());
+            assertEquals(4, calls.get());
+            businessEnabled = true;
             assertEquals(404, assertThrows(BusinessException.class, () -> templates.retryLongDraftTask(submitted.id())).getCode());
             login(OWNER, TENANT);
             assertEquals(404, assertThrows(BusinessException.class,

@@ -19,14 +19,66 @@ import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.text.Normalizer;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/** 维护共享参数，对业务 AI 保留键隔离通用读写与缓存。 */
 @Service
 @RequiredArgsConstructor
 public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig> implements SysConfigService {
 
     private final SysConfigMapper sysConfigMapper;
+
+    @Override
+    public Boolean businessAiPreference() {
+        SysConfig row = lambdaQuery().eq(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
+                .eq(SysConfig::getIsSystem, 1).eq(SysConfig::getStatus, 1).one();
+        // MySQL 排序规则可能忽略大小写和尾部空格，只有规范键值可以打开入口。
+        if (row == null || !BUSINESS_AI_ENTRY.equals(row.getConfigKey())) {
+            return null;
+        }
+        if ("true".equals(row.getConfigValue())) {
+            return Boolean.TRUE;
+        }
+        return "false".equals(row.getConfigValue()) ? Boolean.FALSE : null;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @CacheEvict(value = "sysConfig", key = "'" + BUSINESS_AI_ENTRY + "'")
+    public void changeBusinessAiPreference(boolean expected, boolean enabled) {
+        Boolean current = businessAiPreference();
+        if (current == null) {
+            throw new BusinessException(409, "业务 AI 参数异常，请检查升级脚本及内置配置");
+        }
+        if (current != expected) {
+            throw new BusinessException(409, "业务 AI 入口设置已变化，请刷新后重试");
+        }
+        if (expected == enabled) {
+            return;
+        }
+        // 条件写入阻止从旧页面覆盖刚保存的意愿，通用配置缓存不参与判定。
+        boolean changed = lambdaUpdate().eq(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
+                .eq(SysConfig::getIsSystem, 1).eq(SysConfig::getStatus, 1)
+                .eq(SysConfig::getConfigValue, Boolean.toString(expected))
+                .set(SysConfig::getConfigValue, Boolean.toString(enabled)).update();
+        if (!changed) {
+            throw new BusinessException(409, "业务 AI 入口设置已变化，请刷新后重试");
+        }
+    }
+
+    private static boolean reserved(String key) {
+        // 覆盖大小写、空白、全角及带重音的同形键。按键写入再由数据库按列排序规则排除。
+        return key != null && BUSINESS_AI_ENTRY.equalsIgnoreCase(Normalizer.normalize(key, Normalizer.Form.NFKD)
+                .replaceAll("[\\p{M}\\p{Cf}]", "").strip());
+    }
+
+    private static void requireGenericKey(String key) {
+        if (reserved(key)) {
+            throw new BusinessException(403, "请在 AI 管理的模型配置页维护业务 AI 入口");
+        }
+    }
 
     @Override
     public Page<ConfigResponse> pageConfigs(ConfigQueryRequest request) {
@@ -80,6 +132,7 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     public String getConfigValueByKey(String configKey) {
         SysConfig config = lambdaQuery()
                 .eq(SysConfig::getConfigKey, configKey)
+                .ne(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
                 .eq(SysConfig::getStatus, 1)
                 .one();
         return config != null ? config.getConfigValue() : null;
@@ -89,8 +142,10 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     @Transactional(rollbackFor = Exception.class)
     @CacheEvict(value = "sysConfig", key = "#configKey")
     public boolean updateValueByKey(String configKey, String configValue) {
+        requireGenericKey(configKey);
         return lambdaUpdate()
                 .eq(SysConfig::getConfigKey, configKey)
+                .ne(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
                 .set(SysConfig::getConfigValue, configValue)
                 .update();
     }
@@ -99,6 +154,7 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     @Transactional(rollbackFor = Exception.class)
     @CacheEvict(value = "sysConfig", allEntries = true)
     public void addConfig(ConfigRequest request) {
+        requireGenericKey(request.getConfigKey());
         if (lambdaQuery().eq(SysConfig::getConfigKey, request.getConfigKey()).exists()) {
             throw new BusinessException(400, "配置键已存在");
         }
@@ -120,6 +176,8 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
             throw new BusinessException(404, "配置不存在");
         }
 
+        requireGenericKey(config.getConfigKey());
+        requireGenericKey(request.getConfigKey());
         if (!config.getConfigKey().equals(request.getConfigKey())) {
             if (lambdaQuery().eq(SysConfig::getConfigKey, request.getConfigKey()).exists()) {
                 throw new BusinessException(400, "配置键已存在");
@@ -134,12 +192,22 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     @Transactional(rollbackFor = Exception.class)
     @CacheEvict(value = "sysConfig", allEntries = true)
     public void deleteConfigs(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        // 一次检查整批，拒绝混入保留键时的部分删除。
+        if (lambdaQuery().in(SysConfig::getId, ids).eq(SysConfig::getConfigKey, BUSINESS_AI_ENTRY).exists()) {
+            throw new BusinessException(403, "不能删除业务 AI 入口配置");
+        }
         removeByIds(ids);
     }
 
     private ConfigResponse convertToResponse(SysConfig config) {
         ConfigResponse response = new ConfigResponse();
         BeanUtil.copyProperties(config, response);
+        if (reserved(config.getConfigKey())) {
+            response.setConfigValue(null);
+        }
         return response;
     }
 }

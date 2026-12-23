@@ -195,7 +195,7 @@ class McpIntegrationTest {
                 session.getMapper(AiMcpMapper.class), session.getMapper(AiMcpServiceMapper.class))));
         diagnostics.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         history = (AiMcpCallController) diagnostics.getProxy();
-        var controller = new ProxyFactory(new AiMcpController(service));
+        var controller = new ProxyFactory(new AiMcpController(service, () -> true));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());
         api = (AiMcpController) controller.getProxy();
         var management = new ProxyFactory(new AiMcpServiceController(directory, service));

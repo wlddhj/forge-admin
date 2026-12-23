@@ -299,6 +299,7 @@ H3
 
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
@@ -318,6 +319,7 @@ import TemplateAiDraftDialog from './TemplateAiDraftDialog.vue'
 import TemplateCheckDialog from './TemplateCheckDialog.vue'
 import TemplateVersionCompareDialog from './TemplateVersionCompareDialog.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'TemplateEditor' })
 
 const props = defineProps<{
@@ -338,8 +340,12 @@ const compareVisible = ref(false)
 const checkVisible = ref(false)
 const reviewSnapshot = shallowRef<TemplateReviewSnapshot | null>(null)
 const canReadVersions = computed(() => hasAllPermissions(['contract:template:version']))
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) aiDraftVisible.value = false
+})
 // 已保存模板沿用内容版本权限，未保存草稿仍要求新建和版本权限。
 const aiDraftTarget = computed(() => {
+  if (!businessAi.enabled) return null
   if (!canReadVersions.value) return null
   if (props.template) {
     const { id, name, categoryName } = props.template
@@ -522,6 +528,7 @@ const loadEditor = (content: string, definitions: FieldDef[]) => {
 
 /** 预览确认后成对替换正文与变量，名称、纸张和持久化仍由编辑器原有流程处理。 */
 const applyAiDraft = (draft: TemplateDraftPreview) => {
+  if (!businessAi.enabled) return
   if (!visible.value || !editor.value || saving.value) return
   loadEditor(draft.contentHtml, draft.fieldDefs)
 }

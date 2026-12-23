@@ -125,7 +125,7 @@
     <!-- 基础信息表单 -->
     <TemplateForm ref="formRef" @success="getList" />
     <TemplateAiDraftDialog v-if="taskDraft && previewVisible" v-model="previewVisible" :readonly-preview="taskDraft.data" />
-    <TemplateAiDraftDialog v-model="draftDialogVisible" @draft-ready="openDraftEditor" />
+    <TemplateAiDraftDialog v-if="canDraftTemplate" v-model="draftDialogVisible" @draft-ready="openDraftEditor" />
     <!-- 内容编辑器 -->
     <TemplateEditor v-model="editorVisible" :template="editingTemplate" :initial-draft="editingDraft" @saved="onEditorSaved" />
     <!-- 版本历史 -->
@@ -136,7 +136,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
+import { watch, computed, onDeactivated, onMounted, reactive, ref } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
@@ -156,6 +157,7 @@ import TemplateForm from './components/TemplateForm.vue'
 import TemplateEditor from './components/TemplateEditor.vue'
 import VersionList from './components/VersionList.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'ContractTemplate' })
 
 const TEMPLATE_STATUS_TAG: Record<number, TagType> = { 0: 'info', 1: 'success', 2: 'warning' }
@@ -222,8 +224,11 @@ const versionVisible = ref(false)
 const editingTemplate = ref<TemplateItem | null>(null)
 const editingDraft = ref<EditableTemplateDraft | null>(null)
 const draftDialogVisible = ref(false)
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) draftDialogVisible.value = false
+})
 const canDraftTemplate = computed(() =>
-  hasAllPermissions(['contract:category:list', 'contract:template:create', 'contract:template:version']))
+  businessAi.enabled && hasAllPermissions(['contract:category:list', 'contract:template:create', 'contract:template:version']))
 
 // 从任务中心只读预览，不回填或覆盖用户正在编辑的模板。
 const { result: taskDraft, visible: previewVisible } = useTaskResult('contract-template-long-draft',
@@ -237,7 +242,7 @@ const fromApplication = useApplicationEntry('/contract/template', async (_, curr
   if (!current() || !canDraftTemplate.value || editorVisible.value) return false
   draftDialogVisible.value = true
   return true
-})
+}, undefined, () => { if (!loading.value && !tableData.value.length) void getList() })
 
 const openEditor = (row: TemplateItem) => {
   editingDraft.value = null

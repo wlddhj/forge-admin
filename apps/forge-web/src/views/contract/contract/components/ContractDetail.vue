@@ -34,7 +34,7 @@
 
     <template #footer>
       <div class="detail-footer">
-        <el-button v-if="detail?.id === contractId"
+        <el-button v-if="businessAi.enabled && detail?.id === contractId"
           v-permission="'contract:contract:review'" type="primary" plain @click="reviewVisible = true">
           AI 评审
         </el-button>
@@ -56,13 +56,14 @@
 
     <ContractPdfPreviewDrawer v-model="pdfDrawerVisible" :pdf-url="pdfUrl" :contract-title="detail?.title" />
     <PrintDialog v-model="printVisible" :contract-id="contractId" />
-    <ContractReviewDialog v-if="visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
+    <ContractReviewDialog v-if="businessAi.enabled && visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
       :contract-id="contractId" :contract-title="detail.title" :draft="detail.status === 0" />
   </el-dialog>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { contractApi } from '@/api/contract/contract'
 import { downloadAttachmentById, saveAttachmentById } from '@/api/system'
@@ -75,6 +76,7 @@ import ContractPdfPreviewDrawer from './ContractPdfPreviewDrawer.vue'
 import ContractReviewDialog from './ContractReviewDialog.vue'
 import PrintDialog from './PrintDialog.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'ContractDetail' })
 
 const props = defineProps<{ contractId: string }>()
@@ -88,6 +90,9 @@ const pdfDrawerVisible = ref(false)
 const previewing = ref(false)
 const printVisible = ref(false)
 const reviewVisible = ref(false)
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) reviewVisible.value = false
+})
 
 // 切换合同或关闭详情时，前一份单据的审批编号和查询结果同时失效。
 let requestId = 0

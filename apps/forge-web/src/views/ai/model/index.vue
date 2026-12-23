@@ -30,9 +30,10 @@
             <el-icon><Refresh /></el-icon>
             刷新状态
           </el-button>
+          <BusinessAiEntrySwitch />
         </template>
         <template #tools>
-          <vxe-button circle icon="vxe-icon-repeat" @click="getList"></vxe-button>
+          <vxe-button circle icon="vxe-icon-repeat" @click="getList(); businessAi.invalidate(false)"></vxe-button>
         </template>
       </vxe-toolbar>
 
@@ -100,7 +101,7 @@
       </vxe-table>
     </el-card>
 
-    <ModelConfigForm ref="formRef" @success="getList" />
+    <ModelConfigForm ref="formRef" @success="afterModelChange" />
   </div>
 </template>
 
@@ -115,6 +116,8 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import DictValue from '@/components/DictValue.vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
+import BusinessAiEntrySwitch from './components/BusinessAiEntrySwitch.vue'
 import ModelConfigForm from './components/ModelConfigForm.vue'
 
 defineOptions({ name: 'AiModel' })
@@ -126,6 +129,7 @@ const tableRef = ref<VxeTableInstance | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const formRef = ref<InstanceType<typeof ModelConfigForm>>()
 
+const businessAi = useBusinessAiStore()
 const loading = ref(false)
 const tableData = ref<ModelConfigResponse[]>([])
 const queryParams = reactive({ modelType: '' })
@@ -149,6 +153,12 @@ const getList = async () => {
 const handleReset = () => {
   queryParams.modelType = ''
   getList()
+}
+
+// 模型变更可能影响最后一条合格记录，立即刷新本页和同源标签页。
+const afterModelChange = () => {
+  businessAi.invalidate()
+  return getList()
 }
 
 // 新增 / 编辑
@@ -178,14 +188,14 @@ const handleDelete = async (row: ModelConfigResponse) => {
   }).then(async () => {
     await deleteModel(row.id)
     ElMessage.success('删除成功')
-    getList()
+    afterModelChange()
   })
 }
 
 /** 停用或启用模型，连接状态由单独的探测操作更新。 */
 const handleChangeStatus = async (row: ModelConfigResponse) => {
   await modelApi.setStatus(row.id, row.status === 1 ? 0 : 1)
-  await getList()
+  await afterModelChange()
 }
 
 // 刷新状态

@@ -11,6 +11,9 @@ public interface AgentTaskDefinition<I, C, R> {
     /** 稳定的任务类型编码，部署间保持兼容。 */
     String code();
 
+    /** 仅业务页面发起的任务声明此项，关闭时禁止新建和重试，保持历史读取和在途执行。 */
+    default boolean businessEntry() { return false; }
+
     Class<I> inputType();
     Class<C> checkpointType();
     Class<R> resultType();

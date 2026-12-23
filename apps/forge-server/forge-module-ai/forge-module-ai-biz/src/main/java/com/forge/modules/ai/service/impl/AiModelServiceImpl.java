@@ -250,7 +250,8 @@ public class AiModelServiceImpl implements AiModelService {
         if (config.getModelType() == null || config.getModelType().isBlank()) {
             config.setModelType(AiModelTypes.TEXT);
         }
-        if (config.getApiKey() != null && config.getApiKey().isBlank()) {
+        // 新建时同样拒绝界面掩码，否则加密后无法凭存在性区分真实凭据。
+        if (config.getApiKey() != null && (config.getApiKey().isBlank() || config.getApiKey().strip().startsWith("****"))) {
             config.setApiKey(null);
         }
         requireSupportedModelType(config.getModelType());

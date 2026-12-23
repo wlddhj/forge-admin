@@ -6,6 +6,7 @@ import com.aizuda.bpm.engine.entity.FlwProcess;
 import com.aizuda.bpm.engine.exception.FlowLongException;
 import com.aizuda.bpm.mybatisplus.mapper.FlwInstanceMapper;
 import com.aizuda.bpm.mybatisplus.mapper.FlwProcessMapper;
+import com.forge.modules.workflow.framework.ai.WorkflowAiSettings;
 import tools.jackson.databind.ObjectMapper;
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.workflow.framework.diagram.FlowLongDiagramGenerator;
@@ -43,7 +44,8 @@ class WfProcessDefinitionKeyLookupTest {
                 mock(WfCategoryMapper.class),
                 mock(FlowLongIdentityService.class),
                 mock(com.aizuda.bpm.engine.FlowLongEngine.class),
-                mock(ObjectMapper.class));
+                mock(ObjectMapper.class),
+                mock(WorkflowAiSettings.class));
     }
 
     @Test

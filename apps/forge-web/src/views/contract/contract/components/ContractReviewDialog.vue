@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { ElMessage } from 'element-plus'
 import AgentTaskList from '@/components/ai/AgentTaskList.vue'
 import type { AgentTask } from '@/api/ai/agentTask'
@@ -36,6 +36,8 @@ const visible = defineModel<boolean>({ default: false })
 const selectedReport = shallowRef<{ view: ContractReviewReportView; task: AgentTask } | null>(null)
 const reportVisible = ref(false)
 const submitting = ref(false)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const listKey = ref(0)
 const query = computed(() => ({ type: 'contract-review', scope: `contract:${props.contractId}` }))
 
@@ -52,7 +54,7 @@ const submitReview = async () => {
   submitting.value = true
   try {
     const task = await contractApi.submitReview(props.contractId)
-    if (!visible.value) return
+    if (disposed || !visible.value) return
     listKey.value++
     ElMessage.success(task.status === 'RUNNING' ? '评审正在进行' : '评审任务已入队')
   } finally {

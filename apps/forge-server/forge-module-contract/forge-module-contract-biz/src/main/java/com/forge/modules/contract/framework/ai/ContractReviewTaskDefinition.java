@@ -45,6 +45,7 @@ public class ContractReviewTaskDefinition implements AgentTaskDefinition<Contrac
     /** 仅保存校验通过的发现，已完成工作项位置由通用任务记录。 */
     public record Checkpoint(List<Finding> findings) {}
 
+    @Override public boolean businessEntry() { return true; }
     @Override public String code() { return CODE; }
     @Override public Class<Input> inputType() { return Input.class; }
     @Override public Class<Checkpoint> checkpointType() { return Checkpoint.class; }

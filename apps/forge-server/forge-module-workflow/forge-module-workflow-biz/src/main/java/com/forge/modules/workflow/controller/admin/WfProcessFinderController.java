@@ -2,6 +2,7 @@ package com.forge.modules.workflow.controller.admin;
 
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.RateLimiter;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.workflow.service.WfProcessFinderService;
 import com.forge.modules.workflow.service.WfProcessFinderService.Candidate;
 import com.forge.modules.workflow.service.WfProcessFinderService.Check;
@@ -28,6 +29,7 @@ public class WfProcessFinderController {
     private static final String START = "hasAuthority('workflow:process:list') and "
             + "hasAuthority('workflow:process:query') and hasAuthority('workflow:instance:start')";
     private final WfProcessFinderService service;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 说明只经请求体传递，不进入 URL 或操作日志。 */
     @PostMapping
@@ -35,6 +37,7 @@ public class WfProcessFinderController {
     @PreAuthorize(START)
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:process:finder", count = 6)
     public Result<Results> find(@Valid @RequestBody Request request) {
+        businessAi.requireEnabled();
         return Result.success(service.find(request));
     }
 
@@ -43,6 +46,7 @@ public class WfProcessFinderController {
     @Operation(summary = "复核可发起的流程")
     @PreAuthorize(START)
     public Result<List<Candidate>> check(@Valid @RequestBody Check check) {
+        businessAi.requireEnabled();
         return Result.success(service.check(check));
     }
 }

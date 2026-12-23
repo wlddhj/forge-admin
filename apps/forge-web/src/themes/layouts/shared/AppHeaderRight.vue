@@ -24,6 +24,9 @@
           </div>
         </div>
         <el-scrollbar max-height="320px">
+          <el-button v-if="assignedPending" text type="primary" @click="openAssigned">
+            你有待处理的指派任务
+          </el-button>
           <div v-if="wsNotifications.length > 0" class="notification-list">
             <div v-for="item in wsNotifications" :key="item.timestamp" class="notification-item">
               <div class="notification-item-title">{{ item.title }}</div>
@@ -31,7 +34,7 @@
               <div class="notification-item-time">{{ formatNotificationTime(item.timestamp) }}</div>
             </div>
           </div>
-          <el-empty v-else description="暂无通知" :image-size="60" />
+          <el-empty v-else-if="!assignedPending" description="暂无通知" :image-size="60" />
         </el-scrollbar>
       </div>
     </el-popover>
@@ -65,7 +68,7 @@
       </span>
       <template #dropdown>
         <el-dropdown-menu>
-          <el-dropdown-item command="agent-todos">我的 Agent 待办</el-dropdown-item>
+          <el-dropdown-item v-if="businessAi.enabled" command="agent-todos">我的 Agent 待办</el-dropdown-item>
           <el-dropdown-item command="profile">个人中心</el-dropdown-item>
           <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
         </el-dropdown-menu>
@@ -76,6 +79,8 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
+import { agentApi } from '@/api/ai/agent'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '@/stores/user'
 import { usePermissionStore } from '@/stores/permission'
@@ -87,6 +92,7 @@ import { resetRouter } from '@/router'
 import { Sunny, Moon, Setting, Bell, ArrowDown } from '@element-plus/icons-vue'
 import TenantSwitcher from '@/themes/layouts/shared/TenantSwitcher.vue'
 
+const businessAi = useBusinessAiStore()
 const router = useRouter()
 const userStore = useUserStore()
 const permissionStore = usePermissionStore()
@@ -101,6 +107,23 @@ const {
   markAllRead: wsMarkAllRead
 } = useWebSocket()
 const notificationVisible = ref(false)
+const assignedPending = ref(false)
+
+// 关闭常驻快捷方式时，仍让没有人工待办菜单的被指派人找到自己的任务。
+watch([notificationVisible, () => businessAi.enabled, () => userStore.tenantId, () => userStore.userInfo?.userId],
+  async ([open, enabled, , userId], _, cleanup) => {
+    assignedPending.value = false
+    if (!open || enabled || !userId || router.getRoutes().some(r => r.path === '/ai/agent/todo' && !r.meta.hidden)) return
+    const controller = new AbortController()
+    cleanup(() => controller.abort())
+    const pending = await agentApi.assignedPending(controller.signal).catch(() => false)
+    if (!controller.signal.aborted) assignedPending.value = pending
+  }, { flush: 'sync' })
+
+function openAssigned() {
+  notificationVisible.value = false
+  void router.push('/my/agent-todos')
+}
 
 // 下拉菜单命令
 const handleCommand = async (command: string) => {
@@ -115,7 +138,7 @@ const handleCommand = async (command: string) => {
       resetRouter()
       router.push('/login')
     }
-  } else if (command === 'agent-todos') {
+  } else if (command === 'agent-todos' && businessAi.enabled) {
     router.push('/my/agent-todos')
   } else if (command === 'profile') {
     router.push('/profile')

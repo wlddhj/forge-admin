@@ -3,6 +3,7 @@ package com.forge.modules.contract.controller.admin;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RateLimiter;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
 import com.forge.modules.contract.dto.ContractReviewDtos.Report;
 import com.forge.modules.contract.dto.ContractReviewDtos.ReportView;
@@ -35,6 +36,7 @@ public class ContractReviewController {
     private final ContractReviewTaskDefinition review;
     private final AgentTaskRuntime tasks;
     private final ContractReviewReportPdf pdf;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 手动提交指定合同的已保存草稿，返回通用任务进度。 */
     @Operation(summary = "发起合同评审")
@@ -43,6 +45,7 @@ public class ContractReviewController {
     @OperationLog(title = "合同评审", businessType = OperationLog.BusinessType.INSERT,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<AgentTaskRuntime.View> submit(@PathVariable Long contractId) {
+        businessAi.requireEnabled();
         return Result.success(tasks.submit(review, review.prepare(contractId)));
     }
 

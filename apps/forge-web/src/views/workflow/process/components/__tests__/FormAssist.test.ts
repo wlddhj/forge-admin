@@ -1,3 +1,5 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -5,6 +7,11 @@ import FormAssistPanel from '../FormAssistPanel.vue'
 import FormAssistSettingsDialog from '../FormAssistSettingsDialog.vue'
 import ProcessStartDialog from '../ProcessStartDialog.vue'
 import type { ProcessDefinition } from '@/types/workflow'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const api = vi.hoisted(() => ({ settings: vi.fn(), configure: vi.fn(), suggest: vi.fn(), check: vi.fn() }))
 const workflow = vi.hoisted(() => ({

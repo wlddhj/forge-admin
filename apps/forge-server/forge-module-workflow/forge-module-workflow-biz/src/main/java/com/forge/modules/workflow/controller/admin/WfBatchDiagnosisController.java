@@ -3,6 +3,7 @@ package com.forge.modules.workflow.controller.admin;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RateLimiter;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.task.AgentTaskRuntime;
 import com.forge.modules.workflow.framework.ai.WorkflowBatchDiagnosisTask;
 import io.swagger.v3.oas.annotations.Operation;
@@ -30,6 +31,7 @@ import java.util.List;
 public class WfBatchDiagnosisController {
     private final WorkflowBatchDiagnosisTask definition;
     private final AgentTaskRuntime tasks;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 一次最多选十个实例 ID，后台只执行现有的只读诊断。 */
     public record Request(@NotNull @Size(min = 1, max = WorkflowBatchDiagnosisTask.MAX_INSTANCES)
@@ -43,6 +45,7 @@ public class WfBatchDiagnosisController {
     @OperationLog(title = "流程实例批量诊断", businessType = OperationLog.BusinessType.INSERT,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<AgentTaskRuntime.View> submit(@Valid @RequestBody Request request) {
+        businessAi.requireEnabled();
         var input = definition.prepare(request.instanceIds());
         var selectedIds = definition.submissionIdentity(input);
         var subject = DigestUtils.md5DigestAsHex(String.join(",", selectedIds).getBytes(StandardCharsets.UTF_8));

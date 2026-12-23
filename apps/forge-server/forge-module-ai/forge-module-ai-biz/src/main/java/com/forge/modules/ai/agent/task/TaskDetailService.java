@@ -2,6 +2,7 @@ package com.forge.modules.ai.agent.task;
 
 import com.forge.common.exception.BusinessException;
 import com.forge.modules.ai.agent.bot.BotAccess;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.dto.agent.TaskCenter.Access;
 import com.forge.modules.ai.dto.agent.TaskCenter.Query;
 import com.forge.modules.ai.dto.agent.TaskCenter.Row;
@@ -29,6 +30,7 @@ public class TaskDetailService {
     private final TaskCenterMapper tasks;
     private final TaskDetailMapper details;
     private final BotAccess bots;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 在同一只读快照内解析授权、心跳、关联尝试和事件，授权失效视同目标不存在。 */
     @Transactional(readOnly = true)
@@ -89,6 +91,7 @@ public class TaskDetailService {
                 && ("FAILED".equals(row.state()) || "SUCCEEDED".equals(row.state())) && bots.canUse(row.targetId(), row.recordId());
         boolean retry = manage && "FAILED".equals(anchor.originalState())
                 && (source != Source.BOT || useBot)
+                && (source != Source.TASK || !center.isBusinessTask(row.taskType()) || businessAi.enabled())
                 && (source == Source.TASK || !attempts.isEmpty() && attempts.getLast().recordId() == row.recordId());
         Long todo = null;
         if ("WAITING_APPROVAL".equals(row.state()) && anchor.runId() != null) {

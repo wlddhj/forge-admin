@@ -1,3 +1,5 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
 import { effectScope, nextTick, ref } from 'vue'
@@ -6,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskDetail, TaskKey, TaskSubscription } from '@/api/ai/taskCenter'
 import { mergeDetail, useTaskDetail } from '../useTaskDetail'
 import TaskDetailDrawer from '../components/TaskDetailDrawer.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const api = vi.hoisted(() => ({
   detail: vi.fn(), follow: vi.fn(), close: vi.fn(), cancel: vi.fn(), retry: vi.fn(), retryBot: vi.fn()

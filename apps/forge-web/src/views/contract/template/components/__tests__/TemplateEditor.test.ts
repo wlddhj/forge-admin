@@ -1,3 +1,5 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElDrawer } from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +8,11 @@ import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
 import TemplateCheckDialog from '../TemplateCheckDialog.vue'
 import TemplateEditor from '../TemplateEditor.vue'
 import TemplateVersionCompareDialog from '../TemplateVersionCompareDialog.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const { getVersion, pageVersions, saveVersion, updatePaper } = vi.hoisted(() => ({
   getVersion: vi.fn(), pageVersions: vi.fn(), saveVersion: vi.fn(), updatePaper: vi.fn()

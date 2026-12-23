@@ -1,8 +1,15 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProcessFinderDialog from '../ProcessFinderDialog.vue'
 import ProcessStartDialog from '../ProcessStartDialog.vue'
+
+beforeEach(() => {
+  setActivePinia(createPinia())
+  useBusinessAiStore().enabled = true
+})
 
 const finder = vi.hoisted(() => ({ find: vi.fn(), check: vi.fn() }))
 const workflow = vi.hoisted(() => ({
@@ -87,6 +94,28 @@ describe('自然语言找流程', () => {
     expect(wrapper.get<HTMLTextAreaElement>('.el-form textarea').element.value).toBe('')
     expect(workflow.suggest).not.toHaveBeenCalled()
     expect(workflow.start).not.toHaveBeenCalled()
+  })
+
+  it('已选流程中途关闭入口，清除建议状态并保留手写备注及提交能力', async () => {
+    workflow.getById.mockResolvedValue({ ...first, processState: 1, formId: 8, formType: 10, assistFormVersion: 'v1' })
+    workflow.form.mockResolvedValue({
+      fields: JSON.stringify([{ type: 'input', field: 'reason', title: '用途' }]),
+      status: 0, formVersion: 'v1'
+    })
+    await find()
+    await choose()
+    await wrapper.get('.el-form textarea').setValue('保留我的手写备注')
+    const panel = wrapper.getComponent({ name: 'FormAssistPanel' })
+    panel.vm.$emit('checking', true)
+    panel.vm.$emit('pending', 2)
+    useBusinessAiStore().enabled = false
+    await flushPromises()
+    expect(wrapper.find('.assist-panel').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('重选流程')
+    expect(wrapper.text()).not.toContain('未应用')
+    expect(wrapper.get<HTMLTextAreaElement>('.el-form textarea').element.value).toBe('保留我的手写备注')
+    expect(wrapper.get('footer button:last-child').attributes('disabled')).toBeUndefined()
+    expect(workflow.suggest).not.toHaveBeenCalled()
   })
 
   it('未开放填表时仅供参考，正式提交不包含原文', async () => {

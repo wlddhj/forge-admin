@@ -154,14 +154,14 @@
 
     <!-- 流程详情抽屉 -->
     <InstanceDetailDrawer v-model="detailDrawerVisible" :instance-id="detailInstanceId" />
-    <BatchDiagnosisDialog v-if="canDiagnose && taskDiagnosis && reportVisible" v-model="reportVisible"
+    <BatchDiagnosisDialog v-if="canReadDiagnosis && taskDiagnosis && reportVisible" v-model="reportVisible"
       :instance-ids="[]" :initial-report="taskDiagnosis.data" />
     <BatchDiagnosisDialog v-if="canDiagnose" v-model="batchDiagnosisVisible" :instance-ids="batchInstanceIds" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { processInstanceApi } from '@/api/workflow/process-instance'
@@ -173,7 +173,7 @@ import { DICT_TYPE } from '@/constants/dict'
 import { useResponsive } from '@/composables/useResponsive'
 import BatchDiagnosisDialog from './components/BatchDiagnosisDialog.vue'
 import InstanceDetailDrawer from './components/InstanceDetailDrawer.vue'
-import { useInstanceDiagnosisAccess } from './useInstanceDiagnosisAccess'
+import { useInstanceDiagnosisAccess, useDiagnosisReportAccess } from './useInstanceDiagnosisAccess'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { useTaskResult } from '@/composables/useTaskResult'
 import { agentTaskApi } from '@/api/ai/agentTask'
@@ -188,9 +188,18 @@ const { tableHeight } = useTableHeight()
 const tableRef = ref<VxeTableInstance<ProcessInstance> | null>(null)
 const toolbarRef = ref<VxeToolbarInstance | null>(null)
 const canDiagnose = useInstanceDiagnosisAccess()
+const canReadDiagnosis = useDiagnosisReportAccess()
 const selectedInstanceIds = ref<string[]>([])
 const batchInstanceIds = ref<string[]>([])
 const batchDiagnosisVisible = ref(false)
+
+watch(canDiagnose, allowed => {
+  if (allowed) return
+  batchDiagnosisVisible.value = false
+  batchInstanceIds.value = []
+  selectedInstanceIds.value = []
+  tableRef.value?.clearCheckboxRow()
+})
 
 const updateDiagnosisSelection = () => {
   selectedInstanceIds.value = (tableRef.value?.getCheckboxRecords() ?? []).map(row => row.id)
@@ -312,7 +321,7 @@ const fromApplication = useApplicationEntry('/workflow/instance', async (_, curr
   if (!current() || !canDiagnose.value) return false
   ElMessage.info('请勾选需要排查的流程实例，再点击「批量诊断」')
   return true
-})
+}, undefined, () => { if (!loading.value && !tableData.value.length) void getList() })
 
 onMounted(() => {
   if (!fromApplication.value) getList()

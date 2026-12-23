@@ -179,6 +179,13 @@ public class AiAgentController {
 
     // ========== 人工待办 ==========
 
+    /** 通知面板仅提示本人当前租户有明确指派的未办事项，不加载内容或旧版公共候选。 */
+    @GetMapping("/todo/assigned-pending")
+    @PreAuthorize("isAuthenticated()")
+    public Result<Boolean> assignedPending() {
+        return Result.success(!agentRunService.pageMyPendingTodoSummaries(1).getRecords().isEmpty());
+    }
+
     /** todoId 可从任务中心定位原待办，只能缩小当前用户有权查看的范围。 */
     @Operation(summary = "待办分页")
     @GetMapping("/todo/list")

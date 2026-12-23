@@ -46,6 +46,7 @@ public class WorkflowBatchDiagnosisTask implements AgentTaskDefinition<WorkflowB
         public Report { items = List.copyOf(items); }
     }
 
+    @Override public boolean businessEntry() { return true; }
     @Override public String code() { return CODE; }
     @Override public Class<Input> inputType() { return Input.class; }
     @Override public Class<Report> checkpointType() { return Report.class; }

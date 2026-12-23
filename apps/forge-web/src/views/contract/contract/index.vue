@@ -42,7 +42,7 @@
           <el-button v-else-if="hasPermission('contract:contract:create')" type="primary" @click="openForm(null)">
             <el-icon><Plus /></el-icon>新建合同
           </el-button>
-          <el-button v-if="!reviewMode" @click="router.push('/my/agent-todos')">我的 Agent 待办</el-button>
+          <el-button v-if="businessAi.enabled && !reviewMode" @click="router.push('/my/agent-todos')">我的 Agent 待办</el-button>
           <el-button v-if="!reviewMode && hasPermission('contract:contract:export')" @click="handleExport">
             <el-icon><Download /></el-icon>导出清单
           </el-button>
@@ -96,14 +96,14 @@
         <vxe-column title="创建时间" width="170">
           <template #default="{ row }">{{ formatDateTime(row.createTime) }}</template>
         </vxe-column>
-        <vxe-column title="操作" :width="reviewMode ? 130 : 340" fixed="right">
+        <vxe-column title="操作" :width="reviewMode ? 130 : businessAi.enabled ? 340 : 250" fixed="right">
           <template #default="{ row }">
             <!-- 可切换的操作列由 Vue 管理节点，避免权限指令移除节点后无法更新缓存表格。 -->
             <el-button v-if="hasPermission('contract:contract:list')" type="primary" link size="small"
               @click.stop="openDetail(row)">
               详情
             </el-button>
-            <el-button v-if="reviewMode && row.status === 0 && hasPermission('contract:contract:review')"
+            <el-button v-if="businessAi.enabled && reviewMode && row.status === 0 && hasPermission('contract:contract:review')"
               type="primary" link size="small" @click.stop="review(row)">
               AI 评审
             </el-button>
@@ -112,8 +112,8 @@
                 type="primary" link size="small" @click.stop="openForm(row)">
                 {{ row.status === 0 ? '编辑' : '重新编辑' }}
               </el-button>
-              <el-button v-if="row.status === 0 && hasPermission('contract:contract:update')"
-                type="primary" link size="small" :loading="generating.has(row.id)" @click.stop="proposeTitle(row)">
+              <el-button v-if="businessAi.enabled && row.status === 0 && hasPermission('contract:contract:update')"
+                type="primary" link size="small" @click.stop="proposeTitle(row)">
                 AI 标题建议
               </el-button>
               <el-button v-if="isEditableStatus(row.status) && hasPermission('contract:contract:submit')"
@@ -144,7 +144,9 @@
     <ContractReviewReportDialog v-if="taskReport" v-model="reportVisible" :view="taskReport.data"
       :contract-title="taskReport.task.title" :task-id="taskReport.task.id" :created-at="taskReport.task.createTime"
       from-center @closed="taskReport = undefined" />
-    <ContractReviewDialog v-if="reviewVisible && reviewRow" v-model="reviewVisible"
+    <ContractTitleDialog v-if="businessAi.enabled && titleVisible && titleTarget" v-model="titleVisible"
+      :contract-id="titleTarget.id" />
+    <ContractReviewDialog v-if="businessAi.enabled && reviewVisible && reviewRow" v-model="reviewVisible"
       :contract-id="reviewRow.id" :contract-title="reviewRow.title" :draft="reviewRow.status === 0" />
     <ContractDetail ref="detailRef" v-model="detailVisible" :contract-id="detailId"
       @updated="getList" @approval="approvalRef?.open($event)" />
@@ -157,7 +159,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onDeactivated, onMounted, reactive, ref } from 'vue'
+import { watch, computed, onDeactivated, onMounted, reactive, ref } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { useRouter } from 'vue-router'
 import { useApplicationEntry } from '@/composables/useApplicationEntry'
 import { useTaskResult } from '@/composables/useTaskResult'
@@ -179,40 +182,23 @@ import ContractForm from './components/ContractForm.vue'
 import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'
 import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
 import ContractDetail from './components/ContractDetail.vue'
+import ContractTitleDialog from './components/ContractTitleDialog.vue'
 import ContractReviewDialog from './components/ContractReviewDialog.vue'
 import PrintDialog from './components/PrintDialog.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'ContractContract' })
 
 const router = useRouter()
 const { isMobile } = useResponsive()
-const generating = reactive(new Set<string>())
+// 单独挂载标题输入，开关失效时只撤下此弹窗，不影响其他确认框。
+const titleTarget = ref<ContractItem>()
+const titleVisible = ref(false)
 
-/** 用草稿现有主题生成建议，允许用户先补充项目或标的。取消输入时结束本次发起。 */
-const proposeTitle = async (row: ContractItem) => {
-  if (generating.has(row.id)) return
-  generating.add(row.id)
-  try {
-    const subject = await ElMessageBox.prompt('可补充项目、采购标的或服务名称。留空时使用草稿中的信息。', 'AI 标题建议', {
-      confirmButtonText: '生成建议',
-      cancelButtonText: '取消',
-      inputPlaceholder: '例如：三楼会议室桌椅采购',
-      inputValidator: value => (value?.trim().length ?? 0) <= 60 || '业务主题最长 60 字'
-    }).catch(() => null)
-    if (!subject) return
-    const run = await contractApi.proposeTitle(row.id, subject.value?.trim())
-    if (run.status === 'WAITING_APPROVAL') {
-      ElMessage.success(`建议已提交，合同创建人可在「我的 Agent 待办」确认。运行 #${run.runId}`)
-    } else if (run.status === 'SUCCEEDED') {
-      ElMessage.info('没有需要提交的标题变更')
-    } else if (run.status === 'INVALID_OUTPUT') {
-      ElMessage.warning(`模型返回的标题未通过校验，本次未生成审批待办。运行 #${run.runId}`)
-    } else {
-      ElMessage.warning(`生成建议失败，请查看运行 #${run.runId}`)
-    }
-  } finally {
-    generating.delete(row.id)
-  }
+function proposeTitle(row: ContractItem) {
+  if (!businessAi.enabled) return
+  titleTarget.value = row
+  titleVisible.value = true
 }
 
 const { dictData: statusOptions } = useDict(DICT_TYPE.CONTRACT_STATUS)
@@ -298,6 +284,14 @@ const openForm = (row: ContractItem | null) => {
 const { result: taskReport, visible: reportVisible } = useTaskResult('contract-review', (task, signal) =>
   contractApi.reviewReport(task.scope.slice('contract:'.length), task.id, signal))
 const reviewMode = ref(false)
+let originalQuery: typeof queryParams | undefined
+watch(() => businessAi.enabled, enabled => {
+  if (enabled) return
+  titleVisible.value = false
+  reviewVisible.value = false
+  reviewRow.value = undefined
+  if (reviewMode.value) exitReview()
+})
 // 分类树另需查询权限。手机选择合同草稿时优先展示标题和评审操作，不留左树占位。
 const showCategories = computed(() => hasPermission('contract:category:list') && !(reviewMode.value && isMobile.value))
 const reviewVisible = ref(false)
@@ -305,22 +299,29 @@ const reviewRow = ref<ContractItem>()
 
 // 离开缓存页面时清除跨页面挂载的评审弹窗和已选对象。
 onDeactivated(() => {
+  titleVisible.value = false
   reviewVisible.value = false
   reviewRow.value = undefined
 })
 
 // 评审入口只展示草稿，用户选择合同后再打开现有评审记录，是否提交仍由本人确认。
 const fromApplication = useApplicationEntry('/contract/contract', async (_, current) => {
-  if (!hasPermission('contract:contract:review')) return false
+  if (!businessAi.enabled || !hasPermission('contract:contract:review')) {
+    await getList()
+    return false
+  }
+  if (!reviewMode.value) originalQuery = { ...queryParams }
   reviewMode.value = true
   Object.assign(queryParams, { status: 0, pageNum: 1, categoryId: undefined, contractNo: undefined, title: undefined })
   await getList()
   return current() && reviewMode.value
-})
+}, undefined, () => { if (!loading.value && !tableData.value.length) void getList() })
 
 function exitReview() {
   reviewMode.value = false
-  handleReset()
+  Object.assign(queryParams, originalQuery)
+  originalQuery = undefined
+  void getList()
 }
 
 function review(row: ContractItem) {

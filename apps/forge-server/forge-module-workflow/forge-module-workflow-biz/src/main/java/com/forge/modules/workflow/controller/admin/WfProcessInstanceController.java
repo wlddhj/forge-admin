@@ -7,6 +7,7 @@ import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
 import com.forge.common.exception.BusinessException;
 import com.forge.common.utils.SecurityUtils;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
@@ -61,6 +62,7 @@ public class WfProcessInstanceController {
     private final WfProcessDiagnosisService wfProcessDiagnosisService;
     private final WorkflowProgressAgent progressAgent;
     private final ObjectProvider<AgentRuntime> aiRuntime;
+    private final BusinessAiEntryPolicy businessAi;
 
     @Operation(summary = "分页查询流程实例")
     @GetMapping("/list")
@@ -99,6 +101,7 @@ public class WfProcessInstanceController {
     @PreAuthorize("hasAuthority('workflow:instance:query') and hasAuthority('workflow:callback:query')")
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:diagnosis", count = 6)
     public Result<InstanceDiagnosisResponse> diagnose(@PathVariable String id) {
+        businessAi.requireEnabled();
         return Result.success(wfProcessDiagnosisService.diagnose(id));
     }
 
@@ -108,6 +111,7 @@ public class WfProcessInstanceController {
     @PreAuthorize("hasAuthority('workflow:instance:query')")
     @RateLimiter(keyType = RateLimiter.KeyType.USER, keyPrefix = "workflow:instance:progress-summary", count = 6)
     public Result<AgentOutcome.View<WorkflowProgressAgent.Summary>> summarizeProgress(@PathVariable String id) {
+        businessAi.requireEnabled();
         var runtime = aiRuntime.getIfAvailable();
         if (runtime == null) throw new BusinessException(503, "AI 服务未启用");
         return Result.success(runtime.runOn(progressAgent, id, () -> progressAgent.load(id)).view());

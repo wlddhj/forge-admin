@@ -1,7 +1,9 @@
 package com.forge.modules.ai.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.forge.modules.ai.entity.AiModelConfig;
+import com.forge.modules.ai.enums.AiModelTypes;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
 
@@ -10,6 +12,17 @@ import java.util.Map;
 
 @Mapper
 public interface AiModelConfigMapper extends BaseMapper<AiModelConfig> {
+
+    /** 仅投影编码和端点。凭据存在性由数据库判断，禁止加载密钥或触发解密。 */
+    default List<AiModelConfig> businessTextCandidates() {
+        return selectList(Wrappers.<AiModelConfig>lambdaQuery()
+                .select(AiModelConfig::getModelCode, AiModelConfig::getApiEndpoint)
+                .eq(AiModelConfig::getModelType, AiModelTypes.TEXT)
+                .eq(AiModelConfig::getStatus, 1)
+                .isNotNull(AiModelConfig::getApiKey)
+                // TRIM 只剔除普通空格，历史明文还可能含制表符或换行。两个固定表达式经参数绑定。
+                .apply("api_key REGEXP {0} AND NOT (api_key REGEXP {1})", "\\S", "^\\s*[*]{4}"));
+    }
 
     /**
      * 仅用于重名校验（读取 id/名称即可）：@Select 自动映射不走 @TableField typeHandler，

@@ -36,7 +36,7 @@
           :icon="Document" :loading="previewing === task.id" :disabled="previewing !== null" @click="openPreview(task)">
           {{ resultLabel ?? '查看结果' }}
         </el-button>
-        <el-button v-else-if="task.status === 'FAILED'" class="agent-task-action" size="small" :icon="Refresh"
+        <el-button v-else-if="task.status === 'FAILED' && (!isBusinessTask(query.type) || businessAi.enabled)" class="agent-task-action" size="small" :icon="Refresh"
           :loading="retrying === task.id" :disabled="retrying !== null" @click="retryTask(task)">
           重试
         </el-button>
@@ -46,11 +46,14 @@
 </template>
 
 <script setup lang="ts" generic="R">
+import { isBusinessTask } from '@/composables/useTaskResult'
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { Document, Refresh } from '@element-plus/icons-vue'
 import { agentTaskApi, type AgentTask, type AgentTaskQuery } from '@/api/ai/agentTask'
 import { formatDateTime } from '@/utils/dateFormat'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'AgentTaskList' })
 
 const props = defineProps<{
@@ -134,7 +137,7 @@ const stopQueries = () => {
 }
 
 const retryTask = async (task: AgentTask) => {
-  if (retryRequest) return
+  if (retryRequest || (isBusinessTask(props.query.type) && !businessAi.enabled)) return
   const request = agentTaskApi.retry(task.id)
   retryRequest = request
   retrying.value = task.id

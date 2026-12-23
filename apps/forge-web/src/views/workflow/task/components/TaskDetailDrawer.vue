@@ -420,6 +420,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { saveAttachmentById } from '@/api/system'
 import { ref, reactive, computed, nextTick, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -443,6 +444,7 @@ import TaskFormReview from './TaskFormReview.vue'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 
+const businessAi = useBusinessAiStore()
 const { isMobile } = useResponsive()
 
 const visible = defineModel<boolean>('visible', { default: false })
@@ -526,6 +528,7 @@ const showApplicationForm = computed(() =>
 
 // 历史、代管和快照兜底均无审核入口。任务切换时只接受同一待办对应的实例。
 const canReview = computed(() => {
+  if (!businessAi.enabled) return false
   const task = taskInfo.value
   const instance = instanceInfo.value
   if (!visible.value || !task?.assignedToMe || task.endTime || task.id !== taskId.value ||

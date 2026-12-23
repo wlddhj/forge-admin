@@ -9,6 +9,7 @@ import com.forge.modules.ai.agent.graph.ConversationalAssistantGraph;
 import com.forge.modules.ai.agent.kernel.AgentCatalog;
 import com.forge.modules.ai.agent.skill.TenantSkillScope;
 import com.forge.modules.ai.agent.tools.TeamToolPolicy;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.BotTemplate;
 import com.forge.modules.ai.dto.agent.ApplicationDtos.Entry;
 import com.forge.modules.ai.entity.AiAgentConfig;
@@ -37,6 +38,7 @@ public class ApplicationCatalog {
     private final AiAgentTeamMemberMapper members;
     private final AgentCatalog agents;
     private final BotAccess bots;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 身份与可见入口一起传递，不允许外部指定租户或用户。 */
     record Scope(long tenant, long user, List<Entry> entries) {}
@@ -55,6 +57,8 @@ public class ApplicationCatalog {
         if (permissions.contains("ai:bot:query")) {
             entries.add(new Entry("bot:mine", "BOT", "我的巡检岗位", "查看本人的巡检计划、执行记录与汇报，管理周期和静默时段。"));
         }
+        // 同次目录投影只查询一次。BOT、对话目标和已保存的偏好保持各自的可见规则。
+        boolean showBusiness = businessAi.enabled();
         for (var config : enabled) {
             if (!AiAgentConfig.MODE_BUSINESS.equals(config.getExecutionMode())) continue;
             var definition = agents.find(config.getAgentCode());
@@ -64,7 +68,7 @@ public class ApplicationCatalog {
             if (definition instanceof BotTemplate<?, ?>) {
                 if (!bots.canOpen(tenant, config)) continue;
                 entries.add(new Entry("template:" + config.getAgentCode(), "BOT", app.name(), app.description()));
-            } else {
+            } else if (showBusiness) {
                 entries.add(new Entry("business:" + config.getAgentCode(), "BUSINESS", app.name(), app.description()));
             }
         }

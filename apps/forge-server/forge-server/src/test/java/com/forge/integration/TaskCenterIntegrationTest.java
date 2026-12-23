@@ -101,7 +101,7 @@ class TaskCenterIntegrationTest {
                 session.getMapper(TaskCenterMapper.class), List.of(definition, draft, workflow), bots);
         when(bots.capabilities("github-project-inspection")).thenReturn(new Capabilities(true, false, null, null));
         var detail = new TaskDetailService(service, session.getMapper(TaskCenterMapper.class),
-                session.getMapper(TaskDetailMapper.class), bots);
+                session.getMapper(TaskDetailMapper.class), bots, () -> true);
         var stream = new TaskDetailStream(jobs, tenants, mock(TenantApi.class), actor, detail);
         var controller = new ProxyFactory(new TaskCenterController(service, detail, stream));
         controller.addAdvice(AuthorizationManagerBeforeMethodInterceptor.preAuthorize());

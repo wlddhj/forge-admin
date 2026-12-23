@@ -7,7 +7,7 @@
           <strong>{{ row.name }}</strong>
           <span v-if="initialText" class="process-key">{{ row.key }} · V{{ row.version }}</span>
         </el-form-item>
-        <el-form-item v-if="initialText && !loading && !(assistVersion && rules.length)" label="查找说明">
+        <el-form-item v-if="initialText && !loading && !(businessAi.enabled && assistVersion && rules.length)" label="查找说明">
           <div class="reference">
             <div>{{ initialText }}</div>
             <span>仅供填表参考，不会随流程提交。</span>
@@ -36,7 +36,7 @@
       <template v-if="rules.length">
         <el-divider content-position="left">流程表单</el-divider>
         <FormAssistPanel
-          v-if="assistVersion" v-show="!submitting"
+          v-if="businessAi.enabled && assistVersion" v-show="!submitting"
           :process-id="row.id" :form-version="assistVersion" :initial-text="initialText" :values="values" :fill="fill"
           @checking="checking = $event"
           @pending="pending = $event"
@@ -60,7 +60,7 @@
     <template #footer>
       <span v-if="pending" class="pending" role="status">还有 {{ pending }} 项建议未应用，发起时仅提交表单内容</span>
       <div :class="{ 'finder-actions': initialText }">
-        <el-button v-if="initialText" :disabled="checking || submitting" @click="reselect">重选流程</el-button>
+        <el-button v-if="initialText && businessAi.enabled" :disabled="checking || submitting" @click="reselect">重选流程</el-button>
         <el-button @click="visible = false">取消</el-button>
         <el-button type="primary" :loading="submitting" :disabled="loading || failed || checking" @click="start">确定发起</el-button>
       </div>
@@ -70,6 +70,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getUserList } from '@/api/system'
 import { formApi } from '@/api/workflow/form'
@@ -85,6 +86,7 @@ import { decodeFields } from '@/utils/formCreate'
 import { renderTitle } from '@/utils/titleRule'
 import FormAssistPanel from './FormAssistPanel.vue'
 
+const businessAi = useBusinessAiStore()
 // 从列表或查找结果新建弹窗。原说明不参与提交，重选时只保留查找页的数据。
 const props = defineProps<{
   modelValue: boolean
@@ -100,6 +102,13 @@ const loading = ref(false)
 const failed = ref(false)
 const checking = ref(false)
 const pending = ref(0)
+// 卸载建议组件后不会再收到其复核事件，及时释放手工发起按钮，保留已应用的值。
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) {
+    checking.value = false
+    pending.value = 0
+  }
+})
 const submitting = ref(false)
 // 弹窗在切换租户或关闭时被销毁，异步控件校验返回后不得继续发起。
 let disposed = false
@@ -189,7 +198,7 @@ async function reselect() {
       return
     }
   }
-  if (!disposed && visible.value && !submitting.value && !checking.value) emit('reselect')
+  if (businessAi.enabled && !disposed && visible.value && !submitting.value && !checking.value) emit('reselect')
 }
 
 function fill(patch: Record<string, string | number>) {

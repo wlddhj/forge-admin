@@ -5,6 +5,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.common.response.PageResult;
 import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.TemplateDtos;
 import com.forge.modules.contract.framework.ai.ContractLongDraftService;
@@ -50,6 +51,7 @@ public class ContractTemplateController {
     private final ContractLongDraftService longDraftService;
     private final ContractDraftTaskService draftTasks;
     private final ContractReferenceClauses clauseSearch;
+    private final BusinessAiEntryPolicy businessAi;
 
     @Operation(summary = "分页查询模板")
     @GetMapping("/list")
@@ -85,6 +87,7 @@ public class ContractTemplateController {
     @PostMapping("/draft-preview")
     @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
     public Result<TemplateDtos.AiDraftResponse> draftPreview(@Valid @RequestBody TemplateDtos.AiDraftRequest request) {
+        businessAi.requireEnabled();
         return generateDraft(newDraftBrief(request.categoryId(), request.requirements()));
     }
 
@@ -94,6 +97,7 @@ public class ContractTemplateController {
     @PreAuthorize("hasAuthority('contract:template:version')")
     public Result<TemplateDtos.AiDraftResponse> editorDraftPreview(@PathVariable Long id,
             @Valid @RequestBody TemplateDtos.AiEditorDraftRequest request) {
+        businessAi.requireEnabled();
         return generateDraft(editorDraftBrief(id, request.requirements()));
     }
 
@@ -102,6 +106,7 @@ public class ContractTemplateController {
     @PostMapping(value = "/long-draft/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     @PreAuthorize("hasAuthority('contract:template:create') and hasAuthority('contract:template:version')")
     public ResponseEntity<SseEmitter> longDraftPreview(@Valid @RequestBody TemplateDtos.AiLongDraftRequest request) {
+        businessAi.requireEnabled();
         return streamDraft(newDraftBrief(request.categoryId(), request.requirements()), request.chapterCount());
     }
 
@@ -111,6 +116,7 @@ public class ContractTemplateController {
     @PreAuthorize("hasAuthority('contract:template:version')")
     public ResponseEntity<SseEmitter> editorLongDraftPreview(@PathVariable Long id,
             @Valid @RequestBody TemplateDtos.AiEditorLongDraftRequest request) {
+        businessAi.requireEnabled();
         return streamDraft(editorDraftBrief(id, request.requirements()), request.chapterCount());
     }
 
@@ -121,6 +127,7 @@ public class ContractTemplateController {
     @OperationLog(title = "合同模板分章起草", businessType = OperationLog.BusinessType.INSERT,
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<TemplateDtos.AiDraftTaskResponse> submitLongDraft(@Valid @RequestBody TemplateDtos.AiLongDraftRequest request) {
+        businessAi.requireEnabled();
         return Result.success(draftTasks.submit(newDraftBrief(request.categoryId(), request.requirements()), request.chapterCount(), null));
     }
 
@@ -132,6 +139,7 @@ public class ContractTemplateController {
             isSaveRequestData = false, isSaveResponseData = false)
     public Result<TemplateDtos.AiDraftTaskResponse> submitEditorLongDraft(@PathVariable Long id,
             @Valid @RequestBody TemplateDtos.AiEditorLongDraftRequest request) {
+        businessAi.requireEnabled();
         return Result.success(draftTasks.submit(editorDraftBrief(id, request.requirements()), request.chapterCount(), id));
     }
 
@@ -158,6 +166,7 @@ public class ContractTemplateController {
     @OperationLog(title = "重试合同模板分章起草", businessType = OperationLog.BusinessType.UPDATE,
             isSaveResponseData = false)
     public Result<TemplateDtos.AiDraftTaskResponse> retryLongDraftTask(@PathVariable Long taskId) {
+        businessAi.requireEnabled();
         return Result.success(draftTasks.retry(taskId, null));
     }
 
@@ -168,6 +177,7 @@ public class ContractTemplateController {
     @OperationLog(title = "重试合同模板分章起草", businessType = OperationLog.BusinessType.UPDATE,
             isSaveResponseData = false)
     public Result<TemplateDtos.AiDraftTaskResponse> retryEditorLongDraftTask(@PathVariable Long id, @PathVariable Long taskId) {
+        businessAi.requireEnabled();
         return Result.success(draftTasks.retry(taskId, id));
     }
 

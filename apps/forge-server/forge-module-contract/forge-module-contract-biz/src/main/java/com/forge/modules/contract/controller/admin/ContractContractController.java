@@ -6,6 +6,7 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.framework.web.annotation.RepeatSubmit;
 import com.forge.framework.web.utils.ExcelUtils;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.entity.CtContract;
@@ -48,6 +49,7 @@ public class ContractContractController {
     private final ContractService contractService;
     private final ContractTitleAgent titleAgent;
     private final AgentRuntime agentRuntime;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 为当前草稿生成标题建议，可补充业务主题。有实质变化时提交给合同创建人确认。 */
     @Operation(summary = "生成合同草稿标题建议，有变更时提交审批")
@@ -56,6 +58,7 @@ public class ContractContractController {
     @OperationLog(title = "合同草稿标题建议", businessType = OperationLog.BusinessType.INSERT)
     public Result<ContractDtos.TitleProposalResponse> proposeTitle(@PathVariable Long id,
             @Valid @RequestBody(required = false) ContractDtos.TitleProposalRequest request) {
+        businessAi.requireEnabled();
         var outcome = agentRuntime.runOn(titleAgent, id.toString(),
                 () -> titleAgent.load(id, request == null ? null : request.topic()));
         return Result.success(new ContractDtos.TitleProposalResponse(outcome.runId(), outcome.status().name()));

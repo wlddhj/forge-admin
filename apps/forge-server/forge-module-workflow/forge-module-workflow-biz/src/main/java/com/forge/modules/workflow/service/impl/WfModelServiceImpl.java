@@ -18,6 +18,7 @@ import com.forge.modules.workflow.dto.model.ModelResponse;
 import com.forge.modules.workflow.entity.WfCategory;
 import com.forge.modules.workflow.entity.WfProcessExt;
 import com.forge.modules.workflow.framework.FlowCreatorFactory;
+import com.forge.modules.workflow.framework.ai.WorkflowAiSettings;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
 import com.forge.modules.workflow.mapper.WfCategoryMapper;
 import com.forge.modules.workflow.mapper.WfProcessExtMapper;
@@ -58,6 +59,7 @@ public class WfModelServiceImpl implements WfModelService {
     private final WfCategoryMapper categoryMapper;
     private final FlowLongIdentityService identityService;
     private final ObjectMapper objectMapper;
+    private final WorkflowAiSettings aiSettings;
 
     @Override
     public Page<ModelResponse> pageModel(ModelQueryRequest request) {
@@ -177,8 +179,9 @@ public class WfModelServiceImpl implements WfModelService {
         ext.setUseScopeUsers(request.getUseScopeUsers());
         ext.setTitleRule(normalizeTitleRule(request.getTitleRule()));
         ext.setMetaInfo(metaInfoNode.toString());
-        // 创建时一并落模型内容（此前仅 updateModel 处理，API 一步建模会被静默丢弃）
+        // API 一步建模也必须检查新节点。
         if (StrUtil.isNotBlank(request.getModelJson())) {
+            aiSettings.check(null, request.getModelJson());
             ext.setModelJson(request.getModelJson());
         }
         ext.setCreateBy(currentUserId);
@@ -199,13 +202,19 @@ public class WfModelServiceImpl implements WfModelService {
         }
 
         Long extId = parseId(request.getId().toString());
-        WfProcessExt ext = processExtMapper.selectById(extId);
+        // 在同一把行锁内比较旧配置并保存，避免把并发编辑前的 AI 设置写回。
+        WfProcessExt ext = processExtMapper.selectOne(new LambdaQueryWrapper<WfProcessExt>()
+                .eq(WfProcessExt::getId, extId).last("FOR UPDATE"));
         if (ext == null) {
             throw new BusinessException(404, "模型不存在");
         }
 
         Long currentUserId = SecurityUtils.getCurrentUserId();
         String userName = identityService.getUserName(currentUserId);
+
+        if (StrUtil.isNotBlank(request.getModelJson())) {
+            aiSettings.check(ext.getModelJson(), request.getModelJson());
+        }
 
         // 已部署的模型：允许更新 modelJson 和扩展信息（formId、autoCopyStrategy等），不允许修改基本信息
         if (ext.getProcessId() != null) {

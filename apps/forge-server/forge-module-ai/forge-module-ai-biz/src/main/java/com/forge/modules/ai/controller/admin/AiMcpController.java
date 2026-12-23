@@ -5,6 +5,7 @@ import com.forge.common.response.Result;
 import com.forge.framework.web.annotation.OperationLog;
 import com.forge.modules.ai.agent.AgentJson;
 import com.forge.modules.ai.agent.mcp.McpService;
+import com.forge.modules.ai.api.BusinessAiEntryPolicy;
 import com.forge.modules.ai.dto.agent.McpDtos.Change;
 import com.forge.modules.ai.dto.agent.McpDtos.Profile;
 import com.forge.modules.ai.dto.agent.McpDtos.Receipt;
@@ -29,6 +30,7 @@ import tools.jackson.core.JacksonException;
 @RequiredArgsConstructor
 public class AiMcpController {
     private final McpService service;
+    private final BusinessAiEntryPolicy businessAi;
 
     /** 查看登记状态、配额和最近审计。 */
     @GetMapping("/setting")
@@ -54,6 +56,7 @@ public class AiMcpController {
     @Operation(summary = "查询已成功投递的流程回调处理回执")
     @PreAuthorize("hasAuthority('ai:mcp:use') and hasAuthority('workflow:instance:query') and hasAuthority('workflow:callback:query')")
     public Result<Receipt> receipt(@RequestBody String body) {
+        businessAi.requireEnabled();
         long instance;
         long record;
         try {

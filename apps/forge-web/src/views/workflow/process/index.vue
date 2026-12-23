@@ -141,7 +141,7 @@
         </vxe-column>
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" width="234" fixed="right">
+        <vxe-column v-if="!isMobile" title="操作" :width="businessAi.enabled ? 234 : 165" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.processState === 1"
@@ -245,7 +245,7 @@
       </template>
     </MobileBottomActions>
 
-    <ProcessFinderDialog v-if="finderVisible && canFind" v-model="finderVisible" @success="getList" />
+    <ProcessFinderDialog v-if="finderVisible" v-model="finderVisible" @success="getList" />
     <ProcessStartDialog v-if="startVisible && target" :key="target.id" v-model="startVisible" :row="target" @success="getList" />
     <FormAssistSettingsDialog v-if="settingsVisible && target" :key="target.id" v-model="settingsVisible" :row="target" @success="getList" />
   </div>
@@ -253,6 +253,7 @@
 
 <script setup lang="ts">
 import { reactive, ref, computed, nextTick, onMounted, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick } from '@element-plus/icons-vue'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
@@ -273,6 +274,7 @@ import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 
+const businessAi = useBusinessAiStore()
 const { isMobile } = useResponsive()
 
 // 表格高度自适应
@@ -434,13 +436,17 @@ const target = ref<ProcessDefinition>()
 const startVisible = ref(false)
 const settingsVisible = ref(false)
 const finderVisible = ref(false)
-const canFind = computed(() => hasAllPermissions(['workflow:process:list', 'workflow:process:query', 'workflow:instance:start']))
+watch(() => businessAi.enabled, enabled => {
+  if (!enabled) settingsVisible.value = false
+})
+const canFind = computed(() => businessAi.enabled && hasAllPermissions(['workflow:process:list', 'workflow:process:query', 'workflow:instance:start']))
 watch([() => user.tenantId, () => user.userInfo?.userId], () => {
   finderVisible.value = startVisible.value = settingsVisible.value = false
   target.value = undefined
 })
 
 function openFinder() {
+  if (!canFind.value) return
   closeMobileActions()
   finderVisible.value = true
 }
@@ -453,11 +459,12 @@ function handleStartProcess(row: ProcessDefinition) {
 
 // 数组形式的 v-permission 是任一匹配，此处必须同时拥有配置和读取权限。
 function canConfigure(row: ProcessDefinition) {
-  return row.processState === 1 && row.formType === 10 && !!row.formId &&
+  return businessAi.enabled && row.processState === 1 && row.formType === 10 && !!row.formId &&
     hasAllPermissions(['workflow:process:edit', 'workflow:process:query', 'workflow:form:query'])
 }
 
 function configure(row: ProcessDefinition) {
+  if (!canConfigure(row)) return
   closeMobileActions()
   target.value = row
   settingsVisible.value = true

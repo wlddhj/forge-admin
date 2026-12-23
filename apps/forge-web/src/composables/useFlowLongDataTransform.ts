@@ -140,6 +140,41 @@ const CLOCK_TIME_RE = /^(\d{2}):(\d{2}):(\d{2})$/
  * 前端和后端使用一致的节点类型值，无需转换
  */
 export function useFlowLongDataTransform() {
+  // 以稳定标识对齐已保存的节点，普通字段、审批人和手工分支编辑均保留。
+  function walk(node: FlowlongNodeModel | undefined, visit: (item: FlowlongNodeModel) => void) {
+    if (!node) return
+    visit(node)
+    walk(node.childNode, visit)
+    for (const list of [node.conditionNodes, node.parallelNodes, node.inclusiveNodes, node.routeNodes]) {
+      list?.forEach(branch => walk(branch.childNode, visit))
+    }
+  }
+
+  /** 停用时撤销设计器的 AI 编辑。序列化时复制原始字段，避免旧网关被补默认值或丢失扩展属性。 */
+  function restoreAiSettings(target: FlowlongNodeModel, saved: FlowlongNodeModel | undefined, serialized: boolean) {
+    const originals = new Map<string, FlowlongNodeModel>()
+    walk(saved, node => originals.set(node.nodeKey, node))
+    walk(target, node => {
+      const original = originals.get(node.nodeKey)
+      if (!serialized) {
+        node.aiApproval = original?.aiApproval
+        node.aiApprovalConfig = original?.aiApprovalConfig
+        node.aiRouting = original?.aiRouting
+        node.aiRoutingConfig = original?.aiRoutingConfig
+        return
+      }
+      node.callAi = original?.callAi
+      for (const key of ['aiApproval', 'aiRouting']) {
+        if (original?.extendConfig && key in original.extendConfig) {
+          node.extendConfig ??= {}
+          node.extendConfig[key] = original.extendConfig[key]
+        } else if (node.extendConfig) {
+          delete node.extendConfig[key]
+        }
+      }
+    })
+  }
+
 
   /**
    * 分支列表转换（conditionNodes/parallelNodes/inclusiveNodes/routeNodes 同构复用）
@@ -442,6 +477,7 @@ export function useFlowLongDataTransform() {
   }
 
   return {
+    restoreAiSettings,
     transformDesignerToBackend,
     transformBackendToDesigner,
     createInitialModel

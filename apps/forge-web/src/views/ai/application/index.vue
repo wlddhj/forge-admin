@@ -48,6 +48,7 @@
 
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useBusinessAiStore } from '@/stores/businessAi'
 import { useRouter } from 'vue-router'
 import { Clock, Grid, Refresh, Search, Star } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -60,6 +61,7 @@ import { useUserStore } from '@/stores/user'
 import AgentCreationEntry from '../agent/config/components/AgentCreationEntry.vue'
 import ApplicationCard from './components/ApplicationCard.vue'
 
+const businessAi = useBusinessAiStore()
 defineOptions({ name: 'AiApplication' })
 
 const router = useRouter()
@@ -132,7 +134,7 @@ async function reload() {
     const paths = new Set(router.getRoutes().map(r => r.path))
     entries.value = result.entries.filter(e => {
       const path = applicationPath(e.key)
-      return path && paths.has(path)
+      return path && paths.has(path) && (businessAi.enabled || !e.key.startsWith('business:'))
     })
     const keys = new Set(entries.value.map(e => e.key))
     favorites.value = result.favorites.filter(key => keys.has(key))
@@ -173,6 +175,9 @@ async function open(key: string) {
     if (active) ElMessage.error('无法打开应用，请刷新后重试')
   }
 }
+
+// 同步清除旧标签中的业务卡片、收藏和最近使用投影，重开时从目录恢复。
+watch(() => businessAi.enabled, () => { void reload() }, { flush: 'sync' })
 
 // 账号或操作租户变化时同步清空页面，晚到的目录及收藏结果均不能写入新身份。
 watch([() => user.tenantId, () => user.userInfo?.userId], () => {

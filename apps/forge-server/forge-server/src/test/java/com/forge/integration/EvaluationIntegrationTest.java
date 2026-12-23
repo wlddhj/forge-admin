@@ -194,7 +194,7 @@ class EvaluationIntegrationTest {
         var handler = new EvaluationTask(store, planner, rules, llm, mock(AiUsageRecorder.class), json);
         var actor = mock(AgentTaskActor.class);
         doAnswer(call -> { login(7, 2, ALL); return null; }).when(actor).restore(71L, 7L);
-        tasks = managed(new AgentTaskService(taskMapper, List.of(handler), actor, tenants, json, Runnable::run, mock(CostAdmission.class)));
+        tasks = managed(new AgentTaskService(taskMapper, List.of(handler), actor, tenants, json, Runnable::run, mock(CostAdmission.class), () -> true));
         var bindings = managed(new AiTenantSkillBindingService(agents, null, null, session.getMapper(AiTenantSkillBindingMapper.class),
                 tenantSkills, tenants, json));
         var sources = new EvaluationSources(runs, store, scenarios, sets);
