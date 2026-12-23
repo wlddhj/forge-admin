@@ -68,6 +68,7 @@ class WorkflowFormAssistTenantTest extends TenantEnabledTestBase {
                 """, """
                 [{"type":"input","field":"reason","title":"用途"},
                  {"type":"inputNumber","field":"qty","title":"数量","props":{"min":1}},
+                 {"type":"input","field":"totalAmount","title":"项目金额","props":{"type":"number"}},
                  {"type":"input","field":"department","title":"部门"},
                  {"type":"upload","field":"file","title":"附件"}]
                 """);
@@ -120,6 +121,24 @@ class WorkflowFormAssistTenantTest extends TenantEnabledTestBase {
         assertEquals(409, assertThrows(BusinessException.class, () ->
                 service.check(PROCESS, new Selection(preview.version(), Map.of("qty", "15")))).getCode());
         assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM flw_instance WHERE process_id=8611", Integer.class));
+    }
+
+    @Test
+    void numberInputRequiresExplicitGrantAndReturnsACheckedDecimal() {
+        setFields("reason");
+        var settings = service.settings(PROCESS);
+        assertTrue(settings.schema().fields().stream().anyMatch(field -> field.key().equals("totalAmount")));
+        assertFalse(settings.schema().skipped().contains("项目金额"));
+        assertEquals(List.of("reason"), settings.selected());
+        var amount = Map.of("totalAmount", "12.50");
+        assertThrows(BusinessException.class, () -> service.check(PROCESS, new Selection(settings.version(), amount)));
+
+        setFields("reason", "totalAmount");
+        stub(() -> {});
+        var preview = service.suggest(PROCESS, new Request(version, "培训项目金额 12 元"));
+        assertEquals("totalAmount", preview.suggestions().getLast().field().key());
+        assertEquals(Map.of("totalAmount", new BigDecimal("12.50")),
+                service.check(PROCESS, new Selection(preview.version(), amount)));
     }
 
     @Test

@@ -74,6 +74,27 @@ class WorkflowFormAgentTest {
     }
 
     @Test
+    void validatesNumberInputAsAnAmountAndRequiresTheCompleteOriginalNumber() {
+        var schema = read("""
+                [{"type":"fcRow","children":[{"type":"col","children":[
+                  {"type":"input","field":"totalAmount","title":"项目金额",
+                   "props":{"type":"number","min":"0","max":10000,"precision":2}}
+                ]}]}]
+                """);
+        assertTrue(schema.skipped().isEmpty());
+        var amount = schema.fields().getFirst();
+        assertEquals("number", amount.type());
+        assertEquals(new BigDecimal("1200.50"), amount.parse("1200.50"));
+        for (String invalid : List.of("-1", "10000.01", "12.345", "1e3", "1200元")) {
+            assertNull(amount.parse(invalid), invalid);
+        }
+        var facts = new Facts("项目金额 1200.50 元", schema.fields());
+        assertEquals(List.of(new Suggestion(amount, "1200.50", "1200.50")),
+                WorkflowFormAgent.suggestions(facts, new Extraction(List.of(new Pick(1, "1200.50")))));
+        assertTrue(WorkflowFormAgent.suggestions(facts, new Extraction(List.of(new Pick(1, "1200")))).isEmpty());
+    }
+
+    @Test
     void excludesUnsupportedAndReservedKeysAndRejectsDuplicateRules() {
         var schema = read("""
                 [{"type":"input","field":"businessKey","title":"业务标识"},
@@ -81,6 +102,8 @@ class WorkflowFormAgentTest {
                  {"type":"input","field":"constructor","title":"内部"},
                  {"type":"input","field":"user","title":"用户","props":{"readonly":true}},
                  {"type":"input","field":"pwd","title":"密码","props":{"type":"password"}},
+                 {"type":"input","field":"fixed","title":"固定金额","props":{"type":"number","readonly":true}},
+                 {"type":"input","field":"strict","title":"指定步长","props":{"type":"number","stepStrictly":true}},
                  {"type":"input","field":"derived","title":"计算值","computed":{"value":"1"}},
                  {"type":"input","field":"hide","title":"隐藏","hidden":true},
                  {"type":"input","field":"hidden","title":"隐藏","display":false},

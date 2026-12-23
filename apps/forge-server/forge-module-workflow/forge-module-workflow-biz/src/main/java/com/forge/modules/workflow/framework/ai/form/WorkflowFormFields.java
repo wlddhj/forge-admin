@@ -155,7 +155,9 @@ public final class WorkflowFormFields {
         if (!key.matches("[a-zA-Z][a-zA-Z0-9_]{0,79}") || RESERVED.contains(key)
                 || label.isBlank() || label.length() > 80) return null;
         String subtype = props.path("type").asString("");
-        String kind = switch (type) {
+        // 设计器也会将数字框保存为 input + props.type=number，统一沿用 inputNumber 的步长限制和数值校验。
+        String control = "input".equals(type) && "number".equals(subtype) ? "inputNumber" : type;
+        String kind = switch (control) {
             case "input" -> Set.of("", "text", "textarea").contains(subtype) ? "text" : "";
             case "inputNumber" -> !active(props.path("stepStrictly")) ? "number" : "";
             case "datePicker" -> Set.of("", "date").contains(subtype)
