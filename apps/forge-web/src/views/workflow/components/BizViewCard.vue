@@ -1,5 +1,5 @@
 <template>
-  <el-card shadow="never" class="bizview-card" :class="{ 'bizview-card--preview-open': previewVisible }">
+  <el-card shadow="never" class="bizview-card" :class="{ 'bizview-card--preview-open': previewVisible && !isMobile }">
     <template #header>
       <div class="card-header">
         <span>业务单据</span>
@@ -65,7 +65,7 @@ const props = defineProps<{
 
 const { isMobile } = useResponsive()
 
-const preview = computed(() => buildBizPreview(props.data))
+const preview = computed(() => buildBizPreview(props.data, props.instanceId))
 const previewVisible = ref(false)
 const downloadingId = ref<BizViewAttachment['id'] | null>(null)
 
@@ -139,8 +139,8 @@ const formatSize = (size: number | null | undefined): string => {
   flex-shrink: 0;
 }
 
-/* 仅在预览时覆盖所在抽屉的行内固定宽度和移动端全宽样式，让两栏始终并排。 */
-:global(.el-drawer.rtl:has(.bizview-card--preview-open)) {
+/* 仅在宽屏预览时收窄右侧抽屉。手机保持审批表单原宽，关闭预览即可继续填写。 */
+:global(.el-drawer.workflow-approval-drawer:has(.bizview-card--preview-open)) {
   width: 50% !important;
 }
 </style>

@@ -1,8 +1,10 @@
 <template>
+  <!-- 仅宽屏单据预览时允许分栏，手机端办理表单始终占满视口。 -->
   <el-drawer
     v-model="visible"
+    class="workflow-approval-drawer"
     :title="isDoneTask ? '任务详情' : '处理任务'"
-    :size="isMobile ? '100%' : '800px'"
+    :size="isMobile ? '100%' : 'min(800px, 100%)'"
     append-to-body
     direction="rtl"
     :before-close="handleClose"

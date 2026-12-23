@@ -1,9 +1,10 @@
 <template>
+  <!-- 审批详情与处理任务共用分栏边界，手机端打开预览时保留全屏详情。 -->
   <el-drawer
-    class="instance-detail-drawer"
+    class="workflow-approval-drawer instance-detail-drawer"
     :model-value="modelValue"
     :title="title"
-    :size="isMobile ? '100%' : '900px'"
+    :size="isMobile ? '100%' : 'min(900px, 100%)'"
     destroy-on-close
     append-to-body
     @update:model-value="emit('update:modelValue', $event)"

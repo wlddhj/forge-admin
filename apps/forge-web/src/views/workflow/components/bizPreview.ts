@@ -1,36 +1,27 @@
-import type { BizViewAttachment, BizViewData, BizViewSection } from '@/types/workflow'
+import type { Component } from 'vue'
+import { resolveBizPreviewPage } from '@/router/bizPreview'
+import type { BizViewData } from '@/types/workflow'
 
-/** 同一实例的只读预览内容。正文由业务模块生成，与附件列表相互独立。 */
-export interface BizPreview {
-  title?: string
-  sections: BizViewSection[]
-  attachments: BizViewAttachment[]
-  hasDocument: boolean
-}
+/** 单据只有一个预览入口。业务详情自行加载数据，PDF 只读实例指定的文件。 */
+export type BizPreview = { title?: string } & (
+  | { kind: 'detail'; bizId: string; load: () => Promise<{ default: Component }> }
+  | { kind: 'pdf'; attachmentId?: string }
+)
 
-const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+/** 地址仅用于匹配已注册的组件或实例代理。禁止直接导航、拼接组件导入路径或向任意 URL 携带凭据。 */
+export function buildBizPreview(data: BizViewData, instanceId: string): BizPreview | undefined {
+  const { title, bizType, bizId, previewUrl } = data
+  if (!data.available || !/^\d+$/.test(instanceId)) return
+  if (previewUrl && bizType && bizId) {
+    const load = resolveBizPreviewPage(previewUrl, bizType, bizId, instanceId)
+    if (load) return { kind: 'detail', title, bizId, load }
+  }
 
-/** 根据文件名筛选候选项。下载后还须校验响应类型，不能把 HTML、SVG 等直接放进同源 iframe。 */
-function canPreviewAttachment(attachment: BizViewAttachment) {
-  const extension = attachment.extension || attachment.name?.split('.').pop()
-  return !!extension && /^\.?(pdf|png|jpe?g|gif|webp)$/i.test(extension)
-}
-
-/** 旧模块直接使用已有字段预览。没有任何可展示内容时隐藏入口，附件下载仍保留。 */
-export function buildBizPreview(data: BizViewData): BizPreview | undefined {
-  if (!data.available) return
-  const sections: BizViewSection[] = []
-  if (data.fields?.length) sections.push({ title: '基本信息', fields: data.fields })
-  sections.push(...(data.detailSections || []).filter(section => section.fields?.length))
-  const attachments = (data.attachments || []).filter(canPreviewAttachment)
-  if (!sections.length && !attachments.length && !data.previewEnabled) return
-  return { title: data.title, sections, attachments, hasDocument: !!data.previewEnabled }
-}
-
-/** 只有 PDF 可嵌入文档阅读器，常见位图用图片元素展示，其余内容仅允许下载。 */
-export function previewFileKind(file: Blob) {
-  if (!file.size) return
-  const type = file.type.split(';')[0].trim().toLowerCase()
-  if (type === 'application/pdf') return 'pdf'
-  if (imageTypes.has(type)) return 'image'
+  if (!data.previewEnabled || (data.previewContentType && data.previewContentType !== 'application/pdf')) return
+  const base = `/workflow/instance/${instanceId}`
+  // 兼容只声明 previewEnabled 的旧 PDF 提供方。未知地址不回退到其他文件。
+  if (!previewUrl || previewUrl === `${base}/biz-preview`) return { kind: 'pdf', title }
+  const target = data.attachments?.find(item => /^\d+$/.test(String(item.id))
+    && previewUrl === `${base}/biz-attachment/${item.id}`)
+  if (target) return { kind: 'pdf', title, attachmentId: String(target.id) }
 }

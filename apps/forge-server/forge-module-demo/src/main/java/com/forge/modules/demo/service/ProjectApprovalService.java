@@ -46,4 +46,11 @@ public interface ProjectApprovalService {
      * @return 详情
      */
     ProjectResponse getProject(Long id);
+
+    /**
+     * 供工作流只读预览复用立项详情。当前租户下实例业务键和立项绑定必须双向一致，否则返回 404。
+     * @param id 立项 ID
+     * @param instanceId 当前审批实例 ID
+     */
+    ProjectResponse getProjectPreview(Long id, Long instanceId);
 }

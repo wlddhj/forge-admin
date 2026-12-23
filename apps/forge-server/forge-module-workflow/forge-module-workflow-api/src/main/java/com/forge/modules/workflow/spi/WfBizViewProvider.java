@@ -32,7 +32,8 @@ public interface WfBizViewProvider {
     }
 
     /**
-     * 提供单据的只读字段、附件和预览信息。建议用 {@link WfBizViewData#builder()} 显式选择可见字段，
+     * 提供摘要、附件引用和预览地址。详情通过 previewUrl 指向模块只读组件，PDF 使用 pdfPreview。
+     * 建议用 {@link WfBizViewData#builder()} 显式选择可见字段，
      * 按业务含义声明文本、人民币金额、日期、日期时间或整数。流程编号等实例信息由工作流统一展示，页面与打印共用字段格式。
      *
      * @param instanceId 当前查询的流程实例 ID，须与单据绑定的实例一致
@@ -42,7 +43,7 @@ public interface WfBizViewProvider {
     WfBizViewData getBizView(String bizId, Long instanceId);
 
     /**
-     * 返回与实例绑定的单据预览。单据归属不符或无预览能力时返回 null
+     * 仅生成与实例绑定的单据文件。业务详情由模块自己读取，无须实现此方法。归属不符或无文件时返回 null。
      */
     default byte[] getBizPreview(String bizId, Long instanceId) {
         return null;

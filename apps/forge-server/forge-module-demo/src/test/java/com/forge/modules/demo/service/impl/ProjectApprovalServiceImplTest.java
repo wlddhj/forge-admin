@@ -29,7 +29,9 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -134,6 +136,49 @@ class ProjectApprovalServiceImplTest {
 
         BusinessException e = assertThrows(BusinessException.class, () -> service.submitProject(request()));
         assertEquals(500, e.getCode());
+    }
+
+    @Test
+    @DisplayName("预览复用立项详情，即使是发起人也不授予操作入口")
+    void previewUsesProjectDetailWithNoActions() {
+        BizProject project = new BizProject();
+        project.setId(42L);
+        project.setProjectName("智慧园区一期");
+        project.setProcessInstanceId(101L);
+        project.setCreateBy(1L);
+        project.setApproveStatus(BizProject.STATUS_APPROVING);
+        when(projectMapper.selectById(42L)).thenReturn(project);
+        var flow = instance("101", true);
+        flow.setBusinessKey("project:42");
+        when(instanceService.getInstanceById("101")).thenReturn(flow);
+        try (MockedStatic<SecurityHelper> security = mockStatic(SecurityHelper.class)) {
+            security.when(SecurityHelper::getCurrentUserId).thenReturn(1L);
+            var detail = service.getProjectPreview(42L, 101L);
+            assertEquals("智慧园区一期", detail.getProjectName());
+            assertFalse(detail.getCancelable());
+            assertTrue(service.getProject(42L).getCancelable());
+        }
+    }
+
+    @Test
+    @DisplayName("预览拒绝不同业务、不同立项、已被重提替换和不存在的绑定")
+    void previewRejectsUnrelatedOrStaleBindings() {
+        var flow = instance("101", false);
+        when(instanceService.getInstanceById("101")).thenReturn(flow);
+        for (String key : List.of("contract:42", "project:43")) {
+            flow.setBusinessKey(key);
+            assertEquals(404, assertThrows(BusinessException.class,
+                    () -> service.getProjectPreview(42L, 101L)).getCode());
+        }
+        verify(projectMapper, never()).selectById(42L);
+        flow.setBusinessKey("project:42");
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> service.getProjectPreview(42L, 101L)).getCode());
+        BizProject project = new BizProject();
+        project.setProcessInstanceId(102L);
+        when(projectMapper.selectById(42L)).thenReturn(project);
+        assertEquals(404, assertThrows(BusinessException.class,
+                () -> service.getProjectPreview(42L, 101L)).getCode());
     }
 
     @Test

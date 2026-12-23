@@ -94,7 +94,7 @@ export const processInstanceApi = {
     request.post(`/workflow/instance/${id}/copy`, data),
   resume: (id: string) =>
     request.post(`/workflow/instance/${id}/resume`),
-  /** 读取当前租户内实例绑定的业务摘要、只读详情和附件清单，需要实例查询权限。 */
+  /** 读取实例绑定的业务摘要、预览地址和附件清单，详情由业务模块按需加载。 */
   getBizView: (id: string) =>
     request.get<BizViewData>(`/workflow/instance/${id}/biz-view`).then(res => res.data),
   /** 按实例获取实时正文。预览抽屉传入取消信号时由抽屉展示加载错误。 */

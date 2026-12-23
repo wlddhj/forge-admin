@@ -50,7 +50,14 @@
         show-header-overflow="tooltip"
       >
         <vxe-column type="seq" title="序号" width="60" align="center" />
-        <vxe-column field="projectName" title="项目名称" min-width="180" />
+        <vxe-column field="projectName" title="项目名称" min-width="180">
+          <template #default="{ row }">
+            <el-button v-if="canViewDetail" link type="primary" @click.stop="openDetail(row)">
+              {{ row.projectName }}
+            </el-button>
+            <span v-else>{{ row.projectName }}</span>
+          </template>
+        </vxe-column>
         <vxe-column field="processNo" title="审批编号" width="208">
           <template #default="{ row }">
             <WorkflowApprovalLink :row="row" permission="demo:project:query" @open="approvalRef?.open($event)" />
@@ -105,6 +112,7 @@
         @change="getList" />
     </el-card>
 
+    <ProjectDetailDrawer v-model="detailVisible" :project-id="detailId" />
     <ProjectFormDialog v-model="dialogVisible" @success="handleQuery" />
     <WorkflowApprovalEntry ref="approvalRef" biz-type="project" @success="getList" @refresh="getList" />
   </div>
@@ -121,10 +129,11 @@ import { formatDate, formatDateTime } from '@/utils/dateFormat'
 import { formatCny } from '@/utils/amountFormat'
 import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
 import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'
+import ProjectDetailDrawer from './components/ProjectDetailDrawer.vue'
 import ProjectFormDialog from './components/ProjectFormDialog.vue'
 import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
-import { hasAllPermissions } from '@/directives/permission'
+import { hasAllPermissions, hasPermission } from '@/directives/permission'
 import { projectApi } from '@/api/demo/project'
 import type { ProjectItem } from '@/types/project'
 
@@ -188,6 +197,15 @@ const handleReset = () => {
   queryParams.approveStatus = undefined
   queryParams.pendingForMe = false
   handleQuery()
+}
+
+// 项目名称打开业务详情，审批编号仍走原有的工作流入口。
+const canViewDetail = computed(() => hasPermission('demo:project:query'))
+const detailVisible = ref(false)
+const detailId = ref('')
+function openDetail(row: ProjectItem) {
+  detailId.value = row.id
+  detailVisible.value = true
 }
 
 // ========== 提交立项 ==========

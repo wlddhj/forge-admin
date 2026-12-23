@@ -50,6 +50,20 @@ beforeEach(() => {
 afterEach(() => { ElMessage.closeAll() })
 
 describe('从审批编号进入任务抽屉', () => {
+  it('手机处理任务使用全屏抽屉', async () => {
+    vi.stubGlobal('innerWidth', 390)
+    try {
+      const wrapper = render()
+      await flushPromises()
+      const drawer = wrapper.get('.workflow-approval-drawer')
+      expect(drawer.attributes('title')).toBe('处理任务')
+      expect(drawer.attributes('size')).toBe('100%')
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('共享入口加载真实任务抽屉，办理一次后关闭并通知业务页刷新', async () => {
     instance.getApprovalEntry.mockResolvedValue({ instanceId: '12', tasks: [{ taskId: '19' }] })
     const wrapper = mount(WorkflowApprovalEntry, { props: { bizType: 'project' }, global: globalOptions })

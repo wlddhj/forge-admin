@@ -54,11 +54,20 @@ public class ProjectApprovalController {
         return Result.success(result);
     }
 
+    /** 立项业务页详情，需要独立的业务查询权限。 */
     @Operation(summary = "立项详情")
     @GetMapping("/{id}")
     @PreAuthorize("hasAuthority('demo:project:query')")
     public Result<ProjectResponse> getInfo(@PathVariable Long id) {
         return Result.success(projectService.getProject(id));
+    }
+
+    /** 只读预览入口，按当前租户的插件状态、流程查询权限和最新实例绑定授权。 */
+    @Operation(summary = "预览流程实例绑定的立项详情")
+    @GetMapping("/{id}/preview/{instanceId}")
+    @PreAuthorize("hasAuthority('workflow:instance:query')")
+    public Result<ProjectResponse> preview(@PathVariable Long id, @PathVariable Long instanceId) {
+        return Result.success(projectService.getProjectPreview(id, instanceId));
     }
 
     /** 校验立项字段后保存单据并发起审批。 */

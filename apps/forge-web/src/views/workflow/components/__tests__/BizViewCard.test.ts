@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { processInstanceApi } from '@/api/workflow/process-instance'
 import { formatCny } from '@/utils/amountFormat'
 import InstanceDetail from '../../instance/InstanceDetail.vue'
+import InstanceDetailDrawer from '../../instance/components/InstanceDetailDrawer.vue'
 import BizViewCard from '../BizViewCard.vue'
 import { formatBizViewField } from '../bizViewFormat'
 
@@ -45,7 +46,7 @@ vi.mock('@/api/workflow/process-instance', () => ({
 }))
 
 describe('业务单据只读展示', () => {
-  it('单据从左侧半屏打开，预览时允许操作右侧表单，关闭后恢复布局', async () => {
+  it('宽屏单据从左侧半屏打开，预览时允许操作右侧表单，关闭后恢复布局', async () => {
     const wrapper = mount(BizViewCard, {
       props: { instanceId: '101', data: { available: true, previewEnabled: true, title: '合同' } },
       global: { plugins: [ElementPlus], stubs: { teleport: true } }
@@ -57,12 +58,26 @@ describe('业务单据只读展示', () => {
     expect(drawer.props()).toMatchObject({
       modelValue: true, direction: 'ltr', size: '50%', modal: false, modalPenetrable: true
     })
-    expect(wrapper.get('iframe').attributes('src')).toMatch(/^blob:.*#navpanes=0&view=FitH$/)
+    expect(wrapper.get('iframe').attributes('src')).toMatch(/^blob:.*#toolbar=0&navpanes=0&view=FitH$/)
     expect(wrapper.classes()).toContain('bizview-card--preview-open')
     drawer.vm.$emit('update:modelValue', false)
     await flushPromises()
     expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
     wrapper.unmount()
+  })
+
+  it('手机审批详情使用全屏抽屉', () => {
+    vi.stubGlobal('innerWidth', 375)
+    try {
+      const wrapper = mount(InstanceDetailDrawer, {
+        props: { modelValue: true, instanceId: '101', title: '审批详情', readOnly: true },
+        global: { plugins: [ElementPlus], stubs: { teleport: true, InstanceDetail: true } }
+      })
+      expect(wrapper.getComponent({ name: 'ElDrawer' }).props()).toMatchObject({ title: '审批详情', size: '100%' })
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   async function mountInstanceDetail() {

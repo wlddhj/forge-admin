@@ -13,8 +13,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 业务单据只读视图数据（业务模块经 {@code WfBizViewProvider} 提供，
- * 审批抽屉/流程详情以通用 descriptions 渲染）
+ * 业务模块提供审批摘要、附件引用和独立的预览入口。详情及子表由业务模块自己加载。
  *
  * @author forge-admin
  */
@@ -31,18 +30,23 @@ public class WfBizViewData {
     @Singular("field")
     private List<WfBizViewField> fields;
 
-    /** 预览详情在基本字段之后展示的可选分组，不加入审批摘要和打印。 */
-    @Singular("detailSection")
-    private List<WfBizViewSection> detailSections;
+    /** 业务模块指定的只读预览地址。详情使用注册的站内路由，PDF 使用当前实例的文件代理。 */
+    private String previewUrl;
 
     /** 附件引用（可空；workflow 侧据此查询 sys_attachment 附件清单并代理下载） */
     private WfBizViewAttachmentRef attachmentRef;
 
-    /** 仅表示 getBizPreview 能生成正文字节流，不影响详情和附件预览。 */
+    /** 兼容已有 PDF 提供方，未指定地址时使用实例的 biz-preview 接口。 */
     private boolean previewEnabled;
 
     /** 按业务含义组装字段，附件和预览继续使用同一份单据定义。 */
     public static class WfBizViewDataBuilder {
+
+        /** 指向合同等单据指定的归档 PDF，尚未归档时由当前实例的预览接口生成 PDF。 */
+        public WfBizViewDataBuilder pdfPreview(Long instanceId, Long attachmentId) {
+            String path = attachmentId == null ? "/biz-preview" : "/biz-attachment/" + attachmentId;
+            return previewEnabled(true).previewUrl("/workflow/instance/" + instanceId + path);
+        }
 
         /** 添加文本字段，允许空值。 */
         public WfBizViewDataBuilder text(String label, String value) {

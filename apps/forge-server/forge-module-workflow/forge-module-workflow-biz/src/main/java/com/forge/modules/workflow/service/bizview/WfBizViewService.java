@@ -72,7 +72,7 @@ public class WfBizViewService {
     }
 
     /**
-     * 返回提供方按实例绑定声明的摘要和详情。旧提供方没有详情分组时返回空列表。
+     * 按实例绑定读取审批摘要和预览地址，详情页和文件都在用户打开预览时才加载。
      */
     public WfBizViewResponse getBizView(String instanceIdStr, Long userId) {
         Long instanceId = requireInstanceId(instanceIdStr, userId);
@@ -101,9 +101,9 @@ public class WfBizViewService {
         response.setBizId(bizKey.bizId());
         response.setTitle(data.getTitle());
         response.setFields(data.getFields() == null ? List.of() : data.getFields());
-        response.setDetailSections(data.getDetailSections() == null ? List.of() : data.getDetailSections());
+        response.setPreviewUrl(data.getPreviewUrl());
         response.setPreviewEnabled(data.isPreviewEnabled());
-        response.setPreviewContentType(provider.previewContentType());
+        response.setPreviewContentType(data.isPreviewEnabled() ? provider.previewContentType() : null);
         response.setAttachments(loadAttachments(data));
         return response;
     }

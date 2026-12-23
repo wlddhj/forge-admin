@@ -27,16 +27,16 @@ public class WfBizViewResponse {
     /** 结构化字段列表 */
     private List<WfBizViewField> fields;
 
-    /** 只读详情的附加分组。没有分组时仍可使用 fields 预览业务详情。 */
-    private List<WfBizViewSection> detailSections;
+    /** 模块声明的站内只读详情页或实例 PDF 地址。不能根据摘要字段或附件列表推断。 */
+    private String previewUrl;
 
     /** 附件清单（经代理端点下载） */
     private List<AttachmentItem> attachments;
 
-    /** 是否支持额外获取单据正文（如实时生成的合同 PDF）。 */
+    /** 是否支持文件预览，保留旧版 PDF 提供方的调用方式。 */
     private boolean previewEnabled;
 
-    /** 预览内容 Content-Type（前端 iframe 渲染用） */
+    /** 文件预览的 Content-Type，业务详情页面不提供该字段。 */
     private String previewContentType;
 
     /**

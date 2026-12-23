@@ -10,7 +10,6 @@ import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
-import com.forge.modules.workflow.dto.bizview.WfBizViewSection;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -23,6 +22,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -91,7 +91,7 @@ class WfBizViewServiceTest {
         assertEquals("5", response.getBizId());
         assertEquals("演示单据", response.getTitle());
         assertEquals(1, response.getFields().size());
-        assertTrue(response.getDetailSections().isEmpty());
+        assertNull(response.getPreviewUrl());
         assertTrue(response.isPreviewEnabled());
         assertEquals("application/pdf", response.getPreviewContentType());
     }
@@ -111,13 +111,14 @@ class WfBizViewServiceTest {
     }
 
     @Test
-    @DisplayName("无正文时透传补充详情，详情不混入摘要，绑定失效时不返回详情")
-    void detailSectionsFollowViewBinding() {
-        var section = new WfBizViewSection("业务明细", List.of(new WfBizViewField("编号", "001")));
-        provider.data = WfBizViewData.builder().text("摘要", "单据").detailSection(section).build();
+    @DisplayName("只传递预览地址，业务详情由模块加载，绑定失效时不提供入口")
+    void previewUrlFollowsViewBinding() {
+        String url = "/demo/project/preview/5/100";
+        provider.data = WfBizViewData.builder().text("摘要", "单据").previewUrl(url).build();
         var response = service.getBizView("100", 1L);
         assertFalse(response.isPreviewEnabled());
-        assertEquals(List.of(section), response.getDetailSections());
+        assertEquals(url, response.getPreviewUrl());
+        assertNull(response.getPreviewContentType());
         assertEquals(List.of(new WfBizViewField("摘要", "单据")), response.getFields());
         provider.boundInstance = 101L;
         assertFalse(service.getBizView("100", 1L).isAvailable());

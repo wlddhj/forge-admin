@@ -2,10 +2,8 @@ package com.forge.modules.demo.bizview;
 
 import com.forge.framework.plugin.guard.PluginStateResolver;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
-import com.forge.modules.demo.dto.ProjectResponse;
 import com.forge.modules.demo.entity.BizProject;
 import com.forge.modules.demo.mapper.BizProjectMapper;
-import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import org.junit.jupiter.api.Test;
@@ -60,28 +58,18 @@ class ProjectBizViewProviderTest {
     }
 
     @Test
-    void previewsApprovalDetailsWithoutRequiringAnAttachmentOrDocumentRenderer() {
+    void previewPointsToTheBoundBusinessPage() {
         BizProjectMapper projects = mock(BizProjectMapper.class);
         BizProject project = new BizProject();
         project.setProcessInstanceId(101L);
-        project.setApproveStatus(BizProject.STATUS_APPROVING);
-        project.setCreateTime(LocalDateTime.of(2026, 12, 23, 10, 9));
         when(projects.selectById(42L)).thenReturn(project);
         var beans = new StaticListableBeanFactory();
         var provider = new ProjectBizViewProvider(projects, beans.getBeanProvider(PluginStateResolver.class));
-        try (var labels = mockStatic(DictLabelUtils.class)) {
-            labels.when(() -> DictLabelUtils.resolveOrDefault(ProjectResponse.STATUS_DICT_TYPE,
-                    project.getApproveStatus(), project.getApproveStatus())).thenReturn("审批中");
-            var view = provider.getBizView("42", 101L);
-            assertNull(view.getAttachmentRef());
-            assertFalse(view.isPreviewEnabled());
-            var fields = view.getDetailSections().getFirst().fields();
-            assertEquals(new WfBizViewField("审批状态", "审批中"), fields.getFirst());
-            assertEquals(WfBizViewField.Format.DATETIME, fields.get(1).getFormat());
-            assertEquals(String.valueOf(project.getCreateTime().atZone(ZoneId.systemDefault()).toEpochSecond()),
-                    fields.get(1).getValue());
-            assertNull(fields.getLast().getValue());
-        }
+        var view = provider.getBizView("42", 101L);
+        assertNull(view.getAttachmentRef());
+        assertFalse(view.isPreviewEnabled());
+        assertEquals("/demo/project/preview/42/101", view.getPreviewUrl());
+        assertNull(provider.getBizView("42", 102L));
     }
 
     @Test
@@ -98,6 +86,7 @@ class ProjectBizViewProviderTest {
         try (var permissions = mockStatic(WorkflowPermissionSupport.class)) {
             permissions.when(() -> WorkflowPermissionSupport.hasAuthority("demo:project:query")).thenReturn(true);
             assertFalse(provider.canOpenApprovalEntry("42", 101L));
+            assertNull(provider.getBizView("42", 101L).getPreviewUrl());
             when(plugins.isEnabled(7L, "demo")).thenReturn(true);
             assertTrue(provider.canOpenApprovalEntry("42", 101L));
             assertFalse(provider.canOpenApprovalEntry("42", 102L));

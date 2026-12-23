@@ -185,6 +185,21 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
         return toResponse(project, DictLabelUtils.resolveMap(ProjectResponse.STATUS_DICT_TYPE));
     }
 
+    @Override
+    public ProjectResponse getProjectPreview(Long id, Long instanceId) {
+        // 预览用户可能没有业务菜单权限。不能只凭 URL 中的立项 ID 读取，也不能复用已解除绑定的旧实例。
+        ProcessInstanceResponse instance = processInstanceService.getInstanceById(instanceId.toString());
+        if (instance == null || !(BUSINESS_KEY_PREFIX + id).equals(instance.getBusinessKey())) {
+            throw new BusinessException(404, "立项记录不存在");
+        }
+        ProjectResponse detail = getProject(id);
+        if (!instanceId.equals(detail.getProcessInstanceId())) {
+            throw new BusinessException(404, "立项记录不存在");
+        }
+        detail.setCancelable(false);
+        return detail;
+    }
+
     /**
      * 实体 → 响应：状态 label 走字典映射，未命中（字典未配置/新码值）回退码值本身
      */

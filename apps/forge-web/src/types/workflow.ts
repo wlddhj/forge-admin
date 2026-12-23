@@ -133,12 +133,6 @@ export interface BizViewField {
   format?: 'TEXT' | 'CNY' | 'DATE' | 'DATETIME' | 'INTEGER'
 }
 
-/** 业务模块声明的只读详情分组，字段顺序由模块决定。 */
-export interface BizViewSection {
-  title: string
-  fields: BizViewField[]
-}
-
 /** 业务单据附件清单项（经 workflow 代理端点下载） */
 export interface BizViewAttachment {
   /** 透传后端长整数 ID，兼容旧响应的数字类型。 */
@@ -155,10 +149,10 @@ export interface BizViewData {
   bizId?: string
   title?: string
   fields?: BizViewField[]
-  /** 详情追加到基本字段后的分组，不进入单据摘要与打印。 */
-  detailSections?: BizViewSection[]
+  /** 业务模块指定的只读详情路由或当前实例的 PDF 代理地址。 */
+  previewUrl?: string
   attachments?: BizViewAttachment[]
-  /** 仅指业务模块能生成正文，详情与附件不依赖该开关。 */
+  /** 文件预览标记，兼容尚未声明 previewUrl 的 PDF 提供方。 */
   previewEnabled?: boolean
   previewContentType?: string
 }

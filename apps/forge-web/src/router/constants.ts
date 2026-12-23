@@ -1,4 +1,5 @@
 import type { RouteLocationNormalized } from 'vue-router'
+import { bizPreviewRoutes } from './bizPreview'
 
 /**
  * 路由配置工具类
@@ -24,6 +25,7 @@ export const WHITE_LIST = [
  * 而是在动态路由加载完成后添加，避免在路由加载前匹配所有路径
  */
 export const CONSTANT_ROUTES = [
+  ...bizPreviewRoutes,
   {
     path: '/login',
     name: 'Login',

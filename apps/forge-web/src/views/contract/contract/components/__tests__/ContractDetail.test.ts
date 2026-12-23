@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { expect, it, vi } from 'vitest'
 import ContractDetail from '../ContractDetail.vue'
+import ContractPdfPreviewDrawer from '../ContractPdfPreviewDrawer.vue'
 
 const { detail } = vi.hoisted(() => ({ detail: vi.fn() }))
 vi.mock('@/api/contract/contract', () => ({ contractApi: { detail } }))
@@ -55,4 +56,18 @@ it('按变量键匹配模板显示名，并保留缺少定义的历史变量', a
     '公司名称', '示例公司', '违约金', '0', 'legacy_field', '原值'
   ])
   wrapper.unmount()
+})
+
+it.each([[390, '100%'], [1280, '50%']] as const)('合同 PDF 在 %ipx 窗口使用 %s 宽度', (width, size) => {
+  vi.stubGlobal('innerWidth', width)
+  try {
+    const wrapper = mount(ContractPdfPreviewDrawer, {
+      props: { modelValue: true, pdfUrl: 'blob:contract' },
+      global: { plugins: [ElementPlus], stubs: { teleport: true } }
+    })
+    expect(wrapper.getComponent({ name: 'ElDrawer' }).props('size')).toBe(size)
+    wrapper.unmount()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
