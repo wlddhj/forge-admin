@@ -1,5 +1,5 @@
 <template>
-  <el-card shadow="never" class="bizview-card">
+  <el-card shadow="never" class="bizview-card" :class="{ 'bizview-card--preview-open': previewVisible }">
     <template #header>
       <div class="card-header">
         <span>业务单据</span>
@@ -8,6 +8,7 @@
           type="primary"
           size="small"
           :loading="previewing"
+          :disabled="previewVisible"
           @click="doPreview"
         >
           预览单据
@@ -39,28 +40,20 @@
       </div>
     </div>
 
-    <!-- 单据预览弹窗（满高 iframe，交互复刻合同 PDF 预览） -->
-    <el-dialog
-      v-model="previewVisible"
-      :title="`单据预览：${data.title || ''}`"
-      fullscreen
-      append-to-body
-      destroy-on-close
-      class="bizview-preview-dialog"
-    >
-      <iframe :src="previewUrl" class="preview-frame" :title="data.title || '单据预览'" />
-    </el-dialog>
+    <BizPreviewDrawer v-model="previewVisible" :file="previewFile" :title="data.title" />
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { Document } from '@element-plus/icons-vue'
 import { processInstanceApi } from '@/api/workflow/process-instance'
 import { useResponsive } from '@/composables/useResponsive'
 import type { BizViewAttachment, BizViewData } from '@/types/workflow'
+import BizPreviewDrawer from './BizPreviewDrawer.vue'
 import { formatBizViewField } from './bizViewFormat'
 
+/** 任务办理与流程详情共用的业务单据卡，仅在当前实例允许预览时提供入口。 */
 defineOptions({ name: 'BizViewCard' })
 
 const props = defineProps<{
@@ -73,17 +66,20 @@ const props = defineProps<{
 const { isMobile } = useResponsive()
 
 const previewing = ref(false)
-const previewVisible = ref(false)
-const previewUrl = ref('')
+const previewFile = shallowRef<Blob>()
+// 单据下载成功才打开抽屉，关闭时清空文件并释放预览资源。
+const previewVisible = computed({
+  get: () => !!previewFile.value,
+  set: visible => {
+    if (!visible) previewFile.value = undefined
+  }
+})
 const downloadingId = ref<number | null>(null)
 
 const doPreview = async () => {
   previewing.value = true
   try {
-    const blob = await processInstanceApi.getBizPreview(props.instanceId)
-    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-    previewUrl.value = URL.createObjectURL(blob)
-    previewVisible.value = true
+    previewFile.value = await processInstanceApi.getBizPreview(props.instanceId)
   } finally {
     previewing.value = false
   }
@@ -112,10 +108,6 @@ const formatSize = (size: number | null | undefined): string => {
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
-
-onBeforeUnmount(() => {
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-})
 </script>
 
 <style scoped>
@@ -160,19 +152,8 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-.preview-frame {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
-</style>
-
-<style>
-/* 单据预览弹窗 body：fullscreen 下让 iframe 撑满（append-to-body 传送门须非 scoped 覆盖，
-   scoped :deep 时 data-v 挂 .el-overlay 而 custom class 落 .el-dialog，选择器两边凑不齐整条规则失效） */
-.bizview-preview-dialog .el-dialog__body {
-  padding: 0;
-  height: calc(100vh - 55px);
+/* 仅在预览时覆盖所在抽屉的行内固定宽度和移动端全宽样式，让两栏始终并排。 */
+:global(.el-drawer.rtl:has(.bizview-card--preview-open)) {
+  width: 50% !important;
 }
 </style>

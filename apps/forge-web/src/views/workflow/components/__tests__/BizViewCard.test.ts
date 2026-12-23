@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { describe, expect, it, vi } from 'vitest'
+import { processInstanceApi } from '@/api/workflow/process-instance'
 import { formatCny } from '@/utils/amountFormat'
 import InstanceDetail from '../../instance/InstanceDetail.vue'
+import BizViewCard from '../BizViewCard.vue'
 import { formatBizViewField } from '../bizViewFormat'
 
 vi.mock('vue-router', async importOriginal => ({
@@ -28,6 +30,7 @@ vi.mock('@/api/workflow/process-instance', () => ({
     getComments: async () => [],
     getAiDecisions: async () => null,
     getVariables: async () => ({}),
+    getBizPreview: vi.fn(async () => new Blob(['PDF'], { type: 'application/pdf' })),
     getBizView: async () => ({
       available: true,
       fields: [
@@ -42,6 +45,26 @@ vi.mock('@/api/workflow/process-instance', () => ({
 }))
 
 describe('业务单据只读展示', () => {
+  it('单据从左侧半屏打开，预览时允许操作右侧表单，关闭后恢复布局', async () => {
+    const wrapper = mount(BizViewCard, {
+      props: { instanceId: '101', data: { available: true, previewEnabled: true, title: '合同' } },
+      global: { plugins: [ElementPlus], stubs: { teleport: true } }
+    })
+    await wrapper.get('.card-header button').trigger('click')
+    await flushPromises()
+    expect(processInstanceApi.getBizPreview).toHaveBeenCalledWith('101')
+    const drawer = wrapper.getComponent({ name: 'ElDrawer' })
+    expect(drawer.props()).toMatchObject({
+      modelValue: true, direction: 'ltr', size: '50%', modal: false, modalPenetrable: true
+    })
+    expect(wrapper.get('iframe').attributes('src')).toMatch(/^blob:.*#navpanes=0&view=FitH$/)
+    expect(wrapper.classes()).toContain('bizview-card--preview-open')
+    drawer.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
+    wrapper.unmount()
+  })
+
   it('实例信息保留流程编号，业务卡片和打印区域按同一规则展示金额与末行备注', async () => {
     const wrapper = mount(InstanceDetail, {
       props: { embedded: true, readOnly: true, instanceId: '101' },
