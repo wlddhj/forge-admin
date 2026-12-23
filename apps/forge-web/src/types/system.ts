@@ -299,12 +299,13 @@ export interface PositionRequest {
   status?: number
 }
 
-// 系统配置
+/** 系统配置列表项。 */
 export interface Config {
   id: number
   configName: string
   configKey: string
-  configValue: string
+  /** 业务 AI 入口仅返回手动开关的字符串值，参数异常时为空。 */
+  configValue?: string | null
   configType: string
   configGroup: string
   isSystem: number

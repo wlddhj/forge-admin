@@ -85,14 +85,24 @@
         <!-- 序号列（桌面端） -->
         <vxe-column v-if="!isMobile" type="seq" title="序号" width="60" />
 
-        <!-- 配置名称 -->
-        <vxe-column field="configName" title="配置名称" width="150" />
+        <!-- 移动端省略配置值列，将业务 AI 手动状态放到名称旁。 -->
+        <vxe-column field="configName" title="配置名称" :width="isMobile ? 170 : 150">
+          <template #default="{ row }">
+            {{ row.configName }}
+            <BusinessAiEntryStatus v-if="isMobile && row.configKey === BUSINESS_AI_ENTRY" :value="row.configValue" />
+          </template>
+        </vxe-column>
 
         <!-- 配置键 -->
         <vxe-column field="configKey" title="配置键" width="220" />
 
         <!-- 配置值（桌面端） -->
-        <vxe-column v-if="!isMobile" field="configValue" title="配置值" min-width="150" />
+        <vxe-column v-if="!isMobile" field="configValue" title="配置值" min-width="150">
+          <template #default="{ row }">
+            <BusinessAiEntryStatus v-if="row.configKey === BUSINESS_AI_ENTRY" :value="row.configValue" />
+            <template v-else>{{ row.configValue }}</template>
+          </template>
+        </vxe-column>
 
         <!-- 分组（桌面端） -->
         <vxe-column v-if="!isMobile" field="configGroup" title="分组" width="100" />
@@ -107,10 +117,14 @@
         </vxe-column>
 
         <!-- 桌面端操作列 -->
-        <vxe-column v-if="!isMobile" title="操作" width="150" fixed="right">
+        <vxe-column v-if="!isMobile" title="操作" width="165" fixed="right">
           <template #default="{ row }">
-            <el-button v-permission="'system:config:edit'" type="primary" link size="small" :disabled="row.configKey === 'ai.business.entry.enabled'" @click.stop="handleEdit(row)">编辑</el-button>
-            <el-button v-permission="'system:config:delete'" type="danger" link size="small" :disabled="row.isSystem === 1" @click.stop="handleDelete(row)">删除</el-button>
+            <template v-if="row.configKey === BUSINESS_AI_ENTRY">
+              <el-button v-if="canOpenModelConfig" type="primary" link size="small" @click.stop="openModelConfig">前往模型配置</el-button>
+              <el-text v-else type="info" size="small">只读</el-text>
+            </template>
+            <el-button v-else v-permission="'system:config:edit'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
+            <el-button v-permission="'system:config:delete'" type="danger" link size="small" :disabled="row.isSystem === 1 || row.configKey === BUSINESS_AI_ENTRY" @click.stop="handleDelete(row)">删除</el-button>
           </template>
         </vxe-column>
       </vxe-table>
@@ -132,8 +146,12 @@
       @cancel="clearCurrentRow"
     >
       <template #actions="{ item }">
-        <el-button v-permission="'system:config:edit'" size="small" type="primary" :disabled="item.configKey === 'ai.business.entry.enabled'" @click.stop="handleEdit(item)">编辑</el-button>
-        <el-button v-permission="'system:config:delete'" size="small" type="danger" :disabled="item.isSystem === 1" @click.stop="handleDelete(item)">删除</el-button>
+        <template v-if="item.configKey === BUSINESS_AI_ENTRY">
+          <el-button v-if="canOpenModelConfig" size="small" type="primary" @click.stop="openModelConfig">前往模型配置</el-button>
+          <el-text v-else type="info" size="small">只读</el-text>
+        </template>
+        <el-button v-else v-permission="'system:config:edit'" size="small" type="primary" @click.stop="handleEdit(item)">编辑</el-button>
+        <el-button v-permission="'system:config:delete'" size="small" type="danger" :disabled="item.isSystem === 1 || item.configKey === BUSINESS_AI_ENTRY" @click.stop="handleDelete(item)">删除</el-button>
       </template>
     </MobileBottomActions>
 
@@ -175,7 +193,8 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, computed, onMounted } from 'vue'
+import { reactive, ref, computed, onActivated, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
@@ -188,12 +207,25 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
+import { hasPermission } from '@/directives/permission'
+import BusinessAiEntryStatus from './components/BusinessAiEntryStatus.vue'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 
 const { isMobile } = useResponsive()
 const { dictData: configTypeOptions } = useDict(DICT_TYPE.SYS_CONFIG_TYPE)
+const BUSINESS_AI_ENTRY = 'ai.business.entry.enabled'
+const MODEL_CONFIG_PATH = '/ai/model'
+const router = useRouter()
+// 跳转依赖当前账号的模型查询权限和已注册菜单，实际修改权限由模型配置页判断。
+const canOpenModelConfig = computed(() => hasPermission('ai:model:query')
+  && router.getRoutes().some(route => route.path === MODEL_CONFIG_PATH))
+
+function openModelConfig() {
+  closeMobileActions()
+  void router.push(MODEL_CONFIG_PATH)
+}
 
 // 表格高度自适应
 const { tableHeight } = useTableHeight()
@@ -315,4 +347,9 @@ const handleDelete = async (row: Config) => {
 }
 
 onMounted(() => { getList(); loadGroups() })
+
+// 菜单开启页面缓存时，从模型配置返回需重读当前页的手动开关。
+onActivated(() => {
+  if (tableData.value.some(row => row.configKey === BUSINESS_AI_ENTRY)) void getList()
+})
 </script>

@@ -17,6 +17,7 @@ import com.forge.modules.ai.controller.admin.BusinessAiEntryController;
 import com.forge.modules.ai.controller.admin.BusinessAiEntryController.Change;
 import com.forge.modules.ai.mapper.AiModelConfigMapper;
 import com.forge.modules.ai.service.BusinessAiEntryService;
+import com.forge.modules.system.dto.config.ConfigQueryRequest;
 import com.forge.modules.system.dto.config.ConfigRequest;
 import com.forge.modules.system.mapper.SysConfigMapper;
 import com.forge.modules.system.service.SysConfigService;
@@ -169,6 +170,29 @@ class BusinessAiEntryIntegrationTest {
         db.update("DELETE FROM ai_model_config");
         assertFalse(enabled(second));
         assertEquals(Boolean.TRUE, settings.businessAiPreference());
+    }
+
+    @Test
+    void configListShowsOnlyValidatedManualStateEvenWithoutATextModel() {
+        login(0, "system:config:list");
+        var query = new ConfigQueryRequest();
+        query.setConfigKey(BUSINESS_AI_ENTRY);
+        assertFalse(enabled(first));
+        assertEquals("true", settings.pageConfigs(query).getRecords().getFirst().getConfigValue());
+        assertThrows(AccessDeniedException.class, () -> first.setting(new MockHttpServletResponse()));
+        assertNull(settings.getConfigDetail(1L).getConfigValue());
+        assertNull(settings.getConfigValueByKey(BUSINESS_AI_ENTRY));
+
+        db.update("UPDATE sys_config SET config_value='false' WHERE id=1");
+        assertEquals("false", settings.pageConfigs(query).getRecords().getFirst().getConfigValue());
+        for (String invalid : List.of("config_value='unexpected'", "is_system=0", "status=0")) {
+            db.update("UPDATE sys_config SET " + invalid + " WHERE id=1");
+            assertNull(settings.pageConfigs(query).getRecords().getFirst().getConfigValue(), invalid);
+            db.update("UPDATE sys_config SET config_value='true',is_system=1,status=1 WHERE id=1");
+        }
+
+        query.setConfigKey("regular");
+        assertEquals("text", settings.pageConfigs(query).getRecords().getFirst().getConfigValue());
     }
 
     @Test

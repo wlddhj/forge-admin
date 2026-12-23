@@ -23,7 +23,7 @@ import java.text.Normalizer;
 import java.util.List;
 import java.util.stream.Collectors;
 
-/** 维护共享参数，对业务 AI 保留键隔离通用读写与缓存。 */
+/** 维护共享参数。业务 AI 保留键仅在列表展示手动状态，写入始终走模型配置。 */
 @Service
 @RequiredArgsConstructor
 public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig> implements SysConfigService {
@@ -32,10 +32,14 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
 
     @Override
     public Boolean businessAiPreference() {
-        SysConfig row = lambdaQuery().eq(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
-                .eq(SysConfig::getIsSystem, 1).eq(SysConfig::getStatus, 1).one();
+        return parseBusinessAiPreference(lambdaQuery().eq(SysConfig::getConfigKey, BUSINESS_AI_ENTRY).one());
+    }
+
+    /** 列表和模型配置共用校验规则，直接解析当前行，避免列表逐行查库。 */
+    private static Boolean parseBusinessAiPreference(SysConfig row) {
         // MySQL 排序规则可能忽略大小写和尾部空格，只有规范键值可以打开入口。
-        if (row == null || !BUSINESS_AI_ENTRY.equals(row.getConfigKey())) {
+        if (row == null || !BUSINESS_AI_ENTRY.equals(row.getConfigKey())
+                || !Integer.valueOf(1).equals(row.getIsSystem()) || !Integer.valueOf(1).equals(row.getStatus())) {
             return null;
         }
         if ("true".equals(row.getConfigValue())) {
@@ -98,7 +102,7 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
         responsePage.setSize(configPage.getSize());
         responsePage.setTotal(configPage.getTotal());
         responsePage.setRecords(configPage.getRecords().stream()
-                .map(this::convertToResponse)
+                .map(config -> convertToResponse(config, true))
                 .collect(Collectors.toList()));
 
         return responsePage;
@@ -124,7 +128,7 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
         if (config == null) {
             throw new BusinessException(404, "配置不存在");
         }
-        return convertToResponse(config);
+        return convertToResponse(config, false);
     }
 
     @Override
@@ -202,11 +206,13 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
         removeByIds(ids);
     }
 
-    private ConfigResponse convertToResponse(SysConfig config) {
+    private ConfigResponse convertToResponse(SysConfig config, boolean listView) {
         ConfigResponse response = new ConfigResponse();
         BeanUtil.copyProperties(config, response);
         if (reserved(config.getConfigKey())) {
-            response.setConfigValue(null);
+            // 仅配置列表可以展示规范的手动开关，编辑详情和异常记录均不回传原值。
+            Boolean manual = listView ? parseBusinessAiPreference(config) : null;
+            response.setConfigValue(manual == null ? null : manual.toString());
         }
         return response;
     }
