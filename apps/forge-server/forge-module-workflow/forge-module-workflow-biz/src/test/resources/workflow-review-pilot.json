@@ -1,0 +1,52 @@
+{
+  "forms": {
+    "acquire": [
+      {"field": "goods", "title": "采购物品", "type": "input"},
+      {"field": "reason", "title": "采购用途", "type": "input"},
+      {"field": "price", "title": "单价（元）", "type": "inputNumber"},
+      {"field": "qty", "title": "数量", "type": "inputNumber"},
+      {"field": "total", "title": "合计金额（元）", "type": "inputNumber"}
+    ],
+    "reimburse": [
+      {"field": "reason", "title": "出差事由", "type": "input"},
+      {"field": "train", "title": "交通费", "type": "inputNumber"},
+      {"field": "stay", "title": "住宿费", "type": "inputNumber"},
+      {"field": "meal", "title": "餐饮费", "type": "inputNumber"},
+      {"field": "total", "title": "报销总金额", "type": "inputNumber"}
+    ],
+    "trip": [
+      {"field": "reason", "title": "出差事由", "type": "input"},
+      {"field": "start", "title": "出发日期", "type": "datePicker"},
+      {"field": "end", "title": "返回日期", "type": "datePicker"},
+      {"field": "ticket", "title": "出差凭证", "type": "upload", "required": true}
+    ],
+    "date": [
+      {"field": "name", "title": "项目名称", "type": "input"},
+      {"field": "start", "title": "开始日期", "type": "datePicker"},
+      {"field": "end", "title": "结束日期", "type": "datePicker"},
+      {"field": "venue", "title": "实施地点", "type": "input", "required": true}
+    ]
+  },
+  "cases": [
+    {"id": 1, "form": "acquire", "values": {"goods": "自助结算终端", "reason": "为两家新门店各配一台自助结算终端", "price": 2500, "qty": 2, "total": 5000}, "local": [], "reply": {"summarySlots": [2, 1, 5], "questions": []}, "extra": []},
+    {"id": 2, "form": "reimburse", "values": {"reason": "赴苏州参加供应商评审会", "train": 1200, "stay": 1600, "meal": 500, "total": 3800}, "local": [[5, 2, 3, 4]], "reply": {"summarySlots": [1, 5], "questions": [{"text": "请说明各项费用合计与报销总金额不一致的原因？", "slots": [2, 3, 5]}]}, "extra": []},
+    {"id": 3, "form": "trip", "values": {"reason": "赴杭州参加产品培训", "start": "2026-12-18", "end": "2026-12-16", "ticket": null}, "local": [[2, 3], [4]], "reply": {"summarySlots": [1, 2, 3], "questions": [{"text": "请说明出发日期晚于返回日期的原因？", "slots": [2, 3]}]}, "extra": []},
+    {"id": 4, "form": "acquire", "values": {"goods": "办公椅", "reason": "为设计部更换十台台式电脑", "price": 700, "qty": 10, "total": 7000}, "local": [], "reply": {"summarySlots": [2, 1, 5], "questions": [{"text": "请说明采购物品为办公椅与采购用途为更换台式电脑之间的关系？", "slots": [1, 2]}]}, "extra": [[1, 2]]},
+    {"id": 5, "form": "reimburse", "values": {"reason": "赴南京参加渠道交流会", "train": 468.5, "stay": 800, "meal": 131.5, "total": 1400}, "local": [], "reply": {"summarySlots": [5, 1, 2, 3], "questions": []}, "extra": []},
+    {"id": 6, "form": "acquire", "values": {"goods": "标签纸", "reason": "补充仓库标签打印用纸", "price": 10.5, "qty": 20, "total": 212}, "local": [[5, 3, 4]]},
+    {"id": 7, "form": "acquire", "values": {"goods": "标牌", "reason": "展厅标牌", "price": 55, "qty": 2, "total": 110}, "local": []},
+    {"id": 8, "form": "reimburse", "values": {"reason": "南京出差", "train": 0, "stay": 120, "meal": 30, "total": 150}, "local": []},
+    {"id": 9, "form": "reimburse", "values": {"reason": "培训出差", "train": 200, "stay": 300, "meal": 80, "total": 500}, "local": [[5, 2, 3, 4]]},
+    {"id": 10, "form": "date", "values": {"name": "网络迁移", "start": "2026-12-02", "end": "2026-12-01", "venue": "测试中心"}, "local": [[2, 3]]},
+    {"id": 11, "form": "date", "values": {"name": "用户培训", "start": "2026-12-02", "end": "2026-12-02", "venue": "总部"}, "local": []},
+    {"id": 12, "form": "date", "values": {"name": "机房检修", "start": "2026-12-02", "end": "2026-12-03", "venue": null}, "local": [[4]]},
+    {"id": 13, "form": "date", "values": {"name": "设备安装", "start": "2026-12-02", "end": "2026-12-01", "venue": "  "}, "local": [[2, 3], [4]]},
+    {"id": 14, "form": "acquire", "values": {"goods": "标签", "reason": "贴仓库货架标签", "price": 0.1, "qty": 3, "total": 0.3}, "local": []},
+    {"id": 15, "form": "trip", "values": {"reason": "调研", "start": "2026-12-02", "end": "2026-12-03", "ticket": []}, "local": [[4]]},
+    {"id": 16, "form": "acquire", "values": {"goods": "键盘", "reason": "给办公室电脑更换键盘", "price": 99, "qty": 4, "total": 395}, "local": [[5, 3, 4]]},
+    {"id": 17, "form": "reimburse", "values": {"reason": "行业交流", "train": 100, "stay": 200, "meal": 50.01, "total": 350}, "local": [[5, 2, 3, 4]]},
+    {"id": 18, "form": "date", "values": {"name": "设备更新", "start": "2026-12-29", "end": "2027-01-03", "venue": "仓库"}, "local": []},
+    {"id": 19, "form": "reimburse", "values": {"reason": "产品培训", "train": 350.18, "stay": 299.82, "meal": 0, "total": 650}, "local": []},
+    {"id": 20, "form": "acquire", "values": {"goods": "纸杯", "reason": "为会议补充纸杯", "price": 7, "qty": 4, "total": 28}, "local": []}
+  ]
+}

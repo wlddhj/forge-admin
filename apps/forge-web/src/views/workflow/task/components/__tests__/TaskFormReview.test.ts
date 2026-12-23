@@ -152,6 +152,25 @@ describe('本人待办表单智能审核', () => {
     wrapper.unmount()
   })
 
+  it('复核期间改写已填入的本地建议，只追加点击时选中的独立追问', async () => {
+    const wrapper = await open(local.opinion)
+    await wrapper.get('.selection button').trigger('click')
+    await flushPromises()
+    let finish!: (result: boolean) => void
+    api.check.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await wrapper.get('.draft button').trigger('click')
+    const edited = '请提供原始电子发票。'
+    await wrapper.setProps({ comment: edited })
+    finish(true)
+    await flushPromises()
+    const expected = edited + '\n' + analyzed.questions[0].text
+    expect(wrapper.emitted('update:comment')).toEqual([[expected]])
+    await wrapper.setProps({ comment: expected })
+    expect(wrapper.get('.draft button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get<HTMLInputElement>('.opinion input').element.checked).toBe(false)
+    wrapper.unmount()
+  })
+
   it('校验失败立即清空旧材料，不替换已有意见', async () => {
     const wrapper = await open('已有意见')
     api.check.mockRejectedValue(new Error('任务已转办'))
@@ -159,6 +178,95 @@ describe('本人待办表单智能审核', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('任务已转办')
     expect(wrapper.text()).not.toContain('办公设备')
+    expect(wrapper.emitted('update:comment')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('金额差异只显示一次，展开保留未外发的明细和完整十进制算式', async () => {
+    const fields = ['交通费', '住宿费', '餐饮费', '报销总金额'].map((label, i) => ({
+      label, slot: i + 1, value: ['100', '200', '50.01', '350'][i], selectable: true
+    }))
+    const issue = {
+      title: '报销总金额与费用明细合计不符', text: '请核对差额。', slots: [4, 1, 2, 3], mergedQuestions: 0,
+      calculation: { expression: '100 + 200 + 50.01 = 350.01', declared: '350', difference: '少了 0.01' }
+    }
+    const sample = { ...local, fields, findings: [issue], opinion: issue.text }
+    api.inspect.mockResolvedValue(sample)
+    api.analyze.mockResolvedValue({ ...sample, findings: [{ ...issue, mergedQuestions: 1 }], summarySlots: [4] })
+    const wrapper = await open()
+    expect(wrapper.findAll('.field-label.notice').map(item => item.text())).toEqual(['报销总金额待核对'])
+    await wrapper.findAll('.field-list input')[2].setValue(false)
+    await wrapper.get('.selection button').trigger('click')
+    await flushPromises()
+    expect(api.analyze).toHaveBeenCalledWith('19', 'v1', [1, 2, 4], expect.any(AbortSignal))
+    expect(wrapper.findAll('.evidence')).toHaveLength(1)
+    expect(wrapper.text()).toContain('1 项待核对')
+    expect(wrapper.text()).toContain('已合并 1 条重复追问')
+    expect(wrapper.get('.calculation').text()).toContain('100 + 200 + 50.01 = 350.01')
+    expect(wrapper.get('.calculation').text()).toContain('申报值 350，少了 0.01')
+    expect(wrapper.findAll('.evidence dd').map(item => item.text())).toEqual(['350', '100', '200', '50.01'])
+    expect(wrapper.get('.opinion').text()).toBe(issue.text)
+    await wrapper.get('.selection button').trigger('click')
+    await wrapper.get('.field-list input').setValue(false)
+    expect(wrapper.text()).not.toContain('已合并')
+    wrapper.unmount()
+  })
+
+  it('可逐项取舍意见，撤回分析后仍能重新选取被取消的本地建议', async () => {
+    const wrapper = await open('手工意见\n')
+    await wrapper.get('.selection button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('2 项待核对')
+    expect(wrapper.text()).toContain('AI 追问')
+    await wrapper.get('.opinion input').setValue(false)
+    await wrapper.get('.draft button').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:comment')).toEqual([['手工意见\n' + analyzed.questions[0].text]])
+    expect(api.analyze).toHaveBeenCalledTimes(1)
+    await wrapper.get('.selection button').trigger('click')
+    await wrapper.get('.select-all input').setValue(false)
+    expect(wrapper.text()).not.toContain(analyzed.questions[0].text)
+    expect(wrapper.get('.draft button').attributes('disabled')).toBeDefined()
+    await wrapper.get('.opinion input').setValue(true)
+    expect(wrapper.get('.draft button').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('完整展示超长草稿，取消部分建议后按最新手写内容核对 500 字上限', async () => {
+    const lines = Array.from({ length: 8 }, (_, i) => '请核对' + '字段'.repeat(32) + i + '。')
+    api.inspect.mockResolvedValue({ ...local, findings: lines.map(text => ({ text, slots: [1] })), opinion: lines.join('\n') })
+    const wrapper = await open()
+    expect(wrapper.get('.opinion').text()).toContain(lines[7])
+    expect(wrapper.text()).toContain('超过 500 字')
+    expect(wrapper.get('.draft button').attributes('disabled')).toBeDefined()
+    await wrapper.get('.opinion input').setValue(false)
+    const selected = lines.slice(1).join('\n')
+    const hand = '甲'.repeat(500 - selected.length - 1)
+    await wrapper.setProps({ comment: hand })
+    expect(wrapper.text()).toContain('合并后 500 / 500 字')
+    let finish!: (result: boolean) => void
+    api.check.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await wrapper.get('.draft button').trigger('click')
+    await wrapper.setProps({ comment: hand + '乙' })
+    finish(true)
+    await flushPromises()
+    expect(wrapper.emitted('update:comment')).toBeUndefined()
+    await wrapper.setProps({ comment: hand })
+    await wrapper.get('.draft button').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('update:comment')).toEqual([[hand + '\n' + selected]])
+    wrapper.unmount()
+  })
+
+  it('没有独立问题时不生成草稿或代写审批结论', async () => {
+    const normal = { ...local, findings: [], opinion: '' }
+    api.inspect.mockResolvedValue(normal)
+    api.analyze.mockResolvedValue({ ...normal, summarySlots: [1] })
+    const wrapper = await open()
+    await wrapper.get('.selection button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.draft').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('同意')
     expect(wrapper.emitted('update:comment')).toBeUndefined()
     wrapper.unmount()
   })

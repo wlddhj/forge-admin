@@ -14,14 +14,32 @@
       </div>
       <template v-else-if="review">
         <div class="toolbar">
-          <strong>本地检查</strong>
-          <span v-if="review.findings.length" class="notice">{{ review.findings.length }} 项待核对</span>
+          <strong>{{ analysis && !analysis.message ? '审核结果' : '本地检查' }}</strong>
+          <span v-if="issueCount" class="notice" role="status">{{ issueCount }} 项待核对</span>
           <el-button text size="small" :disabled="busy" @click="inspect">刷新材料</el-button>
         </div>
         <p v-if="!review.fields.length" class="hint">暂无支持审核的字段，请直接查看原申请。</p>
         <template v-else>
-          <p v-if="!review.findings.length" class="hint">已检查的字段未发现明确缺项或冲突，请结合原申请复核。</p>
+          <p v-if="!issueCount" class="hint">已检查的字段未发现明确缺项或冲突，请结合原申请复核。</p>
           <ReviewEvidence :notes="review.findings" :fields="review.fields" />
+          <div v-if="analysis" class="analysis" aria-live="polite">
+            <p v-if="analysis.message" class="notice">
+              {{ analysis.message }} <span v-if="analysis.runId" class="hint">运行 #{{ analysis.runId }}</span>
+            </p>
+            <template v-else>
+              <ReviewEvidence :notes="analysis.questions" :fields="analysis.fields" ai />
+              <div class="toolbar summary-heading">
+                <strong>申请摘要</strong>
+                <span v-if="analysis.runId" class="hint">运行 #{{ analysis.runId }}</span>
+              </div>
+              <dl class="summary">
+                <template v-for="field in highlights" :key="field.slot">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </template>
+              </dl>
+            </template>
+          </div>
           <div v-if="analysis && !analysis.message && !editing" class="selection toolbar">
             <strong>已分析 {{ selected.length }} 项材料</strong>
             <el-button text type="primary" size="small" :disabled="busy" @click="editing = true">调整范围</el-button>
@@ -50,7 +68,9 @@
               <el-checkbox
                 v-for="field in review.fields" :key="field.slot" :value="field.slot" :disabled="!field.selectable"
               >
-                <span class="field-label">{{ field.label }}</span>
+                <span class="field-label" :class="{ notice: attention.has(field.slot) }">
+                  {{ field.label }}<small v-if="attention.has(field.slot)">待核对</small>
+                </span>
                 <span class="field-value">{{ field.value || '未填写' }}</span>
               </el-checkbox>
             </el-checkbox-group>
@@ -64,32 +84,28 @@
               </el-button>
             </div>
           </div>
-          <div v-if="analysis" class="analysis" aria-live="polite">
+          <div v-if="lines.length" class="draft">
             <div class="toolbar">
-              <strong>{{ analysis.message ? 'AI 分析' : '申请摘要' }}</strong>
-              <span v-if="analysis.runId" class="hint">运行 #{{ analysis.runId }}</span>
+              <strong>审批意见草稿</strong>
+              <span class="hint" :class="{ notice: overLimit }">合并后 {{ merged.length }} / 500 字</span>
             </div>
-            <p v-if="analysis.message" class="notice">{{ analysis.message }}</p>
-            <template v-else>
-              <dl class="summary">
-                <template v-for="field in highlights" :key="field.slot">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </template>
-              </dl>
-              <strong>建议追问</strong>
-              <ReviewEvidence v-if="analysis.questions.length" :notes="analysis.questions" :fields="analysis.fields" />
-              <p v-else class="hint">根据所选材料，暂未提出需澄清的问题。</p>
-            </template>
-          </div>
-          <div v-if="review.opinion" class="draft">
-            <strong>建议意见</strong>
-            <p class="opinion">{{ review.opinion }}</p>
+            <!-- 草稿只取舍完整建议，与发送给模型的材料勾选相互独立。 -->
+            <div class="opinion" role="group" aria-label="选择要填入的审批意见">
+              <template v-if="lines.length === 1 && !omitted.has(lines[0])">{{ lines[0] }}</template>
+              <template v-else>
+                <el-checkbox
+                  v-for="line in lines" :key="line" :model-value="comment.includes(line) || !omitted.has(line)"
+                  :disabled="busy || disabled || comment.includes(line)" @change="toggleLine(line, $event === true)"
+                >
+                  {{ line }}<small v-if="comment.includes(line)">已填入</small>
+                </el-checkbox>
+              </template>
+            </div>
             <div class="toolbar">
               <span class="hint">{{ adoptionHint }}</span>
               <el-button
                 type="primary" size="small" :loading="status === 'checking'"
-                :disabled="busy || disabled || duplicate || overLimit" @click="adopt"
+                :disabled="!canAdopt" @click="adopt"
               >
                 {{ comment.trim() ? '追加到审批意见' : '填入审批意见' }}
               </el-button>
@@ -118,6 +134,13 @@ const busy = computed(() => !!status.value)
 const local = ref<FormReview | null>(null)
 const analysis = ref<FormReview | null>(null)
 const review = computed(() => analysis.value ?? local.value)
+const issueCount = computed(() => (review.value?.findings.length ?? 0) + (review.value?.questions.length ?? 0))
+// 金额差异需要核对申报合计，参与运算的明细不逐项标为异常。
+const attention = computed(() => {
+  const localSlots = review.value?.findings.flatMap(note => note.calculation ? note.slots.slice(0, 1) : note.slots)
+  const questionSlots = review.value?.questions.flatMap(note => note.slots)
+  return new Set([...(localSlots ?? []), ...(questionSlots ?? [])])
+})
 const maxFields = 20
 const selected = ref<number[]>([])
 const editing = ref(false)
@@ -142,15 +165,24 @@ const tooLong = computed(() => (local.value?.fields ?? [])
 const highlights = computed(() => analysis.value?.summarySlots.flatMap(slot =>
   analysis.value?.fields.filter(field => field.slot === slot) ?? []) ?? [])
 
-// 只追加尚未采用的完整句子。先采用本地检查、后生成追问也不会重复插入原提示。
-const addition = computed(() => (review.value?.opinion ?? '').split('\n')
-  .filter(line => line && !comment.value.includes(line)).join('\n'))
-const merged = computed(() => [comment.value, addition.value].filter(Boolean).join('\n'))
-const duplicate = computed(() => !addition.value)
+// 同批材料重新分析时保留已取消的建议。以整句标识，不因 AI 追问增删改变原有选择。
+const omitted = ref(new Set<string>())
+const lines = computed(() => (review.value?.opinion ?? '').split('\n').filter(Boolean))
+function toggleLine(line: string, checked: boolean) {
+  if (checked) omitted.value.delete(line)
+  else omitted.value.add(line)
+}
+const addition = computed(() => lines.value.filter(line => !omitted.value.has(line) && !comment.value.includes(line)))
+const merged = computed(() => {
+  const separator = comment.value && addition.value.length && !comment.value.endsWith('\n') ? '\n' : ''
+  return comment.value + separator + addition.value.join('\n')
+})
 const overLimit = computed(() => merged.value.length > 500)
+const canAdopt = computed(() => !busy.value && !props.disabled && addition.value.length > 0 && !overLimit.value)
 const adoptionHint = computed(() => {
-  if (duplicate.value) return '已填入，可在下方编辑。'
-  if (overLimit.value) return '合并后超过 500 字，请手动编辑。'
+  if (!addition.value.length) return lines.value.every(line => comment.value.includes(line))
+    ? '已填入，可在下方编辑。' : '请勾选需要采用的建议。'
+  if (overLimit.value) return '合并后超过 500 字，请减少建议或手动编辑。'
   return '填入后仍可编辑，不会提交任务。'
 })
 
@@ -161,6 +193,8 @@ function reset() {
   expanded.value = false
   local.value = null
   analysis.value = null
+  omitted.value.clear()
+  editing.value = false
   selected.value = []
   error.value = ''
   status.value = ''
@@ -188,6 +222,7 @@ async function run(state: 'loading' | 'analyzing' | 'checking') {
   const { signal } = controller
   try {
     if (state === 'loading') {
+      omitted.value.clear()
       local.value = null
       analysis.value = null
       selected.value = []
@@ -203,16 +238,21 @@ async function run(state: 'loading' | 'analyzing' | 'checking') {
       editing.value = false
       analysis.value = result
     } else if (current && state === 'checking') {
+      // 只采用点击时选中的句子。等待期间改写已填入内容，不得重新插入其旧版本。
+      const requested = new Set(addition.value)
       const valid = await formReviewApi.check(props.taskId, current.version, signal)
       if (signal.aborted || props.disabled) return
       if (!valid) throw new Error('申请材料或待办归属已变化，请刷新任务。')
-      // 校验期间仍允许输入，基于此刻的手写内容重新判断长度及重复项。
-      if (!duplicate.value && !overLimit.value) comment.value = merged.value
+      for (const line of addition.value) {
+        if (!requested.has(line)) omitted.value.add(line)
+      }
+      if (addition.value.length && !overLimit.value) comment.value = merged.value
     }
   } catch (reason) {
     if (signal.aborted) return
     local.value = null
     analysis.value = null
+    omitted.value.clear()
     selected.value = []
     error.value = reason instanceof Error ? reason.message : '审核暂不可用，请手动核对申请。'
   } finally {
@@ -232,7 +272,7 @@ function analyze() {
 }
 
 function adopt() {
-  if (!props.disabled && !duplicate.value && !overLimit.value) return run('checking')
+  if (canAdopt.value) return run('checking')
 }
 </script>
 
@@ -271,7 +311,7 @@ function adopt() {
   flex-wrap: wrap;
   > :last-child { margin-left: auto; }
 }
-.selection, .analysis, .draft {
+.selection, .draft {
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--el-border-color-lighter);
@@ -301,6 +341,8 @@ function adopt() {
   }
   .field-value { color: var(--el-text-color-regular); white-space: pre-wrap; }
 }
+small { margin-left: 6px; font-size: 11px; white-space: nowrap; }
+.summary-heading { margin-top: 12px; }
 .summary {
   display: grid;
   grid-template-columns: minmax(76px, 26%) minmax(0, 1fr);
@@ -309,7 +351,23 @@ function adopt() {
   dt { color: var(--el-text-color-secondary); }
   dd { margin: 0; white-space: pre-wrap; }
 }
-.opinion { white-space: pre-wrap; padding: 8px 10px; background: var(--el-fill-color-light); border-radius: 4px; }
+.opinion {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+  .el-checkbox {
+    display: flex;
+    align-items: baseline;
+    margin: 0;
+    height: auto;
+    white-space: normal;
+    line-height: 1.6;
+    & + .el-checkbox { margin-top: 6px; }
+    :deep(.el-checkbox__label) { color: var(--el-text-color-regular); font-size: 13px; line-height: inherit; }
+    &.is-disabled :deep(.el-checkbox__label) { color: var(--el-text-color-secondary); }
+  }
+}
 @media (max-width: 540px) {
   .review-heading span { display: none; }
   .review-heading .el-icon:last-child { margin-left: auto; }

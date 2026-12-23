@@ -6,6 +6,8 @@ import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.api.agent.AgentOutcome;
 import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
+import com.forge.modules.workflow.framework.ai.review.ReviewAdvice.Issue;
+import com.forge.modules.workflow.framework.ai.review.ReviewMaterials.Material;
 import com.forge.modules.workflow.framework.ai.review.ReviewRules.Note;
 import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent;
 import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent.Analysis;
@@ -22,12 +24,17 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -118,6 +125,66 @@ class WorkflowReviewTenantTest extends TenantEnabledTestBase {
         assertEquals(local, service.inspect(task));
     }
 
+    private record Pilot(Map<String, JsonNode> forms, List<Sample> cases) {}
+    private record Sample(int id, String form, JsonNode values, List<List<Integer>> local,
+                          Analysis reply, List<List<Integer>> extra) {}
+
+    /** 固定首轮 20 份虚构材料、预标注及前 5 份原始回答。走本人待办读取及复核，离线回放不请求模型。 */
+    @Test
+    void replaysPilotWithCompleteEvidenceAndOneSentencePerIssue() throws IOException {
+        Pilot pilot;
+        try (var input = getClass().getResourceAsStream("/workflow-review-pilot.json")) {
+            pilot = JsonMapper.builder().build().readValue(input, Pilot.class);
+        }
+        int localCount = 0;
+        int analyzed = 0;
+        int independent = 0;
+        int merged = 0;
+        assertEquals(20, pilot.cases().size());
+        for (var sample : pilot.cases()) {
+            String label = "样本 " + sample.id();
+            jdbc.update("UPDATE wf_form SET fields=? WHERE id=8781", pilot.forms().get(sample.form()).toString());
+            jdbc.update("UPDATE flw_instance SET variable=? WHERE id=?", sample.values().toString(), instance);
+            var local = service.inspect(task);
+            assertEquals(sample.local().size(), local.findings().size(), label);
+            assertTrue(local.findings().stream().map(Issue::slots).toList().containsAll(sample.local()), label);
+            localCount += local.findings().size();
+            if (sample.reply() == null) continue;
+
+            doAnswer(invocation -> {
+                Supplier<Facts> loader = invocation.getArgument(2);
+                var facts = loader.get();
+                agent.guard(facts).beforeModel().run();
+                assertTrue(sample.reply().valid(facts), label);
+                return new AgentOutcome<>(93L, AgentOutcome.Status.SUCCEEDED, sample.reply(), List.of());
+            }).when(runtime).runOn(eq(agent), eq(task.toString()), any());
+            var selected = local.fields().stream().filter(Material::selectable).map(Material::slot).toList();
+            var result = service.analyze(task, new Selection(local.version(), selected));
+            assertNull(result.message(), label);
+            assertEquals(sample.reply().summarySlots(), result.summarySlots(), label);
+            assertEquals(local.findings().stream().map(Issue::slots).toList(),
+                    result.findings().stream().map(Issue::slots).toList(), label);
+            assertEquals(sample.extra(), result.questions().stream().map(Note::slots).toList(), label);
+            int total = sample.local().size() + sample.extra().size();
+            assertEquals(total, result.opinion().lines().count(), label);
+            if (sample.extra().isEmpty()) assertEquals(local.opinion(), result.opinion(), label);
+            if (sample.id() == 2) {
+                var amount = result.findings().getFirst();
+                assertEquals("1200 + 1600 + 500 = 3300", amount.calculation().expression());
+                assertEquals("3800", amount.calculation().declared());
+                assertEquals("高出 500", amount.calculation().difference());
+            }
+            independent += total;
+            merged += result.findings().stream().mapToInt(Issue::mergedQuestions).sum();
+            analyzed++;
+        }
+        assertEquals(12, localCount);
+        assertEquals(5, analyzed);
+        assertEquals(4, independent);
+        assertEquals(2, merged);
+        assertEquals(task, activeTasks(instance).getFirst().getId());
+    }
+
     @Test
     void unselectedReferenceFallsBackToLocalEvidence() {
         var local = service.inspect(task);
@@ -126,6 +193,44 @@ class WorkflowReviewTenantTest extends TenantEnabledTestBase {
         assertTrue(review.questions().isEmpty());
         assertTrue(review.message().contains("本地"));
         assertEquals(local.opinion(), review.opinion());
+    }
+
+    /** 引用不足时由本地补齐复算，但不扩大勾选范围。越界追问不能借合并绕开验证。 */
+    @Test
+    void localCalculationNeverExpandsTheFieldsSentToTheModel() {
+        jdbc.update("""
+                UPDATE wf_form SET fields='[
+                 {"field":"sum","type":"inputNumber","title":"总金额"},
+                 {"field":"train","type":"inputNumber","title":"交通费"},
+                 {"field":"stay","type":"inputNumber","title":"住宿费"}]' WHERE id=8781
+                """);
+        jdbc.update("""
+                UPDATE flw_instance SET variable='{"sum":100,"train":40,"stay":55}' WHERE id=?
+                """, instance);
+        var request = new Selection(service.inspect(task).version(), List.of(1, 2));
+        doAnswer(invocation -> {
+            Supplier<Facts> loader = invocation.getArgument(2);
+            var facts = loader.get();
+            assertEquals(List.of(1, 2), facts.fields().stream().map(Material::slot).toList());
+            var prompt = agent.prepare(facts, null).prompt();
+            assertFalse(prompt.contains("住宿费") || prompt.contains("55") || prompt.contains("95"));
+            return new AgentOutcome<>(94L, AgentOutcome.Status.SUCCEEDED, new Analysis(List.of(1),
+                    List.of(new Note("请说明总金额与明细的差额？", List.of(1, 2)))), List.of());
+        }).when(runtime).runOn(eq(agent), eq(task.toString()), any());
+        var result = service.analyze(task, request);
+        var amount = result.findings().getFirst();
+        assertEquals(List.of(1, 2, 3), amount.slots());
+        assertEquals(1, amount.mergedQuestions());
+        assertEquals("40 + 55 = 95", amount.calculation().expression());
+        assertTrue(result.questions().isEmpty());
+
+        doAnswer(invocation -> new AgentOutcome<>(95L, AgentOutcome.Status.SUCCEEDED,
+                new Analysis(List.of(1), List.of(new Note("请说明总金额与明细的差额？", List.of(1, 3)))), List.of()))
+                .when(runtime).runOn(eq(agent), eq(task.toString()), any());
+        var invalid = service.analyze(task, request);
+        assertTrue(invalid.message().contains("本地"));
+        assertEquals(0, invalid.findings().getFirst().mergedQuestions());
+        assertEquals(result.opinion(), invalid.opinion());
     }
 
     @Test

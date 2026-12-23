@@ -14,11 +14,19 @@ export interface ReviewNote {
   slots: number[]
 }
 
-/** 本地核对与模型建议分开。无追问或缺项时意见可为空。 */
+/** 本地核对的完整证据。只有金额冲突有算式，所有数值与单位按服务端计算结果原样展示。 */
+export interface ReviewFinding extends ReviewNote {
+  title: string
+  calculation?: { expression: string; declared: string; difference: string }
+  /** 同一问题已吸收的 AI 追问数，不计入独立问题数量。 */
+  mergedQuestions: number
+}
+
+/** 本地问题和独立追问共同组成审核结果，意见草稿按完整句子分行，未发现问题时为空。 */
 export interface FormReview {
   version: string
   fields: ReviewField[]
-  findings: ReviewNote[]
+  findings: ReviewFinding[]
   summarySlots: number[]
   questions: ReviewNote[]
   opinion: string

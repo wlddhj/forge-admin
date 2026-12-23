@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /** 只对有明确含义的字段复算，所有提示均保留可回查的原字段。 */
@@ -20,17 +21,28 @@ public final class ReviewRules {
 
     private ReviewRules() {}
 
-    /** 文案仅提示复核，slots 对应本次材料，不使用业务主键。 */
+    /** 模型只能返回追问和本轮序号，不能声明本地规则、金额或计算过程。 */
     public record Note(String text, List<Integer> slots) {}
 
+    /** 仅用于服务端匹配同一类问题。 */
+    enum Kind { REQUIRED, INVALID, PERIOD, AMOUNT }
+
+    /** 本地规则的原始发现。金额证据固定按申报值、全部运算项排序。 */
+    record Finding(Kind kind, String title, String text, List<Integer> slots, Calculation calculation) {}
+
+    /** 展示用的算式、申报值和差额方向。十进制结果保留为字符串，避免浏览器重新运算或舍入。 */
+    public record Calculation(String expression, String declared, String difference) {}
+
     /** 缺失项和格式问题分别提示，缺失或含糊的数据不参与跨字段运算。 */
-    public static List<Note> inspect(List<Item> items) {
-        var result = new ArrayList<Note>();
+    static List<Finding> inspect(List<Item> items) {
+        var result = new ArrayList<Finding>();
         var byLabel = new LinkedHashMap<String, List<Item>>();
         for (var item : items) {
             var field = item.material();
-            if (item.missing()) result.add(new Note("请补充必填项「" + field.label() + "」。", List.of(field.slot())));
-            if (item.invalid()) result.add(new Note("请核对「" + field.label() + "」的格式或取值。", List.of(field.slot())));
+            if (item.missing()) result.add(new Finding(Kind.REQUIRED, field.label() + "未提供",
+                    "请补充必填项「" + field.label() + "」。", List.of(field.slot()), null));
+            if (item.invalid()) result.add(new Finding(Kind.INVALID, field.label() + "格式或取值异常",
+                    "请核对「" + field.label() + "」的格式或取值。", List.of(field.slot()), null));
             byLabel.computeIfAbsent(field.label(), ignored -> new ArrayList<>()).add(item);
         }
         // 带前缀的起止日期仅在相同事项内配对，例如出差开始日期和出差结束日期。
@@ -42,8 +54,9 @@ public final class ReviewRules {
                 String endLabel = label.substring(0, label.length() - pair.getFirst().length()) + pair.getLast();
                 var end = unique(byLabel, endLabel);
                 if (end != null && end.day() != null && start.day().isAfter(end.day())) {
-                    result.add(new Note("「" + label + "」晚于「" + endLabel + "」，请核对日期。",
-                            slots(List.of(start, end))));
+                    result.add(new Finding(Kind.PERIOD, label + "晚于" + endLabel,
+                            "「" + label + "」晚于「" + endLabel + "」，请核对日期。",
+                            slots(List.of(start, end)), null));
                 }
             }
         }
@@ -57,7 +70,7 @@ public final class ReviewRules {
     }
 
     // 金额统一使用十进制。只比较同一标注单位，跳过多合计、同名明细和不完整明细。
-    private static void compareAmounts(List<Item> items, List<Note> result) {
+    private static void compareAmounts(List<Item> items, List<Finding> result) {
         var totals = items.stream().filter(i -> TOTALS.contains(name(i))).toList();
         if (totals.size() != 1 || totals.getFirst().number() == null) return;
         Item total = totals.getFirst();
@@ -69,15 +82,15 @@ public final class ReviewRules {
             if (fees.size() < 2 || fees.stream().anyMatch(i -> !name(i).endsWith("费") && !name(i).endsWith("费用"))
                     || fees.stream().map(ReviewRules::name).distinct().count() != fees.size()
                     || fees.stream().anyMatch(i -> i.number() == null || !unit(i).equals(unit(total)))) return;
-            compare(total, fees, "费用明细合计", fees.stream().map(Item::number).reduce(BigDecimal.ZERO, BigDecimal::add),
-                    result);
+            compare(total, fees, "费用明细合计", " + ",
+                    fees.stream().map(Item::number).reduce(BigDecimal.ZERO, BigDecimal::add), result);
             return;
         }
         var prices = items.stream().filter(i -> "单价".equals(name(i))).toList();
         var counts = items.stream().filter(i -> "数量".equals(i.material().label())).toList();
         if (prices.size() == 1 && counts.size() == 1 && unit(prices.getFirst()).equals(unit(total))
                 && prices.getFirst().number() != null && counts.getFirst().number() != null) {
-            compare(total, List.of(prices.getFirst(), counts.getFirst()), "单价 × 数量",
+            compare(total, List.of(prices.getFirst(), counts.getFirst()), "单价 × 数量", " × ",
                     prices.getFirst().number().multiply(counts.getFirst().number()), result);
         }
     }
@@ -92,14 +105,27 @@ public final class ReviewRules {
         return label.contains("万元") ? "万元" : "元";
     }
 
-    private static void compare(Item total, List<Item> details, String title, BigDecimal amount, List<Note> result) {
-        var difference = total.number().subtract(amount).abs();
+    private static String decimal(BigDecimal number) {
+        return number.stripTrailingZeros().toPlainString();
+    }
+
+    private static void compare(Item total, List<Item> details, String title, String operator, BigDecimal amount,
+                                List<Finding> result) {
+        var difference = total.number().subtract(amount);
         if (difference.signum() == 0) return;
         String suffix = unit(total);
-        String text = title + "为 " + amount.stripTrailingZeros().toPlainString() + suffix + "，与「"
-                + total.material().label() + "」相差 " + difference.stripTrailingZeros().toPlainString() + suffix
-                + "，请核对差额。";
-        result.add(new Note(text, slots(Stream.concat(Stream.of(total), details.stream()).toList())));
+        String delta = decimal(difference.abs()) + suffix;
+        String declared = decimal(total.number()) + suffix;
+        String expected = decimal(amount) + suffix;
+        // 算式与原值列表按同一批明细生成，不受模型每条追问最多三个引用的限制。
+        String expression = details.stream().map(Item::number)
+                .map(n -> n.signum() < 0 ? "(" + decimal(n) + ")" : decimal(n))
+                .collect(Collectors.joining(operator)) + " = " + expected;
+        var calculation = new Calculation(expression, declared, (difference.signum() > 0 ? "高出 " : "少了 ") + delta);
+        String text = title + "为 " + expected + "，「" + total.material().label() + "」为 " + declared
+                + "，相差 " + delta + "，请核对差额。";
+        result.add(new Finding(Kind.AMOUNT, total.material().label() + "与" + title + "不符", text,
+                slots(Stream.concat(Stream.of(total), details.stream()).toList()), calculation));
     }
 
     private static List<Integer> slots(List<Item> items) {

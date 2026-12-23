@@ -11,10 +11,11 @@ import com.forge.modules.ai.api.agent.AgentRuntime;
 import com.forge.modules.workflow.entity.WfForm;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormFields;
+import com.forge.modules.workflow.framework.ai.review.ReviewAdvice;
+import com.forge.modules.workflow.framework.ai.review.ReviewAdvice.Issue;
 import com.forge.modules.workflow.framework.ai.review.ReviewMaterials;
 import com.forge.modules.workflow.framework.ai.review.ReviewMaterials.Item;
 import com.forge.modules.workflow.framework.ai.review.ReviewMaterials.Material;
-import com.forge.modules.workflow.framework.ai.review.ReviewRules;
 import com.forge.modules.workflow.framework.ai.review.ReviewRules.Note;
 import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent;
 import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent.Analysis;
@@ -31,7 +32,6 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.List;
-import java.util.stream.Stream;
 
 /** 本人待办的只读审核。模型调用期间不持有事务，服务没有审批、写变量或存意见的入口。 */
 @Service
@@ -52,8 +52,8 @@ public class WfFormReviewService {
     /** 采用建议前核对版本，审批意见始终保留在浏览器中。 */
     public record Check(@NotBlank @Size(max = 64) String version) {}
 
-    /** 本地检查和模型追问分开展示。模型摘要只引用服务端已核对的原值。 */
-    public record Review(String version, List<Material> fields, List<Note> findings, List<Integer> summarySlots,
+    /** findings 包含合并后的完整本地证据，questions 仅含独立追问。opinion 为分行预览，采用时按整句取舍。 */
+    public record Review(String version, List<Material> fields, List<Issue> findings, List<Integer> summarySlots,
                          List<Note> questions, String opinion, Long runId, String message) {}
 
     private record Snapshot(String version, List<Item> items) {}
@@ -146,16 +146,9 @@ public class WfFormReviewService {
 
     private Review render(Snapshot snapshot, Analysis analysis, Long runId, String message) {
         var fields = snapshot.items().stream().map(Item::material).toList();
-        var findings = ReviewRules.inspect(snapshot.items());
         var summary = analysis == null ? List.<Integer>of() : analysis.summarySlots();
-        var questions = analysis == null ? List.<Note>of() : analysis.questions();
-        // 意见仅包含需要澄清的完整句子。无异常时不代写“同意”，已有文字由页面保留。
-        var opinion = new StringBuilder();
-        for (var note : Stream.concat(findings.stream(), questions.stream()).toList()) {
-            if (opinion.length() + note.text().length() + (opinion.isEmpty() ? 0 : 1) > 500) break;
-            if (!opinion.isEmpty()) opinion.append('\n');
-            opinion.append(note.text());
-        }
-        return new Review(snapshot.version(), fields, findings, summary, questions, opinion.toString(), runId, message);
+        var advice = ReviewAdvice.compose(snapshot.items(), analysis == null ? List.of() : analysis.questions());
+        return new Review(snapshot.version(), fields, advice.findings(), summary, advice.questions(),
+                advice.opinion(), runId, message);
     }
 }

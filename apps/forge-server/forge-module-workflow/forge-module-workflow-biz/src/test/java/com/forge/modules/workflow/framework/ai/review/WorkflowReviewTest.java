@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -62,8 +63,83 @@ class WorkflowReviewTest {
         var notes = ReviewRules.inspect(ReviewMaterials.fromForm(form, values));
         assertEquals(1, notes.size());
         assertTrue(notes.getFirst().text().contains("单价 × 数量为 0元"));
+        assertEquals("80 × 0 = 0元", notes.getFirst().calculation().expression());
+        var tax = new Note("请说明合计金额（元）和单价（元）的计税口径不一致的原因？", List.of(1, 2));
+        var product = new Note("请说明合计金额（元）和单价与数量的乘积为何不符？", List.of(1, 2, 3));
+        var advice = ReviewAdvice.compose(ReviewMaterials.fromForm(form, values), List.of(tax, product));
+        assertEquals(List.of(tax), advice.questions());
+        assertEquals(1, advice.findings().getFirst().mergedQuestions());
         form.setFields(form.getFields().replace("单价（元）", "单价（万元）"));
         assertTrue(ReviewRules.inspect(ReviewMaterials.fromForm(form, values)).isEmpty());
+    }
+
+    @Test
+    void amountKeepsEveryOperandAndOnlyMergesTheSameConflict() {
+        var items = ReviewMaterials.fromForm(form("""
+                [{"field":"train","type":"inputNumber","title":"交通费"},
+                 {"field":"stay","type":"inputNumber","title":"住宿费"},
+                 {"field":"meal","type":"inputNumber","title":"餐饮费"},
+                 {"field":"sum","type":"inputNumber","title":"报销总金额"}]
+                """), """
+                {"train":100,"stay":200,"meal":50.01,"sum":350}
+                """);
+        var purpose = new Note("请说明交通费在报销总金额中的用途？", List.of(4, 1));
+        var other = new Note("请说明交通费与住宿费相差较大的原因？", List.of(1, 2));
+        var advice = ReviewAdvice.compose(items, List.of(
+                new Note("请核对报销总金额与费用明细之间的差额？", List.of(4, 1)), purpose, other));
+        var issue = advice.findings().getFirst();
+        assertEquals(1, issue.mergedQuestions());
+        assertEquals(List.of(4, 1, 2, 3), issue.slots());
+        assertEquals("100 + 200 + 50.01 = 350.01", issue.calculation().expression());
+        assertEquals("少了 0.01", issue.calculation().difference());
+        assertEquals(List.of(purpose, other), advice.questions());
+        assertEquals(3, advice.opinion().lines().count());
+    }
+
+    @Test
+    void dateOrderAndOtherQuestionsAboutTheSamePeriodRemainDistinct() {
+        var items = ReviewMaterials.fromForm(form("""
+                [{"field":"start","type":"datePicker","title":"出发日期"},
+                 {"field":"end","type":"datePicker","title":"返回日期"},
+                 {"field":"reason","type":"input","title":"出差事由"}]
+                """), """
+                {"start":"2026-12-18","end":"2026-12-16","reason":"培训"}
+                """);
+        var duration = new Note("请说明出发日期与返回日期之间各项活动的先后顺序？", List.of(1, 2));
+        var detail = new Note("请说明出发日期晚于出差事由中培训安排的原因？", List.of(1, 3));
+        var advice = ReviewAdvice.compose(items, List.of(
+                new Note("请说明返回日期早于出发日期的原因？", List.of(2, 1)), duration, detail));
+        assertEquals(1, advice.findings().getFirst().mergedQuestions());
+        assertEquals(List.of(duration, detail), advice.questions());
+        assertEquals(3, advice.opinion().lines().count());
+    }
+
+    @Test
+    void repeatedQuestionsStillRequireEveryReferenceToBeValid() {
+        var items = ReviewMaterials.fromSummary(List.of(
+                new WfBizViewField("采购物品", "办公椅"), new WfBizViewField("采购用途", "更换台式电脑")));
+        var facts = new Facts(items.stream().map(ReviewMaterials.Item::material).toList(), () -> {});
+        var question = new Note("请核对采购物品与采购用途？", List.of(1, 2));
+        var reworded = new Note("请核对「采购物品」与「采购用途」？", List.of(2, 1));
+        var reply = new Analysis(List.of(2), List.of(question, reworded, question));
+        assertTrue(reply.valid(facts));
+        assertFalse(new Analysis(List.of(2), List.of(question, new Note(question.text(), List.of(1, 3)))).valid(facts));
+        var advice = ReviewAdvice.compose(items, reply.questions());
+        assertEquals(List.of(question), advice.questions());
+        assertEquals(question.text(), advice.opinion());
+    }
+
+    @Test
+    void longDraftRetainsLastIssueAndOneSelectableSentencePerField() {
+        var fields = IntStream.range(0, 9)
+                .mapToObj(i -> """
+                        {"field":"note%d","title":"%s\\n说明%d","type":"input","required":true}
+                        """.formatted(i, "备注".repeat(26), i)).toList();
+        var items = ReviewMaterials.fromForm(form("[" + String.join(",", fields) + "]"), "{}");
+        var draft = ReviewAdvice.compose(items, List.of()).opinion();
+        assertTrue(draft.length() > 500);
+        assertEquals(9, draft.lines().count());
+        assertTrue(draft.endsWith("说明8」。"));
     }
 
     @Test
