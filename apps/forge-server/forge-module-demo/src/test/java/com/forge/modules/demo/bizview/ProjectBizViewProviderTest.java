@@ -4,11 +4,17 @@ import com.forge.framework.plugin.guard.PluginStateResolver;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.demo.entity.BizProject;
 import com.forge.modules.demo.mapper.BizProjectMapper;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
+import java.math.BigDecimal;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -16,6 +22,27 @@ import static org.mockito.Mockito.when;
 
 /** 项目审批从工作流控制器进入时仍受示例插件、业务权限及当前实例绑定约束。 */
 class ProjectBizViewProviderTest {
+    @Test
+    void declaresOnlyBusinessFieldsAndPreservesDecimalAmount() {
+        BizProjectMapper projects = mock(BizProjectMapper.class);
+        BizProject project = new BizProject();
+        project.setProcessInstanceId(101L);
+        project.setProcessNo("WF202611220001");
+        project.setTotalAmount(new BigDecimal("6666.00"));
+        when(projects.selectById(42L)).thenReturn(project);
+        var beans = new StaticListableBeanFactory();
+        var provider = new ProjectBizViewProvider(projects, beans.getBeanProvider(PluginStateResolver.class));
+
+        assertNull(provider.getBizView("42", 102L));
+        var fields = provider.getBizView("42", 101L).getFields();
+        assertEquals(List.of("项目名称", "项目金额", "责任人", "责任部门", "备注"),
+                fields.stream().map(WfBizViewField::getLabel).toList());
+        assertEquals(WfBizViewField.Format.CNY, fields.get(1).getFormat());
+        assertEquals("6666.00", fields.get(1).getValue());
+        project.setTotalAmount(null);
+        assertNull(provider.getBizView("42", 101L).getFields().get(1).getValue());
+    }
+
     @Test
     void requiresEnabledPluginPermissionAndCurrentBinding() {
         BizProjectMapper projects = mock(BizProjectMapper.class);

@@ -125,10 +125,12 @@ export interface ProcessInstanceQuery {
   title?: string
 }
 
-/** 业务单据视图字段（formType=20，label/value 只读展示） */
+/** 业务单据只读字段。旧版提供方缺少 format 时按文本展示。 */
 export interface BizViewField {
   label: string
+  /** 人民币金额以元为单位，使用原始十进制字符串。 */
   value: string | null
+  format?: 'TEXT' | 'CNY'
 }
 
 /** 业务单据附件清单项（经 workflow 代理端点下载） */

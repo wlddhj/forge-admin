@@ -32,7 +32,8 @@ public interface WfBizViewProvider {
     }
 
     /**
-     * 渲染单据只读视图数据
+     * 提供单据的只读字段、附件和预览信息。建议用 {@link WfBizViewData#builder()} 显式选择可见字段，
+     * 按业务含义声明文本或人民币金额。流程编号等实例信息由工作流统一展示，页面与打印共用字段格式。
      *
      * @param instanceId 当前查询的流程实例 ID，须与单据绑定的实例一致
      * @param bizId businessKey 冒号后的业务ID（原始字符串，由实现方解析）

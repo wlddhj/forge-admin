@@ -17,7 +17,7 @@
 
     <el-descriptions :column="isMobile ? 1 : 2" size="small" border>
       <el-descriptions-item v-for="field in data.fields || []" :key="field.label" :label="field.label">
-        {{ field.value ?? '-' }}
+        {{ formatBizViewField(field) }}
       </el-descriptions-item>
     </el-descriptions>
 
@@ -59,6 +59,7 @@ import { Document } from '@element-plus/icons-vue'
 import { processInstanceApi } from '@/api/workflow/process-instance'
 import { useResponsive } from '@/composables/useResponsive'
 import type { BizViewAttachment, BizViewData } from '@/types/workflow'
+import { formatBizViewField } from './bizViewFormat'
 
 defineOptions({ name: 'BizViewCard' })
 

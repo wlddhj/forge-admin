@@ -7,15 +7,12 @@ import com.forge.modules.demo.entity.BizProject;
 import com.forge.modules.demo.mapper.BizProjectMapper;
 import com.forge.modules.demo.plugin.DemoPluginDescriptor;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
-import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -71,18 +68,13 @@ public class ProjectBizViewProvider implements WfBizViewProvider {
             return null;
         }
 
-        List<WfBizViewField> fields = new ArrayList<>();
-        fields.add(new WfBizViewField("项目名称", project.getProjectName()));
-        fields.add(new WfBizViewField("项目金额", project.getTotalAmount() == null
-                ? null : project.getTotalAmount().toPlainString()));
-        fields.add(new WfBizViewField("责任人", project.getBizUser()));
-        fields.add(new WfBizViewField("责任部门", project.getDeptName()));
-        fields.add(new WfBizViewField("备注", project.getRemark()));
-        fields.add(new WfBizViewField("审批编号", project.getProcessNo()));
-
-        WfBizViewData data = new WfBizViewData();
-        data.setTitle(project.getProjectName());
-        data.setFields(fields);
-        return data;
+        return WfBizViewData.builder()
+                .title(project.getProjectName())
+                .text("项目名称", project.getProjectName())
+                .cny("项目金额", project.getTotalAmount())
+                .text("责任人", project.getBizUser())
+                .text("责任部门", project.getDeptName())
+                .text("备注", project.getRemark())
+                .build();
     }
 }

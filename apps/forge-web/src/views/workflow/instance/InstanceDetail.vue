@@ -313,10 +313,9 @@
               <td colspan="3">{{ bizViewData.title }}</td>
             </tr>
             <tr v-for="(row, rowIndex) in printBizRows" :key="rowIndex">
-              <template v-for="(item, colIndex) in row" :key="item.label">
+              <template v-for="item in row" :key="item.label">
                 <th class="print-form-label">{{ item.label }}</th>
-                <td v-if="colIndex === 0 && row.length === 1" colspan="3">{{ item.value ?? '-' }}</td>
-                <td v-else>{{ item.value ?? '-' }}</td>
+                <td :colspan="row.length === 1 ? 3 : 1">{{ formatBizViewField(item) }}</td>
               </template>
             </tr>
             <tr v-if="printAttachmentList">
@@ -397,6 +396,7 @@ import { formatDateTime } from '@/utils/dateFormat'
 import { decodeFieldsDisabled } from '@/utils/formCreate'
 import FlowDiagramDialog from '@/views/workflow/process/components/FlowDiagramDialog.vue'
 import BizViewCard from '@/views/workflow/components/BizViewCard.vue'
+import { formatBizViewField } from '@/views/workflow/components/bizViewFormat'
 import SnapshotCard from '@/views/workflow/components/SnapshotCard.vue'
 import ApprovalTimeline from './components/ApprovalTimeline.vue'
 import InstanceCopyDialog from './components/InstanceCopyDialog.vue'

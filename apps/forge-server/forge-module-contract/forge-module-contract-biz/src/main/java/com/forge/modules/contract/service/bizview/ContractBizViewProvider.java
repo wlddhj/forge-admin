@@ -7,14 +7,11 @@ import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
-import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -66,19 +63,16 @@ public class ContractBizViewProvider implements WfBizViewProvider {
             return null;
         }
 
-        List<WfBizViewField> fields = new ArrayList<>();
-        fields.add(new WfBizViewField("合同编号", contract.getContractNo()));
-        fields.add(new WfBizViewField("所属分类", contract.getCategoryName()));
-        fields.add(new WfBizViewField("合同模板", contract.getTemplateName()));
-        fields.add(new WfBizViewField("合同状态", statusName(contract.getStatus())));
-        fields.add(new WfBizViewField("备注", contract.getRemark()));
-
-        WfBizViewData data = new WfBizViewData();
-        data.setTitle(contract.getTitle());
-        data.setFields(fields);
-        data.setAttachmentRef(new WfBizViewAttachmentRef(AttachmentBizTypes.CONTRACT, id));
-        data.setPreviewEnabled(true);
-        return data;
+        return WfBizViewData.builder()
+                .title(contract.getTitle())
+                .text("合同编号", contract.getContractNo())
+                .text("所属分类", contract.getCategoryName())
+                .text("合同模板", contract.getTemplateName())
+                .text("合同状态", statusName(contract.getStatus()))
+                .text("备注", contract.getRemark())
+                .attachmentRef(new WfBizViewAttachmentRef(AttachmentBizTypes.CONTRACT, id))
+                .previewEnabled(true)
+                .build();
     }
 
     @Override

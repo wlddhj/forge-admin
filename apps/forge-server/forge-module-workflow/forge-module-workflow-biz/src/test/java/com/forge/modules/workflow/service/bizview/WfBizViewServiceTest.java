@@ -16,6 +16,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,6 +92,20 @@ class WfBizViewServiceTest {
         assertEquals(1, response.getFields().size());
         assertTrue(response.isPreviewEnabled());
         assertEquals("application/pdf", response.getPreviewContentType());
+    }
+
+    @Test
+    @DisplayName("组装单据响应时透传金额语义，兼容旧版双参数文本字段")
+    void fieldFormatsSurviveAssembly() {
+        provider.data = WfBizViewData.builder()
+                .field(new WfBizViewField("编号", "00123"))
+                .cny("预算", new BigDecimal("1.23E+5"))
+                .build();
+        var fields = service.getBizView("100", 1L).getFields();
+        assertEquals(WfBizViewField.Format.TEXT, fields.getFirst().getFormat());
+        assertEquals("00123", fields.getFirst().getValue());
+        assertEquals(WfBizViewField.Format.CNY, fields.getLast().getFormat());
+        assertEquals("123000", fields.getLast().getValue());
     }
 
     @Test

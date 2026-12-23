@@ -57,7 +57,7 @@
           </template>
         </vxe-column>
         <vxe-column field="totalAmount" title="项目金额" width="130" align="right">
-          <template #default="{ row }">{{ formatAmount(row.totalAmount) }}</template>
+          <template #default="{ row }">{{ formatCny(row.totalAmount) }}</template>
         </vxe-column>
         <vxe-column field="bizUser" title="责任人" width="110" />
         <vxe-column field="deptName" title="责任部门" width="120" />
@@ -109,6 +109,7 @@ import { useTableHeight } from '@/composables/useTableHeight'
 import TablePagination from '@/components/TablePagination.vue'
 import { useTableSeq } from '@/composables/useTableSeq'
 import { formatDateTime } from '@/utils/dateFormat'
+import { formatCny } from '@/utils/amountFormat'
 import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
 import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'
 import ProjectFormDialog from './components/ProjectFormDialog.vue'
@@ -140,11 +141,6 @@ onMounted(() => {
   }
   getList()
 })
-
-const formatAmount = (value?: number): string => {
-  if (value == null) return '-'
-  return `¥ ${Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
 
 // ========== 列表 ==========
 const loading = ref(false)

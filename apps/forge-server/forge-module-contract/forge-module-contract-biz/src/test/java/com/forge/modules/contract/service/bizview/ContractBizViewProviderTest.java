@@ -1,12 +1,17 @@
 package com.forge.modules.contract.service.bizview;
 
+import com.forge.modules.contract.dto.ContractDtos;
 import com.forge.modules.contract.entity.CtContract;
 import com.forge.modules.contract.mapper.CtContractMapper;
 import com.forge.modules.contract.service.ContractService;
+import com.forge.modules.system.constant.AttachmentBizTypes;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -15,6 +20,24 @@ import static org.mockito.Mockito.when;
 
 /** 合同审批入口只核对当前绑定，避免重提后误办旧任务或加载整份文档。 */
 class ContractBizViewProviderTest {
+    @Test
+    void keepsContractNumberAsTextAndPreservesDocumentAccess() {
+        ContractService service = mock(ContractService.class);
+        var provider = new ContractBizViewProvider(service, mock(CtContractMapper.class));
+        var contract = new ContractDtos.ContractResponse();
+        contract.setContractNo("006666");
+        contract.setProcessInstanceId(101L);
+        when(service.getContract(42L)).thenReturn(contract);
+
+        assertNull(provider.getBizView("42", 102L));
+        var data = provider.getBizView("42", 101L);
+        assertEquals(new WfBizViewField("合同编号", "006666"), data.getFields().getFirst());
+        assertEquals(WfBizViewField.Format.TEXT, data.getFields().getFirst().getFormat());
+        assertEquals(AttachmentBizTypes.CONTRACT, data.getAttachmentRef().getBizType());
+        assertEquals(42L, data.getAttachmentRef().getBizId());
+        assertTrue(data.isPreviewEnabled());
+    }
+
     @Test
     void resubmissionInvalidatesPreviousEntry() {
         CtContractMapper contracts = mock(CtContractMapper.class);
