@@ -129,13 +129,36 @@ class WorkflowReviewTenantTest extends TenantEnabledTestBase {
     private record Sample(int id, String form, JsonNode values, List<List<Integer>> local,
                           Analysis reply, List<List<Integer>> extra) {}
 
+    /** sample 引用首轮材料编号，keep 是应独立保留的原始追问序号（从 1 开始），merged 只计并入本地的问题。 */
+    private record Replay(String id, int sample, List<Integer> selected, Analysis reply, int merged, List<Integer> keep) {}
+
+    private Pilot pilot() throws IOException {
+        try (var input = getClass().getResourceAsStream("/workflow-review-pilot.json")) {
+            return JsonMapper.builder().build().readValue(input, Pilot.class);
+        }
+    }
+
+    private void loadSample(Pilot pilot, Sample sample) {
+        jdbc.update("UPDATE wf_form SET fields=? WHERE id=8781", pilot.forms().get(sample.form()).toString());
+        jdbc.update("UPDATE flw_instance SET variable=? WHERE id=?", sample.values().toString(), instance);
+    }
+
+    /** 在真实待办上按勾选范围校验回答，只有模型传输由固定样本替代。 */
+    private void replay(Analysis reply, List<Integer> selected, String label) {
+        doAnswer(invocation -> {
+            Supplier<Facts> loader = invocation.getArgument(2);
+            var facts = loader.get();
+            agent.guard(facts).beforeModel().run();
+            assertEquals(selected, facts.fields().stream().map(Material::slot).toList(), label);
+            assertTrue(reply.valid(facts), label);
+            return new AgentOutcome<>(93L, AgentOutcome.Status.SUCCEEDED, reply, List.of());
+        }).when(runtime).runOn(eq(agent), eq(task.toString()), any());
+    }
+
     /** 固定首轮 20 份虚构材料、预标注及前 5 份原始回答。走本人待办读取及复核，离线回放不请求模型。 */
     @Test
     void replaysPilotWithCompleteEvidenceAndOneSentencePerIssue() throws IOException {
-        Pilot pilot;
-        try (var input = getClass().getResourceAsStream("/workflow-review-pilot.json")) {
-            pilot = JsonMapper.builder().build().readValue(input, Pilot.class);
-        }
+        var pilot = pilot();
         int localCount = 0;
         int analyzed = 0;
         int independent = 0;
@@ -143,22 +166,15 @@ class WorkflowReviewTenantTest extends TenantEnabledTestBase {
         assertEquals(20, pilot.cases().size());
         for (var sample : pilot.cases()) {
             String label = "样本 " + sample.id();
-            jdbc.update("UPDATE wf_form SET fields=? WHERE id=8781", pilot.forms().get(sample.form()).toString());
-            jdbc.update("UPDATE flw_instance SET variable=? WHERE id=?", sample.values().toString(), instance);
+            loadSample(pilot, sample);
             var local = service.inspect(task);
             assertEquals(sample.local().size(), local.findings().size(), label);
             assertTrue(local.findings().stream().map(Issue::slots).toList().containsAll(sample.local()), label);
             localCount += local.findings().size();
             if (sample.reply() == null) continue;
 
-            doAnswer(invocation -> {
-                Supplier<Facts> loader = invocation.getArgument(2);
-                var facts = loader.get();
-                agent.guard(facts).beforeModel().run();
-                assertTrue(sample.reply().valid(facts), label);
-                return new AgentOutcome<>(93L, AgentOutcome.Status.SUCCEEDED, sample.reply(), List.of());
-            }).when(runtime).runOn(eq(agent), eq(task.toString()), any());
             var selected = local.fields().stream().filter(Material::selectable).map(Material::slot).toList();
+            replay(sample.reply(), selected, label);
             var result = service.analyze(task, new Selection(local.version(), selected));
             assertNull(result.message(), label);
             assertEquals(sample.reply().summarySlots(), result.summarySlots(), label);
@@ -182,6 +198,35 @@ class WorkflowReviewTenantTest extends TenantEnabledTestBase {
         assertEquals(5, analyzed);
         assertEquals(4, independent);
         assertEquals(2, merged);
+        assertEquals(task, activeTasks(instance).getFirst().getId());
+    }
+
+    /** 新提示词的五份回答与六组人工对照单独标注。核对具体追问，防止误删和漏合并相互抵消。 */
+    @Test
+    void replaysEnhancedReviewWithoutDroppingIndependentQuestions() throws IOException {
+        var pilot = pilot();
+        Replay[] replies;
+        try (var input = getClass().getResourceAsStream("/workflow-review-plus-pilot.json")) {
+            replies = JsonMapper.builder().build().readValue(input, Replay[].class);
+        }
+        assertEquals(11, replies.length);
+        for (var row : replies) {
+            var sample = pilot.cases().stream().filter(s -> s.id() == row.sample()).findFirst().orElseThrow();
+            loadSample(pilot, sample);
+            var local = service.inspect(task);
+            replay(row.reply(), row.selected(), row.id());
+            var result = service.analyze(task, new Selection(local.version(), row.selected()));
+            assertNull(result.message(), row.id());
+            assertEquals(row.reply().summarySlots(), result.summarySlots(), row.id());
+            var kept = row.keep().stream().map(n -> row.reply().questions().get(n - 1)).toList();
+            assertEquals(kept, result.questions(), row.id());
+            assertEquals(row.merged(), result.findings().stream().mapToInt(Issue::mergedQuestions).sum(), row.id());
+            // 省略部分明细的模拟请求也必须保留本地全量算式、原文和引用。
+            assertEquals(local.findings(), result.findings().stream().map(f ->
+                    new Issue(f.title(), f.text(), f.slots(), f.calculation(), 0)).toList(), row.id());
+            assertEquals(local.findings().size() + kept.size(), result.opinion().lines().count(), row.id());
+            service.check(task, result.version());
+        }
         assertEquals(task, activeTasks(instance).getFirst().getId());
     }
 

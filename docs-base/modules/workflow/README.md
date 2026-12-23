@@ -19,6 +19,7 @@
 | [08.form-assist-pilot.md](08.form-assist-pilot.md) | 流程智能填表试点 | 业务负责人 / 试点组织者 | 提取结果、用量、配对计时和 20 条预标注样本 |
 | [09.process-finder-pilot.md](09.process-finder-pilot.md) | 自然语言找流程试点 | 业务负责人 / 试点组织者 | 首选与重选正确率、查找耗时、模型费用及关键词回退 |
 | [10.form-review-pilot.md](10.form-review-pilot.md) | 表单智能审核试点 | 审批人 / 试点组织者 | 本地规则与模型各自发现的问题、误报与漏报、依据完整性、费用及真人计时方法 |
+| [11.form-review-plus-pilot.md](11.form-review-plus-pilot.md) | 表单智能审核增强试点 | 审批人 / 试点组织者 | 两轮真实回答对照、重复追问与独立疑点、金额依据和费用核对 |
 
 ## 推荐阅读路径
 

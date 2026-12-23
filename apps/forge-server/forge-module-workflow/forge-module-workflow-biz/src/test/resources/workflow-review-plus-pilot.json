@@ -1,0 +1,61 @@
+[
+  {"id": "GLM1", "sample": 1, "selected": [1, 2, 3, 4, 5],
+    "reply": {"summarySlots": [2, 5], "questions": []},
+    "merged": 0, "keep": []},
+  {"id": "GLM2", "sample": 2, "selected": [1, 2, 3, 4, 5],
+    "reply": {"summarySlots": [1, 5, 2], "questions": []},
+    "merged": 0, "keep": []},
+  {"id": "GLM3", "sample": 3, "selected": [1, 2, 3],
+    "reply": {"summarySlots": [1, 2, 3], "questions": []},
+    "merged": 0, "keep": []},
+  {"id": "GLM4", "sample": 4, "selected": [1, 2, 3, 4, 5],
+    "reply": {"summarySlots": [1, 2, 5, 4], "questions": [
+      {"text": "请说明采购物品为办公椅与采购用途更换电脑之间的一致性？", "slots": [1, 2]}
+    ]},
+    "merged": 0, "keep": [1]},
+  {"id": "GLM5", "sample": 5, "selected": [1, 2, 3, 4, 5],
+    "reply": {"summarySlots": [1, 5], "questions": []},
+    "merged": 0, "keep": []},
+  {"id": "C1", "sample": 2, "selected": [2, 3, 5],
+    "reply": {"summarySlots": [2, 3, 5], "questions": [
+      {"text": "请说明报销总金额为什么高于各项费用之和？", "slots": [5, 2, 3]},
+      {"text": "请说明报销总金额与费用明细的含税口径为何不一致？", "slots": [5, 2, 3]},
+      {"text": "请说明报销总金额中交通费的用途？", "slots": [5, 2]}
+    ]},
+    "merged": 1, "keep": [2, 3]},
+  {"id": "C2", "sample": 3, "selected": [2, 3],
+    "reply": {"summarySlots": [2, 3], "questions": [
+      {"text": "请说明返回日期早于出发日期的原因？", "slots": [3, 2]},
+      {"text": "请说明出发日期与返回日期之间的行程安排？", "slots": [2, 3]},
+      {"text": "请说明出发日期与返回日期之间的行程安排 ？", "slots": [3, 2]}
+    ]},
+    "merged": 1, "keep": [2]},
+  {"id": "C3", "sample": 6, "selected": [3, 4, 5],
+    "reply": {"summarySlots": [3, 4, 5], "questions": [
+      {"text": "请说明合计金额（元）和单价与数量的乘积为何不符？", "slots": [3, 4, 5]},
+      {"text": "请说明合计金额（元）为什么大于单价（元）乘以数量的结果？", "slots": [3, 4, 5]},
+      {"text": "请说明合计金额（元）和单价（元）的计税口径不一致的原因？", "slots": [3, 4, 5]}
+    ]},
+    "merged": 2, "keep": [3]},
+  {"id": "C4", "sample": 9, "selected": [2, 3, 5],
+    "reply": {"summarySlots": [2, 3, 5], "questions": [
+      {"text": "请核对报销总金额与费用明细之间的差额？", "slots": [5, 2]},
+      {"text": "请说明报销总金额为何低于费用明细合计？", "slots": [5, 2, 3]},
+      {"text": "请说明交通费与住宿费相差较大的原因？", "slots": [2, 3]}
+    ]},
+    "merged": 2, "keep": [3]},
+  {"id": "C5", "sample": 2, "selected": [2, 3, 5],
+    "reply": {"summarySlots": [2, 3, 5], "questions": [
+      {"text": "请说明报销总金额和交通费之间的差额？", "slots": [5, 2]},
+      {"text": "请说明报销总金额与费用明细使用的币种为何不一致？", "slots": [5, 2, 3]},
+      {"text": "请说明报销总金额与费用明细为何对不上？", "slots": [5, 2, 3]}
+    ]},
+    "merged": 1, "keep": [1, 2]},
+  {"id": "C6", "sample": 2, "selected": [2, 3, 5],
+    "reply": {"summarySlots": [2, 3, 5], "questions": [
+      {"text": "请说明报销总金额与各项费用合计不符的原因，并说明交通费的用途？", "slots": [2, 5]},
+      {"text": "请说明报销总金额为何高于住宿费？", "slots": [5, 3]},
+      {"text": "请说明报销总金额与费用明细相差多少？", "slots": [5, 2, 3]}
+    ]},
+    "merged": 1, "keep": [1, 2]}
+]
