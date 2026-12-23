@@ -55,6 +55,25 @@
 | `forge.security.screen.http-max-body-bytes` | 1048576 | HTTP 响应体最大字节（1MB） |
 | `forge.security.screen.require-https` | false | 是否强制 HTTPS（生产环境建议 true） |
 
+## 安全能力
+
+等保与大屏安全的配置项见上两节，这里列出对应的安全机制。
+
+**等保二级（GB/T 22239-2019）**
+
+- **密码安全**：复杂度校验（8-32 位、大小写 + 数字 + 特殊字符）、历史校验（5 条不可重复）、90 天有效期、首次登录强制改密、BCrypt 强度 12
+- **登录安全**：失败锁定（5 次 → 15 分钟）、图形验证码、单点登录（踢掉旧会话并同步失效 refreshToken，`forge.security.login.single-session` 开关）
+- **数据加密**：AES-256-GCM 敏感字段加密（手机号、邮箱）、jasypt 配置文件加密
+- **应用安全**：XSS 过滤器、安全响应头（CSP / HSTS / X-Frame-Options 等）、文件上传校验（扩展名 + Magic Number）
+- **审计安全**：操作日志敏感字段自动脱敏（密码、手机号、邮箱、身份证号）
+
+**大屏模块安全**
+
+- **SQL 三道闸门**：AST 静态规则（仅 SELECT、禁 UNION / SET、禁危险函数与系统表、必须 LIMIT）+ 表列白名单（列级缺省拒绝）+ 运行时 LIMIT / OFFSET 上限
+- **HTTP SSRF 防护**：host 白名单、连接与读取超时、响应体大小上限、可选强制 HTTPS
+- **数据源熔断器**：基于 Redis 滑动窗口，1 分钟内失败 10 次触发 30 秒熔断
+- **访问控制**：大屏支持公开访问（免登录）和登录访问，敏感的 `config` 字段不在列表接口返回
+
 ## 多租户配置（application.yml）
 
 | 配置项 | 默认值 | 说明 |
