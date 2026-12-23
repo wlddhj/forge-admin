@@ -48,10 +48,8 @@
         @change="loadList" />
     </div>
 
-    <!-- 内容预览 -->
-    <el-dialog v-model="contentVisible" :title="`v${viewingVersionNo} 内容预览`" width="760px" append-to-body>
-      <div class="content-preview" v-html="viewingHtml" />
-    </el-dialog>
+    <TemplateVersionPreviewDialog v-if="template && viewingVersion" v-model="contentVisible"
+      :template="template" :version="viewingVersion" />
   </el-drawer>
 </template>
 
@@ -65,6 +63,7 @@ import { useTableSeq } from '@/composables/useTableSeq'
 import { formatDateTime } from '@/utils/dateFormat'
 import TablePagination from '@/components/TablePagination.vue'
 import type { TemplateItem, TemplateVersionItem } from '@/types/contract'
+import TemplateVersionPreviewDialog from './TemplateVersionPreviewDialog.vue'
 
 defineOptions({ name: 'TemplateVersionList' })
 
@@ -103,12 +102,9 @@ const loadList = async () => {
 }
 
 const contentVisible = ref(false)
-const viewingHtml = ref('')
-const viewingVersionNo = ref(0)
-const viewContent = async (row: TemplateVersionItem) => {
-  const version = await templateApi.getVersion(row.id)
-  viewingVersionNo.value = row.versionNo
-  viewingHtml.value = version.contentHtml ?? ''
+const viewingVersion = ref<TemplateVersionItem>()
+const viewContent = (row: TemplateVersionItem) => {
+  viewingVersion.value = row
   contentVisible.value = true
 }
 
@@ -130,15 +126,5 @@ const setCurrent = async (row: TemplateVersionItem) => {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-/* 芯片在预览中的样式 */
-.content-preview :deep(.ct-var) {
-  display: inline-block;
-  padding: 0 6px;
-  margin: 0 2px;
-  border-radius: 3px;
-  background: var(--el-color-primary-light-8);
-  color: var(--el-color-primary);
-  font-size: 13px;
 }
 </style>

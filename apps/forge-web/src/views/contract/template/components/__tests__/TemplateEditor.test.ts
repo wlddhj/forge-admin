@@ -8,6 +8,7 @@ import TemplateAiDraftDialog from '../TemplateAiDraftDialog.vue'
 import TemplateCheckDialog from '../TemplateCheckDialog.vue'
 import TemplateEditor from '../TemplateEditor.vue'
 import TemplateVersionCompareDialog from '../TemplateVersionCompareDialog.vue'
+import TemplateVersionPreviewDialog from '../TemplateVersionPreviewDialog.vue'
 
 beforeEach(() => {
   setActivePinia(createPinia())
@@ -44,6 +45,60 @@ const editorStubs = {
 describe('TemplateEditor', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('同一版本在编辑器和只读预览中使用相同的纸张和富文本结构', async () => {
+    const version = { id: '19', templateId: template.id, versionNo: 2 }
+    getVersion.mockResolvedValue({
+      ...version,
+      contentHtml: '<h1>采购合同</h1><h2>合同双方</h2><p>买方：<span data-field="buyer">采购方</span></p>'
+        + '<p></p><ol><li>验收</li></ol><p style="text-align: right"><span style="font-size: 14pt">签署</span></p>'
+        + '<table><tbody><tr><th>甲方</th><th>乙方</th></tr><tr><td>签字</td><td>签字</td></tr></tbody></table>'
+    })
+    const editor = mount(TemplateEditor, { props: { modelValue: true, template }, global: { stubs: editorStubs } })
+    const preview = mount(TemplateVersionPreviewDialog, {
+      props: { modelValue: true, template, version },
+      global: { stubs: editorStubs, directives: { loading: () => {} } }
+    })
+    try {
+      editor.getComponent(ElDrawer).vm.$emit('opened')
+      await flushPromises()
+      const paper = preview.get<HTMLElement>('.editor-paper').element
+      expect(paper.style.width).toBe('1123px')
+      expect(paper.style.padding).toBe('96px 120px')
+      expect(paper.style.cssText).toBe(editor.get<HTMLElement>('.editor-paper').element.style.cssText)
+      expect(preview.get('.tiptap').attributes('contenteditable')).toBe('false')
+      expect(preview.get('.tiptap').element.innerHTML).toBe(editor.get('.tiptap').element.innerHTML)
+      expect(preview.get('.ct-var[data-field="buyer"]').text()).toBe('采购方')
+      expect(preview.findAll('table th')).toHaveLength(2)
+      expect(saveVersion).not.toHaveBeenCalled()
+    } finally {
+      preview.unmount()
+      editor.unmount()
+    }
+  })
+
+  it('重新打开预览时只展示选中的历史版本，忽略关闭前的延迟响应', async () => {
+    const version = { id: '18', templateId: template.id, versionNo: 1 }
+    let resolveFirst!: (value: { contentHtml: string }) => void
+    getVersion.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve }))
+      .mockResolvedValueOnce({ contentHtml: '<h1>第二版</h1>' })
+    const preview = mount(TemplateVersionPreviewDialog, {
+      props: { modelValue: true, template, version },
+      global: { stubs: editorStubs, directives: { loading: () => {} } }
+    })
+    try {
+      expect(getVersion).toHaveBeenCalledWith('18')
+      await preview.setProps({ modelValue: false })
+      await preview.setProps({ modelValue: true, version: { ...version, id: '19', versionNo: 2 } })
+      await flushPromises()
+      resolveFirst({ contentHtml: '<h1>第一版</h1>' })
+      await flushPromises()
+      expect(preview.get('h1').text()).toBe('第二版')
+      expect(preview.findAll('.tiptap')).toHaveLength(1)
+    } finally {
+      preview.unmount()
+    }
   })
 
   /** 用实际富文本编辑器验证回填与手动保存，防止正文、变量和纸张跨操作串写。 */

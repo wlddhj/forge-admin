@@ -177,16 +177,7 @@ H3
           <input ref="imageInputRef" type="file" accept="image/*" hidden @change="handleImageUpload" />
         </div>
 
-        <!-- 纸张画布：灰底衬托，白纸撑满剩余高度（内容超出继续滚动） -->
-        <div class="editor-canvas">
-          <div class="editor-paper" :style="{ width: paperWidthPx + 'px', padding: paperPadding }">
-            <editor-content v-if="editor" :editor="editor" class="editor-content" />
-            <!-- 分页参考虚线：每页内容高 = 纸高 - 上下边距（与 @page 同源计算） -->
-            <div v-for="i in pageGuides" :key="i" class="page-guide" :style="{ top: guideTopPx(i) + 'px' }">
-              <span class="page-guide-label">第 {{ i }} 页</span>
-            </div>
-          </div>
-        </div>
+        <TemplatePaper :editor="editor" :paper="paper" />
         <div class="paper-hint">编辑区宽度按纸张内容宽约束 · 分页以预览/打印 PDF 为准</div>
       </div>
 
@@ -300,19 +291,14 @@ H3
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { useBusinessAiStore } from '@/stores/businessAi'
-import { Editor, EditorContent } from '@tiptap/vue-3'
-import StarterKit from '@tiptap/starter-kit'
-import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
-import Image from '@tiptap/extension-image'
-import TextAlign from '@tiptap/extension-text-align'
-import Highlight from '@tiptap/extension-highlight'
-import { TextStyle } from '@tiptap/extension-text-style'
-import { FontSize } from '@tiptap/extension-font-size'
+import { Editor } from '@tiptap/vue-3'
 import { ElMessage } from 'element-plus'
 import { templateApi } from '@/api/contract/template'
 import { uploadAttachment } from '@/api/system'
 import { hasAllPermissions } from '@/directives/permission'
-import { isValidFieldKey, VariableNode } from '../extensions/variable'
+import { createTemplateExtensions } from '../extensions'
+import { isValidFieldKey } from '../extensions/variable'
+import TemplatePaper from './TemplatePaper.vue'
 import type { TemplateReviewSnapshot } from '../templateReview'
 import type { EditableTemplateDraft, FieldDef, PaperMarginCode, PaperOrientationCode, PaperSizeCode, TemplateDraftPreview, TemplateItem } from '@/types/contract'
 import TemplateAiDraftDialog from './TemplateAiDraftDialog.vue'
@@ -422,80 +408,6 @@ const hasDefDiff = computed(() => {
   return false
 })
 
-/**
- * 整页纸宽（mm→px @96dpi；横向取交换后的宽）。白纸 padding 即 PDF 页边距
- * （上 25.4mm=96px / 左右 31.8mm=120px），编辑器与 PDF 顶部/两侧空白同口径。
- */
-const paperWidthPx = computed(() => {
-  const tableW: Record<PaperSizeCode, number> = { A4: 210, A5: 148, B3: 250, LETTER: 215.9, LEGAL: 215.9, CUSTOM: 0 }
-  const tableH: Record<PaperSizeCode, number> = { A4: 297, A5: 210, B3: 353, LETTER: 279.4, LEGAL: 355.6, CUSTOM: 0 }
-  let widthMm = paper.paperSize === 'CUSTOM' ? Number(paper.customWidthMm ?? 210) : tableW[paper.paperSize]
-  if (paper.paperOrientation === 'LANDSCAPE') {
-    widthMm = paper.paperSize === 'CUSTOM' ? Number(paper.customHeightMm ?? 297) : tableH[paper.paperSize]
-  }
-  // 钳制最小 200px，防窄纸张出现负宽/零宽
-  return Math.max(200, Math.round(widthMm * (96 / 25.4)))
-})
-
-/** 每页内容高 px（纸高-上下边距，与 @page 分页同源；方向/自定义/边距档联动） */
-const pageContentPx = computed(() => {
-  const tableH: Record<PaperSizeCode, number> = { A4: 297, A5: 210, B3: 353, LETTER: 279.4, LEGAL: 355.6, CUSTOM: 0 }
-  let hMm = paper.paperSize === 'CUSTOM' ? Number(paper.customHeightMm ?? 297) : tableH[paper.paperSize]
-  if (paper.paperOrientation === 'LANDSCAPE') {
-    const tableW: Record<PaperSizeCode, number> = { A4: 210, A5: 148, B3: 250, LETTER: 215.9, LEGAL: 215.9, CUSTOM: 0 }
-    hMm = paper.paperSize === 'CUSTOM' ? Number(paper.customWidthMm ?? 210) : tableW[paper.paperSize]
-  }
-  const tbPx = marginTbPx.value
-  return Math.max(200, Math.round(hMm * (96 / 25.4)) - tbPx * 2)
-})
-
-/** 档位→上下边距 px */
-const marginTbPx = computed(() => (paper.marginPreset === 'NARROW' ? 48 : 96))
-
-/** 内容实际高（ResizeObserver 跟随输入） */
-const contentEl = ref<HTMLElement | null>(null)
-const contentHeightPx = ref(0)
-let contentObserver: ResizeObserver | null = null
-const watchContent = (el: HTMLElement | null) => {
-  contentEl.value = el
-  contentObserver?.disconnect()
-  if (!el) return
-  contentObserver = new ResizeObserver(() => {
-    contentHeightPx.value = el.offsetHeight
-  })
-  contentObserver.observe(el)
-  contentHeightPx.value = el.offsetHeight
-}
-
-/** 参考线序号集合：内容每越过一个"页内容高"画一条（首条=第1页结束线） */
-const pageGuides = computed(() => {
-  const n = pageContentPx.value
-  if (!n || !contentHeightPx.value) return [] as number[]
-  const count = Math.floor((contentHeightPx.value - 1) / n)
-  return Array.from({ length: Math.max(0, count) }, (_, k) => k + 1)
-})
-
-/** 线顶 = 纸上边距 + 第 i 页内容高 */
-const guideTopPx = (i: number) => marginTbPx.value + i * pageContentPx.value
-
-/** 档位→页边距 px（mm*96/25.4），与 @page 注入完全同口径 */
-const paperPadding = computed(() => {
-  const map: Record<PaperMarginCode, string> = {
-    NARROW: '48px 48px',
-    NORMAL: '96px 120px',
-    WIDE: '96px 192px'
-  }
-  return map[paper.marginPreset] ?? map.NORMAL
-})
-
-/** editor DOM 就绪后绑定高度观测 */
-const nextTickBoundWatch = () => {
-  requestAnimationFrame(() => {
-    const el = document.querySelector('.contract-editor-drawer .editor-content') as HTMLElement | null
-    watchContent(el)
-  })
-}
-
 const initEditor = async () => {
   const t = props.template
   const draft = props.initialDraft
@@ -535,22 +447,9 @@ const applyAiDraft = (draft: TemplateDraftPreview) => {
 
 const buildEditor = (content: string) => {
   editor.value?.destroy()
-  nextTickBoundWatch()
   editor.value = new Editor({
     content: content || '<h1>合同标题</h1><p>正文段落…</p>',
-    extensions: [
-      StarterKit,
-      Table.configure({ resizable: false }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      Image,
-      TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      TextStyle,
-      FontSize,
-      Highlight.configure({ multicolor: true }),
-      VariableNode
-    ],
+    extensions: createTemplateExtensions(),
     onUpdate: () => {
       syncDefsFromContent()
       syncFontSize()
@@ -700,7 +599,6 @@ watch(visible, open => {
     reviewSnapshot.value = null
     editor.value?.destroy()
     editor.value = null
-    contentObserver?.disconnect()
     changeLog.value = ''
   }
 })
@@ -782,27 +680,6 @@ watch(visible, open => {
   opacity: 0.6;
 }
 
-/* 纸张画布：灰底衬托 + 居中白纸（内容自适应，min-height 兜底） */
-.editor-canvas {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: var(--el-fill-color-light);
-  border-radius: 6px;
-  padding: 16px;
-}
-.editor-paper {
-  position: relative;
-  margin: 0 auto;
-  min-height: 100%;
-  max-width: none;
-  /* 兜底口径，实际由 :style 按档位动态注入 */
-  padding: 96px 120px;
-  background: var(--el-bg-color);
-  border-radius: 4px;
-  box-shadow: 0 2px 10px rgb(0 0 0 / 8%);
-  box-sizing: border-box;
-}
 .paper-hint {
   flex-shrink: 0;
   margin-top: 8px;
@@ -889,22 +766,6 @@ watch(visible, open => {
 .paper-x {
   color: var(--el-text-color-secondary);
 }
-.page-guide {
-  position: absolute;
-  left: 0;
-  right: 0;
-  border-top: 1px dashed #c0c4cc;
-  pointer-events: none;
-}
-.page-guide-label {
-  position: absolute;
-  right: 4px;
-  top: 2px;
-  font-size: 11px;
-  color: #c0c4cc;
-  background: var(--el-bg-color);
-  padding: 0 4px;
-}
 .paper-label-hint {
   font-size: 12px;
   color: var(--el-text-color-placeholder);
@@ -951,45 +812,6 @@ watch(visible, open => {
 }
 .def-item-body .el-input:first-child {
   flex: 0 0 132px;
-}
-
-
-/* 编辑器正文基础样式：逐条对齐 PDF BASE_CSS（12pt=16px 口径，所见即所渲染） */
-.editor-content :deep(.tiptap) {
-  outline: none;
-  min-height: 200px;
-  font-family: 'Noto Serif SC', 'Songti SC', serif;
-  font-size: 16px; /* =12pt */
-  line-height: 1.7;
-}
-.editor-content :deep(.tiptap h1) { font-family: 'Noto Sans SC', 'PingFang SC', sans-serif; font-size: 24px; text-align: center; margin: 0 0 19px; }
-.editor-content :deep(.tiptap h2) { font-family: 'Noto Sans SC', 'PingFang SC', sans-serif; font-size: 20px; margin: 16px 0 8px; }
-.editor-content :deep(.tiptap h3) { font-family: 'Noto Sans SC', 'PingFang SC', sans-serif; font-size: 17px; margin: 13px 0 7px; }
-.editor-content :deep(.tiptap h4) { font-family: 'Noto Sans SC', 'PingFang SC', sans-serif; font-size: 16px; margin: 13px 0 7px; }
-.editor-content :deep(.tiptap p) { margin: 0 0 8px; text-align: justify; }
-.editor-content :deep(.tiptap table) { width: 100%; border-collapse: collapse; margin: 8px 0; }
-.editor-content :deep(.tiptap th),
-.editor-content :deep(.tiptap td) { border: 1px solid #333; padding: 5px 8px; }
-.editor-content :deep(.tiptap th) { background: #f2f2f2; font-family: 'Noto Sans SC', 'PingFang SC', sans-serif; }
-.editor-content :deep(.tiptap ul),
-.editor-content :deep(.tiptap ol) { margin: 0 0 8px; padding-left: 32px; }
-.editor-content :deep(.tiptap li) { margin: 0 0 3px; }
-.editor-content :deep(.tiptap li > p) { margin: 0; }
-.editor-content :deep(.tiptap th > p),
-.editor-content :deep(.tiptap td > p) { margin: 0; }
-.editor-content :deep(.tiptap blockquote) { margin: 0 0 8px; padding-left: 32px; border-left: 3px solid #ccc; color: #555; }
-
-/* 变量芯片 */
-.editor-content :deep(.ct-var) {
-  display: inline-block;
-  padding: 0 6px;
-  margin: 0 2px;
-  border-radius: 3px;
-  background: var(--el-color-primary-light-8);
-  color: var(--el-color-primary);
-  border: 1px solid var(--el-color-primary-light-5);
-  font-size: 13px;
-  white-space: nowrap;
 }
 
 @media (max-width: 760px) {
