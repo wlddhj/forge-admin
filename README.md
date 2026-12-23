@@ -481,6 +481,76 @@ TENANT_ENABLE=false
 | `sql/upgrade-20261117-contract-remark.sql` | 合同备注：`ct_contract` 补 `remark`（任意状态可改的管理性信息，不参与渲染与定稿快照） |
 | `sql/upgrade-20261117-attachment-refactor.sql` | 附件体系重构：`sys_attachment` 补 `file_config_id` 列+回填（幂等）、`biz_type` 归一（APP_AVATAR→avatar、brand-logo→brand_logo）、附件孤儿回收任务种子（默认暂停） |
 | `sql/upgrade-20261127-position-dept.sql` | 岗位所属部门：`sys_position` 补 `dept_id` 列（老库兜底）+ `idx_dept_id` 索引（幂等） |
+| `sql/upgrade-20261208-contract-orientation-width.sql` | 合同模板纸张方向列加宽，完整保存 `LANDSCAPE`（保留纵向默认值） |
+| `sql/upgrade-20261209-agent-long-tasks.sql` | Agent 通用后台任务：创建共享 `ai_agent_task` 表并迁入旧合同起草任务（⚠ 执行前停止旧版服务的写入和调度） |
+| `sql/upgrade-20261209-agent-task-in-flight.sql` | Agent 后台任务：补在途步骤标记 `step_in_flight`（⚠ 先停旧版工作节点再执行） |
+| `sql/upgrade-20261209-agent-tool-approval-resume.sql` | Agent 工具审批：创建 `ai_agent_approval_resume`，持久化对话及团队的审批恢复任务（⚠ 升级前停止旧版审批执行者） |
+| `sql/upgrade-20261209-agent-execution-profile.sql` | 业务 Agent 运行记录：补 `execution_profile` 与失败分类 `failure_code`（技能中心 1B 的前置，不存提示正文） |
+| `sql/upgrade-20261209-agent-run-step-error-column.sql` | Agent 运行步骤：统一历史步骤表的 `error` 列映射，保留已有错误信息 |
+| `sql/upgrade-20261209-contract-draft-task.sql` | 旧合同分章起草任务表 `ct_template_draft_task`（已被通用后台任务 `ai_agent_task` 取代，当前代码不再引用；从 v2.4.0 升级可跳过） |
+| `sql/upgrade-20261216-agent-skills.sql` | Agent 技能绑定（1A）：`ai_agent_config` 补有序技能引用 `skill_bindings`，保留已有绑定 |
+| `sql/upgrade-20261216-skill-center.sql` | 平台技能中心（1B）：`ai_skill`、`ai_skill_version`、`ai_skill_audit` 三表 + 权限和字典；须先完成 1A |
+| `sql/upgrade-20261216-tenant-skills.sql` | 租户私有技能（1C）：五张表（私有技能、版本、授权、审计、团队绑定）+ 菜单权限；须先完成 1B |
+| `sql/upgrade-20261216-agent-capabilities.sql` | Agent 能力配置（2A）：增加试跑按钮并关联角色 1（超级管理员）；须先完成 1C |
+| `sql/upgrade-20261216-agent-knowledge.sql` | 知识与工具（2B）：授权表 `ai_agent_access`、风险字典及两个按钮；须先完成 2A |
+| `sql/upgrade-20261216-bot-pilot.sql` | BOT 试点（3A）：岗位 `ai_bot` 与执行流水 `ai_bot_execution`、字典和菜单；须先完成 2B |
+| `sql/upgrade-20261216-schedule-execution.sql` | 统一调度（3A+）：通用任务执行流水 `ai_agent_job_execution` 与展示字典；须先完成 3A |
+| `sql/upgrade-20261216-permission-diagnosis.sql` | 用户权限诊断：用户管理和操作日志分别添加诊断与详情按钮（仅关联平台角色） |
+| `sql/upgrade-20261217-bot-reports.sql` | BOT 汇报（3B）：汇报规则、事件与站内投递记录（`ai_bot_report_rule`、`ai_bot_report`），两类字典和三个操作权限；须先完成 3A+ |
+| `sql/upgrade-20261217-ai-memory.sql` | 长期记忆（4A）：`ai_memory`、`ai_memory_setting`、`ai_memory_audit` 三表和授权字典（旧账号默认关闭） |
+| `sql/upgrade-20261217-ai-experience.sql` | 经验复用（4B）：候选表 `ai_experience`、状态与驳回字典、验收和审阅权限 |
+| `sql/upgrade-20261217-ai-menu-groups.sql` | AI 管理菜单按用途分组，补齐角色与套餐的目录关联（页面编号、路径、权限码、启停不变） |
+| `sql/upgrade-20261217-ai-memory-reply.sql` | 长期记忆：`ai_memory` 补来源回复主键 `source_reply_id`（普通对话提取个人偏好）；须先完成 4A |
+| `sql/upgrade-20261217-ai-application.sql` | 应用中心（5A-1）：个人应用偏好表 `ai_application_preference`、应用分类字典和入口 |
+| `sql/upgrade-20261217-ai-task-center.sql` | 统一任务中心（5A-2）：业务运行补所属任务编号 `parent_task_id`、来源和状态字典、菜单；须先完成 5A-1 |
+| `sql/upgrade-20261217-ai-task-detail.sql` | 任务详情与实时进度（5A-3）：当前步骤、心跳列、任务事件表 `ai_task_event` 和字典（需 DDL 与 TRIGGER 权限，⚠ 部署时暂停写入）；须先完成 5A-2 |
+| `sql/upgrade-20261217-ai-evaluation.sql` | AI 评测中心（5B-1）：`ai_evaluation_set`、`ai_evaluation_batch`、`ai_evaluation_item` 三张租户表、五类字典和菜单；须先完成 5A-3 |
+| `sql/upgrade-20261217-ai-evaluation-plus.sql` | 评测增强（5B-1+）：单侧结果增加 AI 裁判意见 `judge_json` 与并发占用时间（需 ALTER 权限）；须先完成 5B-1 |
+| `sql/upgrade-20261217-ai-evaluation-scenario-cleanup.sql` | 评测场景改由业务 Agent 提供：逻辑删除旧的内置场景字典及字典项 |
+| `sql/upgrade-20261217-sys-yes-no.sql` | 字典管理「系统内置」列：补通用是否字典（写入 `sys_dict_type`、`sys_dict_data`） |
+| `sql/upgrade-20261217-contract-category-dict-cleanup.sql` | 合同分类树迁移完成后清理：逻辑删除已停用的内置合同分类字典及字典项 |
+| `sql/upgrade-20261217-ai-evaluation-release.sql` | 租户试点实效与正式发布（5B-1.2）：试点批次、发布与回退字段（需 ALTER 及菜单、字典写权限，所有节点升级后再开放发布权限）；须先完成 5B-1+ |
+| `sql/upgrade-20261217-ai-cost-budget.sql` | 成本与预算治理（5B-2）：`ai_cost_budget`、`ai_cost_period`、`ai_cost_call` 三张租户表、成本中心、权限和状态字典（不倒推历史账单，不启用硬限额） |
+| `sql/upgrade-20261217-ai-experience-plus.sql` | 经验复用增强（4B+）：个人方法 `ai_personal_method`、贡献授权 `ai_experience_contribution`、平台副本 `ai_experience_copy`、权限和字典；须先完成 4B 与 5B-2 |
+| `sql/upgrade-20261218-ai-personal-assistant.sql` | 个人智能助手（6A）：个人设置 `ai_assistant_setting`、单轮方法引用 `ai_assistant_method_use` 和独立菜单；须先完成 4B+ |
+| `sql/upgrade-20261218-ai-mcp-tool.sql` | 只读 MCP 回执试点（6B）：租户开关 `ai_mcp_setting`、调用审计 `ai_mcp_call`、结果字典及菜单；须先完成 6A |
+| `sql/upgrade-20261218-ai-mcp-service.sql` | MCP 服务管理增强（6B+）：租户服务表 `ai_mcp_service`、登记和汇总查询权限、调用类型字典；须先完成 6B |
+| `sql/upgrade-20261218-ai-mcp-agent.sql` | 通用 MCP 工具与 Agent 集成（6C）：审计工具名、试查和对话调用权限及字典（需 ALTER 权限）；须先完成 6B+ |
+| `sql/upgrade-20261218-ai-mcp-timeout.sql` | MCP 服务整轮超时及调用诊断：补 `timeout_seconds`、`timeout_detail` 两列；须先完成 6C |
+| `sql/upgrade-20261218-ai-tool-approval.sql` | Agent 工具审批策略（6D）：白名单、待办补可空字段和查询索引，补齐展示字典（需 ALTER 与字典写权限）；须先完成 6C |
+| `sql/upgrade-20261218-ai-mcp-public-read.sql` | GitHub 公开仓库免审批资格（6D+）：增加已核验仓库编号 `public_repository_id`（需 ALTER 权限）；须先完成 6D |
+| `sql/upgrade-20261218-ai-mcp-verification-auth.sql` | MCP 仓库认证核验（6D++）：新增逐服务复用令牌的许可开关（需 ALTER 权限）；须先完成 6D+ |
+| `sql/upgrade-20261218-ai-mcp-trace.sql` | MCP 调用追踪（6E）：调用审计补 `run_id`、`trace_json` 与索引（需 ALTER 权限）；须先完成 6D++ |
+| `sql/upgrade-20261220-ai-chat-retry.sql` | Agent 运行重试：`ai_agent_run` 补 `retry_of_run_id`（每个原运行仅一条重试） |
+| `sql/upgrade-20261220-ai-agent-creation.sql` | Agent 创建向导（7A）：全局 Agent 补创建模板来源 `creation_template`（所有节点升级后再使用创建向导） |
+| `sql/upgrade-20261220-ai-bot-identity.sql` | BOT 服务身份（7B-1）：租户服务身份表 `ai_bot_identity`、调用归属及预算索引、按钮权限和调用来源；须先完成 6E，先升级数据库再更新应用 |
+| `sql/upgrade-20261220-ai-bot-github.sql` | GitHub 项目巡检（7B-2）：岗位和执行尝试增加服务身份快照（⚠ 先升级数据库再部署全部节点）；须先完成 7B-1 |
+| `sql/upgrade-20261221-ai-automation-center.sql` | AI 自动化中心（7B-2.1）：菜单、首次安装时的内置超管入口和计划类型字典；须先完成 AI 菜单分组与 7B-2 |
+| `sql/upgrade-20261221-ai-team-handoff.sql` | 团队结构化分工（7C-2）：`ai_agent_team` 补 `task_plan`（全部后端节点升级后再启用） |
+| `sql/upgrade-20261222-menu-new-window.sql` | 站内菜单新窗口打开：`sys_menu` 补新窗口开关 `is_new_window`（存量菜单默认当前窗口打开） |
+| `sql/upgrade-20261223-project-approval.sql` | 项目立项（示例模块）：补齐已绑定实例的审批编号及终态完成时间，仅更新缺失字段 |
+| `sql/upgrade-20261223-project-fields.sql` | 项目立项（示例模块）：补立项日期 `project_date`、开标时间 `bid_opening_time`、参标单位数 `bidder_count` |
+| `sql/upgrade-20261223-ai-business-entry.sql` | 业务 AI 入口统一开关：补充 `sys_config` 缺失的内置键（同键记录均保留） |
+| `sql/upgrade-20261223-ai-model-status.sql` | 模型配置页：补充启停和连接状态标签字典 |
+| `sql/upgrade-20261223-sys-config-boolean.sql` | 系统布尔配置统一存储为 `true` / `false`（原 `1` / `0`） |
+
+**v2.5.0 升级注意：**
+
+1. 12-09 起的脚本存在前置依赖，同一天内请按上表行序执行，不要按文件名排序；标 ⚠ 的脚本须先停止对应的旧版节点。统一顺序为「备份数据库 → 停止旧版节点 → 执行脚本 → 部署后端 → 更新管理端」。
+2. 上表脚本与模块 `apps/forge-server/**/db/migration/` 下内容相同的 `V*.sql` 二选一执行即可。
+3. v2.5.0 另有 9 个变更只有 `db/migration/` 版本，升级时须一并执行，并按下述位置穿插进上表顺序：`V2026120701`、`V2026120702` 排在所有 Agent 脚本之前；12-08 的三个与 `upgrade-20261208` 同批；`V2026120907` 紧随 `upgrade-20261209-agent-task-in-flight` 之后；12-10 的三个排在 12-09 脚本之后。完整顺序见 [CHANGELOG](CHANGELOG.md) v2.5.0「升级须知」。表中 `forge-server/…` 指 `apps/forge-server/forge-server/src/main/resources/db/migration/`，`forge-module-ai/…`、`forge-module-contract/…` 分别指对应 `-biz` 模块的 `src/main/resources/db/migration/`。
+
+| 模块迁移脚本 | 说明 |
+|---------|------|
+| `forge-server/…/V2026120701__agent_platform.sql` | Agent 底座：Agent 编码改全局唯一（`uk_tenant_agent_code` → `uk_agent_code`），`ai_agent_config` 补工具范围 `allowed_tools`；`ai_agent_run` 的 `input_summary`、`start_time` 两列仅在存在早期建表写错的旧列名时原位更名 |
+| `forge-server/…/V2026120702__agent_config_runtime.sql` | Agent 运行设置纳入全局配置：`ai_agent_config` 补 `execution_mode`、`allowed_sources`、`tools_per_step`、`timeout_seconds`，迁移旧版流程诊断配置；须先执行 `V2026120701` |
+| `forge-server/…/V2026120801__ai_usage_tenant_key.sql` | AI 日用量按租户去重：`ai_api_usage` 唯一键 `uk_user_model_date` → `uk_tenant_user_model_date` |
+| `forge-server/…/V2026120802__ai_model_health.sql` | 模型配置：`ai_model_config` 补 `health_status`，区分人工启停与健康探测（旧状态 2 按停用保留） |
+| `forge-server/…/V2026120803__agent_approved_operations.sql` | 新建 `ai_agent_operation`，`ai_agent_todo` 补 `approver_ids`，运行及待办页面补系统字典 |
+| `forge-module-ai/…/V2026120907__agent_task_deadlines.sql` | Agent 后台任务：`ai_agent_task` 补 `deadline_time`、`step_deadline_time` 硬时限；须先执行通用后台任务与在途标记脚本 |
+| `forge-server/…/V2026121001__dept_import_permission.sql` | 部门导入按钮权限（`sys_menu`、`sys_role_menu`、`sys_tenant_package_menu`）：平台和租户管理员默认授权，默认套餐开通 |
+| `forge-server/…/V2026121002__dept_leader_user.sql` | 部门负责人：`sys_dept` 补 `leader_user_id` 与索引，回填可精确匹配的历史负责人 |
+| `forge-module-contract/…/V2026121001__contract_review_access.sql` | 合同评审按钮权限与风险级别字典，默认授予超管；须先初始化合同模块菜单 |
 
 ## 开发命令
 
