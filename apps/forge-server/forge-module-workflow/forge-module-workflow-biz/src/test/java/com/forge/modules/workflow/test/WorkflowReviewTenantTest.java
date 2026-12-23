@@ -1,0 +1,179 @@
+package com.forge.modules.workflow.test;
+
+import com.aizuda.bpm.engine.entity.FlwInstance;
+import com.forge.common.exception.BusinessException;
+import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.ai.api.agent.AgentOutcome;
+import com.forge.modules.ai.api.agent.AgentRuntime;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
+import com.forge.modules.workflow.framework.ai.review.ReviewRules.Note;
+import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent;
+import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent.Analysis;
+import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent.Facts;
+import com.forge.modules.workflow.service.WfFormReviewService;
+import com.forge.modules.workflow.service.WfFormReviewService.Selection;
+import com.forge.modules.workflow.service.bizview.WfBizViewService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import java.util.List;
+import java.util.function.Supplier;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** 真实 FlowLong 待办、租户拦截器与表单，AI 使用本地样本。验证授权、版本和审批状态互不混淆。 */
+class WorkflowReviewTenantTest extends TenantEnabledTestBase {
+    @Autowired private WfFormReviewService service;
+    @Autowired private WorkflowFormReviewAgent agent;
+    @Autowired private JdbcTemplate jdbc;
+    @MockitoBean private WfBizViewService bizViews;
+    @MockitoBean private AgentRuntime runtime;
+    private Long process;
+    private Long instance;
+    private Long task;
+
+    @BeforeEach
+    void createPendingTask() {
+        process = deploy("""
+                {"name":"申请审核","key":"review","nodeConfig":{"nodeName":"开始","nodeKey":"start","type":0,
+                 "childNode":{"nodeName":"经理","nodeKey":"check","type":1,"setType":1,"examineMode":3,
+                 "nodeAssigneeList":[{"id":"2","name":"乙"}]}}}
+                """);
+        instance = flowLongEngine.startInstanceById(process, user(1L, "甲"), null, false, node -> {},
+                () -> FlwInstance.of("project:42")).orElseThrow().getId();
+        task = activeTasks(instance).getFirst().getId();
+        jdbc.update("""
+                INSERT INTO wf_form(id,tenant_id,name,fields) VALUES(8781,1,'采购','[
+                 {"field":"name","title":"项目名称","type":"input"},
+                 {"field":"purpose","title":"用途","type":"input"},
+                 {"field":"receipt","title":"发票","type":"upload","required":true},
+                 {"field":"hidden","title":"内部","type":"input","hidden":true}]')
+                """);
+        jdbc.update("INSERT INTO wf_process_ext(process_id,tenant_id,form_id,form_type) VALUES(?,1,8781,10)", process);
+        jdbc.update("""
+                UPDATE flw_instance SET variable='{"name":"打印机","purpose":"办公室","hidden":"隐藏材料","__title":"不外发"}'
+                WHERE id=?
+                """, instance);
+        login("2", true);
+    }
+
+    private void login(String id, boolean complete) {
+        var permissions = AuthorityUtils.createAuthorityList("workflow:instance:query", "workflow:task:query",
+                "workflow:form:query");
+        if (complete) permissions.addAll(AuthorityUtils.createAuthorityList("workflow:task:complete"));
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(id, "-", permissions));
+    }
+
+    @AfterEach
+    void cleanup() {
+        SecurityContextHolder.clearContext();
+        jdbc.update("DELETE FROM wf_process_ext WHERE process_id=?", process);
+        jdbc.update("DELETE FROM wf_form WHERE id=8781");
+    }
+
+    private void model(Runnable duringCall, int ref) {
+        doAnswer(invocation -> {
+            Supplier<Facts> loader = invocation.getArgument(2);
+            var facts = loader.get();
+            agent.guard(facts).beforeModel().run();
+            var prompt = agent.prepare(facts, null).prompt();
+            assertTrue(prompt.contains("打印机"));
+            assertFalse(prompt.contains("办公室") || prompt.contains("隐藏") || prompt.contains("不外发")
+                    || prompt.contains("发票") || prompt.contains("project:42"));
+            duringCall.run();
+            return new AgentOutcome<>(92L, AgentOutcome.Status.SUCCEEDED, new Analysis(List.of(1),
+                    List.of(new Note("请说明项目名称对应的采购范围？", List.of(ref)))), List.of());
+        }).when(runtime).runOn(eq(agent), eq(task.toString()), any());
+    }
+
+    @Test
+    void checksDoNotWriteAndAnalysisUsesOnlySelectedFields() {
+        var local = service.inspect(task);
+        assertEquals(3, local.fields().size());
+        assertEquals(List.of(3), local.findings().getFirst().slots());
+        assertThrows(BusinessException.class, () -> service.analyze(task, new Selection(local.version(), List.of(3))));
+        assertThrows(BusinessException.class, () -> service.analyze(task, new Selection(local.version(), List.of(1, 1))));
+        verifyNoInteractions(runtime);
+        model(() -> {}, 1);
+        var result = service.analyze(task, new Selection(local.version(), List.of(1)));
+        assertEquals(92L, result.runId());
+        assertTrue(result.opinion().contains("发票") && result.opinion().contains("采购范围"));
+        service.check(task, result.version());
+        assertEquals(task, activeTasks(instance).getFirst().getId());
+        assertEquals(local, service.inspect(task));
+    }
+
+    @Test
+    void unselectedReferenceFallsBackToLocalEvidence() {
+        var local = service.inspect(task);
+        model(() -> {}, 2);
+        var review = service.analyze(task, new Selection(local.version(), List.of(1)));
+        assertTrue(review.questions().isEmpty());
+        assertTrue(review.message().contains("本地"));
+        assertEquals(local.opinion(), review.opinion());
+    }
+
+    @Test
+    void taskTransferDuringModelCallDiscardsEverything() {
+        var local = service.inspect(task);
+        model(() -> jdbc.update("UPDATE flw_task_actor SET actor_id='3' WHERE task_id=?", task), 1);
+        assertThrows(BusinessException.class, () -> service.analyze(task, new Selection(local.version(), List.of(1))));
+        assertThrows(BusinessException.class, () -> service.check(task, local.version()));
+    }
+
+    @Test
+    void wrongTenantRoleOrCompletedTaskCannotViewMaterials() {
+        login("1", true);
+        assertThrows(BusinessException.class, () -> service.inspect(task));
+        login("2", false);
+        assertThrows(BusinessException.class, () -> service.inspect(task));
+        login("2", true);
+        TenantContextHolder.setTenantId(2L);
+        assertThrows(BusinessException.class, () -> service.inspect(task));
+        TenantContextHolder.setTenantId(1L);
+        jdbc.update("UPDATE flw_task_actor SET actor_type=1 WHERE task_id=?", task);
+        assertThrows(BusinessException.class, () -> service.inspect(task));
+        jdbc.update("UPDATE flw_task_actor SET actor_type=0 WHERE task_id=?", task);
+        jdbc.update("UPDATE flw_his_instance SET end_time=CURRENT_TIMESTAMP WHERE id=?", instance);
+        assertThrows(BusinessException.class, () -> service.inspect(task));
+        verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void materialOrDefinitionChangeInvalidatesAnalysisAndAdoption() {
+        var local = service.inspect(task);
+        jdbc.update("UPDATE flw_instance SET variable='{}' WHERE id=?", instance);
+        assertEquals(409, assertThrows(BusinessException.class,
+                () -> service.analyze(task, new Selection(local.version(), List.of(1)))).getCode());
+        var next = service.inspect(task);
+        jdbc.update("UPDATE wf_form SET fields='[]' WHERE id=8781");
+        assertEquals(409, assertThrows(BusinessException.class, () -> service.check(task, next.version())).getCode());
+        verifyNoInteractions(runtime);
+    }
+
+    @Test
+    void businessSourceNeverFallsBackToVariablesWhenBindingIsRevoked() {
+        jdbc.update("UPDATE wf_process_ext SET form_type=20 WHERE process_id=?", process);
+        when(bizViews.reviewFields("project:42", instance)).thenReturn(
+                List.of(new WfBizViewField("项目名称", "授权摘要")), List.of());
+        var review = service.inspect(task);
+        assertEquals(1, review.fields().size());
+        assertEquals("授权摘要", review.fields().getFirst().value());
+        assertThrows(BusinessException.class, () -> service.check(task, review.version()));
+    }
+}

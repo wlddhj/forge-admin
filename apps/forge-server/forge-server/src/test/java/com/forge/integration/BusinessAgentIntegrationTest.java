@@ -111,6 +111,8 @@ import com.forge.modules.workflow.framework.ai.WorkflowProcessFinderAgent;
 import com.forge.modules.workflow.framework.ai.WorkflowProgressAgent;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormFields;
+import com.forge.modules.workflow.framework.ai.review.ReviewMaterials.Material;
+import com.forge.modules.workflow.framework.ai.review.WorkflowFormReviewAgent;
 import com.forge.modules.workflow.mapper.WfBusinessCallbackMapper;
 import com.forge.modules.workflow.mapper.WfCallbackRecordMapper;
 import com.forge.modules.workflow.service.InstanceDiagnosisAgent;
@@ -204,6 +206,7 @@ public class BusinessAgentIntegrationTest {
     private WorkflowDiagnosisAgentAdapter diagnosis;
     private final WorkflowFormAgent formAgent = new WorkflowFormAgent();
     private final WorkflowProcessFinderAgent finderAgent = new WorkflowProcessFinderAgent();
+    private final WorkflowFormReviewAgent formReviewAgent = new WorkflowFormReviewAgent();
     private AgentCatalog catalog;
     private final SkillCreatorAgent creator = new SkillCreatorAgent();
     private AgentRuntime runtime;
@@ -290,7 +293,7 @@ public class BusinessAgentIntegrationTest {
         var reviewAgent = new ContractReviewAgent(json);
         var progressAgent = new WorkflowProgressAgent(workflowInstances);
         catalog = new AgentCatalog(List.of(agent, diagnosis, templateDraft, progressAgent, formAgent, finderAgent,
-                reviewAgent, creator), configs, json);
+                formReviewAgent, reviewAgent, creator), configs, json);
         catalog.run(null);
         commands = transactional(new AgentOperationService(operations, runs, todos, skills, json, List.of()));
         inbox = transactional(new AiAgentRunServiceImpl(runs, steps, todos, null, null, null, commands, tenants, null));
@@ -1231,6 +1234,36 @@ public class BusinessAgentIntegrationTest {
         var rejected = runtime.runOn(finderAgent, String.valueOf(REQUESTER), () -> facts);
         assertEquals("INVALID_OUTPUT", rejected.status().name());
         assertNull(rejected.value());
+        assertEquals(2, checks.get());
+    }
+
+    /** 真实执行图的请求线程按原审批人复核。AI 历史不复制表单或意见，也不产生新待办。 */
+    @Test
+    void formReviewUsesApprovedEvidenceWithoutRetainingMaterial() {
+        login(REQUESTER, TENANT, "workflow:instance:query", "workflow:task:query", "workflow:task:complete");
+        var checks = new AtomicInteger();
+        var facts = new WorkflowFormReviewAgent.Facts(List.of(new Material(3, "申请用途", "试制模具", true)), () -> {
+            assertEquals(REQUESTER, UserContext.getCurrentUserId());
+            assertEquals(TENANT, TenantContextHolder.getTenantId());
+            assertTrue(WorkflowPermissionSupport.hasAuthority("workflow:task:complete"));
+            checks.incrementAndGet();
+        });
+        when(llm.chatForDecision(any(), any(), any(), any(), any(Duration.class))).thenReturn(
+                response(Map.of("summarySlots", List.of(3), "questions",
+                        List.of(Map.of("text", "请说明申请用途对应的试制范围？", "slots", List.of(3))))),
+                response(Map.of("summarySlots", List.of(1), "questions", List.of())));
+        var outcome = runtime.runOn(formReviewAgent, "42", () -> facts);
+        assertEquals("SUCCEEDED", outcome.status().name());
+        assertEquals(List.of(3), outcome.value().questions().getFirst().slots());
+        var run = runs.selectById(outcome.runId());
+        assertEquals("表单智能审核", run.getInputSummary());
+        assertNull(run.getFinalAnswer());
+        var steps = jdbc.queryForList("SELECT step_input,step_output FROM ai_agent_run_step WHERE run_id=?", outcome.runId());
+        assertFalse(steps.isEmpty());
+        String history = run.getExecutionProfile() + steps;
+        assertFalse(history.contains("试制") || history.contains("申请用途"));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM ai_agent_todo WHERE run_id=?", Integer.class, outcome.runId()));
+        assertEquals("INVALID_OUTPUT", runtime.runOn(formReviewAgent, "42", () -> facts).status().name());
         assertEquals(2, checks.get());
     }
 

@@ -2,6 +2,23 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.workflow.mapper.WfInstanceQueryMapper">
 
+    <!-- 与审批入口使用同一人工任务范围。业务表单只能走授权的业务摘要，禁止回退到流程变量。 -->
+    <select id="selectReviewTask" resultType="com.forge.modules.workflow.framework.instance.ReviewTaskRow">
+        SELECT t.id AS task_id, a.id AS actor_row_id, i.id AS instance_id, i.process_id, h.business_key,
+               e.form_type, e.form_id, CASE WHEN e.form_type = 10 THEN i.variable ELSE NULL END AS variable_json
+        FROM flw_task t
+        JOIN flw_task_actor a ON a.task_id = t.id AND a.instance_id = t.instance_id AND a.tenant_id = t.tenant_id
+            AND a.actor_type = 0 AND a.actor_id = #{userId}
+        JOIN flw_instance i ON i.id = t.instance_id AND i.tenant_id = t.tenant_id
+        JOIN flw_his_instance h ON h.id = i.id AND h.tenant_id = i.tenant_id AND h.process_id = i.process_id
+            AND h.instance_state = 0 AND h.end_time IS NULL
+        JOIN wf_process_ext e ON e.process_id = i.process_id AND e.tenant_id = #{tenantId} AND e.deleted = 0
+        WHERE t.id = #{taskId} AND t.tenant_id = #{engineTenant}
+            AND (t.perform_type IS NULL OR t.perform_type IN (1, 2, 3, 4)) AND t.task_type IN
+            <foreach collection="types" item="type" open="(" separator="," close=")">#{type}</foreach>
+        ORDER BY a.id LIMIT 1
+    </select>
+
     <!-- FlowLong 在发起时即写入历史实例。左连接保留已结束、挂起及无人工任务的实例。
          引擎表无 deleted 列。租户插件限制本次请求，关联还须同租户、同实例。
          只匹配当前用户类型的参与者，避免角色/部门同号、管理员代办及历史参与者混入。 -->

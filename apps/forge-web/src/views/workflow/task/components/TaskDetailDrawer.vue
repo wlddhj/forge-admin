@@ -139,6 +139,13 @@
           </el-form>
           <el-divider />
         </template>
+        <TaskFormReview
+          v-if="canReview"
+          :key="taskId"
+          v-model:comment="comment"
+          :task-id="taskId"
+          :disabled="actionLoading"
+        />
         <el-form label-width="80px">
           <el-form-item label="审批意见">
             <el-input
@@ -432,6 +439,7 @@ import BizViewCard from '@/views/workflow/components/BizViewCard.vue'
 import SnapshotCard from '@/views/workflow/components/SnapshotCard.vue'
 import SignCreateDialog from './SignCreateDialog.vue'
 import SignDeleteDialog from './SignDeleteDialog.vue'
+import TaskFormReview from './TaskFormReview.vue'
 import { useResponsive } from '@/composables/useResponsive'
 import { DICT_TYPE } from '@/constants/dict'
 
@@ -515,6 +523,18 @@ const snapshotVariables = ref<Record<string, unknown> | null>(null)
 const showApplicationForm = computed(() =>
   formReady.value && formRule.value.length > 0 && !(bizViewData.value?.available && instanceInfo.value?.id)
 )
+
+// 历史、代管和快照兜底均无审核入口。任务切换时只接受同一待办对应的实例。
+const canReview = computed(() => {
+  const task = taskInfo.value
+  const instance = instanceInfo.value
+  if (!visible.value || !task?.assignedToMe || task.endTime || task.id !== taskId.value ||
+      !instance || instance.id !== task.processInstanceId || instance.endTime ||
+      !hasPermission('workflow:task:query') || !hasPermission('workflow:task:complete') ||
+      !hasPermission('workflow:instance:query')) return false
+  return (instance.formType === 10 && showApplicationForm.value && hasPermission('workflow:form:query')) ||
+    (instance.formType === 20 && bizViewData.value?.available === true)
+})
 
 // 加签/减签成功：刷新抽屉详情的同时通知列表刷新，保持两侧受理人一致
 const handleSignChanged = () => {

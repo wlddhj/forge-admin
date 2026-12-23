@@ -2,6 +2,7 @@ package com.forge.modules.workflow.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.modules.workflow.framework.instance.ApprovalEntryRow;
+import com.forge.modules.workflow.framework.instance.ReviewTaskRow;
 import com.forge.modules.workflow.framework.instance.WorkflowBacklogRow;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -19,6 +20,11 @@ import java.util.Map;
  */
 @Mapper
 public interface WfInstanceQueryMapper {
+
+    /** 审核只接受当前租户实际分配给本人的人工任务，业务单据不取变量快照。 */
+    ReviewTaskRow selectReviewTask(@Param("taskId") long taskId, @Param("tenantId") long tenantId,
+                                   @Param("engineTenant") String engineTenant, @Param("userId") String userId,
+                                   @Param("types") List<Integer> types);
 
     /**
      * 按绑定实例批量查审批入口。仅在待我审批筛选时传业务前缀，限定本人任务后再由业务侧分页。

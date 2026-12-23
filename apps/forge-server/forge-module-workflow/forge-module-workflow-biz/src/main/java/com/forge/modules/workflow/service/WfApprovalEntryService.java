@@ -27,7 +27,7 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class WfApprovalEntryService {
     // 驳回、退回、拿回后的活动任务保留动作类型。再按参与方式排除回到发起人的补交任务。
-    private static final List<Integer> ENTRY_TASK_TYPES = Stream.concat(
+    static final List<Integer> ENTRY_TASK_TYPES = Stream.concat(
             TaskResponseAssembler.HUMAN_APPROVAL_TYPES.stream(),
             Stream.of(TaskType.reject, TaskType.rejectJump, TaskType.reApproveJump, TaskType.reclaim,
                     TaskType.withdraw, TaskType.jump, TaskType.routeJump, TaskType.triggerJump)

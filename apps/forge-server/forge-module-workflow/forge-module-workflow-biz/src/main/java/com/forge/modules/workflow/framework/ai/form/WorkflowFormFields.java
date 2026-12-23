@@ -85,6 +85,15 @@ public final class WorkflowFormFields {
 
     /** 兼容设计器的 JSON 字符串数组和直接保存的对象数组。规则不可信时只关闭辅助功能。 */
     public static Schema read(WfForm form) {
+        return read(form, false);
+    }
+
+    /** 审核允许额外判断附件有无，不能据此开放智能填表写入附件。 */
+    public static Schema readForReview(WfForm form) {
+        return read(form, true);
+    }
+
+    private static Schema read(WfForm form, boolean review) {
         try {
             JsonNode fields = JSON.readTree(form.getFields());
             if (!fields.isArray()) throw new IllegalArgumentException();
@@ -92,7 +101,7 @@ public final class WorkflowFormFields {
             var skipped = new ArrayList<String>();
             var keys = new HashSet<String>();
             var targets = new HashSet<String>();
-            collect(fields, result, skipped, keys, targets, 0);
+            collect(fields, result, skipped, keys, targets, 0, review);
             // 控制项可能排在被控字段之后，收齐配置后统一排除跨布局引用。
             for (Field field : result) {
                 if (targets.contains(field.key())) skipped.add(field.label());
@@ -105,7 +114,7 @@ public final class WorkflowFormFields {
     }
 
     private static void collect(JsonNode rules, List<Field> fields, List<String> skipped,
-                                Set<String> keys, Set<String> targets, int depth) {
+                                Set<String> keys, Set<String> targets, int depth, boolean review) {
         if (depth > 8) throw new IllegalArgumentException();
         for (var item : rules) {
             JsonNode rule = item.isString() ? JSON.readTree(item.asString()) : item;
@@ -128,11 +137,11 @@ public final class WorkflowFormFields {
                 continue;
             }
             if (LAYOUT.contains(type) && rule.path("children").isArray()) {
-                collect(rule.path("children"), fields, skipped, keys, targets, depth + 1);
+                collect(rule.path("children"), fields, skipped, keys, targets, depth + 1, review);
                 continue;
             }
             if (key.isBlank()) continue;
-            var field = field(rule, key, label, type, props);
+            var field = field(rule, key, label, type, props, review);
             if (field != null) fields.add(field);
             else if (!label.isBlank()) skipped.add(label);
         }
@@ -151,13 +160,14 @@ public final class WorkflowFormFields {
         return value.isString() ? !value.asString().isBlank() : value.asBoolean(true);
     }
 
-    private static Field field(JsonNode rule, String key, String label, String type, JsonNode props) {
+    private static Field field(JsonNode rule, String key, String label, String type, JsonNode props, boolean review) {
         if (!key.matches("[a-zA-Z][a-zA-Z0-9_]{0,79}") || RESERVED.contains(key)
                 || label.isBlank() || label.length() > 80) return null;
         String subtype = props.path("type").asString("");
         // 设计器也会将数字框保存为 input + props.type=number，统一沿用 inputNumber 的步长限制和数值校验。
         String control = "input".equals(type) && "number".equals(subtype) ? "inputNumber" : type;
         String kind = switch (control) {
+            case "upload", "fileUpload", "FileUpload" -> review ? "attachment" : "";
             case "input" -> Set.of("", "text", "textarea").contains(subtype) ? "text" : "";
             case "inputNumber" -> !active(props.path("stepStrictly")) ? "number" : "";
             case "datePicker" -> Set.of("", "date").contains(subtype)

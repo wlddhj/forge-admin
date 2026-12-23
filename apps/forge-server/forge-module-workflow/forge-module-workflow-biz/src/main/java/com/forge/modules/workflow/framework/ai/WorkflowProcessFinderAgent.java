@@ -1,12 +1,9 @@
 package com.forge.modules.workflow.framework.ai;
 
 import com.forge.common.exception.BusinessException;
-import com.forge.common.utils.UserContext;
-import com.forge.framework.tenant.core.context.TenantContextHolder;
 import com.forge.modules.ai.agent.tools.ToolExecutionContext;
 import com.forge.modules.ai.api.agent.AgentDefinition;
 import com.forge.modules.ai.api.agent.AgentRunResult.ToolObservation;
-import org.springframework.security.concurrent.DelegatingSecurityContextRunnable;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,26 +53,7 @@ public class WorkflowProcessFinderAgent implements AgentDefinition<WorkflowProce
     /** 图节点可能运行在其他线程。只在复核时恢复请求的业务租户、工作流角色及菜单权限，调用模型前归还线程。 */
     @Override
     public RunGuard guard(Facts facts) {
-        var tenant = TenantContextHolder.getTenantId();
-        var applicant = UserContext.get();
-        var check = new DelegatingSecurityContextRunnable(() -> {
-            var previousTenant = TenantContextHolder.getTenantId();
-            boolean ignored = TenantContextHolder.isIgnore();
-            var previousUser = UserContext.get();
-            try {
-                TenantContextHolder.setIgnore(false);
-                TenantContextHolder.setTenantId(tenant);
-                UserContext.set(applicant);
-                facts.recheck().run();
-            } finally {
-                TenantContextHolder.clear();
-                if (previousTenant != null) TenantContextHolder.setTenantId(previousTenant);
-                if (ignored) TenantContextHolder.setIgnore(true);
-                if (previousUser == null) UserContext.clear();
-                else UserContext.set(previousUser);
-            }
-        });
-        return new RunGuard(id -> {}, check);
+        return WorkflowAgentGuard.beforeModel(facts.recheck());
     }
 
     @Override

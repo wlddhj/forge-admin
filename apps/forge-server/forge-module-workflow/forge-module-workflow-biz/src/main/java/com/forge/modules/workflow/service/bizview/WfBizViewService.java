@@ -7,6 +7,7 @@ import com.forge.common.exception.BusinessException;
 import com.forge.modules.system.dto.attachment.AttachmentResponse;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import jakarta.annotation.PostConstruct;
@@ -59,6 +60,15 @@ public class WfBizViewService {
         }
         WfBizViewProvider provider = providerMap.get(businessKey.substring(0, separator));
         return provider != null && provider.canOpenApprovalEntry(businessKey.substring(separator + 1), instanceId);
+    }
+
+    /** 从已核验的待办绑定读取业务摘要。每次都复核单据权限，不加载附件、预览或变量快照。 */
+    public List<WfBizViewField> reviewFields(String businessKey, Long instanceId) {
+        if (!canOpenApprovalEntry(businessKey, instanceId)) return List.of();
+        int separator = businessKey.indexOf(':');
+        var provider = providerMap.get(businessKey.substring(0, separator));
+        var data = provider.getBizView(businessKey.substring(separator + 1), instanceId);
+        return data == null || data.getFields() == null ? List.of() : data.getFields();
     }
 
     public void validateExternalBusinessKey(String businessKey) {

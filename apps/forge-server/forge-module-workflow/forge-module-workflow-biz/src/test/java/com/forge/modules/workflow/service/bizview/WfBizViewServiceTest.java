@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,6 +45,11 @@ class WfBizViewServiceTest {
         byte[] preview = new byte[]{1, 2, 3};
         boolean throwOnView = false;
         Long boundInstance = 100L;
+
+        @Override
+        public boolean canOpenApprovalEntry(String bizId, Long instanceId) {
+            return "5".equals(bizId) && instanceId.equals(boundInstance);
+        }
 
         @Override
         public String bizType() {
@@ -79,6 +85,19 @@ class WfBizViewServiceTest {
         instance.setCreateId("1");
         instance.setBusinessKey("demo:5");
         when(queryService.getInstance(100L)).thenReturn(instance);
+    }
+
+    @Test
+    @DisplayName("审核只取已授权且仍绑定的业务字段，不加载附件，撤权后不再读单据")
+    void reviewRequiresLiveBindingAndNeverLoadsAttachments() {
+        provider.data.setAttachmentRef(new WfBizViewAttachmentRef("demo", 5L));
+        assertEquals(provider.data.getFields(), service.reviewFields("demo:5", 100L));
+        provider.boundInstance = 101L;
+        provider.throwOnView = true;
+        assertTrue(service.reviewFields("demo:5", 100L).isEmpty());
+        assertTrue(service.reviewFields("demo:6", 101L).isEmpty());
+        assertTrue(service.reviewFields("unknown:5", 100L).isEmpty());
+        verifyNoInteractions(sysAttachmentService, queryService);
     }
 
     @Test

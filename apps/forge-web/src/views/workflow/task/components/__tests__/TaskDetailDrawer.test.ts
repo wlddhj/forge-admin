@@ -10,13 +10,17 @@ const instance = vi.hoisted(() => ({
 }))
 const definition = vi.hoisted(() => ({ getUserTaskNodes: vi.fn(), getById: vi.fn(), getXml: vi.fn() }))
 const form = vi.hoisted(() => ({ getById: vi.fn() }))
+const permissions = vi.hoisted(() => vi.fn(() => false))
+const review = vi.hoisted(() => ({ inspect: vi.fn(), check: vi.fn() }))
+vi.mock('@/api/workflow/form-review', () => ({ formReviewApi: review }))
+vi.mock('@/stores/user', () => ({ useUserStore: () => ({ tenantId: 1, userInfo: { userId: 2 } }) }))
 vi.mock('@/api/workflow/task', () => ({ taskApi: task }))
 vi.mock('@/api/workflow/process-instance', () => ({ processInstanceApi: instance }))
 vi.mock('@/api/workflow/process-definition', () => ({ processDefinitionApi: definition }))
 vi.mock('@/api/workflow/form', () => ({ formApi: form }))
 vi.mock('@/api/system', () => ({ saveAttachmentById: vi.fn(), getUserList: vi.fn() }))
-vi.mock('@/directives/permission', () => ({ hasPermission: () => false }))
-vi.mock('@/utils/formCreate', () => ({ decodeFieldsDisabled: vi.fn() }))
+vi.mock('@/directives/permission', () => ({ hasPermission: permissions }))
+vi.mock('@/utils/formCreate', () => ({ decodeFieldsDisabled: () => [{ field: 'title', type: 'input' }] }))
 
 const currentTask = { id: '19', name: '经理审批', assignedToMe: true, processInstanceId: '12' }
 const currentInstance = { id: '12', businessKey: 'project:42', processDefinitionId: '7' }
@@ -50,6 +54,43 @@ beforeEach(() => {
 afterEach(() => { ElMessage.closeAll() })
 
 describe('从审批编号进入任务抽屉', () => {
+  it.each([
+    { assignedToMe: true, visible: true },
+    { assignedToMe: false, visible: false }
+  ])('普通流程表单仅在本人待办出现审核入口 $assignedToMe', async ({ assignedToMe, visible }) => {
+    permissions.mockReturnValue(true)
+    task.getById.mockResolvedValue({ ...currentTask, assignedToMe })
+    instance.getById.mockResolvedValue({ ...currentInstance, formType: 10, formId: '99' })
+    form.getById.mockResolvedValue({ conf: '{}', fields: '[{"field":"title","type":"input"}]' })
+    const wrapper = mount(TaskDetailDrawer, { props: { initialTaskId: '19' }, global: globalOptions })
+    await flushPromises()
+    expect(wrapper.find('.review-heading').exists()).toBe(visible)
+    expect(review.inspect).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('业务摘要可读时按需展开审核，采用仅改变本地意见，仍需手工办理', async () => {
+    permissions.mockReturnValue(true)
+    instance.getById.mockResolvedValue({ ...currentInstance, formType: 20 })
+    instance.getBizView.mockResolvedValue({ available: true })
+    review.inspect.mockResolvedValue({
+      version: 'v1', fields: [{ slot: 1, label: '立项日期', value: '2026-12-20', selectable: true }],
+      findings: [{ text: '请核对日期。', slots: [1] }], summarySlots: [], questions: [], opinion: '请核对日期。'
+    })
+    review.check.mockResolvedValue(true)
+    const wrapper = render()
+    await flushPromises()
+    expect(review.inspect).not.toHaveBeenCalled()
+    await wrapper.get('textarea').setValue('已有意见')
+    await wrapper.get('.review-heading').trigger('click')
+    await flushPromises()
+    await wrapper.get('.draft button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('textarea').element.value).toBe('已有意见\n请核对日期。')
+    expect(task.approve).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it.each([
     [390, '100%'],
     [1366, 'min(800px, 100%)'],
@@ -108,6 +149,7 @@ describe('从审批编号进入任务抽屉', () => {
     await flushPromises()
     expect(instance.getBizView).toHaveBeenCalledWith('12')
     expect(form.getById).not.toHaveBeenCalled()
+    expect(wrapper.find('.review-heading').exists()).toBe(false)
     expect(definition.getById).not.toHaveBeenCalled()
     expect(wrapper.find('.action-buttons').exists()).toBe(true)
     wrapper.unmount()
