@@ -1,5 +1,5 @@
 <template>
-  <!-- 审批详情与处理任务共用分栏边界，手机端打开预览时保留全屏详情。 -->
+  <!-- 审批详情独立控制宽度，预览单据时仍保持原宽，手机端全屏。 -->
   <el-drawer
     class="workflow-approval-drawer instance-detail-drawer"
     :model-value="modelValue"

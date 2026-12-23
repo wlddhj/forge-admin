@@ -50,14 +50,18 @@ beforeEach(() => {
 afterEach(() => { ElMessage.closeAll() })
 
 describe('从审批编号进入任务抽屉', () => {
-  it('手机处理任务使用全屏抽屉', async () => {
-    vi.stubGlobal('innerWidth', 390)
+  it.each([
+    [390, '100%'],
+    [1366, 'min(800px, 100%)'],
+    [1920, 'min(800px, 100%)']
+  ] as const)('处理任务在 %ipx 窗口保持 %s 宽度', async (width, size) => {
+    vi.stubGlobal('innerWidth', width)
     try {
       const wrapper = render()
       await flushPromises()
       const drawer = wrapper.get('.workflow-approval-drawer')
       expect(drawer.attributes('title')).toBe('处理任务')
-      expect(drawer.attributes('size')).toBe('100%')
+      expect(drawer.attributes('size')).toBe(size)
       wrapper.unmount()
     } finally {
       vi.unstubAllGlobals()

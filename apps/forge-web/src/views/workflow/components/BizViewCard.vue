@@ -1,5 +1,5 @@
 <template>
-  <el-card shadow="never" class="bizview-card" :class="{ 'bizview-card--preview-open': previewVisible && !isMobile }">
+  <el-card shadow="never" class="bizview-card">
     <template #header>
       <div class="card-header">
         <span>业务单据</span>
@@ -39,6 +39,7 @@
       </div>
     </div>
 
+    <!-- 预览独立覆盖在审批抽屉上方，空间不足时允许重叠，保持审批表单原宽。 -->
     <BizPreviewDrawer v-if="preview" v-model="previewVisible" :instance-id="instanceId" :preview="preview" />
   </el-card>
 </template>
@@ -137,10 +138,5 @@ const formatSize = (size: number | null | undefined): string => {
 .attachment-size {
   color: var(--el-text-color-secondary);
   flex-shrink: 0;
-}
-
-/* 仅在宽屏预览时收窄右侧抽屉。手机保持审批表单原宽，关闭预览即可继续填写。 */
-:global(.el-drawer.workflow-approval-drawer:has(.bizview-card--preview-open)) {
-  width: 50% !important;
 }
 </style>

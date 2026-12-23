@@ -46,11 +46,12 @@ vi.mock('@/api/workflow/process-instance', () => ({
 }))
 
 describe('业务单据只读展示', () => {
-  it('宽屏单据从左侧半屏打开，预览时允许操作右侧表单，关闭后恢复布局', async () => {
+  it('宽屏单据从左侧半屏打开，预览开关不改变右侧业务卡片布局', async () => {
     const wrapper = mount(BizViewCard, {
       props: { instanceId: '101', data: { available: true, previewEnabled: true, title: '合同' } },
       global: { plugins: [ElementPlus], stubs: { teleport: true } }
     })
+    const initialClasses = wrapper.classes()
     await wrapper.get('.card-header button').trigger('click')
     await flushPromises()
     expect(processInstanceApi.getBizPreview).toHaveBeenCalledWith('101', expect.any(AbortSignal))
@@ -59,21 +60,26 @@ describe('业务单据只读展示', () => {
       modelValue: true, direction: 'ltr', size: '50%', modal: false, modalPenetrable: true
     })
     expect(wrapper.get('iframe').attributes('src')).toMatch(/^blob:.*#toolbar=0&navpanes=0&view=FitH$/)
-    expect(wrapper.classes()).toContain('bizview-card--preview-open')
+    expect(wrapper.classes()).toEqual(initialClasses)
     drawer.vm.$emit('update:modelValue', false)
     await flushPromises()
-    expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
+    expect(wrapper.classes()).toEqual(initialClasses)
+    expect(drawer.props('modelValue')).toBe(false)
     wrapper.unmount()
   })
 
-  it('手机审批详情使用全屏抽屉', () => {
-    vi.stubGlobal('innerWidth', 375)
+  it.each([
+    [375, '100%'],
+    [1366, 'min(900px, 100%)'],
+    [1920, 'min(900px, 100%)']
+  ] as const)('审批详情在 %ipx 窗口保持 %s 宽度', (width, size) => {
+    vi.stubGlobal('innerWidth', width)
     try {
       const wrapper = mount(InstanceDetailDrawer, {
         props: { modelValue: true, instanceId: '101', title: '审批详情', readOnly: true },
         global: { plugins: [ElementPlus], stubs: { teleport: true, InstanceDetail: true } }
       })
-      expect(wrapper.getComponent({ name: 'ElDrawer' }).props()).toMatchObject({ title: '审批详情', size: '100%' })
+      expect(wrapper.getComponent({ name: 'ElDrawer' }).props()).toMatchObject({ title: '审批详情', size })
       wrapper.unmount()
     } finally {
       vi.unstubAllGlobals()

@@ -49,7 +49,7 @@ async function open(data: BizViewData, stubTeleport = true) {
 }
 
 describe('工作流单据预览', () => {
-  it.each([projectView, contractView])('手机端 $bizType 全屏预览，跨过 768px 断点恢复分屏且不重新请求', async data => {
+  it.each([projectView, contractView])('手机端 $bizType 全屏预览，跨过 768px 断点切换到左半屏且不重新请求', async data => {
     vi.stubGlobal('innerWidth', 390)
     project.preview.mockResolvedValue(record)
     api.downloadBizAttachment.mockResolvedValue(documentBlob())
@@ -58,17 +58,17 @@ describe('工作流单据预览', () => {
     const wrapper = await open(data, false)
     const drawer = wrapper.getComponent({ name: 'ElDrawer' })
     expect(drawer.props()).toMatchObject({ size: '100%', modalPenetrable: false, lockScroll: true })
-    expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
+    const initialClasses = wrapper.classes()
 
     vi.stubGlobal('innerWidth', 768)
     window.dispatchEvent(new Event('resize'))
     await vi.waitFor(() => expect(drawer.props()).toMatchObject({ size: '50%', modal: false, modalPenetrable: true }))
-    expect(wrapper.classes()).toContain('bizview-card--preview-open')
+    expect(wrapper.classes()).toEqual(initialClasses)
 
     vi.stubGlobal('innerWidth', 767)
     window.dispatchEvent(new Event('resize'))
     await vi.waitFor(() => expect(drawer.props('size')).toBe('100%'))
-    expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
+    expect(wrapper.classes()).toEqual(initialClasses)
     expect(data.bizType === 'project' ? project.preview : api.downloadBizAttachment).toHaveBeenCalledOnce()
   })
 
@@ -133,7 +133,7 @@ describe('工作流单据预览', () => {
     finish(record)
     await flushPromises()
     expect(wrapper.findComponent(ProjectDetail).exists()).toBe(false)
-    expect(wrapper.classes()).not.toContain('bizview-card--preview-open')
+    expect(wrapper.findComponent({ name: 'ElDrawer' }).exists()).toBe(false)
   })
 
   it('合同只展示指定的归档 PDF，忽略其他附件及摘要，关闭后释放文件', async () => {

@@ -1,5 +1,5 @@
 <template>
-  <!-- 仅宽屏单据预览时允许分栏，手机端办理表单始终占满视口。 -->
+  <!-- 办理表单独立控制宽度，预览单据时仍保持原宽，手机端全屏。 -->
   <el-drawer
     v-model="visible"
     class="workflow-approval-drawer"
