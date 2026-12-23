@@ -301,59 +301,18 @@ forge-admin 是一款现代化的企业级后台管理解决方案，采用前�
 
 ## 技术栈
 
-### 后端
+| 类别 | 技术 |
+|------|------|
+| 后端 | Java 21、Spring Boot 4、Spring Security（含 OAuth2 授权服务器）、MyBatis Plus、MySQL、Redis |
+| 工作流 | FlowLong |
+| AI | Spring AI、LangGraph4j、Apache Tika；支持 DeepSeek、Qwen、GLM、ERNIE |
+| 管理端 | Vue 3、TypeScript、Element Plus、vxe-table、Pinia、Vite |
+| 大屏 | goView、VChart |
+| 小程序 | uni-app |
+| 打印 | vue-plugin-hiprint |
+| 其他 | Quartz、springdoc（Swagger UI）、JustAuth、jasypt、easy-trans |
 
-- Java 21
-- Spring Boot 4.1.2（Spring Framework 7 / Security 7 / Tomcat 11）
-- Spring AI 2.0.2（LLM 对话/文档解析/摘要，官方 OpenAI Java SDK 传输）
-- MyBatis Plus 3.5.18.1
-- MySQL 8.0+
-- Redis 6.0+
-- JWT 认证（Redis 用户上下文缓存：命中路径零 DB 查询，权限变更即时失效）
-- MyBatis Plus TenantLineInnerInterceptor（多租户）
-- Spring Authorization Server 7（并入 Spring Security 7，OAuth2/OIDC）
-- JustAuth（第三方登录）
-- springdoc-openapi 3.2（Swagger UI）
-- Jackson 3（tools.jackson，Long→字符串/时间戳序列化自定义）
-- Quartz 定时任务
-- FlowLong 1.2.7（国产工作流引擎）
-- JSqlParser 4.9（SQL 解析与 AST 校验）
-- jasypt-spring-boot-starter（配置文件加密）
-- easy-trans（数据翻译框架，注解替代手动查询翻译字段）
-- AES-256-GCM + BCrypt（数据加密与密码哈希）
-
-### 前端
-
-- Vue 3.4
-- TypeScript 5.3
-- Element Plus 2.4
-- vxe-table 4.9（强大表格组件）
-- vxe-pc-ui 4.6
-- Pinia 2.1
-- Vite 5.0
-- vue-plugin-hiprint 0.0.58-fix（打印模板设计器）+ jQuery（hiprint 内部依赖，仅打印路由按需加载，不污染全局）+ lodash-es + min-dash
-
-### 大屏编辑器
-
-- goView 1.3.2（基于 VChart 的拖拽式大屏编辑器）
-- VChart 2.0（图表渲染引擎）
-- 通过 iframe 嵌入到 forge-web，组件编辑、自动保存草稿
-
-### 移动端（小程序）
-
-- uni-app + Vue 3
-- 微信小程序授权登录
-- Pinia 状态管理
-- 独立的 app_user 用户表
-
-### AI 能力（Java 原生）
-
-- Spring AI 2.0.2（OpenAI 兼容协议直连上游，官方 OpenAI Java SDK + OkHttp 传输）
-- LangGraph4j 1.9.2（Agent 编排：工具循环/审批中断/检查点恢复/多 Agent 团队协作）
-- 多模型支持：DeepSeek、Qwen（通义）、GLM（智谱）、ERNIE（百度千帆 v2）
-- 文档解析：Apache Tika（PDF、DOCX、TXT）
-- SSE 流式响应（模型实例按 ai_model_config 表配置指纹缓存）
-- 非流式调用主模型失败自动切换同类型备用模型（可配置开关）
+含版本号的明细见[架构说明](./docs-base/guide/architecture.md)。
 
 ## 快速开始
 
