@@ -71,7 +71,7 @@ class SpringAiLlmClientDecisionTest {
                 sysConfigService, aiModuleConfig, executor, executor,
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(), aiModuleConfig),
                 com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient, mock(CostMeter.class));
-        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
+        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("true");
     }
 
     private OpenAiChatModelFactory modelFactory() {

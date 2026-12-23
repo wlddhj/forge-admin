@@ -84,6 +84,13 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
         }
     }
 
+    // config_value 由各类型共用，只有布尔配置限制为两个小写字符串。
+    private static void validateConfigValue(String type, String value) {
+        if ("boolean".equalsIgnoreCase(StrUtil.trim(type)) && !"true".equals(value) && !"false".equals(value)) {
+            throw new BusinessException(400, "布尔配置值只能是 true 或 false");
+        }
+    }
+
     @Override
     public Page<ConfigResponse> pageConfigs(ConfigQueryRequest request) {
         Page<SysConfig> page = new Page<>(request.getPageNum(), request.getPageSize());
@@ -147,9 +154,16 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     @CacheEvict(value = "sysConfig", key = "#configKey")
     public boolean updateValueByKey(String configKey, String configValue) {
         requireGenericKey(configKey);
-        return lambdaUpdate()
+        // 按键写入时调用方不传类型，锁住原记录，防止校验后被并发切换类型。
+        SysConfig config = lambdaQuery().select(SysConfig::getId, SysConfig::getConfigType)
                 .eq(SysConfig::getConfigKey, configKey)
                 .ne(SysConfig::getConfigKey, BUSINESS_AI_ENTRY)
+                .last("FOR UPDATE").one();
+        if (config == null) {
+            return false;
+        }
+        validateConfigValue(config.getConfigType(), configValue);
+        return lambdaUpdate().eq(SysConfig::getId, config.getId())
                 .set(SysConfig::getConfigValue, configValue)
                 .update();
     }
@@ -159,6 +173,7 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
     @CacheEvict(value = "sysConfig", allEntries = true)
     public void addConfig(ConfigRequest request) {
         requireGenericKey(request.getConfigKey());
+        validateConfigValue(request.getConfigType(), request.getConfigValue());
         if (lambdaQuery().eq(SysConfig::getConfigKey, request.getConfigKey()).exists()) {
             throw new BusinessException(400, "配置键已存在");
         }
@@ -175,13 +190,17 @@ public class SysConfigServiceImpl extends ServiceImpl<SysConfigMapper, SysConfig
             @CacheEvict(value = "sysConfig", allEntries = true)
     })
     public void updateConfig(ConfigRequest request) {
-        SysConfig config = getById(request.getId());
+        // 同一事务内按锁定的原键和类型校验，避免并发按键写入时类型发生变化。
+        SysConfig config = lambdaQuery().eq(SysConfig::getId, request.getId()).last("FOR UPDATE").one();
         if (config == null) {
             throw new BusinessException(404, "配置不存在");
         }
 
         requireGenericKey(config.getConfigKey());
         requireGenericKey(request.getConfigKey());
+        // 显式传 null 时 MyBatis-Plus 不更新类型，仍按原类型校验。
+        String type = request.getConfigType() == null ? config.getConfigType() : request.getConfigType();
+        validateConfigValue(type, request.getConfigValue());
         if (!config.getConfigKey().equals(request.getConfigKey())) {
             if (lambdaQuery().eq(SysConfig::getConfigKey, request.getConfigKey()).exists()) {
                 throw new BusinessException(400, "配置键已存在");

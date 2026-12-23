@@ -73,7 +73,7 @@ class BusinessAiEntryIntegrationTest {
         tenants.setEnable(true);
         tenants.setIgnoreTables(Set.of("sys_config", "ai_model_config"));
         db.execute("""
-                CREATE TABLE sys_config(id bigint primary key, config_key varchar(100) unique, config_value varchar(500),
+                CREATE TABLE sys_config(id bigint auto_increment primary key, config_key varchar(100) unique, config_value varchar(500),
                   config_name varchar(100), config_group varchar(50), config_type varchar(50), remark varchar(255),
                   is_system tinyint default 1, status tinyint default 1, deleted tinyint default 0,
                   create_time datetime, update_time datetime)
@@ -193,6 +193,38 @@ class BusinessAiEntryIntegrationTest {
 
         query.setConfigKey("regular");
         assertEquals("text", settings.pageConfigs(query).getRecords().getFirst().getConfigValue());
+    }
+
+    @Test
+    void genericBooleanSettingsRequireCanonicalValuesAcrossWritePaths() {
+        var request = new ConfigRequest();
+        request.setConfigName("模型故障转移");
+        request.setConfigKey("ai.model.fallback-enabled");
+        request.setConfigType("boolean");
+        request.setConfigValue("1");
+        assertEquals(400, assertThrows(BusinessException.class, () -> settings.addConfig(request)).getCode());
+        request.setConfigValue("true");
+        settings.addConfig(request);
+        String key = request.getConfigKey();
+        assertEquals("true", settings.getConfigValueByKey(key));
+
+        request.setId(db.queryForObject("SELECT id FROM sys_config WHERE config_key=?", Long.class, key));
+        request.setConfigValue("0");
+        assertThrows(BusinessException.class, () -> settings.updateConfig(request));
+        assertThrows(BusinessException.class, () -> settings.updateValueByKey(key, "0"));
+        assertEquals("true", settings.getConfigValueByKey(key));
+        request.setConfigValue("false");
+        settings.updateConfig(request);
+        assertEquals("false", settings.getConfigDetail(request.getId()).getConfigValue());
+        assertTrue(settings.updateValueByKey(key, "true"));
+
+        // 数字配置仍可保存 0 和 1，按键写入使用变更后的类型。
+        request.setConfigType("number");
+        request.setConfigValue("0");
+        settings.updateConfig(request);
+        assertEquals("0", settings.getConfigValueByKey(key));
+        assertTrue(settings.updateValueByKey(key, "1"));
+        assertEquals("1", settings.getConfigValueByKey(key));
     }
 
     @Test

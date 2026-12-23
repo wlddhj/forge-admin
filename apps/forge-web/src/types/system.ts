@@ -323,11 +323,12 @@ export interface ConfigQuery {
   status?: number
 }
 
-// 系统配置请求
+/** 系统配置新增、编辑请求。 */
 export interface ConfigRequest {
   id?: number
   configName: string
   configKey: string
+  /** 各类型均提交字符串，布尔值固定为 'true' 或 'false'。 */
   configValue?: string
   configType?: string
   configGroup?: string

@@ -21,9 +21,18 @@ public interface SysConfigService {
     Page<ConfigResponse> pageConfigs(ConfigQueryRequest request);
     List<String> listGroups();
     ConfigResponse getConfigDetail(Long id);
+
+    /** 读取已启用的普通配置。布尔值为字符串 true 或 false，未命中时返回 null。 */
     String getConfigValueByKey(String configKey);
+
+    /** 按现有类型更新配置值，键不存在时返回 false。布尔值仅允许字符串 true 或 false。 */
     boolean updateValueByKey(String configKey, String configValue);
+
+    /** 新增普通配置，布尔值不符合约定时拒绝写入。 */
     void addConfig(ConfigRequest request);
+
+    /** 按 ID 编辑普通配置，切换类型时按新类型校验配置值。 */
     void updateConfig(ConfigRequest request);
+
     void deleteConfigs(List<Long> ids);
 }

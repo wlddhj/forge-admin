@@ -74,7 +74,7 @@ class FailoverRaceTest {
                 new ObjectMapper(), modelConfigMapper,
                 sysConfigService, aiModuleConfig, executor, executor, healthCache,
                 com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient, mock(CostMeter.class));
-        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
+        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("true");
     }
 
     @AfterEach

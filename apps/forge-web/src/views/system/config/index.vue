@@ -26,7 +26,7 @@
         <span class="title">系统配置</span>
         <div class="actions">
           <MobileSearchButton :badge-count="activeConditionsCount" @click="searchDrawerVisible = true" />
-          <el-button type="primary" @click="handleAdd">
+          <el-button v-permission="'system:config:add'" type="primary" @click="handleAdd">
             <el-icon><Plus /></el-icon>
           </el-button>
         </div>
@@ -85,21 +85,30 @@
         <!-- 序号列（桌面端） -->
         <vxe-column v-if="!isMobile" type="seq" title="序号" width="60" />
 
-        <!-- 移动端省略配置值列，将业务 AI 手动状态放到名称旁。 -->
-        <vxe-column field="configName" title="配置名称" :width="isMobile ? 170 : 150">
+        <!-- 移动端省略配置值列，将布尔状态放到名称旁。 -->
+        <vxe-column field="configName" title="配置名称" :width="isMobile ? 184 : 150">
           <template #default="{ row }">
-            {{ row.configName }}
-            <BusinessAiEntryStatus v-if="isMobile && row.configKey === BUSINESS_AI_ENTRY" :value="row.configValue" />
+            <div v-if="isMobile && isBooleanConfig(row)" class="mobile-boolean-config">
+              <span class="config-name">{{ row.configName }}</span>
+              <ConfigBooleanValue :value="row.configValue" :show-ai-tip="row.configKey === BUSINESS_AI_ENTRY" />
+            </div>
+            <template v-else>{{ row.configName }}</template>
           </template>
         </vxe-column>
 
         <!-- 配置键 -->
-        <vxe-column field="configKey" title="配置键" width="220" />
+        <vxe-column field="configKey" title="配置键" :width="isMobile ? undefined : 220" min-width="78" />
+
+        <vxe-column field="configType" title="配置类型" :width="isMobile ? 80 : 90">
+          <template #default="{ row }">
+            <dict-value :dict-type="DICT_TYPE.SYS_CONFIG_TYPE" :value="row.configType" />
+          </template>
+        </vxe-column>
 
         <!-- 配置值（桌面端） -->
         <vxe-column v-if="!isMobile" field="configValue" title="配置值" min-width="150">
           <template #default="{ row }">
-            <BusinessAiEntryStatus v-if="row.configKey === BUSINESS_AI_ENTRY" :value="row.configValue" />
+            <ConfigBooleanValue v-if="isBooleanConfig(row)" :value="row.configValue" :show-ai-tip="row.configKey === BUSINESS_AI_ENTRY" />
             <template v-else>{{ row.configValue }}</template>
           </template>
         </vxe-column>
@@ -155,40 +164,7 @@
       </template>
     </MobileBottomActions>
 
-    <!-- 对话框 -->
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="500px" class="dialog-form-responsive">
-      <el-form ref="formRef" :model="formData" :rules="formRules" label-width="100px">
-        <el-form-item label="配置名称" prop="configName">
-          <el-input v-model="formData.configName" placeholder="请输入配置名称" />
-        </el-form-item>
-        <el-form-item label="配置键" prop="configKey">
-          <el-input v-model="formData.configKey" placeholder="请输入配置键" />
-        </el-form-item>
-        <el-form-item label="配置值">
-          <el-input v-model="formData.configValue" type="textarea" :rows="2" placeholder="请输入配置值" />
-        </el-form-item>
-        <el-form-item label="配置类型">
-          <el-select v-model="formData.configType" style="width: 100%">
-            <el-option
-              v-for="item in configTypeOptions"
-              :key="item.dictValue"
-              :label="item.dictLabel"
-              :value="item.dictValue"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="配置分组">
-          <el-input v-model="formData.configGroup" placeholder="请输入配置分组" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="formData.remark" type="textarea" :rows="2" placeholder="请输入备注" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitLoading" @click="handleSubmit">确定</el-button>
-      </template>
-    </el-dialog>
+    <ConfigFormDialog v-model="dialogVisible" :row="formRow" @success="refreshConfigs" />
   </div>
 </template>
 
@@ -196,28 +172,31 @@
 import { reactive, ref, computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import type { FormInstance, FormRules } from 'element-plus'
 import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
-import { getConfigList, getConfigGroups, addConfig, updateConfig, deleteConfig } from '@/api/system'
-import type { Config, ConfigRequest } from '@/types/system'
+import { getConfigList, getConfigGroups, deleteConfig } from '@/api/system'
+import type { Config } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { useResponsive } from '@/composables/useResponsive'
 import { useTableCurrentRow } from '@/composables/useTableCurrentRow'
 import { useTableHeight } from '@/composables/useTableHeight'
 import { useTableSeq } from '@/composables/useTableSeq'
-import { useDict } from '@/composables/useDict'
 import { DICT_TYPE } from '@/constants/dict'
 import { hasPermission } from '@/directives/permission'
-import BusinessAiEntryStatus from './components/BusinessAiEntryStatus.vue'
+import ConfigBooleanValue from './components/ConfigBooleanValue.vue'
+import ConfigFormDialog from './components/ConfigFormDialog.vue'
+import DictValue from '@/components/DictValue.vue'
 import MobileSearchDrawer from '@/components/MobileSearchDrawer.vue'
 import MobileSearchButton from '@/components/MobileSearchButton.vue'
 import MobileBottomActions from '@/components/MobileBottomActions.vue'
 
 const { isMobile } = useResponsive()
-const { dictData: configTypeOptions } = useDict(DICT_TYPE.SYS_CONFIG_TYPE)
 const BUSINESS_AI_ENTRY = 'ai.business.entry.enabled'
 const MODEL_CONFIG_PATH = '/ai/model'
 const router = useRouter()
+
+// 业务 AI 入口即使缺失类型也按手动开关展示，保留服务端的异常状态。
+const isBooleanConfig = (row: Config) => row.configType === 'boolean' || row.configKey === BUSINESS_AI_ENTRY
+
 // 跳转依赖当前账号的模型查询权限和已注册菜单，实际修改权限由模型配置页判断。
 const canOpenModelConfig = computed(() => hasPermission('ai:model:query')
   && router.getRoutes().some(route => route.path === MODEL_CONFIG_PATH))
@@ -269,15 +248,7 @@ const activeConditionsCount = computed(() => {
 })
 
 const dialogVisible = ref(false)
-const dialogTitle = ref('')
-const isEdit = ref(false)
-const submitLoading = ref(false)
-const formRef = ref<FormInstance>()
-const formData = reactive<ConfigRequest>({ configName: '', configKey: '', configValue: '', configType: 'text', configGroup: 'system', remark: '' })
-const formRules: FormRules = {
-  configName: [{ required: true, message: '请输入配置名称', trigger: 'blur' }],
-  configKey: [{ required: true, message: '请输入配置键', trigger: 'blur' }]
-}
+const formRow = ref<Config | null>(null)
 
 // 关联工具栏与表格
 onMounted(() => {
@@ -312,44 +283,52 @@ const handleResetFromDrawer = () => {
   handleReset()
 }
 
-const handleAdd = () => { closeMobileActions(); isEdit.value = false; dialogTitle.value = '新增配置'; Object.assign(formData, { id: undefined, configName: '', configKey: '', configValue: '', configType: 'text', configGroup: 'system', remark: '' }); dialogVisible.value = true }
+const handleAdd = () => {
+  closeMobileActions()
+  formRow.value = null
+  dialogVisible.value = true
+}
+
 const handleEdit = (row: Config) => {
   closeMobileActions()
-  isEdit.value = true; dialogTitle.value = '编辑配置'; Object.assign(formData, row); dialogVisible.value = true
+  formRow.value = row
+  dialogVisible.value = true
 }
-const handleSubmit = async () => {
-  if (!formRef.value) return
-  await formRef.value.validate()
-  submitLoading.value = true
-  try {
-    if (isEdit.value) {
-      await updateConfig({ id: formData.id, configName: formData.configName, configKey: formData.configKey, configValue: formData.configValue, configType: formData.configType, configGroup: formData.configGroup, remark: formData.remark })
-      ElMessage.success('更新成功')
-    } else {
-      await addConfig({ configName: formData.configName, configKey: formData.configKey, configValue: formData.configValue, configType: formData.configType, configGroup: formData.configGroup, remark: formData.remark })
-      ElMessage.success('新增成功')
-    }
-    dialogVisible.value = false
-    getList()
-    loadGroups()
-  } finally {
-    submitLoading.value = false
-  }
+
+// 新增、编辑或删除配置都可能改变搜索栏中的可选分组。
+const refreshConfigs = () => {
+  getList()
+  loadGroups()
 }
+
 const handleDelete = async (row: Config) => {
   try {
     await ElMessageBox.confirm(`确定删除配置 "${row.configName}"?`, '警告', { type: 'warning' })
     await deleteConfig([row.id])
     ElMessage.success('删除成功')
-    getList()
-    loadGroups()
+    refreshConfigs()
   } catch (e) {}
 }
 
-onMounted(() => { getList(); loadGroups() })
+onMounted(refreshConfigs)
 
 // 菜单开启页面缓存时，从模型配置返回需重读当前页的手动开关。
 onActivated(() => {
   if (tableData.value.some(row => row.configKey === BUSINESS_AI_ENTRY)) void getList()
 })
 </script>
+
+<style scoped lang="scss">
+.mobile-boolean-config {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+
+  // 较长的配置名称可省略，状态标签始终完整显示。
+  .config-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+</style>

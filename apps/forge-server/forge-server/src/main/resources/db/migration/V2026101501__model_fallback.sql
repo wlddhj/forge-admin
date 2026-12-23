@@ -7,4 +7,4 @@
 -- ========================================
 
 INSERT IGNORE INTO `sys_config` (`config_name`, `config_key`, `config_value`, `config_type`, `config_group`, `is_system`, `status`, `remark`) VALUES
-('AI模型故障转移开关', 'ai.model.fallback-enabled', '1', 'boolean', 'ai', 1, 1, '非流式调用主模型失败时自动切换同类型备用模型（0=关闭）');
+('AI模型故障转移开关', 'ai.model.fallback-enabled', 'true', 'boolean', 'ai', 1, 1, '开启后，非流式调用主模型失败时会自动切换到同类型的备用模型');

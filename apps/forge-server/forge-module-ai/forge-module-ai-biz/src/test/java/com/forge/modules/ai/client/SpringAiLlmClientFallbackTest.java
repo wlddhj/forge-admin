@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -55,7 +56,7 @@ class SpringAiLlmClientFallbackTest {
                 aiModuleConfig, java.util.concurrent.Executors.newFixedThreadPool(2), java.util.concurrent.Executors.newFixedThreadPool(2),
                 new ModelHealthCache(new com.forge.framework.localcache.LocalCaches(), aiModuleConfig),
                 com.forge.modules.ai.config.TestAiMetrics.noop(), streamClient, completionHttpClient, mock(CostMeter.class));
-        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("1");
+        lenient().when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("true");
     }
 
     private AiModelConfig model(Long id, String name) {
@@ -112,13 +113,14 @@ class SpringAiLlmClientFallbackTest {
 
     @Test
     void 开关关闭_失败直接返回主模型响应() {
-        when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("0");
+        when(sysConfigService.getConfigValueByKey("ai.model.fallback-enabled")).thenReturn("false");
         mockModelCall(primary, false);
 
         ChatResponse response = client.chat(request(), primary);
 
         assertThat(response.getSuccess()).isFalse();
         assertThat(response.getModelName()).isEqualTo("主模型");
+        verifyNoInteractions(modelConfigMapper);
     }
 
     @Test
