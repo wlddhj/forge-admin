@@ -104,5 +104,9 @@ export const DICT_TYPE = {
   AI_SKILL_STATE: 'ai_skill_state',
   AI_SKILL_ACTION: 'ai_skill_action',
   AI_AGENT_TODO_STATUS: 'ai_agent_todo_status',
-  AI_MODEL_TYPE: 'ai_model_type'
+  AI_MODEL_TYPE: 'ai_model_type',
+  /** 人工启停状态，0 停用，1 启用。 */
+  AI_MODEL_STATUS: 'ai_model_status',
+  /** 独立于人工启停的连接探测结果，0 未探测，1 正常，2 异常。 */
+  AI_MODEL_HEALTH_STATUS: 'ai_model_health_status'
 } as const

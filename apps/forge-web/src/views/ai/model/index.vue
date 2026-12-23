@@ -66,16 +66,16 @@
             <span v-else>-</span>
           </template>
         </vxe-column>
-        <vxe-column title="状态" width="90">
+        <!-- 人工启停与连接探测相互独立，未知值沿用停用和未探测的展示。 -->
+        <vxe-column field="status" title="状态" width="90">
           <template #default="{ row }">
-            <span>{{ row.status === 1 ? '启用' : '停用' }}</span>
+            <DictValue :dict-type="DICT_TYPE.AI_MODEL_STATUS" :value="row.status === 1 ? 1 : 0" />
           </template>
         </vxe-column>
-        <vxe-column title="连接" width="90">
+        <vxe-column field="healthStatus" title="连接" width="90">
           <template #default="{ row }">
-            <span v-if="row.healthStatus === 1">正常</span>
-            <span v-else-if="row.healthStatus === 2">异常</span>
-            <span v-else>未探测</span>
+            <DictValue :dict-type="DICT_TYPE.AI_MODEL_HEALTH_STATUS"
+              :value="[1, 2].includes(row.healthStatus) ? row.healthStatus : 0" />
           </template>
         </vxe-column>
         <vxe-column title="默认" width="80">
@@ -93,7 +93,10 @@
           <template #default="{ row }">
             <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click.stop="handleEdit(row)">编辑</el-button>
             <el-button v-permission="'ai:model:switch'" type="warning" link size="small" :disabled="row.isDefault === 1 || row.status !== 1 || row.modelType !== AI_MODEL_TYPE_TEXT" @click.stop="handleSetDefault(row)">设为默认</el-button>
-            <el-button v-permission="'ai:model:config'" type="primary" link size="small" @click.stop="handleChangeStatus(row)">{{ row.status === 1 ? '停用' : '启用' }}</el-button>
+            <el-button v-permission="'ai:model:config'" :type="row.status === 1 ? 'warning' : 'success'"
+              link size="small" @click.stop="handleChangeStatus(row)">
+              {{ row.status === 1 ? '停用' : '启用' }}
+            </el-button>
             <el-button v-permission="'ai:model:config'" type="success" link size="small" @click.stop="handleRefresh(row)">探测</el-button>
             <el-button v-permission="'ai:model:delete'" type="danger" link size="small" :disabled="row.isDefault === 1" @click.stop="handleDelete(row)">删除</el-button>
           </template>

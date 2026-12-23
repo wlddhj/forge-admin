@@ -2,6 +2,7 @@
 # 校验 AI 空库初始化、旧库升级、菜单分组、应用收藏、任务中心、评测中心及租户发布、成本账单与预算、事件和心跳、BOT 汇报授权与去重、长期记忆的回复来源、个人方法、经验贡献、个人助手、MCP 工具、在线服务超时、调用诊断和 Agent 调用的权限及数据保留。
 # 同时校验 6D 工具审批策略列、首次审批索引、字典以及历史待办的兼容性，6D+ 公开仓库免审批资格和 6D++ 认证核验默认关闭且升级幂等。
 # 7C-2 检查团队交接配置可空、存量默认关闭、重复升级保留分工规则。
+# 核对模型启停和连接标签在新库、重复升级后的文字和颜色。
 # 7B-2.1 检查自动化中心入口和类型字典。保留原菜单及套餐权限，重复升级不恢复已撤销的入口。
 # 7B-2 检查岗位和尝试的可空身份快照、MCP 调用去重及升级兼容性。
 # 7B-1 验证身份与调用预算的表、授权、历史数据及重复升级。
@@ -64,6 +65,8 @@ DELETE FROM sys_role_menu WHERE menu_id IN (SELECT id FROM sys_menu WHERE permis
 DELETE FROM sys_menu WHERE permission='ai:automation:query';
 DELETE FROM sys_dict_data WHERE dict_type='ai_automation_kind';
 DELETE FROM sys_dict_type WHERE dict_type='ai_automation_kind';
+DELETE FROM sys_dict_data WHERE dict_type IN ('ai_model_status', 'ai_model_health_status');
+DELETE FROM sys_dict_type WHERE dict_type IN ('ai_model_status', 'ai_model_health_status');
 ALTER TABLE ai_agent_config DROP COLUMN creation_template;
 ALTER TABLE ai_agent_team DROP COLUMN task_plan;
 INSERT INTO ai_agent_team(team_code,team_name,supervisor_prompt,tenant_id) VALUES('legacy-team','原团队','原调度规则',7);
@@ -162,6 +165,7 @@ sql agent_upgrade -e "INSERT INTO sys_role_menu (role_id,menu_id) SELECT 9903,id
 legacy_usage_id="$(sql agent_upgrade -e "SELECT id FROM sys_menu WHERE route_path='/ai/usage'")"
 cmp sql/upgrade-20261221-ai-automation-center.sql "$ai_migrations/V2026122101__ai_automation_center.sql"
 cmp sql/upgrade-20261221-ai-team-handoff.sql "$ai_migrations/V2026122102__ai_team_handoff.sql"
+cmp sql/upgrade-20261223-ai-model-status.sql "$ai_migrations/V2026122304__ai_model_status.sql"
 cmp sql/upgrade-20261220-ai-bot-github.sql "$ai_migrations/V2026122004__ai_bot_github.sql"
 cmp sql/upgrade-20261220-ai-bot-identity.sql "$ai_migrations/V2026122003__ai_bot_identity.sql"
 cmp sql/upgrade-20261220-ai-agent-creation.sql "$ai_migrations/V2026122002__ai_agent_creation.sql"
@@ -198,7 +202,7 @@ for pass in 1 2; do
         sql/upgrade-20261217-ai-evaluation-plus.sql sql/upgrade-20261217-ai-evaluation-release.sql \
         sql/upgrade-20261217-ai-cost-budget.sql sql/upgrade-20261217-ai-experience-plus.sql sql/upgrade-20261218-ai-personal-assistant.sql sql/upgrade-20261218-ai-mcp-tool.sql sql/upgrade-20261218-ai-mcp-service.sql sql/upgrade-20261218-ai-mcp-agent.sql sql/upgrade-20261218-ai-mcp-timeout.sql \
         sql/upgrade-20261218-ai-tool-approval.sql sql/upgrade-20261218-ai-mcp-public-read.sql sql/upgrade-20261218-ai-mcp-verification-auth.sql sql/upgrade-20261218-ai-mcp-trace.sql sql/upgrade-20261220-ai-chat-retry.sql sql/upgrade-20261220-ai-agent-creation.sql sql/upgrade-20261220-ai-bot-identity.sql sql/upgrade-20261220-ai-bot-github.sql sql/upgrade-20261221-ai-automation-center.sql \
-        sql/upgrade-20261221-ai-team-handoff.sql; do
+        sql/upgrade-20261221-ai-team-handoff.sql sql/upgrade-20261223-ai-model-status.sql; do
         sql agent_upgrade < "$script"
     done
 done
@@ -368,6 +372,8 @@ SQL
     assert_sql "$database" '1:1' "SELECT CONCAT(COUNT(*),':',MIN(r.role_id)) FROM sys_role_menu r JOIN sys_menu m ON r.menu_id=m.id WHERE m.route_path='/ai/automation-center' AND m.permission='ai:automation:query' AND m.component_path='/views/ai/automation-center/index'"
     assert_sql "$database" 0 "SELECT COUNT(*) FROM sys_tenant_package_menu p JOIN sys_menu m ON p.menu_id=m.id WHERE m.permission='ai:automation:query'"
     assert_sql "$database" 'AGENT,TEAM,BOT' "SELECT GROUP_CONCAT(dict_value ORDER BY dict_sort) FROM sys_dict_data WHERE dict_type='ai_automation_kind' AND deleted=0"
+    assert_sql "$database" '0:停用:info,1:启用:primary' "SELECT GROUP_CONCAT(CONCAT_WS(':',dict_value,dict_label,list_class) ORDER BY dict_value) FROM sys_dict_data WHERE dict_type='ai_model_status' AND status=1 AND deleted=0"
+    assert_sql "$database" '0:未探测:warning,1:正常:success,2:异常:danger' "SELECT GROUP_CONCAT(CONCAT_WS(':',dict_value,dict_label,list_class) ORDER BY dict_value) FROM sys_dict_data WHERE dict_type='ai_model_health_status' AND status=1 AND deleted=0"
     assert_sql "$database" 'AI 自动化中心,智能体管理,智能体团队,定时任务,BOT 巡检,MCP 工具' \
         "SELECT GROUP_CONCAT(menu_name ORDER BY sort_order) FROM sys_menu WHERE parent_id=(SELECT id FROM sys_menu WHERE route_path='/ai/automation')"
     assert_sql "$database" '310,357,350' "SELECT GROUP_CONCAT(id ORDER BY sort_order) FROM sys_menu WHERE parent_id=381"

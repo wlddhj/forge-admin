@@ -495,10 +495,12 @@ SELECT d.kind, d.label, d.val, d.seq, d.style, 1 FROM (
 );
 
 -- ========================================
--- AI 模型类型字典
+-- AI 模型类型、人工启停和连接探测字典
 -- ========================================
 INSERT INTO `sys_dict_type` (`dict_name`, `dict_type`, `status`, `is_system`, `remark`) VALUES
-('AI模型类型', 'ai_model_type', 1, 1, 'AI模型能力类型');
+('AI模型类型', 'ai_model_type', 1, 1, 'AI模型能力类型'),
+('AI模型启停状态', 'ai_model_status', 1, 1, '模型的人工启停状态'),
+('AI模型连接状态', 'ai_model_health_status', 1, 1, '模型的连接探测结果');
 INSERT INTO `sys_dict_data` (`dict_type`, `dict_label`, `dict_value`, `dict_sort`, `list_class`, `status`) VALUES
 ('ai_model_type', '文本生成',   'text',       1, 'primary', 1),
 ('ai_model_type', '多模态理解', 'multimodal', 2, 'success', 1),
@@ -507,7 +509,12 @@ INSERT INTO `sys_dict_data` (`dict_type`, `dict_label`, `dict_value`, `dict_sort
 ('ai_model_type', 'OCR',        'ocr',        5, 'info',    1),
 ('ai_model_type', '语音识别',   'asr',        6, 'primary', 1),
 ('ai_model_type', '语音合成',   'tts',        7, 'success', 1),
-('ai_model_type', '向量检索',   'embedding',  8, 'info',    1);
+('ai_model_type', '向量检索',   'embedding',  8, 'info',    1),
+('ai_model_status', '启用', '1', 1, 'primary', 1),
+('ai_model_status', '停用', '0', 2, 'info', 1),
+('ai_model_health_status', '正常', '1', 1, 'success', 1),
+('ai_model_health_status', '异常', '2', 2, 'danger', 1),
+('ai_model_health_status', '未探测', '0', 3, 'warning', 1);
 
 -- ========================================
 -- 初始化模型配置数据
