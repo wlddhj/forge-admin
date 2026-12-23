@@ -117,7 +117,14 @@ public class WfProcessInstanceServiceImpl implements WfProcessInstanceService {
             throw new BusinessException(404, "流程实例不存在");
         }
 
-        return processInstanceAssembler.convertToHisResponse(hisInstance);
+        ProcessInstanceResponse response = processInstanceAssembler.convertToHisResponse(hisInstance);
+        // 只在单条详情查询历史定义的表单元数据，旧版本缺失时保留申请快照，不借用新版本。
+        WfProcessExt ext = getProcessExtByProcessId(hisInstance.getProcessId());
+        if (ext != null) {
+            response.setFormType(ext.getFormType());
+            response.setFormId(ext.getFormId());
+        }
+        return response;
     }
 
     @Override

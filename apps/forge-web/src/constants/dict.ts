@@ -3,6 +3,9 @@
  * 统一维护所有数据字典类型
  */
 export const DICT_TYPE = {
+  /** 项目立项审批状态 */
+  DEMO_PROJECT_STATUS: 'demo_project_status',
+
   /** 用户状态：0=禁用 1=正常 */
   SYS_NORMAL_DISABLE: 'sys_normal_disable',
 

@@ -12,6 +12,9 @@ export interface ProjectItem {
   processInstanceId?: string
   /** 流程编号（发起回写） */
   processNo?: string
+  /** 列表查询时的当前节点和本人待办提示。 */
+  currentNodeName?: string
+  pendingForMe?: boolean
   approveStatus: 'APPROVING' | 'APPROVED' | 'REJECTED' | 'CANCELED'
   approveStatusName: string
   /** 审批完成时间（终态事件回写） */
@@ -29,12 +32,4 @@ export interface ProjectSubmitRequest {
   remark?: string
   /** 显式流程标题（可选，非空覆盖模型标题规则） */
   title?: string
-}
-
-/** 审批状态 → 标签颜色 */
-export const PROJECT_STATUS_TAG: Record<string, 'warning' | 'success' | 'danger' | 'info'> = {
-  APPROVING: 'warning',
-  APPROVED: 'success',
-  REJECTED: 'danger',
-  CANCELED: 'info'
 }

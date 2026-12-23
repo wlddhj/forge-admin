@@ -2,7 +2,8 @@
   <el-drawer
     v-model="visible"
     :title="isDoneTask ? '任务详情' : '处理任务'"
-    size="800px"
+    :size="isMobile ? '100%' : '800px'"
+    append-to-body
     direction="rtl"
     :before-close="handleClose"
   >
@@ -14,7 +15,8 @@
             <span>实例信息</span>
             <div>
               <el-button
-                v-if="isDoneTask"
+                v-if="isDoneTask && !approvalBusinessKey"
+                v-permission="'workflow:task:complete'"
                 type="warning"
                 size="small"
                 :loading="actionLoading"
@@ -94,7 +96,7 @@
       </el-card>
 
       <!-- 待办任务：审批表单 + 操作 -->
-      <el-card v-if="!isDoneTask" shadow="never" class="form-card">
+      <el-card v-if="taskInfo && !loading && !isDoneTask && (!approvalBusinessKey || instanceInfo)" shadow="never" class="form-card">
         <template #header>审批表单</template>
         <template v-if="showApplicationForm">
           <form-create
@@ -151,27 +153,27 @@
           </el-form-item>
         </el-form>
         <div class="action-buttons">
-          <el-button type="success" :loading="actionLoading" @click="handleApprove">
+          <el-button v-permission="'workflow:task:complete'" type="success" :loading="actionLoading" @click="handleApprove">
             <el-icon><Check /></el-icon>
             通过
           </el-button>
-          <el-button type="danger" :loading="actionLoading" @click="handleReject">
+          <el-button v-permission="'workflow:task:complete'" type="danger" :loading="actionLoading" @click="handleReject">
             <el-icon><Close /></el-icon>
             驳回
           </el-button>
-          <el-button type="warning" :loading="actionLoading" @click="delegateDialogVisible = true">
+          <el-button v-permission="'workflow:task:delegate'" type="warning" :loading="actionLoading" @click="delegateDialogVisible = true">
             <el-icon><User /></el-icon>
             委派
           </el-button>
-          <el-button type="warning" :loading="actionLoading" @click="transferDialogVisible = true">
+          <el-button v-permission="'workflow:task:transfer'" type="warning" :loading="actionLoading" @click="transferDialogVisible = true">
             <el-icon><Right /></el-icon>
             转办
           </el-button>
-          <el-button type="info" :loading="actionLoading" @click="handleReturn">
+          <el-button v-permission="'workflow:task:return'" type="info" :loading="actionLoading" @click="handleReturn">
             <el-icon><Back /></el-icon>
             退回
           </el-button>
-          <el-button :loading="actionLoading" @click="copyDialogVisible = true">
+          <el-button v-permission="'workflow:task:complete'" :loading="actionLoading" @click="copyDialogVisible = true">
             <el-icon><DocumentCopy /></el-icon>
             抄送
           </el-button>
@@ -392,6 +394,8 @@
     <SignCreateDialog
       v-model="signCreateDialogVisible"
       :task-id="taskId"
+      :approval-business-key="approvalBusinessKey"
+      @failed="recheckApproval"
       @success="handleSignChanged"
     />
 
@@ -399,6 +403,8 @@
     <SignDeleteDialog
       v-model="signDeleteDialogVisible"
       :task-id="taskId"
+      :approval-business-key="approvalBusinessKey"
+      @failed="recheckApproval"
       @success="handleSignChanged"
     />
   </el-drawer>
@@ -406,15 +412,16 @@
 
 <script setup lang="ts">
 import { saveAttachmentById } from '@/api/system'
-import { ref, reactive, computed, nextTick } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Paperclip } from '@element-plus/icons-vue'
+import { hasPermission } from '@/directives/permission'
 import { taskApi } from '@/api/workflow/task'
 import { processInstanceApi } from '@/api/workflow/process-instance'
 import { processDefinitionApi } from '@/api/workflow/process-definition'
 import { formApi } from '@/api/workflow/form'
 import { getUserList } from '@/api/system'
-import type { TaskInfo, ApprovalComment, ProcessInstance, ReturnNode, UserTaskNode, ApprovalNode, BizViewData } from '@/types/workflow'
+import type { TaskInfo, ApprovalComment, ProcessInstance, ReturnNode, UserTaskNode, BizViewData } from '@/types/workflow'
 import type { User } from '@/types/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { decodeFieldsDisabled } from '@/utils/formCreate'
@@ -430,7 +437,15 @@ const { isMobile } = useResponsive()
 
 const visible = defineModel<boolean>('visible', { default: false })
 
+/** 业务入口每次办理挂载独立的抽屉。工作流页面仍可通过 open(id) 打开待办、已办。 */
+const props = defineProps<{
+  initialTaskId?: string
+  expectedInstanceId?: string
+  approvalBusinessKey?: string
+}>()
+
 const emit = defineEmits<{
+  (e: 'stale'): void
   (e: 'success'): void
 }>()
 
@@ -443,10 +458,8 @@ const actionLoading = ref(false)
 const taskInfo = ref<TaskInfo | null>(null)
 const instanceInfo = ref<ProcessInstance | null>(null)
 const comments = ref<ApprovalComment[]>([])
-const bpmnXml = ref('')
 const comment = ref('')
 const commentAttachmentIds = ref<number[]>([])
-const approvalNodes = ref<ApprovalNode[]>([])
 
 // 审批人自选（策略34）
 const approveSelectTasks = ref<UserTaskNode[]>([])
@@ -454,8 +467,6 @@ const selectedUsers = reactive<Record<string, number[]>>({})
 
 // 判断是否为已办任务
 const isDoneTask = computed(() => !!taskInfo.value?.endTime)
-
-
 
 // 流程图弹窗
 const diagramDialogVisible = ref(false)
@@ -509,8 +520,21 @@ const handleSignChanged = () => {
   emit('success')
 }
 
-// 打开抽屉
+/** 提交失败时仅重新判断归属，绝不重发审批或将审批意见转给新任务。 */
+const recheckApproval = async () => {
+  if (!props.expectedInstanceId || !props.approvalBusinessKey || !visible.value) return
+  try {
+    const entry = await processInstanceApi.getApprovalEntry(props.expectedInstanceId, props.approvalBusinessKey)
+    if (visible.value && !entry.tasks.some(task => task.taskId === taskId.value)) emit('stale')
+  } catch {
+    handleClose()
+    ElMessage.warning('无法核实当前审批任务，请刷新后重试')
+  }
+}
+
+/** 打开指定任务，清除上次的意见、附件与自选人员。 */
 const open = async (id: string) => {
+  resetState()
   taskId.value = id
   visible.value = true
   await getTaskDetail()
@@ -527,7 +551,6 @@ const resetState = () => {
   taskInfo.value = null
   instanceInfo.value = null
   comments.value = []
-  bpmnXml.value = ''
   comment.value = ''
   commentAttachmentIds.value = []
   formRule.value = []
@@ -557,16 +580,31 @@ const getTaskDetail = async () => {
   loading.value = true
   try {
     const task = await taskApi.getById(taskId.value)
+    // getById 也会返回历史任务。转办可能保留任务 ID，必须复核本人和实例。
+    if (props.approvalBusinessKey && (task.endTime || !task.assignedToMe ||
+        task.processInstanceId !== props.expectedInstanceId)) {
+      emit('stale')
+      return
+    }
     taskInfo.value = task
 
     if (task.processInstanceId) {
-      const [instanceData, commentsData, detailData, variablesData] = await Promise.allSettled([
+      const [instanceData, commentsData, variablesData] = await Promise.allSettled([
         processInstanceApi.getById(task.processInstanceId),
         processInstanceApi.getComments(task.processInstanceId),
-        processInstanceApi.getApprovalDetail(task.processInstanceId),
         processInstanceApi.getVariables(task.processInstanceId)
       ])
 
+      if (props.approvalBusinessKey) {
+        if (instanceData.status !== 'fulfilled') {
+          handleClose()
+          return
+        }
+        if (instanceData.value?.endTime || instanceData.value?.businessKey !== props.approvalBusinessKey) {
+          emit('stale')
+          return
+        }
+      }
       if (instanceData.status === 'fulfilled') {
         instanceInfo.value = instanceData.value
       }
@@ -580,25 +618,18 @@ const getTaskDetail = async () => {
         const processDefId = instanceData.value.processDefinitionId
         const procInstanceId = task.processInstanceId
 
-        const [xmlResult, processDefResult] = await Promise.allSettled([
-          processDefinitionApi.getXml(processDefId),
-          processDefinitionApi.getById(processDefId)
-        ])
-
-        if (xmlResult.status === 'fulfilled') {
-          bpmnXml.value = xmlResult.value || ''
-        }
-
+        // 使用实例绑定版本的表单元数据，避免业务人员额外请求流程定义和 XML。
+        const { formType, formId } = instanceData.value
         // 业务表单流程（formType=20）：拉取业务单据视图；失败静默降级为快照兜底
-        if (processDefResult.status === 'fulfilled' && processDefResult.value?.formType === 20) {
+        if (formType === 20) {
           try {
             bizViewData.value = await processInstanceApi.getBizView(procInstanceId)
           } catch { /* ignore */ }
         }
 
-        if (processDefResult.status === 'fulfilled' && processDefResult.value?.formId) {
+        if (formId && hasPermission('workflow:form:query')) {
           try {
-            const formDefData = await formApi.getById(processDefResult.value.formId)
+            const formDefData = await formApi.getById(formId)
             if (formDefData.conf && formDefData.fields) {
               formRule.value = decodeFieldsDisabled(formDefData.fields)
               try {
@@ -629,7 +660,7 @@ const getTaskDetail = async () => {
         }
 
         // 待办任务：加载需要自选审批人的任务节点（策略34）
-        if (!task.endTime && processDefResult.status === 'fulfilled') {
+        if (!task.endTime) {
           try {
             const nodes = await processDefinitionApi.getUserTaskNodes(processDefId)
             approveSelectTasks.value = (nodes || []).filter(n => n.candidateStrategy === 34)
@@ -642,17 +673,15 @@ const getTaskDetail = async () => {
       if (commentsData.status === 'fulfilled') {
         comments.value = commentsData.value || []
       }
-
-      if (detailData.status === 'fulfilled' && detailData.value) {
-        approvalNodes.value = detailData.value.nodes || []
-        if (detailData.value.bpmnXml && !bpmnXml.value) {
-          bpmnXml.value = detailData.value.bpmnXml
-        }
-      }
     } else {
       formReady.value = true
     }
   } catch (error) {
+    if (props.approvalBusinessKey) {
+      await recheckApproval()
+      handleClose()
+      return
+    }
     console.error('获取任务详情失败:', error)
     ElMessage.error('获取任务详情失败')
   } finally {
@@ -662,6 +691,7 @@ const getTaskDetail = async () => {
 
 // 通过
 const handleApprove = async () => {
+  if (actionLoading.value) return
   // 校验审批人自选节点
   for (const task of approveSelectTasks.value) {
     const users = selectedUsers[task.taskDefKey]
@@ -682,6 +712,7 @@ const handleApprove = async () => {
       variables[`NEXT_${task.taskDefKey}_candidateUsers`] = users.join(',')
     }
     await taskApi.approve(taskId.value, {
+      approvalBusinessKey: props.approvalBusinessKey,
       // 通过和驳回共用输入框，仅在提交通过时补默认意见，保留手填原文。
       comment: comment.value.trim() ? comment.value : '同意',
       attachmentIds: commentAttachmentIds.value.length > 0 ? commentAttachmentIds.value : undefined,
@@ -691,7 +722,8 @@ const handleApprove = async () => {
     emit('success')
     handleClose()
   } catch (error) {
-    ElMessage.error('审批失败')
+    await recheckApproval()
+    if (!props.approvalBusinessKey) ElMessage.error('审批失败')
   } finally {
     actionLoading.value = false
   }
@@ -709,6 +741,7 @@ const handleReject = async () => {
     try {
       const variables = formData.value && Object.keys(formData.value).length > 0 ? formData.value : undefined
       await taskApi.reject(taskId.value, {
+        approvalBusinessKey: props.approvalBusinessKey,
         comment: comment.value,
         attachmentIds: commentAttachmentIds.value.length > 0 ? commentAttachmentIds.value : undefined,
         variables
@@ -716,6 +749,8 @@ const handleReject = async () => {
       ElMessage.success('驳回成功')
       emit('success')
       handleClose()
+    } catch {
+      await recheckApproval()
     } finally {
       actionLoading.value = false
     }
@@ -736,13 +771,16 @@ const handleDelegateConfirm = async () => {
   }
   actionLoading.value = true
   try {
-    await taskApi.delegate(taskId.value, { delegateUserId: delegateUserId.value, comment: delegateComment.value })
+    await taskApi.delegate(taskId.value, {
+      approvalBusinessKey: props.approvalBusinessKey, delegateUserId: delegateUserId.value, comment: delegateComment.value
+    })
     ElMessage.success('委派成功')
     delegateDialogVisible.value = false
     emit('success')
     handleClose()
   } catch (error) {
-    ElMessage.error('委派失败')
+    await recheckApproval()
+    if (!props.approvalBusinessKey) ElMessage.error('委派失败')
   } finally {
     actionLoading.value = false
   }
@@ -760,13 +798,16 @@ const handleTransferConfirm = async () => {
   }
   actionLoading.value = true
   try {
-    await taskApi.transfer(taskId.value, { transferUserId: transferUserId.value, comment: transferComment.value })
+    await taskApi.transfer(taskId.value, {
+      approvalBusinessKey: props.approvalBusinessKey, transferUserId: transferUserId.value, comment: transferComment.value
+    })
     ElMessage.success('转办成功')
     transferDialogVisible.value = false
     emit('success')
     handleClose()
   } catch (error) {
-    ElMessage.error('转办失败')
+    await recheckApproval()
+    if (!props.approvalBusinessKey) ElMessage.error('转办失败')
   } finally {
     actionLoading.value = false
   }
@@ -799,13 +840,16 @@ const handleReturnConfirm = async () => {
   }
   actionLoading.value = true
   try {
-    await taskApi.return(taskId.value, { targetTaskDefKey: returnTargetKey.value, comment: returnComment.value })
+    await taskApi.return(taskId.value, {
+      approvalBusinessKey: props.approvalBusinessKey, targetTaskDefKey: returnTargetKey.value, comment: returnComment.value
+    })
     ElMessage.success('退回成功')
     returnDialogVisible.value = false
     emit('success')
     handleClose()
   } catch (error) {
-    ElMessage.error('退回失败')
+    await recheckApproval()
+    if (!props.approvalBusinessKey) ElMessage.error('退回失败')
   } finally {
     actionLoading.value = false
   }
@@ -860,13 +904,15 @@ const handleCopyConfirm = async () => {
   actionLoading.value = true
   try {
     await taskApi.copy(taskId.value, {
+      approvalBusinessKey: props.approvalBusinessKey,
       copyUserIds: copyUserIds.value,
       reason: copyReason.value || undefined,
     })
     ElMessage.success('抄送成功')
     copyDialogVisible.value = false
   } catch {
-    ElMessage.error('抄送失败')
+    await recheckApproval()
+    if (!props.approvalBusinessKey) ElMessage.error('抄送失败')
   } finally {
     actionLoading.value = false
   }
@@ -877,6 +923,10 @@ const handleCopyDialogClose = () => {
   copyReason.value = ''
   userOptions.value = []
 }
+
+onMounted(() => {
+  if (props.initialTaskId) open(props.initialTaskId)
+})
 
 defineExpose({ open })
 </script>

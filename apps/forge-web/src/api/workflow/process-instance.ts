@@ -1,7 +1,7 @@
 import { request } from '@/utils/request'
 import type { PageResult } from '@/utils/request'
 import type { AgentTask } from '@/api/ai/agentTask'
-import type { ProcessInstance, ProcessInstanceQuery, ProcessStartRequest, ApprovalComment, ApprovalDetail, AiDecisionRecords, BizViewData } from '@/types/workflow'
+import type { ProcessInstance, ProcessInstanceQuery, ProcessStartRequest, ApprovalComment, ApprovalDetail, ApprovalEntry, AiDecisionRecords, BizViewData } from '@/types/workflow'
 
 /** 流程诊断引用的只读投递记录。ID 保持字符串，保留后端长整数精度。 */
 export interface InstanceDiagnosisDelivery {
@@ -48,6 +48,11 @@ export interface InstanceProgressSummary {
 }
 
 export const processInstanceApi = {
+  /** 按业务绑定实时查询本人任务。失败时由调用方提示，不能据此判定为只读。 */
+  getApprovalEntry: (id: string, businessKey: string, signal?: AbortSignal) =>
+    request.get<ApprovalEntry>(`/workflow/instance/${encodeURIComponent(id)}/approval-entry`, {
+      params: { businessKey }, signal, silent: true
+    }).then(res => res.data),
   page: (params: ProcessInstanceQuery) =>
     request.get<PageResult<ProcessInstance>>('/workflow/instance/list', { params }).then(res => res.data),
   myInstances: (params: ProcessInstanceQuery) =>

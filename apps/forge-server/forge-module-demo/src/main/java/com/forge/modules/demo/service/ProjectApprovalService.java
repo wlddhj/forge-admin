@@ -33,9 +33,11 @@ public interface ProjectApprovalService {
      * @param pageSize      页大小
      * @param projectName   项目名称模糊
      * @param approveStatus 审批状态
+     * @param pendingForMe  只查当前用户有可办理任务的立项
      * @return 分页结果
      */
-    Page<ProjectResponse> pageProjects(int pageNum, int pageSize, String projectName, String approveStatus);
+    Page<ProjectResponse> pageProjects(int pageNum, int pageSize, String projectName, String approveStatus,
+                                       boolean pendingForMe);
 
     /**
      * 查询详情

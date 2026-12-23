@@ -79,6 +79,12 @@ public class ProcessInstanceResponse implements TransPojo {
      */
     private String processNo;
 
+    /** 当前实例绑定版本的表单类型，20 为业务表单，历史版本无扩展时为空。 */
+    private Integer formType;
+
+    /** 流程表单 ID，表单内容仍由表单查询权限控制。 */
+    private Long formId;
+
     /**
      * 当前节点名称
      */

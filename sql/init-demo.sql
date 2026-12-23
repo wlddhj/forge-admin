@@ -29,3 +29,13 @@ CREATE TABLE `demo_biz_project` (
     KEY `idx_create_time` (`create_time`),
     KEY `idx_tenant` (`tenant_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='项目立项表（业务示例插件）';
+
+-- 立项状态字典。系统基础表初始化后执行，沿用存量升级脚本的类型和数据 ID。
+INSERT IGNORE INTO `sys_dict_type` (`id`, `dict_name`, `dict_type`, `status`, `is_system`, `remark`) VALUES
+(227, '项目立项状态', 'demo_project_status', 1, 1, 'demo 项目立项审批状态（demo_biz_project.approve_status）');
+
+INSERT IGNORE INTO `sys_dict_data` (`id`, `dict_type`, `dict_label`, `dict_value`, `dict_sort`, `status`, `list_class`) VALUES
+(2262, 'demo_project_status', '审批中', 'APPROVING', 1, 1, 'primary'),
+(2263, 'demo_project_status', '已通过', 'APPROVED',  2, 1, 'success'),
+(2264, 'demo_project_status', '已驳回', 'REJECTED',  3, 1, 'danger'),
+(2265, 'demo_project_status', '已撤销', 'CANCELED',  4, 1, 'warning');

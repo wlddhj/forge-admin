@@ -5,6 +5,7 @@ import com.forge.modules.workflow.framework.task.WfUrgeService;
 import com.forge.modules.workflow.framework.task.TaskResponseAssembler;
 
 import com.forge.modules.workflow.framework.task.WfTaskQueryService;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 
 import com.aizuda.bpm.engine.FlowLongEngine;
 import com.aizuda.bpm.engine.ProcessService;
@@ -65,7 +66,7 @@ class WfIter2RejectReclaimTest {
                 flowLongEngine, mock(SysAttachmentService.class),
                 new ObjectMapper(), permissiveAccessStrategy(),
                 mock(WfTaskQueryService.class), new TaskResponseAssembler(queryService, mock(FlowLongIdentityService.class)),
-                mock(WfUrgeService.class));
+                mock(WfUrgeService.class), mock(WfApprovalEntryService.class));
     }
 
     /** 归属校验放行桩：本测试类聚焦驳回策略/拿回语义，参与者判定恒通过 */

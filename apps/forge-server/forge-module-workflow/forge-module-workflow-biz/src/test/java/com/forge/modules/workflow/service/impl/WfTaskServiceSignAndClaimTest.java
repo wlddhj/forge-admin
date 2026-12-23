@@ -7,6 +7,7 @@ import com.forge.modules.workflow.framework.task.TaskResponseAssembler;
 import com.forge.modules.workflow.framework.task.TaskBatchLoader;
 
 import com.forge.modules.workflow.framework.task.WfTaskQueryService;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 
 import com.aizuda.bpm.engine.FlowLongEngine;
 import com.aizuda.bpm.engine.ProcessService;
@@ -96,7 +97,7 @@ class WfTaskServiceSignAndClaimTest {
                 mock(FlwHisTaskMapper.class), mock(FlwHisTaskActorMapper.class),
                 mock(FlwInstanceMapper.class), flowLongEngine, mock(SysAttachmentService.class),
                 new ObjectMapper(), permissiveAccessStrategy(),
-                taskQueryService, assembler, mock(WfUrgeService.class));
+                taskQueryService, assembler, mock(WfUrgeService.class), mock(WfApprovalEntryService.class));
     }
 
     /** 归属校验放行桩：本测试类聚焦加签/签收行为，参与者判定恒通过 */

@@ -10,6 +10,7 @@ import com.aizuda.bpm.engine.entity.FlwInstance;
 import com.aizuda.bpm.engine.entity.FlwProcess;
 import com.aizuda.bpm.engine.entity.FlwTask;
 import com.aizuda.bpm.engine.entity.FlwTaskActor;
+import com.forge.common.utils.SecurityUtils;
 import com.forge.modules.workflow.dto.task.TaskResponse;
 import com.forge.modules.workflow.entity.WfApprovalComment;
 import com.forge.modules.workflow.framework.ApprovalActionTypeEnum;
@@ -39,17 +40,19 @@ public class TaskResponseAssembler {
     private final QueryService queryService;
     private final FlowLongIdentityService identityService;
 
+    /** 业务审批入口、催办和抄送使用同一组人工审批类型。 */
+    public static final List<Integer> HUMAN_APPROVAL_TYPES = List.of(
+            TaskType.approval.getValue(), TaskType.conditionNode.getValue(),
+            TaskType.transfer.getValue(), TaskType.delegate.getValue(), TaskType.delegateReturn.getValue());
+
     /**
      * 是否需要人处理的审批任务（催办目标/抄送锚点共用判定）
      * 覆盖：审批(1)、条件审批(3，设计器条件审批节点独立使用时引擎按审批处理)、
-     * 转办(10)、委派(11)——转办/委派后任务行 taskType 会被引擎改写但仍是待人审批；
+     * 转办、委派和委派归还——操作后任务行 taskType 会被引擎改写但仍是待人审批；
      * 排除：发起人待重新提交(major)、抄送(cc，仅存历史表)、定时器/触发器/子流程等待、暂存
      */
     public static boolean isHumanApprovalTask(Integer taskType) {
-        return TaskType.approval.eq(taskType)
-                || TaskType.conditionNode.eq(taskType)
-                || TaskType.transfer.eq(taskType)
-                || TaskType.delegate.eq(taskType);
+        return taskType != null && HUMAN_APPROVAL_TYPES.contains(taskType);
     }
 
     public TaskResponse convertTaskToResponse(FlwTask task) {
@@ -65,6 +68,9 @@ public class TaskResponseAssembler {
         List<FlwTaskActor> userActors = actors.stream()
                 .filter(a -> ActorType.user.eq(a.getActorType()))
                 .toList();
+        Long userId = SecurityUtils.getCurrentUserId();
+        response.setAssignedToMe(userId != null
+                && userActors.stream().anyMatch(a -> userId.toString().equals(a.getActorId())));
         if (userActors.size() == 1) {
             response.setAssignee(userActors.get(0).getActorId());
             response.setAssigneeName(userActors.get(0).getActorName());

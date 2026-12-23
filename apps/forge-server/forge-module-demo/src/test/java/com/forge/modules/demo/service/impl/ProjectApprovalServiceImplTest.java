@@ -1,5 +1,6 @@
 package com.forge.modules.demo.service.impl;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.forge.common.exception.BusinessException;
 import com.forge.framework.security.utils.SecurityHelper;
 import com.forge.modules.demo.config.ProjectWorkflowProperties;
@@ -10,6 +11,8 @@ import com.forge.modules.system.service.SysDictDataService;
 import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.dto.instance.ProcessStartRequest;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 import com.forge.modules.workflow.service.WfProcessDefinitionService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +22,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,9 +45,10 @@ class ProjectApprovalServiceImplTest {
     private final WfProcessDefinitionService definitionService = mock(WfProcessDefinitionService.class);
     private final WfProcessInstanceService instanceService = mock(WfProcessInstanceService.class);
     private final ProjectWorkflowProperties properties = new ProjectWorkflowProperties();
+    private final WfApprovalEntryService approvalEntries = mock(WfApprovalEntryService.class);
 
     private final ProjectApprovalServiceImpl service =
-            new ProjectApprovalServiceImpl(projectMapper, definitionService, instanceService, properties);
+            new ProjectApprovalServiceImpl(projectMapper, definitionService, instanceService, properties, approvalEntries);
 
     @BeforeEach
     void setUpDictLabel() {
@@ -160,6 +166,57 @@ class ProjectApprovalServiceImplTest {
 
         BusinessException e = assertThrows(BusinessException.class, () -> service.cancelProject(5L));
         assertEquals(400, e.getCode());
+    }
+
+    @Test
+    @DisplayName("当页实例一次批量查询，仅为绑定一致的记录补显编号、当前节点及待办")
+    void pageBatchesOnlyMatchingSummaries() {
+        BizProject project = new BizProject();
+        project.setId(42L);
+        project.setCreateBy(1L);
+        project.setProcessInstanceId(91L);
+        project.setApproveStatus(BizProject.STATUS_APPROVING);
+        BizProject other = new BizProject();
+        other.setId(43L);
+        other.setProcessInstanceId(92L);
+        other.setProcessNo("保留已有编号");
+        other.setApproveStatus(BizProject.STATUS_APPROVING);
+        Page<BizProject> page = new Page<>(2, 2, 4);
+        page.setRecords(List.of(project, other));
+        when(projectMapper.selectPage(any(), any())).thenReturn(page);
+        when(approvalEntries.summaries(List.of(91L, 92L))).thenReturn(Map.of(
+                91L, new WfApprovalEntryService.Summary("project:42", "SP-42", "初审", true),
+                92L, new WfApprovalEntryService.Summary("project:44", "SP-44", "财务", true)));
+        try (var permissions = mockStatic(WorkflowPermissionSupport.class);
+             var security = mockStatic(SecurityHelper.class)) {
+            permissions.when(() -> WorkflowPermissionSupport.hasAuthority(anyString())).thenReturn(true);
+            security.when(SecurityHelper::getCurrentUserId).thenReturn(1L);
+            var result = service.pageProjects(2, 2, null, null, false);
+            assertEquals(4, result.getTotal());
+            assertEquals(2, result.getCurrent());
+            var first = result.getRecords().getFirst();
+            assertEquals("SP-42", first.getProcessNo());
+            assertEquals("初审", first.getCurrentNodeName());
+            assertEquals(true, first.isPendingForMe());
+            assertEquals(true, first.getCancelable());
+            var second = result.getRecords().getLast();
+            assertEquals("保留已有编号", second.getProcessNo());
+            assertEquals(false, second.isPendingForMe());
+            assertEquals(false, second.getCancelable());
+        }
+        verify(approvalEntries).summaries(List.of(91L, 92L));
+    }
+
+    @Test
+    @DisplayName("待我审批范围为空时不发起无条件分页")
+    void noPendingTasksCannotFallBackToAll() {
+        try (var permissions = mockStatic(WorkflowPermissionSupport.class)) {
+            permissions.when(() -> WorkflowPermissionSupport.hasAuthority(anyString())).thenReturn(true);
+            var page = service.pageProjects(1, 20, null, null, true);
+            assertEquals(0, page.getTotal());
+            verify(approvalEntries).pendingInstanceIds("project:");
+            verify(projectMapper, never()).selectPage(any(), any());
+        }
     }
 
     @Test

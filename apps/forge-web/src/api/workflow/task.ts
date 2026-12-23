@@ -1,8 +1,8 @@
 import request from '@/utils/request'
 import type { PageResult } from '@/utils/request'
-import type { TaskInfo, TaskQuery, TaskApproveRequest, TaskDelegateRequest, TaskTransferRequest, TaskReturnRequest } from '@/types/workflow'
+import type { ApprovalContext, TaskInfo, TaskQuery, TaskApproveRequest, TaskDelegateRequest, TaskTransferRequest, TaskReturnRequest } from '@/types/workflow'
 
-export interface TaskSignCreateRequest {
+export interface TaskSignCreateRequest extends ApprovalContext {
   /** 任务ID（路径变量为准，body 携带仅为冗余一致性） */
   taskId?: string
   /** before 前加签 / after 后加签 / parallel 并行加签 */
@@ -13,7 +13,7 @@ export interface TaskSignCreateRequest {
   reason?: string
 }
 
-export interface TaskSignDeleteRequest {
+export interface TaskSignDeleteRequest extends ApprovalContext {
   /** 任务ID（路径变量为准，body 携带仅为冗余一致性） */
   taskId?: string
   /** 被减签的用户ID */
@@ -54,7 +54,7 @@ export const taskApi = {
     request.post(`/workflow/task/${id}/sign-create`, data),
   signDelete: (id: string, data: TaskSignDeleteRequest) =>
     request.post(`/workflow/task/${id}/sign-delete`, data),
-  copy: (id: string, data: { copyUserIds: number[]; reason?: string }) =>
+  copy: (id: string, data: ApprovalContext & { copyUserIds: number[]; reason?: string }) =>
     request.post(`/workflow/task/${id}/copy`, data),
   withdraw: (id: string) =>
     request.post(`/workflow/task/${id}/withdraw`),

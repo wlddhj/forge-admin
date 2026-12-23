@@ -35,6 +35,7 @@ import com.forge.modules.workflow.framework.FlowCreatorFactory;
 import com.forge.modules.workflow.framework.actor.ForgeTaskAccessStrategy;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
 import com.forge.modules.workflow.mapper.WfApprovalCommentMapper;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 import com.forge.modules.workflow.service.WfTaskService;
 import tools.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -75,6 +76,7 @@ public class WfTaskServiceImpl implements WfTaskService {
     private final WfTaskQueryService wfTaskQueryService;
     private final TaskResponseAssembler taskResponseAssembler;
     private final WfUrgeService wfUrgeService;
+    private final WfApprovalEntryService approvalEntries;
 
     private static final String COMMENT_ATTACHMENT_BIZ_TYPE = AttachmentBizTypes.WF_COMMENT;
 
@@ -198,6 +200,7 @@ public class WfTaskServiceImpl implements WfTaskService {
 
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         Map<String, Object> variables = new HashMap<>();
         variables.put("approved", true);
@@ -220,7 +223,7 @@ public class WfTaskServiceImpl implements WfTaskService {
 
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         saveApprovalComment(task, currentUserId, userName, ApprovalActionTypeEnum.REJECT.getCode(), request.getComment(), request.getAttachmentIds());
 
@@ -280,7 +283,7 @@ public class WfTaskServiceImpl implements WfTaskService {
 
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
         FlowCreator delegateCreator = createFlowCreator(request.getDelegateUserId());
@@ -303,7 +306,7 @@ public class WfTaskServiceImpl implements WfTaskService {
 
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
         FlowCreator transferCreator = createFlowCreator(request.getTransferUserId());
@@ -326,7 +329,7 @@ public class WfTaskServiceImpl implements WfTaskService {
 
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
 
@@ -414,7 +417,7 @@ public class WfTaskServiceImpl implements WfTaskService {
         Long currentUserId = SecurityUtils.getCurrentUserId();
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
         String userNames = request.getUserIds().stream()
@@ -493,7 +496,7 @@ public class WfTaskServiceImpl implements WfTaskService {
         Long currentUserId = SecurityUtils.getCurrentUserId();
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
         taskService.removeTaskActor(id, Collections.singletonList(request.getActorId()), flowCreator);
@@ -513,7 +516,7 @@ public class WfTaskServiceImpl implements WfTaskService {
         Long currentUserId = SecurityUtils.getCurrentUserId();
         Long id = parseTaskId(taskId);
         FlwTask task = validateTask(id);
-        assertTaskOperable(task, currentUserId);
+        assertTaskOperable(task, currentUserId, request.getApprovalBusinessKey());
 
         FlowCreator flowCreator = createFlowCreator(currentUserId);
 
@@ -664,7 +667,14 @@ public class WfTaskServiceImpl implements WfTaskService {
      * 引擎侧 reject/退回/撤回/加减签/抄送/委派/转办等路径不做参与者校验（isAllowed 仅覆盖 complete 系），
      * 服务层必须统一把关，防止越权操作他人任务。
      */
-    private void assertTaskOperable(FlwTask task, Long currentUserId) {
+    private void assertTaskOperable(FlwTask task, Long currentUserId, String approvalBusinessKey) {
+        // 业务抽屉提交时再次校验本人活动任务和最新单据绑定。即使有工作流管理权限也不能误办已转走的任务。
+        if (approvalBusinessKey != null) {
+            var entry = approvalEntries.resolve(task.getInstanceId(), approvalBusinessKey);
+            if (entry.tasks().stream().noneMatch(item -> task.getId().toString().equals(item.taskId()))) {
+                throw new BusinessException(409, "当前审批任务已变更，请重新打开");
+            }
+        }
         List<FlwTaskActor> actors = queryService.getTaskActorsByTaskId(task.getId());
         if (taskAccessStrategy.isAllowed(String.valueOf(currentUserId), actors) == null) {
             throw new BusinessException(403, "无权操作该任务");

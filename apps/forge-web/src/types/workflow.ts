@@ -90,6 +90,9 @@ export interface UserTaskNode {
 // 流程实例
 export interface ProcessInstance {
   id: string
+  /** 实例绑定版本的表单元数据，旧定义可能缺失。 */
+  formType?: number | null
+  formId?: string | null
   processDefinitionId: string
   processDefinitionName: string
   processDefinitionKey: string
@@ -160,7 +163,24 @@ export interface ProcessStartRequest {
 }
 
 // 任务
+/** 单据审批入口只返回当前用户可办理的活动任务，所有长整型标识保留字符串。 */
+export interface ApprovalEntry {
+  instanceId: string
+  ended: boolean
+  missingTaskPermission: boolean
+  tasks: Array<{ taskId: string; taskName: string; createTime: string }>
+}
+
+/** 业务单据与流程的绑定信息，编号仅用于显示。 */
+export interface ApprovalBinding {
+  id: string
+  processInstanceId?: string | null
+  processNo?: string | null
+}
+
+/** 任务详情，assignedToMe 仅表示当前用户参与该活动任务，不能用管理员权限或候选标记推断。 */
 export interface TaskInfo {
+  assignedToMe?: boolean
   id: string
   name: string
   taskDefinitionKey: string
@@ -207,23 +227,28 @@ export interface TaskQuery {
   createTimeEnd?: string
 }
 
-export interface TaskApproveRequest {
+/** 从业务单据办理时带上预期业务键，写操作须再次确认单据归属和本人待办。 */
+export interface ApprovalContext {
+  approvalBusinessKey?: string
+}
+
+export interface TaskApproveRequest extends ApprovalContext {
   comment: string
   attachmentIds?: number[]
   variables?: Record<string, any>
 }
 
-export interface TaskDelegateRequest {
+export interface TaskDelegateRequest extends ApprovalContext {
   delegateUserId: number
   comment: string
 }
 
-export interface TaskTransferRequest {
+export interface TaskTransferRequest extends ApprovalContext {
   transferUserId: number
   comment: string
 }
 
-export interface TaskReturnRequest {
+export interface TaskReturnRequest extends ApprovalContext {
   targetTaskDefKey: string
   comment: string
 }

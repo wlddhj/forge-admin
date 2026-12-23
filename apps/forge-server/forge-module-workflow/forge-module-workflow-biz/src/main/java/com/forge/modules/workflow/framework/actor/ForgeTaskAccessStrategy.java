@@ -48,8 +48,9 @@ public class ForgeTaskAccessStrategy implements TaskAccessStrategy {
             return null;
         }
 
-        // 1. 检查是否是任务参与者（候选人）
+        // 1. 用户、角色、部门的编号空间重叠，直接参与者只能是用户类型。
         Optional<FlwTaskActor> actorOpt = taskActors.stream()
+                .filter(actor -> ActorType.user.eq(actor.getActorType()))
                 .filter(actor -> Objects.equals(actor.getActorId(), userId))
                 .findFirst();
 

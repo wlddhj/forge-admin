@@ -36,14 +36,16 @@ public class ProjectApprovalController {
 
     private final ProjectApprovalService projectService;
 
+    /** 分页查询立项。pendingForMe 指定仅查询当前用户可办理的审批，默认展示业务权限范围内全部记录。 */
     @Operation(summary = "分页查询立项记录")
     @GetMapping("/list")
     @PreAuthorize("hasAuthority('demo:project:list')")
     public Result<PageResult<ProjectResponse>> list(@RequestParam(defaultValue = "1") int pageNum,
                                                     @RequestParam(defaultValue = "20") int pageSize,
                                                     @RequestParam(required = false) String projectName,
-                                                    @RequestParam(required = false) String approveStatus) {
-        Page<ProjectResponse> page = projectService.pageProjects(pageNum, pageSize, projectName, approveStatus);
+                                                    @RequestParam(required = false) String approveStatus,
+                                                    @RequestParam(defaultValue = "false") boolean pendingForMe) {
+        Page<ProjectResponse> page = projectService.pageProjects(pageNum, pageSize, projectName, approveStatus, pendingForMe);
         PageResult<ProjectResponse> result = PageResult.of(page.getRecords(), page.getTotal(), page.getCurrent(), page.getSize());
         return Result.success(result);
     }

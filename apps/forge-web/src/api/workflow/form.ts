@@ -40,7 +40,7 @@ export const formApi = {
     request.get<PageResult<WfForm>>('/workflow/form/list', { params }).then(res => res.data),
   listAll: () =>
     request.get<WfFormSimple[]>('/workflow/form/all').then(res => res.data),
-  getById: (id: number) =>
+  getById: (id: number | string) =>
     request.get<WfForm>(`/workflow/form/${id}`).then(res => res.data),
   add: (data: FormRequest) =>
     request.post('/workflow/form', data),

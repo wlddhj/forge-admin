@@ -8,7 +8,7 @@
     append-to-body
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <InstanceDetail v-if="modelValue && instanceId" :instance-id="instanceId" embedded />
+    <InstanceDetail v-if="modelValue && instanceId" :instance-id="instanceId" :read-only="readOnly" embedded />
   </el-drawer>
 </template>
 
@@ -22,6 +22,8 @@ withDefaults(defineProps<{
   modelValue: boolean
   instanceId?: string
   title?: string
+  /** 业务查看入口禁用催办、抄送和唤醒等写操作。 */
+  readOnly?: boolean
 }>(), {
   instanceId: '',
   title: '流程详情'

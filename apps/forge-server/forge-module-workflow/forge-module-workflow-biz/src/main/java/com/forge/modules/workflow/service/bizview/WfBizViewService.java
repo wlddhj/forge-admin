@@ -51,6 +51,16 @@ public class WfBizViewService {
         }
     }
 
+    /** 业务入口必须回到单据所属模块核对当前绑定，避免重提后旧列表把人带到上一次审批。 */
+    public boolean canOpenApprovalEntry(String businessKey, Long instanceId) {
+        int separator = businessKey == null ? -1 : businessKey.indexOf(':');
+        if (separator <= 0 || separator == businessKey.length() - 1) {
+            return false;
+        }
+        WfBizViewProvider provider = providerMap.get(businessKey.substring(0, separator));
+        return provider != null && provider.canOpenApprovalEntry(businessKey.substring(separator + 1), instanceId);
+    }
+
     public void validateExternalBusinessKey(String businessKey) {
         if (businessKey == null) {
             return;

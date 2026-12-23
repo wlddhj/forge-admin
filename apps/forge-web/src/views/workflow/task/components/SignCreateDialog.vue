@@ -69,8 +69,10 @@ import { getUserList } from '@/api/system'
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{
   taskId: string
+  /** 业务入口的预期绑定，随加减签一起交给服务端复核。 */
+  approvalBusinessKey?: string
 }>()
-const emit = defineEmits<{ success: [] }>()
+const emit = defineEmits<{ success: []; failed: [] }>()
 
 const type = ref<'before' | 'after' | 'parallel'>('parallel')
 const userIds = ref<string[]>([])
@@ -118,6 +120,7 @@ const handleSubmit = async () => {
   try {
     await taskApi.signCreate(props.taskId, {
       taskId: props.taskId,
+      approvalBusinessKey: props.approvalBusinessKey,
       type: type.value,
       userIds: userIds.value,
       examineMode: type.value === 'parallel' ? undefined : examineMode.value,
@@ -126,6 +129,8 @@ const handleSubmit = async () => {
     ElMessage.success('加签成功')
     visible.value = false
     emit('success')
+  } catch {
+    emit('failed')
   } finally {
     submitting.value = false
   }

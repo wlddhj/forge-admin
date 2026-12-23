@@ -24,6 +24,14 @@ public interface WfBizViewProvider {
     String bizType();
 
     /**
+     * 校验从业务列表进入审批的查看权限与最新实例绑定。未接入的模块默认关闭该入口；
+     * 工作流待办页继续按实例权限调用 getBizView，不要求审批人拥有业务菜单。
+     */
+    default boolean canOpenApprovalEntry(String bizId, Long instanceId) {
+        return false;
+    }
+
+    /**
      * 渲染单据只读视图数据
      *
      * @param instanceId 当前查询的流程实例 ID，须与单据绑定的实例一致

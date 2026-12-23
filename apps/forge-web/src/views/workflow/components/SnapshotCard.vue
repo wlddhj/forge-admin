@@ -5,7 +5,7 @@
       type="info"
       :closable="false"
       show-icon
-      title="该流程未配置表单，以下为发起时提交的变量快照"
+      title="以下为发起时提交的申请数据快照"
       class="snapshot-tip"
     />
     <el-descriptions :column="isMobile ? 1 : 2" size="small" border>

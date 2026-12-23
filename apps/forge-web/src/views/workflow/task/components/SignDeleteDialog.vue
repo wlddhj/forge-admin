@@ -53,8 +53,10 @@ import { taskApi } from '@/api/workflow/task'
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{
   taskId: string
+  /** 业务入口的预期绑定，随加减签一起交给服务端复核。 */
+  approvalBusinessKey?: string
 }>()
-const emit = defineEmits<{ success: [] }>()
+const emit = defineEmits<{ success: []; failed: [] }>()
 
 interface ChildTaskItem {
   taskId: string
@@ -88,12 +90,15 @@ const handleSubmit = async () => {
   try {
     await taskApi.signDelete(props.taskId, {
       taskId: props.taskId,
+      approvalBusinessKey: props.approvalBusinessKey,
       actorId: actorId.value,
       reason: reason.value || undefined
     })
     ElMessage.success('减签成功')
     visible.value = false
     emit('success')
+  } catch {
+    emit('failed')
   } finally {
     submitting.value = false
   }

@@ -31,7 +31,7 @@
                   排查异常
                 </el-button>
                 <el-button
-                  v-if="!instance?.endTime"
+                  v-if="!readOnly && !instance?.endTime"
                   v-permission="'workflow:instance:urge'"
                   type="warning"
                   size="small"
@@ -41,7 +41,7 @@
                   催办
                 </el-button>
                 <el-button
-                  v-if="!instance?.endTime"
+                  v-if="!readOnly && !instance?.endTime"
                   v-permission="'workflow:instance:query'"
                   size="small"
                   @click="copyDialogVisible = true"
@@ -49,7 +49,7 @@
                   抄送
                 </el-button>
                 <el-button
-                  v-if="instance?.deleteReason"
+                  v-if="!readOnly && instance?.deleteReason"
                   v-permission="'workflow:instance:resume'"
                   type="success"
                   size="small"
@@ -390,7 +390,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowDown, Paperclip } from '@element-plus/icons-vue'
 import { processInstanceApi } from '@/api/workflow/process-instance'
-import { processDefinitionApi } from '@/api/workflow/process-definition'
+import { hasPermission } from '@/directives/permission'
 import { formApi } from '@/api/workflow/form'
 import type { ProcessInstance, ApprovalNode, ApprovalComment, AiDecisionRecords, BizViewData } from '@/types/workflow'
 import { formatDateTime } from '@/utils/dateFormat'
@@ -412,6 +412,8 @@ const props = defineProps<{
   instanceId?: string
   /** 嵌入模式：隐藏页面头与返回按钮（由容器提供标题） */
   embedded?: boolean
+  /** 从业务单据查看审批时保留只读信息和进度。 */
+  readOnly?: boolean
 }>()
 
 const { isMobile } = useResponsive()
@@ -661,18 +663,17 @@ const getInstanceDetail = async () => {
 
     if (instanceData.status === 'fulfilled') {
       instance.value = instanceData.value
-      // 通过流程定义ID获取表单
+      // 已授权实例携带其绑定版本的表单信息，业务人员无需流程定义管理权限。
       if (instanceData.value?.processDefinitionId) {
-        const processDefId = instanceData.value.processDefinitionId
+        const processDef = instanceData.value
         try {
-          const processDef = await processDefinitionApi.getById(processDefId)
           // 业务表单流程（formType=20）：拉取业务单据视图；失败静默降级为快照兜底
           if (processDef.formType === 20) {
             try {
               bizViewData.value = await processInstanceApi.getBizView(instanceId.value)
             } catch { /* ignore */ }
           }
-          if (processDef.formId) {
+          if (processDef.formId && hasPermission('workflow:form:query')) {
             const formDefData = await formApi.getById(processDef.formId)
             if (formDefData.conf && formDefData.fields) {
               formRule.value = decodeFieldsDisabled(formDefData.fields)

@@ -2,6 +2,34 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.forge.modules.workflow.mapper.WfInstanceQueryMapper">
 
+    <!-- FlowLong 在发起时即写入历史实例。左连接保留已结束、挂起及无人工任务的实例。
+         引擎表无 deleted 列。租户插件限制本次请求，关联还须同租户、同实例。
+         只匹配当前用户类型的参与者，避免角色/部门同号、管理员代办及历史参与者混入。 -->
+    <select id="selectApprovalEntries" resultType="com.forge.modules.workflow.framework.instance.ApprovalEntryRow">
+        SELECT h.id AS instance_id, h.business_key, h.instance_no AS process_no, h.end_time,
+               i.current_node_name, t.id AS task_id, t.task_name, t.create_time, a.actor_id
+        FROM flw_his_instance h
+        LEFT JOIN flw_instance i ON i.id = h.id AND i.tenant_id = h.tenant_id
+        LEFT JOIN flw_task t ON t.instance_id = i.id AND t.tenant_id = i.tenant_id
+            AND h.instance_state = 0 AND h.end_time IS NULL
+            <!-- FlowLong 的发起人补交 perform_type=0，人工参与方式为依次、会签、或签和票签。 -->
+            AND (t.perform_type IS NULL OR t.perform_type IN (1, 2, 3, 4)) AND t.task_type IN
+            <foreach collection="types" item="type" open="(" separator="," close=")">#{type}</foreach>
+        LEFT JOIN flw_task_actor a ON a.task_id = t.id AND a.instance_id = i.id AND a.tenant_id = t.tenant_id
+            AND a.actor_type = 0 AND a.actor_id = #{userId}
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                WHERE h.id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <when test="prefix != null and prefix != ''">
+                WHERE a.actor_id IS NOT NULL AND h.business_key LIKE CONCAT(#{prefix}, '%')
+            </when>
+            <otherwise>WHERE 1 = 0</otherwise>
+        </choose>
+        ORDER BY t.create_time, t.id
+    </select>
+
     <!--
       运行中（flw_instance，状态视为 0）与历史（flw_his_instance）UNION ALL，分页由 MP 分页插件按首参 Page 注入 COUNT 与 LIMIT；
       标题条件以实例变量 JSON 中的 "__title":" 键为锚点做模糊匹配，| 为 LIKE 转义符（调用方 escapeLike 已转义 |、% 与 _）

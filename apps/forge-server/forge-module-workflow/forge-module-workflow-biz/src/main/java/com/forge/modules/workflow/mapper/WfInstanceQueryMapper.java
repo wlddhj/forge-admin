@@ -1,6 +1,7 @@
 package com.forge.modules.workflow.mapper;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.forge.modules.workflow.framework.instance.ApprovalEntryRow;
 import com.forge.modules.workflow.framework.instance.WorkflowBacklogRow;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -18,6 +19,15 @@ import java.util.Map;
  */
 @Mapper
 public interface WfInstanceQueryMapper {
+
+    /**
+     * 按绑定实例批量查审批入口。仅在待我审批筛选时传业务前缀，限定本人任务后再由业务侧分页。
+     * 两个条件均为空时不返回记录。
+     */
+    List<ApprovalEntryRow> selectApprovalEntries(@Param("ids") List<Long> ids,
+                                                @Param("prefix") String prefix,
+                                                @Param("userId") String userId,
+                                                @Param("types") List<Integer> types);
 
     /**
      * 合并查询全部实例（运行中 state 视为 0，历史侧带真实 instance_state/end_time）

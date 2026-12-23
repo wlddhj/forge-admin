@@ -39,7 +39,7 @@ public class ProjectResponse implements TransPojo {
     private String remark;
 
     /**
-     * 流程实例ID，可跳转 /workflow/instance/detail?id= 查看审批进度
+     * 流程实例 ID，点击审批编号时按该实例实时查询本人任务
      */
     private Long processInstanceId;
 
@@ -47,6 +47,12 @@ public class ProjectResponse implements TransPojo {
      * 流程编号（发起回写）
      */
     private String processNo;
+
+    /** 列表中的活动节点名称，多个并行节点按到达顺序展示。 */
+    private String currentNodeName;
+
+    /** 列表查询时本人有权办理的人工任务提示，不能作为提交依据。 */
+    private boolean pendingForMe;
 
     /**
      * 审批状态 APPROVING/APPROVED/REJECTED/CANCELED
@@ -75,11 +81,12 @@ public class ProjectResponse implements TransPojo {
     private LocalDateTime createTime;
 
     /**
-     * 是否允许当前上下文撤销（APPROVING 且有实例），最终以后端校验为准
+     * 仅流程中的发起人可以撤销，提交时服务端再次核验。
      */
     private Boolean cancelable;
 
-    public static ProjectResponse from(BizProject project) {
+    /** 映射业务字段，并按当前登录人计算撤销标记。 */
+    public static ProjectResponse from(BizProject project, Long currentUserId) {
         ProjectResponse response = new ProjectResponse();
         response.setId(project.getId());
         response.setProjectName(project.getProjectName());
@@ -94,7 +101,8 @@ public class ProjectResponse implements TransPojo {
         response.setCreateBy(project.getCreateBy());
         response.setCreateTime(project.getCreateTime());
         response.setCancelable(BizProject.STATUS_APPROVING.equals(project.getApproveStatus())
-                && project.getProcessInstanceId() != null);
+                && project.getProcessInstanceId() != null
+                && currentUserId != null && currentUserId.equals(project.getCreateBy()));
         return response;
     }
 }

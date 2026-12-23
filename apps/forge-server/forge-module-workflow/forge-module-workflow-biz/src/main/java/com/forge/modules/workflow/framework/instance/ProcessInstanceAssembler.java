@@ -85,6 +85,8 @@ public class ProcessInstanceAssembler {
         WfProcessExt processExt = getProcessExtByProcessId(instance.getProcessId());
         if (processExt != null) {
             response.setCategoryId(processExt.getCategoryId());
+            response.setFormType(processExt.getFormType());
+            response.setFormId(processExt.getFormId());
             // TODO: 设置分类名称
         }
 

@@ -13,6 +13,9 @@ import com.forge.modules.demo.service.ProjectApprovalService;
 import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.instance.ProcessInstanceResponse;
 import com.forge.modules.workflow.dto.instance.ProcessStartRequest;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
+import com.forge.modules.workflow.service.WfApprovalEntryService.Summary;
 import com.forge.modules.workflow.service.WfProcessDefinitionService;
 import com.forge.modules.workflow.service.WfProcessInstanceService;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +24,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 项目立项服务实现 —— 业务模块接入工作流（形态A）参考实现。
@@ -43,6 +48,7 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
     private final WfProcessDefinitionService processDefinitionService;
     private final WfProcessInstanceService processInstanceService;
     private final ProjectWorkflowProperties properties;
+    private final WfApprovalEntryService approvalEntries;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -112,23 +118,46 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
         if (project.getProcessInstanceId() == null) {
             throw new BusinessException(400, "该记录未关联流程实例，无法撤销");
         }
-        // 委托平台撤销；审批状态由 revokeComplete 事件回写为 CANCELED，本方法不改状态（事件驱动）
+        // 委托平台撤销，终态事件按引擎状态回写 CANCELED。
         processInstanceService.cancelProcess(String.valueOf(project.getProcessInstanceId()));
         log.info("项目立项撤销已委托: projectId={}, instanceId={}", id, project.getProcessInstanceId());
     }
 
     @Override
-    public Page<ProjectResponse> pageProjects(int pageNum, int pageSize, String projectName, String approveStatus) {
-        Page<BizProject> page = projectMapper.selectPage(new Page<>(pageNum, pageSize),
-                new LambdaQueryWrapper<BizProject>()
-                        .like(projectName != null && !projectName.isBlank(), BizProject::getProjectName, projectName)
-                        .eq(approveStatus != null && !approveStatus.isBlank(), BizProject::getApproveStatus, approveStatus)
-                        .orderByDesc(BizProject::getId));
+    public Page<ProjectResponse> pageProjects(int pageNum, int pageSize, String projectName, String approveStatus,
+                                              boolean pendingForMe) {
+        boolean canView = WorkflowPermissionSupport.hasAuthority("demo:project:query")
+                && WorkflowPermissionSupport.hasAuthority("workflow:instance:query");
+        LambdaQueryWrapper<BizProject> query = new LambdaQueryWrapper<BizProject>()
+                .like(projectName != null && !projectName.isBlank(), BizProject::getProjectName, projectName)
+                .eq(approveStatus != null && !approveStatus.isBlank(), BizProject::getApproveStatus, approveStatus)
+                .orderByDesc(BizProject::getId);
+        if (pendingForMe) {
+            // 先限制本人待办，再由业务查询应用数据权限、统计总数和分页。空集合不能退化成查全部。
+            List<Long> ids = canView ? approvalEntries.pendingInstanceIds(BUSINESS_KEY_PREFIX) : List.of();
+            if (ids.isEmpty()) return new Page<>(pageNum, pageSize, 0);
+            query.in(BizProject::getProcessInstanceId, ids);
+        }
+        Page<BizProject> page = projectMapper.selectPage(new Page<>(pageNum, pageSize), query);
+        Map<Long, Summary> summaries = canView ? approvalEntries.summaries(page.getRecords().stream()
+                .map(BizProject::getProcessInstanceId).filter(Objects::nonNull).distinct().toList()) : Map.of();
         Page<ProjectResponse> result = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
         // 状态 label 页级一次字典解析（resolveMap，本地缓存 O(1)），行内查 Map 免逐行查询
         Map<String, String> statusLabels = DictLabelUtils.resolveMap(ProjectResponse.STATUS_DICT_TYPE);
         result.setRecords(page.getRecords().stream()
-                .map(p -> toResponse(p, statusLabels))
+                .map(p -> {
+                    ProjectResponse response = toResponse(p, statusLabels);
+                    Summary summary = p.getProcessInstanceId() == null ? null : summaries.get(p.getProcessInstanceId());
+                    // 历史缺号只读补显，绑定不一致时不得展示其他单据的节点或编号。
+                    if (summary != null && (BUSINESS_KEY_PREFIX + p.getId()).equals(summary.businessKey())) {
+                        if (response.getProcessNo() == null || response.getProcessNo().isBlank()) {
+                            response.setProcessNo(summary.processNo());
+                        }
+                        response.setCurrentNodeName(summary.currentNodeName());
+                        response.setPendingForMe(summary.pendingForMe());
+                    }
+                    return response;
+                })
                 .toList());
         return result;
     }
@@ -146,7 +175,7 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
      * 实体 → 响应：状态 label 走字典映射，未命中（字典未配置/新码值）回退码值本身
      */
     private ProjectResponse toResponse(BizProject project, Map<String, String> statusLabels) {
-        ProjectResponse response = ProjectResponse.from(project);
+        ProjectResponse response = ProjectResponse.from(project, SecurityHelper.getCurrentUserId());
         String status = project.getApproveStatus();
         response.setApproveStatusName(status == null ? null : statusLabels.getOrDefault(status, status));
         return response;

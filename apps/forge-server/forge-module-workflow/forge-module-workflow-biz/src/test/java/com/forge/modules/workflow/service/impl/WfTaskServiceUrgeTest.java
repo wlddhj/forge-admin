@@ -5,6 +5,7 @@ import com.forge.modules.workflow.framework.task.WfUrgeService;
 import com.forge.modules.workflow.framework.task.TaskResponseAssembler;
 
 import com.forge.modules.workflow.framework.task.WfTaskQueryService;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 
 import com.aizuda.bpm.engine.FlowLongEngine;
 import com.aizuda.bpm.engine.ProcessService;
@@ -97,7 +98,7 @@ class WfTaskServiceUrgeTest {
                 mock(FlwHisTaskMapper.class), mock(FlwHisTaskActorMapper.class),
                 mock(FlwInstanceMapper.class), mock(FlowLongEngine.class), mock(SysAttachmentService.class),
                 new ObjectMapper(), permissiveAccessStrategy(),
-                mock(WfTaskQueryService.class), mock(TaskResponseAssembler.class), urgeService);
+                mock(WfTaskQueryService.class), mock(TaskResponseAssembler.class), urgeService, mock(WfApprovalEntryService.class));
     }
 
     /**

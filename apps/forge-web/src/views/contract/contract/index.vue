@@ -71,6 +71,11 @@
         <vxe-column v-if="!(reviewMode && isMobile)" field="contractNo" title="合同编号" width="200">
           <template #default="{ row }">{{ row.contractNo || '-' }}</template>
         </vxe-column>
+        <vxe-column v-if="!reviewMode" field="processNo" title="审批编号" width="208">
+          <template #default="{ row }">
+            <WorkflowApprovalLink :row="row" permission="contract:contract:list" @open="approvalRef?.open($event)" />
+          </template>
+        </vxe-column>
         <vxe-column field="title" title="合同标题" min-width="180" />
         <vxe-column title="分类" width="110" align="center">
           <template #default="{ row }">{{ row.categoryName || '-' }}</template>
@@ -141,7 +146,9 @@
       from-center @closed="taskReport = undefined" />
     <ContractReviewDialog v-if="reviewVisible && reviewRow" v-model="reviewVisible"
       :contract-id="reviewRow.id" :contract-title="reviewRow.title" :draft="reviewRow.status === 0" />
-    <ContractDetail v-model="detailVisible" :contract-id="detailId" @updated="getList" />
+    <ContractDetail ref="detailRef" v-model="detailVisible" :contract-id="detailId"
+      @updated="getList" @approval="approvalRef?.open($event)" />
+    <WorkflowApprovalEntry ref="approvalRef" biz-type="contract" @success="refreshApproval" @refresh="refreshApproval" />
     <!-- 列表行直接打印 -->
     <PrintDialog v-model="printVisible" :contract-id="printId" />
     </div>
@@ -169,6 +176,8 @@ import { DICT_TYPE } from '@/constants/dict'
 import { useDict } from '@/composables/useDict'
 import { isEditableStatus, type ContractItem } from '@/types/contract'
 import ContractForm from './components/ContractForm.vue'
+import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'
+import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
 import ContractDetail from './components/ContractDetail.vue'
 import ContractReviewDialog from './components/ContractReviewDialog.vue'
 import PrintDialog from './components/PrintDialog.vue'
@@ -236,15 +245,28 @@ const queryParams = reactive({
   status: undefined as number | undefined
 })
 
+// 防止回写后的补查与手动筛选乱序返回覆盖最新一页。
+let listRequest = 0
 const getList = async () => {
+  const request = ++listRequest
   loading.value = true
   try {
     const data = await contractApi.page(queryParams)
+    if (request !== listRequest) return
     tableData.value = data.list
     total.value = data.total
   } finally {
-    loading.value = false
+    if (request === listRequest) loading.value = false
   }
+}
+
+const approvalRef = ref<InstanceType<typeof WorkflowApprovalEntry>>()
+const detailRef = ref<InstanceType<typeof ContractDetail>>()
+
+// 合同列表和详情使用同一个审批入口。仅在详情仍打开时同步刷新单据。
+function refreshApproval() {
+  void getList()
+  if (detailVisible.value) void detailRef.value?.loadDetail()
 }
 
 const handleQuery = () => {

@@ -81,6 +81,8 @@ public class ProjectWorkflowEventHandler {
                 //    已终态或已被并发处理时受影响 0 行，视为已处理跳过（防二次翻转）
                 LambdaUpdateWrapper<BizProject> casWrapper = new LambdaUpdateWrapper<BizProject>()
                         .eq(BizProject::getId, projectId)
+                        // 防止读后、写前单据已重绑到其他审批实例。
+                        .eq(BizProject::getProcessInstanceId, event.getInstanceId())
                         .eq(BizProject::getApproveStatus, BizProject.STATUS_APPROVING)
                         .set(BizProject::getApproveStatus, targetStatus);
                 // approveTime 仅在有终态时间时回填（与 updateById 跳过 null 字段的旧语义一致）

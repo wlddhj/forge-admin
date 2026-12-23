@@ -13,7 +13,11 @@
         <el-descriptions-item label="分类">
           {{ detail?.categoryName || '-' }}
         </el-descriptions-item>
-        <el-descriptions-item label="流程编号">{{ detail?.processNo || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="审批编号">
+          <WorkflowApprovalLink v-if="detail?.id === contractId" :row="detail" permission="contract:contract:list"
+            @open="emit('approval', $event)" />
+          <span v-else>-</span>
+        </el-descriptions-item>
         <el-descriptions-item label="创建时间">{{ formatDateTime(detail?.createTime) }}</el-descriptions-item>
         <el-descriptions-item label="备注" :span="2">{{ detail?.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
@@ -44,7 +48,6 @@
         <el-button v-if="detail?.pdfAttachmentId" type="success" @click="downloadFinalPdf">
           下载定稿 PDF
         </el-button>
-        <el-button v-if="detail?.processInstanceId" @click="viewProcess">查看流程</el-button>
         <el-button v-permission="'contract:contract:print'" type="primary" @click="printVisible = true">
           打印
         </el-button>
@@ -53,7 +56,6 @@
 
     <ContractPdfPreviewDrawer v-model="pdfDrawerVisible" :pdf-url="pdfUrl" :contract-title="detail?.title" />
     <PrintDialog v-model="printVisible" :contract-id="contractId" />
-    <InstanceDetailDrawer v-model="processDrawerVisible" :instance-id="processInstanceId" />
     <ContractReviewDialog v-if="visible && reviewVisible && detail?.id === contractId" v-model="reviewVisible"
       :contract-id="contractId" :contract-title="detail.title" :draft="detail.status === 0" />
   </el-dialog>
@@ -67,7 +69,8 @@ import { downloadAttachmentById, saveAttachmentById } from '@/api/system'
 import { formatDateTime } from '@/utils/dateFormat'
 import { DICT_TYPE } from '@/constants/dict'
 import type { ContractItem } from '@/types/contract'
-import InstanceDetailDrawer from '@/views/workflow/instance/components/InstanceDetailDrawer.vue'
+import type { ApprovalBinding } from '@/types/workflow'
+import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'
 import ContractPdfPreviewDrawer from './ContractPdfPreviewDrawer.vue'
 import ContractReviewDialog from './ContractReviewDialog.vue'
 import PrintDialog from './PrintDialog.vue'
@@ -75,7 +78,7 @@ import PrintDialog from './PrintDialog.vue'
 defineOptions({ name: 'ContractDetail' })
 
 const props = defineProps<{ contractId: string }>()
-const emit = defineEmits<{ updated: [] }>()
+const emit = defineEmits<{ updated: []; approval: [row: ApprovalBinding] }>()
 const visible = defineModel<boolean>({ default: false })
 
 const loading = ref(false)
@@ -84,12 +87,16 @@ const pdfUrl = ref('')
 const pdfDrawerVisible = ref(false)
 const previewing = ref(false)
 const printVisible = ref(false)
-const processDrawerVisible = ref(false)
-const processInstanceId = ref('')
 const reviewVisible = ref(false)
 
-// 详情关闭或切换合同后，停止前一份报告的界面查询。
-watch([visible, () => props.contractId], () => { reviewVisible.value = false })
+// 切换合同或关闭详情时，前一份单据的审批编号和查询结果同时失效。
+let requestId = 0
+watch([visible, () => props.contractId], ([opened, current], [wasOpen, previous]) => {
+  reviewVisible.value = false
+  requestId++
+  detail.value = null
+  if (opened && wasOpen && current !== previous) void loadDetail()
+})
 
 const fieldEntries = computed(() => {
   const labels = new Map(detail.value?.fieldDefs?.map(def => [def.key, def.label?.trim()]))
@@ -99,13 +106,15 @@ const fieldEntries = computed(() => {
   }))
 })
 
+/** 供审批完成后同步更新已打开的合同详情，丢弃切换合同前的旧响应。 */
 const loadDetail = async () => {
+  const id = ++requestId
   loading.value = true
   try {
-    detail.value = await contractApi.detail(props.contractId)
-    processInstanceId.value = detail.value?.processInstanceId ?? ''
+    const data = await contractApi.detail(props.contractId)
+    if (id === requestId) detail.value = data
   } finally {
-    loading.value = false
+    if (id === requestId) loading.value = false
   }
 }
 
@@ -135,10 +144,6 @@ const doPreview = async () => {
   }
 }
 
-const viewProcess = () => {
-  processDrawerVisible.value = true
-}
-
 /** 修改备注：任意状态可改（含审批中/已定稿），不影响合同内容与审批 */
 const editRemark = async () => {
   let value: string
@@ -159,6 +164,8 @@ const editRemark = async () => {
   loadDetail()
   emit('updated')
 }
+
+defineExpose({ loadDetail })
 </script>
 
 <style scoped>

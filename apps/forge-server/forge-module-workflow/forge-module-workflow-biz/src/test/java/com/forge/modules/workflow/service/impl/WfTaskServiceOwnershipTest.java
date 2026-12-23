@@ -5,6 +5,7 @@ import com.forge.modules.workflow.framework.task.WfUrgeService;
 import com.forge.modules.workflow.framework.task.TaskResponseAssembler;
 
 import com.forge.modules.workflow.framework.task.WfTaskQueryService;
+import com.forge.modules.workflow.service.WfApprovalEntryService;
 
 import com.aizuda.bpm.engine.FlowLongEngine;
 import com.aizuda.bpm.engine.ProcessService;
@@ -35,6 +36,7 @@ import com.forge.framework.web.websocket.NotificationService;
 import com.forge.modules.system.service.SysAttachmentService;
 import com.forge.modules.workflow.config.FlowLongSchedulerProperties;
 import com.forge.modules.workflow.dto.task.TaskCompleteRequest;
+import com.forge.modules.workflow.dto.instance.ApprovalEntryResponse;
 import com.forge.modules.workflow.framework.actor.ForgeTaskAccessStrategy;
 import com.forge.modules.workflow.identity.FlowLongIdentityService;
 import com.forge.modules.workflow.mapper.WfApprovalCommentMapper;
@@ -92,6 +94,7 @@ class WfTaskServiceOwnershipTest {
     private FlowLongEngine flowLongEngine;
     private FlowLongIdentityService identityService;
     private WfTaskServiceImpl service;
+    private final WfApprovalEntryService entries = mock(WfApprovalEntryService.class);
 
     @BeforeEach
     void setUp() {
@@ -111,7 +114,7 @@ class WfTaskServiceOwnershipTest {
                 flowLongEngine, mock(SysAttachmentService.class), new ObjectMapper(),
                 new ForgeTaskAccessStrategy(identityService),
                 mock(WfTaskQueryService.class), new TaskResponseAssembler(queryService, identityService),
-                mock(WfUrgeService.class));
+                mock(WfUrgeService.class), entries);
     }
 
     @AfterEach
@@ -142,6 +145,38 @@ class WfTaskServiceOwnershipTest {
         TaskCompleteRequest request = new TaskCompleteRequest();
         request.setComment("驳回意见");
         return request;
+    }
+
+    @Test
+    @DisplayName("管理员从业务编号提交时也不能操作已转走的任务")
+    void staleBusinessApprovalRefusesAdminOverride() {
+        taskWithDirectActor();
+        UserContext admin = new UserContext();
+        admin.setUserId(OUTSIDER_USER);
+        admin.setRoles(List.of(roleInfo("workflow_admin")));
+        UserContext.set(admin);
+        TaskCompleteRequest request = completeRequest();
+        request.setApprovalBusinessKey("project:42");
+        when(entries.resolve(INSTANCE_ID, "project:42"))
+                .thenReturn(new ApprovalEntryResponse(INSTANCE_ID.toString(), false, false, List.of()));
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.approveTask(TASK_ID.toString(), request));
+        assertEquals(409, error.getCode());
+        verify(flowLongEngine, never()).executeTask(anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("用户与角色同号且不属于角色，不能审批该角色的候选任务")
+    void roleIdCannotImpersonatePersonalAssignee() {
+        taskWithDirectActor();
+        FlwTaskActor actor = queryService.getTaskActorsByTaskId(TASK_ID).getFirst();
+        actor.setActorType(ActorType.role.getValue());
+        try (var security = mockStatic(SecurityHelper.class)) {
+            security.when(SecurityHelper::getCurrentUserId).thenReturn(ACTOR_USER);
+            BusinessException error = assertThrows(BusinessException.class,
+                    () -> service.approveTask(TASK_ID.toString(), completeRequest()));
+            assertEquals(403, error.getCode());
+        }
     }
 
     @Test

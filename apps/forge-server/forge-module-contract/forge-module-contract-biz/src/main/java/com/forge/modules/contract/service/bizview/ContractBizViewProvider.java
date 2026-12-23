@@ -1,12 +1,14 @@
 package com.forge.modules.contract.service.bizview;
 
 import com.forge.modules.contract.dto.ContractDtos;
+import com.forge.modules.contract.mapper.CtContractMapper;
 import com.forge.modules.contract.service.ContractService;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -35,10 +37,22 @@ public class ContractBizViewProvider implements WfBizViewProvider {
     public static final String STATUS_DICT_TYPE = "contract_status";
 
     private final ContractService contractService;
+    private final CtContractMapper contractMapper;
 
     @Override
     public String bizType() {
         return BIZ_TYPE;
+    }
+
+    @Override
+    public boolean canOpenApprovalEntry(String bizId, Long instanceId) {
+        Long id = parseBizId(bizId);
+        if (id == null || !WorkflowPermissionSupport.hasAuthority("contract:contract:list")) {
+            return false;
+        }
+        // 重新提交会替换实例，按单据当前绑定校验，不加载模板、附件或渲染 PDF。
+        var contract = contractMapper.selectById(id);
+        return contract != null && Objects.equals(instanceId, contract.getProcessInstanceId());
     }
 
     @Override

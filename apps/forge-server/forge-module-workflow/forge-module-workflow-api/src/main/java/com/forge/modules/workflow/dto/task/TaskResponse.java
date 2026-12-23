@@ -39,6 +39,9 @@ public class TaskResponse {
      */
     private String processInstanceId;
 
+    /** 当前登录人是活动任务的直接用户参与者。历史任务默认为 false，不含候选组或管理员豁免。 */
+    private boolean assignedToMe;
+
     /**
      * 流程定义名称
      */

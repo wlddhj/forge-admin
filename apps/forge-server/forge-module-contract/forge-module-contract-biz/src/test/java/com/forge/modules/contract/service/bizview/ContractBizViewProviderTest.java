@@ -1,0 +1,36 @@
+package com.forge.modules.contract.service.bizview;
+
+import com.forge.modules.contract.entity.CtContract;
+import com.forge.modules.contract.mapper.CtContractMapper;
+import com.forge.modules.contract.service.ContractService;
+import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** 合同审批入口只核对当前绑定，避免重提后误办旧任务或加载整份文档。 */
+class ContractBizViewProviderTest {
+    @Test
+    void resubmissionInvalidatesPreviousEntry() {
+        CtContractMapper contracts = mock(CtContractMapper.class);
+        ContractService service = mock(ContractService.class);
+        var provider = new ContractBizViewProvider(service, contracts);
+        CtContract contract = new CtContract();
+        contract.setProcessInstanceId(101L);
+        when(contracts.selectById(42L)).thenReturn(contract);
+        try (var permissions = mockStatic(WorkflowPermissionSupport.class)) {
+            assertFalse(provider.canOpenApprovalEntry("42", 101L));
+            permissions.when(() -> WorkflowPermissionSupport.hasAuthority("contract:contract:list")).thenReturn(true);
+            assertTrue(provider.canOpenApprovalEntry("42", 101L));
+            contract.setProcessInstanceId(102L);
+            assertFalse(provider.canOpenApprovalEntry("42", 101L));
+            assertTrue(provider.canOpenApprovalEntry("42", 102L));
+            verifyNoInteractions(service);
+        }
+    }
+}
