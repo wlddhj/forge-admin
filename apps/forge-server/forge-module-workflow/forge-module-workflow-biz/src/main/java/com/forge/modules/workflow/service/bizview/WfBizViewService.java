@@ -72,7 +72,7 @@ public class WfBizViewService {
     }
 
     /**
-     * 为已登录用户获取流程实例绑定的业务单据只读视图
+     * 返回提供方按实例绑定声明的摘要和详情。旧提供方没有详情分组时返回空列表。
      */
     public WfBizViewResponse getBizView(String instanceIdStr, Long userId) {
         Long instanceId = requireInstanceId(instanceIdStr, userId);
@@ -101,6 +101,7 @@ public class WfBizViewService {
         response.setBizId(bizKey.bizId());
         response.setTitle(data.getTitle());
         response.setFields(data.getFields() == null ? List.of() : data.getFields());
+        response.setDetailSections(data.getDetailSections() == null ? List.of() : data.getDetailSections());
         response.setPreviewEnabled(data.isPreviewEnabled());
         response.setPreviewContentType(provider.previewContentType());
         response.setAttachments(loadAttachments(data));

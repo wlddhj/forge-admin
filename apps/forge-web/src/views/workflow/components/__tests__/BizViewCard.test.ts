@@ -52,7 +52,7 @@ describe('业务单据只读展示', () => {
     })
     await wrapper.get('.card-header button').trigger('click')
     await flushPromises()
-    expect(processInstanceApi.getBizPreview).toHaveBeenCalledWith('101')
+    expect(processInstanceApi.getBizPreview).toHaveBeenCalledWith('101', expect.any(AbortSignal))
     const drawer = wrapper.getComponent({ name: 'ElDrawer' })
     expect(drawer.props()).toMatchObject({
       modelValue: true, direction: 'ltr', size: '50%', modal: false, modalPenetrable: true

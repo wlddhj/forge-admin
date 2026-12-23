@@ -10,6 +10,7 @@ import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
 import com.forge.modules.workflow.dto.bizview.WfBizViewField;
 import com.forge.modules.workflow.dto.bizview.WfBizViewResponse;
+import com.forge.modules.workflow.dto.bizview.WfBizViewSection;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -90,6 +91,7 @@ class WfBizViewServiceTest {
         assertEquals("5", response.getBizId());
         assertEquals("演示单据", response.getTitle());
         assertEquals(1, response.getFields().size());
+        assertTrue(response.getDetailSections().isEmpty());
         assertTrue(response.isPreviewEnabled());
         assertEquals("application/pdf", response.getPreviewContentType());
     }
@@ -106,6 +108,19 @@ class WfBizViewServiceTest {
         assertEquals("00123", fields.getFirst().getValue());
         assertEquals(WfBizViewField.Format.CNY, fields.getLast().getFormat());
         assertEquals("123000", fields.getLast().getValue());
+    }
+
+    @Test
+    @DisplayName("无正文时透传补充详情，详情不混入摘要，绑定失效时不返回详情")
+    void detailSectionsFollowViewBinding() {
+        var section = new WfBizViewSection("业务明细", List.of(new WfBizViewField("编号", "001")));
+        provider.data = WfBizViewData.builder().text("摘要", "单据").detailSection(section).build();
+        var response = service.getBizView("100", 1L);
+        assertFalse(response.isPreviewEnabled());
+        assertEquals(List.of(section), response.getDetailSections());
+        assertEquals(List.of(new WfBizViewField("摘要", "单据")), response.getFields());
+        provider.boundInstance = 101L;
+        assertFalse(service.getBizView("100", 1L).isAvailable());
     }
 
     @Test

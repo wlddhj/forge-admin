@@ -31,10 +31,14 @@ public class WfBizViewData {
     @Singular("field")
     private List<WfBizViewField> fields;
 
+    /** 预览详情在基本字段之后展示的可选分组，不加入审批摘要和打印。 */
+    @Singular("detailSection")
+    private List<WfBizViewSection> detailSections;
+
     /** 附件引用（可空；workflow 侧据此查询 sys_attachment 附件清单并代理下载） */
     private WfBizViewAttachmentRef attachmentRef;
 
-    /** 是否支持单据预览（getBizPreview 返回字节流，如合同 PDF） */
+    /** 仅表示 getBizPreview 能生成正文字节流，不影响详情和附件预览。 */
     private boolean previewEnabled;
 
     /** 按业务含义组装字段，附件和预览继续使用同一份单据定义。 */

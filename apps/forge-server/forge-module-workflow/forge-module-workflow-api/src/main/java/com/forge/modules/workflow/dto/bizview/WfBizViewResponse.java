@@ -27,10 +27,13 @@ public class WfBizViewResponse {
     /** 结构化字段列表 */
     private List<WfBizViewField> fields;
 
+    /** 只读详情的附加分组。没有分组时仍可使用 fields 预览业务详情。 */
+    private List<WfBizViewSection> detailSections;
+
     /** 附件清单（经代理端点下载） */
     private List<AttachmentItem> attachments;
 
-    /** 是否支持单据预览（如合同 PDF） */
+    /** 是否支持额外获取单据正文（如实时生成的合同 PDF）。 */
     private boolean previewEnabled;
 
     /** 预览内容 Content-Type（前端 iframe 渲染用） */

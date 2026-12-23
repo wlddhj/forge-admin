@@ -4,12 +4,11 @@
       <div class="card-header">
         <span>业务单据</span>
         <el-button
-          v-if="data.previewEnabled"
+          v-if="preview"
           type="primary"
           size="small"
-          :loading="previewing"
           :disabled="previewVisible"
-          @click="doPreview"
+          @click="previewVisible = true"
         >
           预览单据
         </el-button>
@@ -40,17 +39,18 @@
       </div>
     </div>
 
-    <BizPreviewDrawer v-model="previewVisible" :file="previewFile" :title="data.title" />
+    <BizPreviewDrawer v-if="preview" v-model="previewVisible" :instance-id="instanceId" :preview="preview" />
   </el-card>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Document } from '@element-plus/icons-vue'
 import { processInstanceApi } from '@/api/workflow/process-instance'
 import { useResponsive } from '@/composables/useResponsive'
 import type { BizViewAttachment, BizViewData } from '@/types/workflow'
 import BizPreviewDrawer from './BizPreviewDrawer.vue'
+import { buildBizPreview } from './bizPreview'
 import { formatBizViewField } from './bizViewFormat'
 
 /** 任务办理与流程详情共用的业务单据卡，仅在当前实例允许预览时提供入口。 */
@@ -65,25 +65,12 @@ const props = defineProps<{
 
 const { isMobile } = useResponsive()
 
-const previewing = ref(false)
-const previewFile = shallowRef<Blob>()
-// 单据下载成功才打开抽屉，关闭时清空文件并释放预览资源。
-const previewVisible = computed({
-  get: () => !!previewFile.value,
-  set: visible => {
-    if (!visible) previewFile.value = undefined
-  }
-})
-const downloadingId = ref<number | null>(null)
+const preview = computed(() => buildBizPreview(props.data))
+const previewVisible = ref(false)
+const downloadingId = ref<BizViewAttachment['id'] | null>(null)
 
-const doPreview = async () => {
-  previewing.value = true
-  try {
-    previewFile.value = await processInstanceApi.getBizPreview(props.instanceId)
-  } finally {
-    previewing.value = false
-  }
-}
+// 同一个抽屉可能刷新或切换实例，不能让上一份文件留在新单据旁边。
+watch([() => props.instanceId, () => props.data], () => { previewVisible.value = false })
 
 const download = async (att: BizViewAttachment) => {
   downloadingId.value = att.id

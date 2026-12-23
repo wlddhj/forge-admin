@@ -3,22 +3,27 @@ package com.forge.modules.demo.bizview;
 import com.forge.common.utils.UserContext;
 import com.forge.framework.plugin.guard.PluginStateResolver;
 import com.forge.framework.tenant.core.context.TenantContextHolder;
+import com.forge.modules.demo.dto.ProjectResponse;
 import com.forge.modules.demo.entity.BizProject;
 import com.forge.modules.demo.mapper.BizProjectMapper;
 import com.forge.modules.demo.plugin.DemoPluginDescriptor;
+import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
+import com.forge.modules.workflow.dto.bizview.WfBizViewSection;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
  * 项目立项业务单据视图提供方（businessKey 前缀 project:）。
  * <p>
- * 形态A参考实现：仅结构化字段，无附件与 PDF 预览。
+ * 无附件时直接查看立项表。审批摘要复用表单字段，详情额外展示业务侧的审批结果和时间。
  *
  * @author forge-admin
  */
@@ -68,6 +73,7 @@ public class ProjectBizViewProvider implements WfBizViewProvider {
             return null;
         }
 
+        String status = project.getApproveStatus();
         return WfBizViewData.builder()
                 .title(project.getProjectName())
                 .text("项目名称", project.getProjectName())
@@ -78,6 +84,11 @@ public class ProjectBizViewProvider implements WfBizViewProvider {
                 .text("责任人", project.getBizUser())
                 .text("责任部门", project.getDeptName())
                 .text("备注", project.getRemark())
+                .detailSection(new WfBizViewSection("立项审批", List.of(
+                        new WfBizViewField("审批状态", DictLabelUtils.resolveOrDefault(
+                                ProjectResponse.STATUS_DICT_TYPE, status, status)),
+                        WfBizViewField.dateTime("提交时间", project.getCreateTime()),
+                        WfBizViewField.dateTime("审批完成时间", project.getApproveTime()))))
                 .build();
     }
 }

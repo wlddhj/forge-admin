@@ -94,13 +94,13 @@ export const processInstanceApi = {
     request.post(`/workflow/instance/${id}/copy`, data),
   resume: (id: string) =>
     request.post(`/workflow/instance/${id}/resume`),
-  /** 业务单据视图（formType=20，实例参与人鉴权） */
+  /** 读取当前租户内实例绑定的业务摘要、只读详情和附件清单，需要实例查询权限。 */
   getBizView: (id: string) =>
     request.get<BizViewData>(`/workflow/instance/${id}/biz-view`).then(res => res.data),
-  /** 业务单据预览（如合同 PDF，返回 blob） */
-  getBizPreview: (id: string) =>
-    request.getBlob(`/workflow/instance/${id}/biz-preview`, { responseType: 'blob' }),
-  /** 业务单据附件下载（附件须属于该实例单据） */
-  downloadBizAttachment: (id: string, attachmentId: number) =>
-    request.getBlob(`/workflow/instance/${id}/biz-attachment/${attachmentId}`, { responseType: 'blob' })
+  /** 按实例获取实时正文。预览抽屉传入取消信号时由抽屉展示加载错误。 */
+  getBizPreview: (id: string, signal?: AbortSignal) =>
+    request.getBlob(`/workflow/instance/${id}/biz-preview`, { signal, silent: !!signal }),
+  /** 仅读取实例所属单据的附件。预览可传取消信号并自行提示错误，直接下载沿用全局提示。 */
+  downloadBizAttachment: (id: string, attachmentId: string | number, signal?: AbortSignal) =>
+    request.getBlob(`/workflow/instance/${id}/biz-attachment/${attachmentId}`, { signal, silent: !!signal })
 }

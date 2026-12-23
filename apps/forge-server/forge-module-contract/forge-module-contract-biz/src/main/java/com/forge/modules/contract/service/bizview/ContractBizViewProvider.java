@@ -1,25 +1,28 @@
 package com.forge.modules.contract.service.bizview;
 
 import com.forge.modules.contract.dto.ContractDtos;
+import com.forge.modules.contract.dto.FieldDef;
 import com.forge.modules.contract.mapper.CtContractMapper;
 import com.forge.modules.contract.service.ContractService;
 import com.forge.modules.system.constant.AttachmentBizTypes;
 import com.forge.modules.system.util.DictLabelUtils;
 import com.forge.modules.workflow.dto.bizview.WfBizViewAttachmentRef;
 import com.forge.modules.workflow.dto.bizview.WfBizViewData;
+import com.forge.modules.workflow.dto.bizview.WfBizViewField;
+import com.forge.modules.workflow.dto.bizview.WfBizViewSection;
 import com.forge.modules.workflow.framework.WorkflowPermissionSupport;
 import com.forge.modules.workflow.spi.WfBizViewProvider;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * 合同业务单据视图提供方（businessKey 前缀 contract:）。
  * <p>
- * 审批抽屉展示合同管理字段 + 附件清单 + PDF 实时预览（previewPdf 水印三态复用）；
- * 模板变量（fieldValues）为无中文标签的模板 key，不在结构化字段中平铺，
- * 单据全文经 PDF 预览查看。
+ * 审批摘要展示管理字段。详情补充合同绑定版本的模板变量，归档附件与实时水印 PDF 分别读取。
  *
  * @author forge-admin
  */
@@ -63,7 +66,7 @@ public class ContractBizViewProvider implements WfBizViewProvider {
             return null;
         }
 
-        return WfBizViewData.builder()
+        var view = WfBizViewData.builder()
                 .title(contract.getTitle())
                 .text("合同编号", contract.getContractNo())
                 .text("所属分类", contract.getCategoryName())
@@ -71,8 +74,34 @@ public class ContractBizViewProvider implements WfBizViewProvider {
                 .text("合同状态", statusName(contract.getStatus()))
                 .text("备注", contract.getRemark())
                 .attachmentRef(new WfBizViewAttachmentRef(AttachmentBizTypes.CONTRACT, id))
-                .previewEnabled(true)
-                .build();
+                .previewEnabled(true);
+        List<WfBizViewField> fields = templateFields(contract);
+        if (!fields.isEmpty()) {
+            view.detailSection(new WfBizViewSection("模板与变量", fields));
+        }
+        return view.build();
+    }
+
+    /** 只按绑定模板声明的字段和顺序取值，避免把历史残留键、内部参数或嵌套对象带入工作流。 */
+    private List<WfBizViewField> templateFields(ContractDtos.ContractResponse contract) {
+        List<WfBizViewField> fields = new ArrayList<>();
+        if (contract.getTemplateVersionNo() != null) {
+            fields.add(new WfBizViewField("模板版本", "v" + contract.getTemplateVersionNo()));
+        }
+        if (contract.getFieldDefs() == null) {
+            return fields;
+        }
+        for (FieldDef def : contract.getFieldDefs()) {
+            if (def == null || def.getKey() == null || def.getKey().isBlank() || def.getKey().startsWith("__")
+                    || def.getLabel() == null || def.getLabel().isBlank()) {
+                continue;
+            }
+            Object value = contract.getFieldValues() == null ? null : contract.getFieldValues().get(def.getKey());
+            if (value == null || value instanceof String || value instanceof Number || value instanceof Boolean) {
+                fields.add(new WfBizViewField(def.getLabel(), Objects.toString(value, null)));
+            }
+        }
+        return fields;
     }
 
     @Override
