@@ -29,12 +29,23 @@
           <div v-else class="selection">
             <div class="toolbar">
               <strong>申请材料</strong>
-              <span class="hint">已选 {{ selected.length }} / 20 项</span>
+              <el-checkbox
+                v-model="allSelected" class="select-all"
+                :indeterminate="selected.length > 0 && !allSelected"
+                :disabled="busy || !selectableSlots.length"
+              >
+                {{ selectableSlots.length > maxFields ? '选满 ' + maxFields + ' 项' : '全选' }}
+              </el-checkbox>
+              <span v-if="selectableSlots.length" class="hint">已选 {{ selected.length }} / {{ selectableSlots.length }} 项</span>
+              <span v-else class="hint">暂无可选字段</span>
             </div>
-            <p class="hint">仅将勾选的字段名和值发送给模型。请排除敏感信息，附件只在本地核对有无。</p>
+            <p class="hint">点击「AI 分析」才会发送勾选的字段名和值。请取消勾选敏感信息，附件仅在本地核对。</p>
+            <p v-if="selectableSlots.length > maxFields" class="hint">
+              每次最多选 {{ maxFields }} 项，默认勾选前 {{ maxFields }} 项。取消勾选后可改选其他字段。
+            </p>
             <el-checkbox-group
-              v-model="selected" class="field-list" :max="20" :disabled="busy"
-              aria-label="发送给模型的字段" @change="analysis = null"
+              v-model="selected" class="field-list" :max="maxFields" :disabled="busy"
+              aria-label="发送给模型的字段"
             >
               <el-checkbox
                 v-for="field in review.fields" :key="field.slot" :value="field.slot" :disabled="!field.selectable"
@@ -107,10 +118,23 @@ const busy = computed(() => !!status.value)
 const local = ref<FormReview | null>(null)
 const analysis = ref<FormReview | null>(null)
 const review = computed(() => analysis.value ?? local.value)
+const maxFields = 20
 const selected = ref<number[]>([])
 const editing = ref(false)
 const error = ref('')
 let pending: AbortController | undefined
+
+// 只使用服务端允许外发的字段。超过单次上限时，先保留手工勾选，再按表单顺序补满。
+const selectableSlots = computed(() => local.value?.fields.filter(field => field.selectable).map(field => field.slot) ?? [])
+const allSelected = computed({
+  get: () => selected.value.length > 0 && selected.value.length === Math.min(maxFields, selectableSlots.value.length),
+  set(checked: boolean) {
+    selected.value = checked ? [...new Set([...selected.value, ...selectableSlots.value])].slice(0, maxFields) : []
+  }
+})
+
+// 单选和批量操作都会改变模型可见范围，不能继续采用上次的追问。
+watch(selected, () => { analysis.value = null })
 
 const tooLong = computed(() => (local.value?.fields ?? [])
   .filter(field => selected.value.includes(field.slot))
@@ -168,7 +192,9 @@ async function run(state: 'loading' | 'analyzing' | 'checking') {
       analysis.value = null
       selected.value = []
       const result = await formReviewApi.inspect(props.taskId, signal)
-      if (!signal.aborted) local.value = result
+      if (signal.aborted) return
+      local.value = result
+      allSelected.value = true
     } else if (current && state === 'analyzing') {
       analysis.value = null
       const result = await formReviewApi.analyze(props.taskId, current.version, [...selected.value], signal)
@@ -250,6 +276,7 @@ function adopt() {
   padding-top: 10px;
   border-top: 1px solid var(--el-border-color-lighter);
 }
+.select-all { height: auto; margin-right: 0; }
 .field-list {
   max-height: 210px;
   overflow-y: auto;
