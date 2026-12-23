@@ -7,6 +7,7 @@ import org.dromara.core.trans.constant.TransType;
 import org.dromara.core.trans.vo.TransPojo;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -31,6 +32,15 @@ public class ProjectResponse implements TransPojo {
     private String projectName;
 
     private BigDecimal totalAmount;
+
+    /** 立项日期，不含时间和时区。 */
+    private LocalDate projectDate;
+
+    /** 开标日期时间，精确到秒。 */
+    private LocalDateTime bidOpeningTime;
+
+    /** 参标单位数，未填写与零家分开记录。 */
+    private Integer bidderCount;
 
     private String bizUser;
 
@@ -91,6 +101,9 @@ public class ProjectResponse implements TransPojo {
         response.setId(project.getId());
         response.setProjectName(project.getProjectName());
         response.setTotalAmount(project.getTotalAmount());
+        response.setProjectDate(project.getProjectDate());
+        response.setBidOpeningTime(project.getBidOpeningTime());
+        response.setBidderCount(project.getBidderCount());
         response.setBizUser(project.getBizUser());
         response.setDeptName(project.getDeptName());
         response.setRemark(project.getRemark());

@@ -9,6 +9,18 @@
         <el-input-number v-model="formData.totalAmount" :min="0" :precision="2" :step="1000"
           placeholder="元" style="width: 200px" controls-position="right" />
       </el-form-item>
+      <el-form-item label="立项日期" prop="projectDate">
+        <el-date-picker v-model="formData.projectDate" type="date" value-format="YYYY-MM-DD"
+          placeholder="请选择立项日期" style="width: 200px" />
+      </el-form-item>
+      <el-form-item label="开标时间" prop="bidOpeningTime">
+        <el-date-picker v-model="formData.bidOpeningTime" type="datetime" format="YYYY-MM-DD HH:mm:ss"
+          placeholder="请选择开标日期和时间" style="width: 220px" />
+      </el-form-item>
+      <el-form-item label="参标单位数" prop="bidderCount">
+        <el-input-number v-model="formData.bidderCount" :min="0" :max="2147483647" :precision="0"
+          :step="1" step-strictly placeholder="请输入参标单位数" style="width: 200px" controls-position="right" />
+      </el-form-item>
       <el-form-item label="责任人" prop="bizUser">
         <el-input v-model="formData.bizUser" placeholder="请输入责任人" maxlength="64" />
       </el-form-item>
@@ -37,24 +49,27 @@ const dialogVisible = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ success: [] }>()
 const submitLoading = ref(false)
 const formRef = ref<FormInstance | null>(null)
-const formData = reactive<ProjectSubmitRequest>({
+// 日期时间选择器保留本地 Date，提交时统一转换为接口使用的秒级时间戳。
+type ProjectForm = Omit<ProjectSubmitRequest, 'bidOpeningTime'> & { bidOpeningTime?: Date }
+const emptyForm = (): ProjectForm => ({
   projectName: '',
   totalAmount: undefined,
+  projectDate: undefined,
+  bidOpeningTime: undefined,
+  bidderCount: undefined,
   bizUser: '',
   deptName: '',
   remark: ''
 })
+const formData = reactive(emptyForm())
 
 const formRules: FormRules = {
   projectName: [{ required: true, message: '请输入项目名称', trigger: 'blur' }]
 }
 
 const resetForm = () => {
-  formData.projectName = ''
-  formData.totalAmount = undefined
-  formData.bizUser = ''
-  formData.deptName = ''
-  formData.remark = ''
+  // 显式清空所有选填项，避免再次发起时沿用上次的开标时间或参标单位数。
+  Object.assign(formData, emptyForm())
   formRef.value?.clearValidate()
 }
 
@@ -63,7 +78,11 @@ const confirmSubmit = async () => {
   submitLoading.value = true
   try {
     if (!await formRef.value.validate().catch(() => false)) return
-    await projectApi.submit(formData)
+    const { bidOpeningTime, ...fields } = formData
+    await projectApi.submit({
+      ...fields,
+      bidOpeningTime: bidOpeningTime ? Math.floor(bidOpeningTime.getTime() / 1000) : undefined
+    })
     ElMessage.success('立项已提交，审批流程已发起')
     dialogVisible.value = false
     emit('success')

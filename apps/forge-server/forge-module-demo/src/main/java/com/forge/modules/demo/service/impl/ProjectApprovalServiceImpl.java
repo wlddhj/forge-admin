@@ -23,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +58,9 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
         BizProject project = new BizProject();
         project.setProjectName(request.getProjectName());
         project.setTotalAmount(request.getTotalAmount());
+        project.setProjectDate(request.getProjectDate());
+        project.setBidOpeningTime(request.getBidOpeningTime());
+        project.setBidderCount(request.getBidderCount());
         project.setBizUser(request.getBizUser());
         project.setDeptName(request.getDeptName());
         project.setRemark(request.getRemark());
@@ -79,6 +83,16 @@ public class ProjectApprovalServiceImpl implements ProjectApprovalService {
         variables.put("projectName", request.getProjectName());
         if (request.getTotalAmount() != null) {
             variables.put("totalAmount", request.getTotalAmount());
+        }
+        // 与接口一致，立项日期按日历日传递，开标时间用秒级时间戳，单位数用整数供流程条件比较。
+        if (request.getProjectDate() != null) {
+            variables.put("projectDate", request.getProjectDate().toString());
+        }
+        if (request.getBidOpeningTime() != null) {
+            variables.put("bidOpeningTime", request.getBidOpeningTime().atZone(ZoneId.systemDefault()).toEpochSecond());
+        }
+        if (request.getBidderCount() != null) {
+            variables.put("bidderCount", request.getBidderCount());
         }
         if (request.getBizUser() != null) {
             variables.put("bizUser", request.getBizUser());

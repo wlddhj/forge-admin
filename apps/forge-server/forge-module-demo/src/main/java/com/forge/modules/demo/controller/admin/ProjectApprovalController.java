@@ -13,13 +13,17 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -57,12 +61,20 @@ public class ProjectApprovalController {
         return Result.success(projectService.getProject(id));
     }
 
+    /** 校验立项字段后保存单据并发起审批。 */
     @Operation(summary = "提交立项并发起审批流程")
     @PostMapping("/submit")
     @PreAuthorize("hasAuthority('demo:project:add')")
     @OperationLog(title = "项目立项管理", businessType = OperationLog.BusinessType.INSERT)
     public Result<Long> submit(@Valid @RequestBody ProjectSubmitRequest request) {
         return Result.success(projectService.submitProject(request));
+    }
+
+    /** 字段格式错误发生在 Bean 校验之前，按请求参数错误返回。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> invalidProjectInput() {
+        return Result.failed(400, "立项数据格式有误，请检查立项日期、开标日期时间和参标单位数（非负整数）");
     }
 
     @Operation(summary = "发起人撤销（流程实例撤销，状态由事件回写）")

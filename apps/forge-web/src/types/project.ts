@@ -1,14 +1,22 @@
-/**
- * 项目立项（业务模块接入工作流示例）
- */
-export interface ProjectItem {
-  /** 业务ID（全局 Jackson 将 Long 序列化为字符串） */
-  id: string
+/** 立项提交和单据查询共用的业务字段。 */
+interface ProjectFields {
   projectName: string
   totalAmount?: number
+  /** 立项日期，格式为 YYYY-MM-DD。 */
+  projectDate?: string
+  /** 开标日期时间，使用秒级时间戳。 */
+  bidOpeningTime?: number
+  /** 参标单位数，0 表示没有单位参标。 */
+  bidderCount?: number
   bizUser?: string
   deptName?: string
   remark?: string
+}
+
+/** 立项列表及详情，包含工作流状态和当前用户的操作权限。 */
+export interface ProjectItem extends ProjectFields {
+  /** 业务ID（全局 Jackson 将 Long 序列化为字符串） */
+  id: string
   processInstanceId?: string
   /** 流程编号（发起回写） */
   processNo?: string
@@ -24,12 +32,8 @@ export interface ProjectItem {
   cancelable?: boolean
 }
 
-export interface ProjectSubmitRequest {
-  projectName: string
-  totalAmount?: number
-  bizUser?: string
-  deptName?: string
-  remark?: string
+/** 提交立项并发起审批的请求。 */
+export interface ProjectSubmitRequest extends ProjectFields {
   /** 显式流程标题（可选，非空覆盖模型标题规则） */
   title?: string
 }

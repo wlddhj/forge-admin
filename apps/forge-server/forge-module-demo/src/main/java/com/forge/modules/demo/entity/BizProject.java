@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
@@ -48,6 +49,15 @@ public class BizProject {
      * 项目金额
      */
     private BigDecimal totalAmount;
+
+    /** 立项日期，不含时间和时区。 */
+    private LocalDate projectDate;
+
+    /** 开标日期时间，精确到秒。 */
+    private LocalDateTime bidOpeningTime;
+
+    /** 参标单位数，未填写与零家分开记录。 */
+    private Integer bidderCount;
 
     /**
      * 责任人

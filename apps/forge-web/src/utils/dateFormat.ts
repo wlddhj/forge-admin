@@ -33,7 +33,12 @@ function toDate(date: string | Date | number | null | undefined): Date | null {
   return d
 }
 
+/** 格式化日期。后端 LocalDate 是日历日，校验后直接显示，避免在负时区回退一天。 */
 export function formatDate(date: string | Date | number | null | undefined): string {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    const parsed = new Date(date)
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : '-'
+  }
   const d = toDate(date)
   if (!d) return '-'
 

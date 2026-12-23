@@ -22,6 +22,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
@@ -86,9 +89,18 @@ class ProjectApprovalServiceImplTest {
         when(definitionService.getLatestDefinitionIdByKey("project_approval")).thenReturn("123");
         when(instanceService.startProcess(any(ProcessStartRequest.class))).thenReturn(instance("789", true));
 
-        Long id = service.submitProject(request());
+        ProjectSubmitRequest input = request();
+        input.setProjectDate(LocalDate.of(2028, 2, 29));
+        input.setBidOpeningTime(LocalDateTime.of(2028, 3, 15, 9, 30, 45));
+        input.setBidderCount(0);
+        Long id = service.submitProject(input);
 
         assertEquals(10L, id);
+        var inserted = ArgumentCaptor.forClass(BizProject.class);
+        verify(projectMapper).insert(inserted.capture());
+        assertEquals(input.getProjectDate(), inserted.getValue().getProjectDate());
+        assertEquals(input.getBidOpeningTime(), inserted.getValue().getBidOpeningTime());
+        assertEquals(0, inserted.getValue().getBidderCount());
         ArgumentCaptor<ProcessStartRequest> captor = ArgumentCaptor.forClass(ProcessStartRequest.class);
         verify(instanceService).startProcess(captor.capture());
         ProcessStartRequest start = captor.getValue();
@@ -96,6 +108,10 @@ class ProjectApprovalServiceImplTest {
         assertEquals("project:10", start.getBusinessKey());
         assertEquals("智慧园区一期", start.getVariables().get("projectName"));
         assertEquals(new BigDecimal("12000.50"), start.getVariables().get("totalAmount"));
+        assertEquals("2028-02-29", start.getVariables().get("projectDate"));
+        assertEquals(input.getBidOpeningTime().atZone(ZoneId.systemDefault()).toEpochSecond(),
+                start.getVariables().get("bidOpeningTime"));
+        assertEquals(0, start.getVariables().get("bidderCount"));
         assertEquals("张三", start.getVariables().get("bizUser"));
 
         ArgumentCaptor<BizProject> updateCaptor = ArgumentCaptor.forClass(BizProject.class);
@@ -173,6 +189,9 @@ class ProjectApprovalServiceImplTest {
     void pageBatchesOnlyMatchingSummaries() {
         BizProject project = new BizProject();
         project.setId(42L);
+        project.setProjectDate(LocalDate.of(2028, 2, 29));
+        project.setBidOpeningTime(LocalDateTime.of(2028, 3, 15, 9, 30, 45));
+        project.setBidderCount(12);
         project.setCreateBy(1L);
         project.setProcessInstanceId(91L);
         project.setApproveStatus(BizProject.STATUS_APPROVING);
@@ -195,6 +214,9 @@ class ProjectApprovalServiceImplTest {
             assertEquals(4, result.getTotal());
             assertEquals(2, result.getCurrent());
             var first = result.getRecords().getFirst();
+            assertEquals(project.getProjectDate(), first.getProjectDate());
+            assertEquals(project.getBidOpeningTime(), first.getBidOpeningTime());
+            assertEquals(12, first.getBidderCount());
             assertEquals("SP-42", first.getProcessNo());
             assertEquals("初审", first.getCurrentNodeName());
             assertEquals(true, first.isPendingForMe());

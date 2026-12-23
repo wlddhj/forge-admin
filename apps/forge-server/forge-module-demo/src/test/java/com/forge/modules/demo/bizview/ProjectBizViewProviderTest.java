@@ -10,6 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,24 +26,35 @@ import static org.mockito.Mockito.when;
 /** 项目审批从工作流控制器进入时仍受示例插件、业务权限及当前实例绑定约束。 */
 class ProjectBizViewProviderTest {
     @Test
-    void declaresOnlyBusinessFieldsAndPreservesDecimalAmount() {
+    void declaresOnlyBusinessFieldsAndPreservesFieldTypes() {
         BizProjectMapper projects = mock(BizProjectMapper.class);
         BizProject project = new BizProject();
         project.setProcessInstanceId(101L);
         project.setProcessNo("WF202611220001");
         project.setTotalAmount(new BigDecimal("6666.00"));
+        project.setProjectDate(LocalDate.of(2028, 2, 29));
+        project.setBidOpeningTime(LocalDateTime.of(2028, 3, 15, 9, 30, 45));
+        project.setBidderCount(0);
         when(projects.selectById(42L)).thenReturn(project);
         var beans = new StaticListableBeanFactory();
         var provider = new ProjectBizViewProvider(projects, beans.getBeanProvider(PluginStateResolver.class));
 
         assertNull(provider.getBizView("42", 102L));
         var fields = provider.getBizView("42", 101L).getFields();
-        assertEquals(List.of("项目名称", "项目金额", "责任人", "责任部门", "备注"),
+        assertEquals(List.of("项目名称", "项目金额", "立项日期", "开标时间", "参标单位数", "责任人", "责任部门", "备注"),
                 fields.stream().map(WfBizViewField::getLabel).toList());
         assertEquals(WfBizViewField.Format.CNY, fields.get(1).getFormat());
         assertEquals("6666.00", fields.get(1).getValue());
+        assertEquals(new WfBizViewField("立项日期", "2028-02-29", WfBizViewField.Format.DATE), fields.get(2));
+        String seconds = String.valueOf(project.getBidOpeningTime().atZone(ZoneId.systemDefault()).toEpochSecond());
+        assertEquals(new WfBizViewField("开标时间", seconds, WfBizViewField.Format.DATETIME), fields.get(3));
+        assertEquals(new WfBizViewField("参标单位数", "0", WfBizViewField.Format.INTEGER), fields.get(4));
         project.setTotalAmount(null);
-        assertNull(provider.getBizView("42", 101L).getFields().get(1).getValue());
+        project.setProjectDate(null);
+        project.setBidOpeningTime(null);
+        project.setBidderCount(null);
+        assertTrue(provider.getBizView("42", 101L).getFields().subList(1, 5)
+                .stream().allMatch(field -> field.getValue() == null));
     }
 
     @Test

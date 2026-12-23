@@ -31,7 +31,7 @@ vi.mock('@/api/workflow/process-instance', () => ({
     getAiDecisions: async () => null,
     getVariables: async () => ({}),
     getBizPreview: vi.fn(async () => new Blob(['PDF'], { type: 'application/pdf' })),
-    getBizView: async () => ({
+    getBizView: vi.fn(async () => ({
       available: true,
       fields: [
         { label: '项目名称', value: '验证单据' },
@@ -40,7 +40,7 @@ vi.mock('@/api/workflow/process-instance', () => ({
         { label: '责任部门', value: '技术部' },
         { label: '备注', value: null }
       ]
-    })
+    }))
   }
 }))
 
@@ -65,7 +65,7 @@ describe('业务单据只读展示', () => {
     wrapper.unmount()
   })
 
-  it('实例信息保留流程编号，业务卡片和打印区域按同一规则展示金额与末行备注', async () => {
+  async function mountInstanceDetail() {
     const wrapper = mount(InstanceDetail, {
       props: { embedded: true, readOnly: true, instanceId: '101' },
       global: {
@@ -78,6 +78,11 @@ describe('业务单据只读展示', () => {
       }
     })
     await flushPromises()
+    return wrapper
+  }
+
+  it('实例信息保留流程编号，业务卡片和打印区域按同一规则展示金额与末行备注', async () => {
+    const wrapper = await mountInstanceDetail()
     expect(wrapper.get('.info-card').text()).toContain('WF202611220001')
     const card = wrapper.get('.bizview-card')
     expect(card.text()).not.toContain('WF202611220001')
@@ -89,6 +94,33 @@ describe('业务单据只读展示', () => {
     expect(print.text()).toContain('¥ 6,666.00')
     expect(print.get('table:nth-of-type(2) tr:last-child td').attributes('colspan')).toBe('3')
     wrapper.unmount()
+  })
+
+  it('立项单据和打印都保留独立的开标日期、时间秒位和参标单位零值', async () => {
+    const seconds = new Date(2028, 2, 15, 9, 30, 45).getTime() / 1000
+    vi.mocked(processInstanceApi.getBizView).mockResolvedValueOnce({
+      available: true,
+      fields: [
+        { label: '立项日期', value: '2028-02-29', format: 'DATE' },
+        { label: '开标时间', value: String(seconds), format: 'DATETIME' },
+        { label: '参标单位数', value: '0', format: 'INTEGER' }
+      ]
+    })
+    const wrapper = await mountInstanceDetail()
+    for (const selector of ['.bizview-card', '.flow-print-area table:nth-of-type(2)']) {
+      const section = wrapper.get(selector)
+      expect(section.text()).toContain('2028-02-29')
+      expect(section.text()).toContain('2028-03-15 09:30:45')
+      expect(section.get('tr:last-child td:last-child').text()).toBe('0')
+    }
+    wrapper.unmount()
+  })
+
+  it('存量立项的空字段显示占位符，日期不自动滚动到下个月', () => {
+    for (const format of ['DATE', 'DATETIME', 'INTEGER'] as const) {
+      expect(formatBizViewField({ label: '未填写', value: null, format })).toBe('-')
+    }
+    expect(formatBizViewField({ label: '立项日期', value: '2027-02-29', format: 'DATE' })).toBe('-')
   })
 
   it('编号、旧版字段和数字文本均保留原文，金额格式与标签无关', () => {

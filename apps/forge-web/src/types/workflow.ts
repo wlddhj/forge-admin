@@ -128,9 +128,9 @@ export interface ProcessInstanceQuery {
 /** 业务单据只读字段。旧版提供方缺少 format 时按文本展示。 */
 export interface BizViewField {
   label: string
-  /** 人民币金额以元为单位，使用原始十进制字符串。 */
+  /** 金额以元为单位，日期为 YYYY-MM-DD，日期时间为秒级时间戳，统一用字符串传输。 */
   value: string | null
-  format?: 'TEXT' | 'CNY'
+  format?: 'TEXT' | 'CNY' | 'DATE' | 'DATETIME' | 'INTEGER'
 }
 
 /** 业务单据附件清单项（经 workflow 代理端点下载） */

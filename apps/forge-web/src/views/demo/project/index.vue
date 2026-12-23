@@ -59,6 +59,15 @@
         <vxe-column field="totalAmount" title="项目金额" width="130" align="right">
           <template #default="{ row }">{{ formatCny(row.totalAmount) }}</template>
         </vxe-column>
+        <vxe-column field="projectDate" title="立项日期" width="120">
+          <template #default="{ row }">{{ formatDate(row.projectDate) }}</template>
+        </vxe-column>
+        <vxe-column field="bidOpeningTime" title="开标时间" width="180">
+          <template #default="{ row }">{{ formatDateTime(row.bidOpeningTime, true) }}</template>
+        </vxe-column>
+        <vxe-column field="bidderCount" title="参标单位数" width="110" align="right">
+          <template #default="{ row }">{{ row.bidderCount ?? '-' }}</template>
+        </vxe-column>
         <vxe-column field="bizUser" title="责任人" width="110" />
         <vxe-column field="deptName" title="责任部门" width="120" />
         <vxe-column field="approveStatus" title="审批状态" width="100" align="center">
@@ -108,7 +117,7 @@ import type { VxeTableInstance, VxeToolbarInstance } from 'vxe-table'
 import { useTableHeight } from '@/composables/useTableHeight'
 import TablePagination from '@/components/TablePagination.vue'
 import { useTableSeq } from '@/composables/useTableSeq'
-import { formatDateTime } from '@/utils/dateFormat'
+import { formatDate, formatDateTime } from '@/utils/dateFormat'
 import { formatCny } from '@/utils/amountFormat'
 import WorkflowApprovalEntry from '@/views/workflow/components/WorkflowApprovalEntry.vue'
 import WorkflowApprovalLink from '@/views/workflow/components/WorkflowApprovalLink.vue'

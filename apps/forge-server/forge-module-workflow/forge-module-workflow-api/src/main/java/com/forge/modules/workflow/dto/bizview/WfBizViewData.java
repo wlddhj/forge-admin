@@ -8,6 +8,8 @@ import lombok.NoArgsConstructor;
 import lombok.Singular;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -46,6 +48,21 @@ public class WfBizViewData {
         /** 添加人民币金额（元）。保留十进制原值，避免提前拼接货币符号或损失精度。 */
         public WfBizViewDataBuilder cny(String label, BigDecimal yuan) {
             return field(new WfBizViewField(label, yuan == null ? null : yuan.toPlainString(), WfBizViewField.Format.CNY));
+        }
+
+        /** 添加纯日期，按日历日传输，避免时区换算。 */
+        public WfBizViewDataBuilder date(String label, LocalDate date) {
+            return field(new WfBizViewField(label, date == null ? null : date.toString(), WfBizViewField.Format.DATE));
+        }
+
+        /** 添加含日期的时间，沿用列表接口的秒级时间戳。 */
+        public WfBizViewDataBuilder dateTime(String label, LocalDateTime dateTime) {
+            return field(WfBizViewField.dateTime(label, dateTime));
+        }
+
+        /** 添加整数，空值和零值分别传输。 */
+        public WfBizViewDataBuilder integer(String label, Integer number) {
+            return field(new WfBizViewField(label, number == null ? null : number.toString(), WfBizViewField.Format.INTEGER));
         }
     }
 }
