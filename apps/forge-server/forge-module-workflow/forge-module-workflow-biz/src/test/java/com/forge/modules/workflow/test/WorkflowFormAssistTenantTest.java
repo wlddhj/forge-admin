@@ -10,6 +10,7 @@ import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent.Extraction;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent.Facts;
 import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent.Pick;
+import com.forge.modules.workflow.framework.ai.form.WorkflowFormAgent.Suggestion;
 import com.forge.modules.workflow.service.WfFormAssistService;
 import com.forge.modules.workflow.service.WfFormAssistService.Request;
 import com.forge.modules.workflow.service.WfFormAssistService.Selection;
@@ -139,6 +140,42 @@ class WorkflowFormAssistTenantTest extends TenantEnabledTestBase {
         assertEquals("totalAmount", preview.suggestions().getLast().field().key());
         assertEquals(Map.of("totalAmount", new BigDecimal("12.50")),
                 service.check(PROCESS, new Selection(preview.version(), amount)));
+    }
+
+    @Test
+    void projectSuggestionsRespectGrantsAndApplyOnlyTheConfirmedFields() {
+        jdbc.update("UPDATE wf_form SET fields=? WHERE id=8613", """
+                [{"type":"input","field":"subject","title":"项目名称"},
+                 {"type":"input","field":"amount","title":"项目金额","props":{"type":"number","max":30000}},
+                 {"type":"input","field":"note","title":"备注"}]
+                """);
+        var request = new Request(forms.getFormDetail(8613L).getFormVersion(), "机房改造，项目预算2.5万元，请优先安排");
+        // 模拟模型只摘到了数字，序号始终以本次已授权的字段为准。
+        doAnswer(invocation -> {
+            Supplier<Facts> loader = invocation.getArgument(2);
+            var fields = loader.get().fields();
+            int slot = fields.size() == 1 ? 1 : 2;
+            assertEquals("amount", fields.get(slot - 1).key());
+            return new AgentOutcome<>(92L, AgentOutcome.Status.SUCCEEDED,
+                    new Extraction(List.of(new Pick(slot, "2.5"))), List.of());
+        }).when(runtime).runOn(eq(agent), eq("8611"), any());
+
+        setFields("amount");
+        var restricted = service.suggest(PROCESS, request);
+        assertEquals(1, restricted.suggestions().size());
+        assertEquals("2.5万元", restricted.suggestions().getFirst().quote());
+        assertEquals("25000", restricted.suggestions().getFirst().value());
+        assertThrows(BusinessException.class, () -> service.check(PROCESS,
+                new Selection(restricted.version(), Map.of("note", "请优先安排"))));
+
+        setFields("subject", "amount", "note");
+        var preview = service.suggest(PROCESS, request);
+        assertTrue(preview.missing().isEmpty());
+        assertEquals(List.of("机房改造", "25000", "请优先安排"),
+                preview.suggestions().stream().map(Suggestion::value).toList());
+        var selected = new Selection(preview.version(), Map.of("amount", preview.suggestions().get(1).value()));
+        assertEquals(Map.of("amount", new BigDecimal("25000")), service.check(PROCESS, selected));
+        assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM flw_instance WHERE process_id=8611", Integer.class));
     }
 
     @Test
