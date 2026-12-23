@@ -427,90 +427,7 @@ mvn test -Dtest=ClassName -pl <module>  # 运行指定模块的单个测试类
 
 ## 目录结构
 
-```
-forge-admin/
-├── apps/
-│   ├── forge-server/                    # 后端（多模块 Maven 项目）
-│   │   ├── pom.xml                      # 根聚合 POM
-│   │   ├── forge-dependencies/          # BOM 版本管理
-│   │   ├── forge-framework/             # 框架层
-│   │   │   ├── forge-common/            # 公共模块（注解、异常、响应、工具类）
-│   │   │   ├── forge-spring-boot-starter-mybatis/   # MyBatis + 数据权限
-│   │   │   ├── forge-spring-boot-starter-redis/     # Redis 配置
-│   │   │   ├── forge-spring-boot-starter-security/  # JWT + OAuth2
-│   │   │   ├── forge-spring-boot-starter-tenant/    # 多租户（SQL 自动注入 + 过滤器 + AOP）
-│   │   │   ├── forge-spring-boot-starter-localcache/# 本地缓存
-│   │   │   ├── forge-spring-boot-starter-plugin/    # 插件契约层（描述符/请求闸/License 验签）
-│   │   │   └── forge-spring-boot-starter-web/       # Web + WebSocket
-│   │   ├── forge-module-system/         # 系统模块
-│   │   │   ├── forge-module-system-api/ # API 接口 + 实体 + DTO
-│   │   │   └── forge-module-system-biz/ # 业务实现（含 auth、quartz）
-│   │   ├── forge-module-workflow/       # 工作流模块
-│   │   │   ├── forge-module-workflow-api/
-│   │   │   └── forge-module-workflow-biz/
-│   │   ├── forge-module-ai/             # AI 模块
-│   │   │   ├── forge-module-ai-api/
-│   │   │   └── forge-module-ai-biz/
-│   │   ├── forge-module-screen/         # 大屏模块
-│   │   │   ├── forge-module-screen-api/ # 实体 + DTO + 枚举
-│   │   │   └── forge-module-screen-biz/ # Controller/Service/Mapper + safety/executor/cache/fault
-│   │   ├── forge-module-demo/           # 业务示例插件（单模块结构，插件体系标准范例）
-│   │   ├── forge-module-plugin/          # 插件管理模块（注册/启停/License/scope 门面）
-│   │   ├── forge-module-contract/        # 合同模板模块（模板编辑/PDF 渲染/FlowLong 审批）
-│   │   │   ├── forge-module-contract-api/ # 实体 + DTO + 纸张/方向/边距枚举
-│   │   │   └── forge-module-contract-biz/ # Controller/Service/渲染层（HTML→PDF）+ 审批监听
-│   │   └── forge-server/                # Spring Boot 启动入口
-│   │
-│   ├── forge-web/                       # 前端应用
-│   │   ├── src/
-│   │   │   ├── api/                     # API 接口定义
-│   │   │   ├── components/              # 公共组件（含 components/hiprint 打印组件）
-│   │   │   ├── composables/             # 组合式函数（useTableHeight、useTableSeq 等）
-│   │   │   ├── layouts/                 # 布局组件（BasicLayout 分发器 + LayoutSidebar + LayoutTop）
-│   │   │   ├── plugins/                 # vxe-table 全局配置
-│   │   │   ├── router/                  # 路由配置（动态路由）
-│   │   │   ├── stores/                  # Pinia 状态管理
-│   │   │   ├── styles/                  # 样式文件
-│   │   │   ├── themes/                  # 主题系统（套餐注册表 + 调色板 + 风格 + 运行时颜色派生）
-│   │   │   ├── types/                   # TypeScript 类型定义
-│   │   │   ├── utils/                   # 工具函数（含 utils/hiprint 打印工具）
-│   │   │   └── views/                   # 页面组件（含 views/screen 大屏管理、views/system/print 打印模板）
-│   │   │       ├── screen/              # 大屏管理页面
-│   │   │       │   ├── index/           #   大屏列表
-│   │   │       │   ├── editor/          #   编辑器入口（iframe 嵌入 goView）
-│   │   │       │   ├── preview/         #   大屏预览
-│   │   │       │   ├── render/          #   公开/登录大屏渲染
-│   │   │       │   ├── data-source/     #   数据源管理
-│   │   │       │   └── sql-whitelist/   #   SQL 白名单管理
-│   │   │       ├── system/print/        # 打印模板管理（列表 + 表单 + design/ 设计器）
-│   │   │       └── demo/hiprint/        # 打印调用示例页
-│   │   └── package.json
-│   │
-│   ├── forge-screen/                    # 大屏编辑器（goView，独立 SPA）
-│   │   ├── src/
-│   │   │   ├── api/forge/               # 与 forge-admin 通信的 API
-│   │   │   ├── store/                   # Pinia stores（chartEditStore，自动保存草稿）
-│   │   │   ├── hooks/                   # useSync、useChartDataFetch
-│   │   │   ├── packages/                # 图表组件库（Bars/Lines/Pies/Maps/...）
-│   │   │   └── views/chart/             # 图表编辑视图
-│   │   └── package.json
-│   │
-│   └── forge-miniapp/                   # 小程序应用
-│       ├── src/
-│       │   ├── api/                     # API 接口定义
-│       │   ├── pages/                   # 页面组件
-│       │   │   ├── login/               # 登录页
-│       │   │   └── profile/             # 个人中心
-│       │   ├── stores/                  # Pinia 状态管理
-│       │   ├── static/                  # 静态资源（logo、头像）
-│       │   └── composables/             # 组合式函数
-│       └── package.json
-│
-├── docker/                              # Docker 配置
-├── scripts/                             # 项目初始化脚本
-├── sql/                                 # 数据库脚本
-└── .template/                           # 模板配置
-```
+目录树见[架构说明](./docs-base/guide/architecture.md)。
 
 ## 架构要点
 
@@ -626,7 +543,7 @@ mysql -h 127.0.0.1 -P ${MYSQL_EXPOSE_PORT:-3306} -u root -p forge_admin \
 | [docs-base/guide/deployment-guide.md](docs-base/guide/deployment-guide.md) | 服务部署(环境变量配置、Docker Compose、镜像构建与容器运行) |
 | [docs-base/guide/upgrade-guide.md](docs-base/guide/upgrade-guide.md) | 存量库增量升级（升级脚本清单、执行顺序、注意事项） |
 | [docs-base/guide/configuration-guide.md](docs-base/guide/configuration-guide.md) | 配置说明（后端配置、前端环境变量、安全、多租户、大屏与打印模板初始化） |
-| [docs-base/guide/architecture.md](docs-base/guide/architecture.md) | 架构说明（后端多模块与依赖、大屏分层与安全、前端表格、动态路由、AI 与打印架构、权限控制） |
+| [docs-base/guide/architecture.md](docs-base/guide/architecture.md) | 架构说明（目录结构、后端多模块与依赖、大屏分层与安全、前端表格、动态路由、AI 与打印架构、权限控制、技术栈明细） |
 | [docs-base/guide/data-permission-guide.md](docs-base/guide/data-permission-guide.md) | 数据权限(部门级 / 本人级)使用说明 |
 | [docs-base/guide/permission-governance.md](docs-base/guide/permission-governance.md) | 权限专项操作指南（升级与授权、排查授权、授权变更记录、历史管理员转换） |
 | [docs-base/development/database-design-specification.md](docs-base/development/database-design-specification.md) | 数据库设计规范(字段命名、索引、关联关系) |
